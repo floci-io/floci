@@ -5149,21 +5149,39 @@ public class CloudFormationService implements ResourceProvider {
      * so the dependencies collected from it are what either branch names.
      */
     private static JsonNode everyIfBranch(JsonNode node) {
+        return replacingIfs(node, fnIf -> {
+            ArrayNode branches = JsonNodeFactory.instance.arrayNode();
+            branches.add(everyIfBranch(fnIf.get(1)));
+            branches.add(everyIfBranch(fnIf.get(2)));
+            return branches;
+        });
+    }
+
+    /**
+     * A copy of a template value with each {@code Fn::If} replaced by an empty list, so the
+     * dependencies collected from it are those it names whatever the conditions hold.
+     */
+    private static JsonNode withoutIfBranches(JsonNode node) {
+        return replacingIfs(node, fnIf -> JsonNodeFactory.instance.arrayNode());
+    }
+
+    /**
+     * A copy of a template value with each {@code Fn::If} replaced by what {@code replacement}
+     * makes of its operands: the condition name and the two branches.
+     */
+    private static JsonNode replacingIfs(JsonNode node, Function<JsonNode, JsonNode> replacement) {
         if (node.isObject()) {
             JsonNode fnIf = node.path("Fn::If");
             if (fnIf.isArray() && fnIf.size() == 3) {
-                ArrayNode branches = JsonNodeFactory.instance.arrayNode();
-                branches.add(everyIfBranch(fnIf.get(1)));
-                branches.add(everyIfBranch(fnIf.get(2)));
-                return branches;
+                return replacement.apply(fnIf);
             }
             ObjectNode copy = JsonNodeFactory.instance.objectNode();
-            node.properties().forEach(e -> copy.set(e.getKey(), everyIfBranch(e.getValue())));
+            node.properties().forEach(e -> copy.set(e.getKey(), replacingIfs(e.getValue(), replacement)));
             return copy;
         }
         if (node.isArray()) {
             ArrayNode copy = JsonNodeFactory.instance.arrayNode();
-            node.forEach(item -> copy.add(everyIfBranch(item)));
+            node.forEach(item -> copy.add(replacingIfs(item, replacement)));
             return copy;
         }
         return node;
@@ -6522,8 +6540,9 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * ValidateTemplate's check of a template: one that is no template, the null values AWS refuses
-     * there, and the logical IDs its resources read or depend on without the template declaring
-     * them, which need no parameter value and so are refused as CreateStack refuses them.
+     * there, the logical IDs it reads or its resources depend on without the template declaring
+     * them, and a dependency cycle no condition opens. None needs a parameter value, so each is
+     * refused as CreateStack refuses it.
      */
     public void validateTemplate(String templateBody, String templateUrl) {
         String resolvedBody = resolveTemplateBody(templateBody, templateUrl);
@@ -6536,6 +6555,7 @@ public class CloudFormationService implements ResourceProvider {
             requireDeclaredReadTargets(template, resources);
             // Reported with the reads above, unless a Transform left those to its macro.
             requireDefinedDependencies(resources);
+            requireNoUnconditionalCycle(resources);
         }
     }
 
@@ -6736,10 +6756,33 @@ public class CloudFormationService implements ResourceProvider {
         // order exists; AWS rejects such a template instead of creating it in an arbitrary order.
         CreationOrder order = creationOrder(resources, conditions);
         if (!order.circular().isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "Circular dependency between resources: [" + String.join(", ", order.circular()) + "]", 400);
+            throw circularDependencyError(order.circular());
         }
         return order;
+    }
+
+    /**
+     * Refuses a template whose resources depend on each other in a cycle no condition opens: one
+     * of resources with no {@code Condition}, closed by {@code DependsOn} targets and by reads
+     * outside every {@code Fn::If}. ValidateTemplate is given no parameter values to resolve the
+     * conditions with, so any other cycle is left to the stack operations, which are given them.
+     */
+    private void requireNoUnconditionalCycle(JsonNode resources) {
+        ObjectNode unconditional = JsonNodeFactory.instance.objectNode();
+        for (Map.Entry<String, JsonNode> entry : resources.properties()) {
+            if (!entry.getValue().has("Condition")) {
+                unconditional.set(entry.getKey(), withoutIfBranches(entry.getValue()));
+            }
+        }
+        Set<String> circular = creationOrder(unconditional, Map.of()).circular();
+        if (!circular.isEmpty()) {
+            throw circularDependencyError(circular);
+        }
+    }
+
+    private static AwsException circularDependencyError(Set<String> circular) {
+        return new AwsException("ValidationError",
+                "Circular dependency between resources: [" + String.join(", ", circular) + "]", 400);
     }
 
     private void requireDefinedDependencies(JsonNode resources) {
@@ -6765,8 +6808,9 @@ public class CloudFormationService implements ResourceProvider {
      * checks the names before it evaluates anything. A {@code Ref} or a plain {@code Fn::Sub}
      * variable may name a resource, a parameter or a pseudo parameter and is reported with the
      * undefined {@code DependsOn} targets; an {@code Fn::GetAtt} and a {@code Fn::Sub} variable
-     * with an attribute must name a resource, and each has its own error. A macro may declare what
-     * the submitted template only reads, so a template with a {@code Transform} is not checked.
+     * with an attribute must name a resource, and each has its own error. Of {@code Outputs} only
+     * the {@code Fn::GetAtt}s are checked, against the same rule. A macro may declare what the
+     * submitted template only reads, so a template with a {@code Transform} is not checked.
      */
     private void requireDeclaredReadTargets(JsonNode template, JsonNode resources) {
         if (template.has("Transform")) {
@@ -6797,6 +6841,13 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 } else if (!CloudFormationTemplateEngine.isPseudoParameter(id) && !referable.contains(id)) {
                     unresolved.add(id);
+                }
+            });
+        }
+        for (JsonNode output : template.path("Outputs")) {
+            visitResourceReads(output, null, true, (id, getAtt, subAttribute) -> {
+                if (getAtt != null && id != null && !id.isBlank() && !resourceIds.contains(id)) {
+                    undefinedGetAtt.add(id);
                 }
             });
         }
