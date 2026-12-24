@@ -888,6 +888,7 @@ floci:
         credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
       attestation:
         trusted-root-certificates-path: ${FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH:}
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com

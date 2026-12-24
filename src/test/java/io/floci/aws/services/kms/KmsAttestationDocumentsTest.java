@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -159,9 +160,25 @@ class KmsAttestationDocumentsTest {
         assertEquals("ab".repeat(48), documents.document(SHAPE, signed).orElseThrow().path("pcrs").path("0")
                 .asString());
         assertTrue(documents.document("KeyIdType", signed).isEmpty());
-        assertTrue(documents.document(SHAPE, "not base64").isEmpty());
-        assertTrue(documents.document(SHAPE, Base64.getEncoder().encodeToString(NitroAttestation.create()
-                .sign(enclave()))).isEmpty());
+        assertRefused(documents.document(SHAPE, "not base64"));
+        assertRefused(documents.document(SHAPE, "{\"pcrs\":{\"0\":\"" + "ab".repeat(48) + "\"}}"));
+        assertRefused(documents.document(SHAPE, Base64.getEncoder().encodeToString(NitroAttestation.create()
+                .sign(enclave()))));
+    }
+
+    /** KMS takes a document of up to 262,144 bytes: a longer one gives no key, whatever it holds. */
+    @Test
+    void aDocumentLongerThanKmsTakesIsRefused() {
+        Map<String, Object> document = with("padding", new byte[262_144]);
+        byte[] tooLong = NITRO.sign(document);
+
+        assertRefused(tooLong, "too long");
+        assertRefused(documents.document(SHAPE, Base64.getEncoder().encodeToString(tooLong)));
+    }
+
+    /** Refused, not left to be read as JSON. */
+    private static void assertRefused(Optional<JsonNode> document) {
+        assertTrue(document.orElseThrow().isMissingNode());
     }
 
     private void assertRefused(byte[] document, String reason) {

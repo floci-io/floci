@@ -330,6 +330,7 @@ floci:
         allowed-private-proxy-hosts: []
       attestation:
         trusted-root-certificates-path: ""
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com

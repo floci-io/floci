@@ -25,8 +25,8 @@ public interface RequestConditionSpelling {
 
     /**
      * The document a member of {@code shape} holds as {@code text}, for a key the table reads from a field of it, where
-     * the service encodes that shape its own way (the signed attestation document KMS takes); empty for a shape it
-     * does not, whose document is JSON, and for a document the service refuses.
+     * the service encodes that shape its own way (the signed attestation document KMS takes): a missing node for a
+     * document the service refuses, which gives no key a value, and empty for any other shape, whose document is JSON.
      */
     default Optional<JsonNode> document(String shape, String text) {
         return Optional.empty();

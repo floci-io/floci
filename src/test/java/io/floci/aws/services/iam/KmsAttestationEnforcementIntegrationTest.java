@@ -78,6 +78,9 @@ class KmsAttestationEnforcementIntegrationTest {
                 .body("__type", equalTo("AccessDeniedException"));
         dataKey(session, key, enclave(NitroAttestation.create(), 0, 0xab)).then().statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"));
+        // The register's value in plain JSON, which nothing signed.
+        dataKey(session, key, ", \"Recipient\": {\"AttestationDocument\": \"{\\\"pcrs\\\":{\\\"0\\\":\\\"" + IMAGE
+                + "\\\"}}\"}").then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
         dataKey(session, key, enclave(nitro, 0, 0xab)).then().statusCode(200)
                 .body("CiphertextForRecipient", notNullValue()).body("Plaintext", nullValue());
     }

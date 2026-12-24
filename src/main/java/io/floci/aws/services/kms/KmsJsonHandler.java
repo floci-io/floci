@@ -485,7 +485,7 @@ public class KmsJsonHandler {
         KmsService.DecryptResult result = service.decryptAndResolveKey(ciphertext, context, region, requestKeyId, algorithm);
 
         ObjectNode response = objectMapper.createObjectNode();
-        putPlaintext(response, "Plaintext", result.plaintext(), recipient);
+        putPlaintext(response, "Plaintext", result.plaintext(), recipient.orElse(null));
         if (result.keyArn() != null) {
             response.put("KeyId", result.keyArn());
         }
@@ -504,7 +504,7 @@ public class KmsJsonHandler {
                 "GenerateDataKey");
 
         ObjectNode response = objectMapper.createObjectNode();
-        putPlaintext(response, "Plaintext", (byte[]) result.get("Plaintext"), recipient);
+        putPlaintext(response, "Plaintext", (byte[]) result.get("Plaintext"), recipient.orElse(null));
         response.put("CiphertextBlob", Base64.getEncoder().encodeToString((byte[]) result.get("CiphertextBlob")));
         response.put("KeyId", (String) result.get("KeyId"));
         return Response.ok(response).build();
@@ -533,7 +533,7 @@ public class KmsJsonHandler {
         KmsService.DataKeyPair result = service.generateDataKeyPair(keyId, spec, context, region);
 
         ObjectNode response = dataKeyPairResponse(result);
-        putPlaintext(response, "PrivateKeyPlaintext", result.privateKeyPlaintext(), recipient);
+        putPlaintext(response, "PrivateKeyPlaintext", result.privateKeyPlaintext(), recipient.orElse(null));
         return Response.ok(response).build();
     }
 
@@ -566,7 +566,7 @@ public class KmsJsonHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", result.keyArn());
-        putPlaintext(response, "SharedSecret", result.secret(), recipient);
+        putPlaintext(response, "SharedSecret", result.secret(), recipient.orElse(null));
         response.put("KeyAgreementAlgorithm", algorithm);
         response.put("KeyOrigin", result.keyOrigin());
         return Response.ok(response).build();
@@ -598,18 +598,18 @@ public class KmsJsonHandler {
     }
 
     /**
-     * Puts {@code plaintext} in {@code response} as {@code member}, or, for a recipient, encrypted under its key as
+     * Puts {@code plaintext} in {@code response} as {@code member}, or, for a non-null recipient, encrypted under it as
      * {@code CiphertextForRecipient} in its place.
      */
     private void putPlaintext(ObjectNode response, String member, byte[] plaintext,
-                              Optional<RSAPublicKey> recipient) {
-        if (recipient.isEmpty()) {
+                              RSAPublicKey recipient) {
+        if (recipient == null) {
             response.put(member, Base64.getEncoder().encodeToString(plaintext));
             return;
         }
         try {
             response.put("CiphertextForRecipient", Base64.getEncoder().encodeToString(
-                    RecipientEnvelope.seal(recipient.get(), plaintext, secureRandom)));
+                    RecipientEnvelope.seal(recipient, plaintext, secureRandom)));
         } catch (GeneralSecurityException e) {
             throw new AwsException("ValidationException",
                     "The public key of the attestation document cannot encrypt the response.", 400);
@@ -1128,7 +1128,7 @@ public class KmsJsonHandler {
         int numberOfBytes = JsonNodes.asInt(request.path("NumberOfBytes"), 0);
         byte[] randomBytes = service.generateRandom(numberOfBytes);
         ObjectNode response = objectMapper.createObjectNode();
-        putPlaintext(response, "Plaintext", randomBytes, recipient);
+        putPlaintext(response, "Plaintext", randomBytes, recipient.orElse(null));
         return Response.ok(response).build();
     }
 

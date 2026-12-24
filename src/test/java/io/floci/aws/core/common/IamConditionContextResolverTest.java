@@ -53,6 +53,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -398,7 +399,7 @@ class IamConditionContextResolverTest {
                 reading.resolve("kms", "kms:GenerateRandom", webRequest("POST", "/", request.formatted("signed"))));
         assertEquals(List.of("AttestationDocumentType:signed"), documents.read);
         assertNull(reading.resolve("kms", "kms:GenerateRandom",
-                webRequest("POST", "/", request.formatted("forged"))));
+                webRequest("POST", "/", request.formatted("{\\\"pcrs\\\":{\\\"0\\\":\\\"aa\\\"}}"))));
     }
 
     /**
@@ -837,7 +838,7 @@ class IamConditionContextResolverTest {
             read.add(shape + ":" + text);
             return "signed".equals(text)
                     ? Optional.of(JacksonConfig.jsonMapper().readTree("{\"pcrs\":{\"0\":\"aa\",\"3\":\"bb\"}}"))
-                    : Optional.empty();
+                    : Optional.of(MissingNode.getInstance());
         }
     }
 

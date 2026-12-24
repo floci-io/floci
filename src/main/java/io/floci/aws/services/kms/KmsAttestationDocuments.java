@@ -14,6 +14,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -110,26 +111,38 @@ public class KmsAttestationDocuments implements RequestConditionSpelling {
         return value;
     }
 
-    /** The verified attestation document {@code text} gives in base64; empty for one KMS refuses. */
+    /** The verified attestation document {@code text} gives in base64; a missing node for one KMS refuses. */
     @Override
     public Optional<JsonNode> document(String shape, String text) {
         if (!KmsRequestShapes.attestation().shape().equals(shape)) {
             return Optional.empty();
         }
+        // The longest text a document KMS takes encodes to: a longer one is not decoded.
+        if (text.length() > (KmsRequestShapes.attestation().length().max() + 2) / 3 * 4) {
+            return Optional.of(MissingNode.getInstance());
+        }
         try {
             return Optional.of(verify(Base64.getDecoder().decode(text)).fields());
         } catch (IllegalArgumentException | AwsException e) {
             LOG.debugv("No condition key is read from an attestation document KMS refuses: {0}", e.getMessage());
-            return Optional.empty();
+            return Optional.of(MissingNode.getInstance());
         }
     }
 
     /**
      * The document {@code signed} holds, once its structure, certificate chain, signature and age are verified; any
-     * other is refused with a ValidationException.
+     * other is refused with a ValidationException. An API request verifies a
+     * document once ({@link KmsAttestationReads}).
      */
     Verified verify(byte[] signed) {
+        return KmsAttestationReads.verified(signed, () -> verifyDocument(signed));
+    }
+
+    private Verified verifyDocument(byte[] signed) {
         KmsRequestShapes.Attestation rules = KmsRequestShapes.attestation();
+        if (signed.length > rules.length().max()) {
+            throw refused("it is too long");
+        }
         JsonNode envelope = decode(signed);
         if (!envelope.isArray() || envelope.size() != 4) {
             throw refused("it is not a COSE_Sign1 structure");
