@@ -601,10 +601,13 @@ final class RequestResourceMembers {
      * ({@code ec2:Owner}, which the Service Authorization Reference gives as "amazon, aws-marketplace, or an AWS
      * account ID": an image's {@code ImageOwnerAlias}, else its {@code OwnerId}). A key with {@code partitions} is
      * read in those alone ({@code ssm:DocumentType}, "Only available in "aws", "aws-cn", and "aws-us-gov"
-     * partitions"), one with none in every partition.
+     * partitions"), one with none in every partition. A key with an {@code unset} value holds it on a resource whose
+     * record has none ({@code rds:Piops}, "To indicate a DB instance that does not have PIOPS enabled, specify 0"),
+     * and one read {@code requestFirst} holds the value the request itself gives where it gives one
+     * ({@code rds:DatabaseClass}, the class a ModifyDBInstance asks for).
      */
     record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
-                       boolean identityPoliciesOnly, Set<String> partitions) {
+                       boolean identityPoliciesOnly, Set<String> partitions, String unset, boolean requestFirst) {
 
         /** Whether the key is read on a resource of {@code partition}. */
         boolean readIn(String partition) {
@@ -1723,11 +1726,15 @@ final class RequestResourceMembers {
                     JsonNode arn = key.getValue().path("arn");
                     JsonNode identityOnly = key.getValue().path("identityPoliciesOnly");
                     JsonNode partitions = key.getValue().path("partitions");
+                    JsonNode unset = key.getValue().path("unset");
+                    JsonNode requestFirst = key.getValue().path("requestFirst");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
                             || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
                                     || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
                             || !identityOnly.isMissingNode() && !identityOnly.isBoolean()
+                            || !unset.isMissingNode() && (!unset.isTextual() || unset.asText().isEmpty())
+                            || !requestFirst.isMissingNode() && !requestFirst.isBoolean()
                             || !partitions.isMissingNode() && (!partitions.isArray() || partitions.isEmpty())) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
@@ -1735,7 +1742,8 @@ final class RequestResourceMembers {
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
                     keys.put(key.getKey(), new ResourceKey(member, alias.isMissingNode() ? null : alias.asText(),
                             arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false),
-                            names(partitions)));
+                            names(partitions), unset.isMissingNode() ? null : unset.asText(),
+                            requestFirst.asBoolean(false)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });

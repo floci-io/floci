@@ -5004,12 +5004,25 @@ def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type(
     assert r.with_made([database, group], "svc:ModifyDBInstance", formats) == [database, group]
 
 
-def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
-    formats = {"rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}"}}
+def test_a_key_whose_row_gives_it_the_tags_attached_to_a_resource_is_the_tag_of_the_one_type_listing_it():
+    """RDS's rows say `rds:pg-tag/${TagKey}` holds "the tag attached to a DB parameter group", and `rds:req-tag/` the
+    tags "that can be used to tag a resource", which no resource holds."""
+    formats = {"rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}",
+                       "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}"}}
     documents = [{"Name": "rds", "Resources": [{"Name": "pg", "ConditionKeys": [
         "aws:ResourceTag/${TagKey}", "rds:pg-tag/${TagKey}", "rds:pg-tag/tag-key",
-        "rds:req-tag/${TagKey}", "rds:db-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
+        "rds:req-tag/${TagKey}", "rds:new-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
+    documents[0]["Resources"].append({"Name": "db", "ConditionKeys": ["rds:pg-tag/${TagKey}"]})
+    with pytest.raises(ValueError, match="rds:pg-tag/.*on several types"):
+        r.resource_tag_keys(documents, formats)
+
+
+def test_the_vendored_table_reads_a_db_instances_keys_from_its_record():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["rds"]
+    assert list(keys) == ["db"]
+    assert keys["db"]["rds:DatabaseClass"] == {"member": "DBInstanceClass", "requestFirst": True}
+    assert keys["db"]["rds:Piops"] == {"member": "Iops", "unset": "0", "requestFirst": True}
 
 
 def test_a_key_in_the_format_a_vendored_page_gives_is_the_tag_of_the_one_type_listing_it(tmp_path, monkeypatch):

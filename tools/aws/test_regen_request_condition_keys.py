@@ -1255,6 +1255,24 @@ def test_the_vendored_table_reads_every_agentcore_memory_key_a_request_carries()
     assert "StartMemoryExtractionJob" not in read
 
 
+def test_the_vendored_table_reads_the_db_instance_an_rds_request_asks_for():
+    document = json.loads(OUTPUT.read_text())
+    members, defaults = document["members"], document["memberDefaults"]
+    assert members["rds:CreateDBInstance"]["rds:Piops"] == ["Iops"]
+    assert members["rds:ModifyDBCluster"]["rds:DatabaseClass"] == ["DBClusterInstanceClass"]
+    assert members["rds:CreateBlueGreenDeployment"]["rds:StorageSize"] == ["TargetAllocatedStorage"]
+    # What a request leaves out has the value AWS's pages give a CreateDBInstance, and no other request.
+    assert defaults["rds:CreateDBInstance"] == {"rds:MultiAz": "false", "rds:Piops": "0",
+                                                "rds:StorageEncrypted": "false", "rds:Vpc": "true"}
+    assert defaults["rds:ModifyDBInstance"] == defaults["rds:RestoreDBInstanceFromDBSnapshot"] == {"rds:Vpc": "true"}
+    # The engine a modify gives is one to convert to, not the instance's.
+    assert "rds:DatabaseEngine" not in members["rds:ModifyDBInstance"]
+    # The guide's policies need four keys on every resource of a create; the others are the DB instance's alone.
+    assert document["keyResourceTypes"]["rds:CreateDBInstance"] == {
+        key: ["db"] for key in ("rds:DatabaseName", "rds:StorageEncrypted", "rds:StorageSize", "rds:Vpc")}
+    assert document["keyResourceTypes"]["rds:AddTagsToResource"] == {"rds:Vpc": ["db"]}
+
+
 def test_an_agentcore_memory_record_has_at_most_one_namespace_of_each_kind():
     """The keys are single-valued and read from lists: each record's holds one value, as botocore bounds them."""
     shapes = r._models(r.resolve_botocore_data(None)[0], "bedrock-agentcore")["bedrock-agentcore"]["shapes"]

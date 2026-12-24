@@ -460,6 +460,7 @@ import fetch_kms_conditions
 import fetch_lambda_permissions
 import fetch_mwaa_airflow_roles
 import fetch_rds_cluster_group_permissions
+import fetch_rds_conditions
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_tag_inheritance
@@ -841,6 +842,15 @@ TAG_KEY_FORMAT_FETCHERS = {
     "dms": fetch_dms_tag_keys,
 }
 
+# ATTACHED_TAG_KEY_SOURCES: the namespaces whose vendored key rows say which keys hold the tags attached to a kind of
+# resource. Granted for RDS, whose Service Authorization Reference rows read "Filters access by the tag attached to a DB
+# parameter group" (`rds:pg-tag/${TagKey}`), and "by the set of tag keys and values that can be used to tag a resource"
+# for the one of a request's tags (`rds:req-tag/`), which is none (tools/aws/fetch_rds_conditions.py). The Service
+# Reference lists each on the one type whose tags it holds. Nothing about a key is stated here.
+ATTACHED_TAG_KEY_SOURCES: dict[str, Path] = {
+    "rds": fetch_rds_conditions.OUTPUT,
+}
+
 # Fetched API response examples supplement the identifier prefixes in botocore.
 ID_EXAMPLE_SOURCES = {"ec2": fetch_ec2_id_examples.OUTPUT}
 ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
@@ -870,11 +880,17 @@ STRUCTURE_KEYS = ("ec2",)
 # by botocore's `KeyMetadata`; and for SSM, whose document the Service Reference gives `ssm:DocumentCategories` and
 # `ssm:DocumentType`, whose rows name what of "a document" each holds (tools/aws/fetch_ssm_conditions.py: "a specific
 # document type"), held by botocore's `DocumentDescription`, the one record holding both, which an automation
-# definition's `ssm:DocumentType` is read from too.
+# definition's `ssm:DocumentType` is read from too; and for RDS, whose DB instance the Service Reference gives
+# `rds:DatabaseClass`, `rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted` and
+# `rds:StorageSize`, whose rows name what of it each holds (tools/aws/fetch_rds_conditions.py: "the type of DB instance
+# class"), held by botocore's `DBInstance`. Its source also gives the value of an instance holding none (`unset`:
+# "To indicate a DB instance that does not have PIOPS enabled, specify 0"), and says a request naming the value itself
+# is read first (`requestFirst`): the class a ModifyDBInstance asks for, not the one the instance has.
 # Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property"),
+                      "rds": (fetch_rds_conditions.OUTPUT, "storedKeys", "member"),
                       "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member")}
 # ---------------------------------------------------------------------------------------------------------------------
 # SUPPLIED_TAG_SOURCES: namespaces whose vendored source gives the tags the service itself applies to a resource, which
@@ -1314,6 +1330,21 @@ def formatted_tag_keys(namespace: str, keys: list[str]) -> set[str]:
             if tail is not None and in_tag_key_format(tail.group("prefix"), written)}
 
 
+def attached_tag_prefixes(namespace: str) -> frozenset[str]:
+    """The start of the name of each key the namespace's vendored rows (`ATTACHED_TAG_KEY_SOURCES`) say holds the tags
+    attached to a kind of resource; none for a namespace not granted."""
+    path = ATTACHED_TAG_KEY_SOURCES.get(namespace)
+    return frozenset() if path is None else frozenset(
+        entry["prefix"] for entry in json.loads(path.read_text(encoding="utf-8"))["tagKeys"])
+
+
+def attached_tag_keys(namespace: str, keys: list[str]) -> set[str]:
+    """The prefixes of the keys among `keys` the namespace's vendored rows give the tags attached to a kind of resource
+    (`attached_tag_prefixes`), each named after the tag key it compares: `rds:pg-tag/` of `rds:pg-tag/${TagKey}`."""
+    tails = (re.fullmatch(r"(?P<prefix>.+/)(?:\$\{TagKey}|tag-key)", key) for key in keys)
+    return {tail.group("prefix") for tail in tails if tail is not None} & attached_tag_prefixes(namespace)
+
+
 def supplied_tag_keys(namespace: str, keys: list[str]) -> set[str]:
     """The prefix of each key among `keys` on a tag the namespace's `SUPPLIED_TAG_SOURCES` says its service applies
     itself: `ssm:resourceTag/` of `ssm:resourceTag/aws:ssmmessages:session-id`."""
@@ -1330,7 +1361,7 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
     """Stored-tag key prefixes for every resource type of the namespaces read that has an ARN format (`formats`), as
     the Service Reference gives each type's resource-tag condition keys: one key per tag the resource holds, named
     after its tag key (`RESOURCE_TAG_KEY_RE`), one a vendored page on tagging gives its own tags (`typed_tag_keys`),
-    or in the format a vendored page
+    one a vendored row gives the tags attached to it (`attached_tag_keys`), or in the format a vendored page
     gives (`formatted_tag_keys`), each of those for the one type the reference lists it on: a key of the format listed
     on two types is refused, the format naming one resource type. A key naming one tag key of its own is not a prefix,
     unless a vendored page says the service supplies that tag (`supplied_tag_keys`), nor one naming another type, whose
@@ -1342,6 +1373,7 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
             continue
         types = {}
         listed: dict[str, list[str]] = {}
+        attached: dict[str, list[str]] = {}
         held = held_tag_keys(document)
         for resource in document.get("Resources", []):
             kind = resource["Name"]
@@ -1350,10 +1382,10 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
             keys = resource.get("ConditionKeys", [])
             prefixes = {match.group("prefix") for match in map(RESOURCE_TAG_KEY_RE.fullmatch, keys) if match}
             prefixes |= supplied_tag_keys(namespace, keys)
-            # RDS spells its resource-specific keys as the namespace and resource type, e.g. rds:pg-tag/${TagKey}.
-            typed_prefix = f"{namespace}:{kind}-tag/"
-            if typed_prefix + "${TagKey}" in keys or typed_prefix + "tag-key" in keys:
-                prefixes.add(typed_prefix)
+            # A key whose row says it holds the tags attached to a kind of resource: a parameter group's `rds:pg-tag/`.
+            for prefix in attached_tag_keys(namespace, keys):
+                attached.setdefault(prefix, []).append(kind)
+                prefixes.add(prefix)
             # A key a vendored page on tagging gives the tags of this type: the bucket's own `s3:BucketTag/${TagKey}`.
             prefixes |= {prefix for prefix, named in typed_tag_keys(held, keys).items() if named == kind}
             # DMS names the type in a format its User Guide gives: a replication instance's `dms:rep-tag/${TagKey}`.
@@ -1365,6 +1397,10 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
         if shared:
             raise ValueError(f"the Service Reference lists {namespace}'s keys {shared} on several types, where "
                              f"{TAG_KEY_FORMAT_SOURCES[namespace].name}'s format names one resource type in a key")
+        shared = {prefix: kinds for prefix, kinds in sorted(attached.items()) if len(kinds) > 1}
+        if shared:
+            raise ValueError(f"the Service Reference lists {namespace}'s keys {shared} on several types, where "
+                             f"{ATTACHED_TAG_KEY_SOURCES[namespace].name} gives each the tags of one kind of resource")
         types = {kind: keys for kind, keys in types.items() if keys}
         if types:
             result[namespace] = dict(sorted(types.items()))
@@ -1545,9 +1581,10 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
     where the type's botocore record (`record_of`) holds that member, or a structure it holds does, holding a scalar
     or a list of scalars, each `{"member": <member>}` by key, a structure's member as `<structure>.<member>`; the
     record's value of that member is the key's, as it stands. A key its source limits to some partitions has them, as
-    `"partitions"` (`ssm:DocumentType`, "Only available in" three). A type its source names keys for with no such record is
-    refused, so a botocore model that drops a member, or gives a second record holding them all, loses none of its
-    keys unseen."""
+    `"partitions"` (`ssm:DocumentType`, "Only available in" three), one its source gives a value on a record holding
+    none has it as `"unset"` (`rds:Piops`, 0), and one a request's own value goes before has `"requestFirst"`. A type
+    its source names keys for with no such record is refused, so a botocore model that drops a member, or gives a second
+    record holding them all, loses none of its keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
     given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
     named = {key: entry[field] for key, entry in given.items()}
@@ -1569,7 +1606,8 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
             held = shapes.get(held["member"]["shape"], {})
         if held.get("type") in SCALAR_SHAPES:
             limited = {"partitions": given[key]["partitions"]} if "partitions" in given[key] else {}
-            keys[key] = {"member": member[0], **policy_scope(given[key], path), **limited}
+            read = {name: given[key][name] for name in ("unset", "requestFirst") if name in given[key]}
+            keys[key] = {"member": member[0], **policy_scope(given[key], path), **limited, **read}
     return dict(sorted(keys.items()))
 
 
@@ -10080,7 +10118,7 @@ def validate(document: dict) -> list[str]:
             not isinstance(kinds, dict) or any(kind not in formats.get(namespace, {})
                 or not isinstance(keys, list) or not all(isinstance(key, str) for key in keys) or keys != sorted(set(keys))
                 or any(not isinstance(key, str) or (not re.fullmatch(r"[a-z0-9-]+:(?i:ResourceTag)/", key)
-                    and key != f"{namespace}:{kind}-tag/" and key.lower() not in typed.get(namespace, set())
+                    and key not in attached_tag_prefixes(namespace) and key.lower() not in typed.get(namespace, set())
                     and not in_tag_key_format(key, tag_formats.get(namespace)))
                     for key in keys)
                 for kind, keys in kinds.items())
@@ -10120,7 +10158,10 @@ def validate(document: dict) -> list[str]:
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
-                    or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions"}
+                    or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions", "unset",
+                                    "requestFirst"}
+                    or not isinstance(spec.get("unset", "0"), str) or not spec.get("unset", "0")
+                    or spec.get("requestFirst", True) is not True
                     or not _valid_partitions(spec.get("partitions", ["aws"]))
                     or not isinstance(spec.get("member"), str)
                     or "alias" in spec and (not isinstance(spec["alias"], str) or "arn" in spec)
@@ -10918,6 +10959,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
+            # A call of its own: RDS has a permission source too.
+            untrue += verify_sources(ATTACHED_TAG_KEY_SOURCES, {"rds": fetch_rds_conditions})
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(VALUE_SOURCES, VALUE_FETCHERS)
