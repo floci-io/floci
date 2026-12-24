@@ -10,8 +10,10 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 import software.amazon.awssdk.services.sesv2.model.BadRequestException;
+import software.amazon.awssdk.services.sesv2.model.ContactListOptions;
 import software.amazon.awssdk.services.sesv2.model.CreateContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.DeleteContactListRequest;
+import software.amazon.awssdk.services.sesv2.model.FeatureStatus;
 import software.amazon.awssdk.services.sesv2.model.GetContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.GetContactListResponse;
 import software.amazon.awssdk.services.sesv2.model.NotFoundException;
@@ -243,5 +245,41 @@ class SesContactListTest {
                 GetContactListRequest.builder().contactListName(LIST).build());
         assertThat(withoutDescription.description()).isNull();
         assertThat(withoutDescription.topics()).extracting(Topic::topicName).containsExactly("weekly");
+    }
+
+    @Test
+    @Order(20)
+    void contactListOptions_roundTripAndGuardTheListAndTopic() {
+        deleteAllContactLists();
+        String configSet = TestFixtures.uniqueName("compat-list-options");
+        sesV2.createContactList(CreateContactListRequest.builder().contactListName(LIST)
+                .topics(Topic.builder().topicName("receipts").displayName("Receipts")
+                        .defaultSubscriptionStatus(SubscriptionStatus.OPT_IN)
+                        .subscriptionManagement(FeatureStatus.DISABLED).build())
+                .build());
+        GetContactListResponse list = sesV2.getContactList(r -> r.contactListName(LIST));
+        assertThat(list.topics().get(0).subscriptionManagement()).isEqualTo(FeatureStatus.DISABLED);
+        assertThat(list.attributesSchemaDetails()).isEmpty();
+
+        sesV2.createConfigurationSet(r -> r.configurationSetName(configSet)
+                .contactListOptions(o -> o.listManagementOptions(l -> l.contactListName(LIST).topicName("receipts"))));
+        try {
+            ContactListOptions stored = sesV2.getConfigurationSet(r -> r.configurationSetName(configSet))
+                    .contactListOptions();
+            assertThat(stored.type()).isEqualTo(ContactListOptions.Type.LIST_MANAGEMENT_OPTIONS);
+            assertThat(stored.listManagementOptions().topicName()).isEqualTo("receipts");
+            assertThatThrownBy(() -> sesV2.updateContactList(r -> r.contactListName(LIST)))
+                    .isInstanceOf(BadRequestException.class).hasMessageContaining("is used by ConfigurationSet");
+            assertThatThrownBy(() -> sesV2.deleteContactList(r -> r.contactListName(LIST)))
+                    .isInstanceOf(BadRequestException.class).hasMessageContaining("is used by ConfigurationSet");
+
+            sesV2.updateConfigurationSet(r -> r.configurationSetName(configSet)
+                    .contactListOptions(o -> o.noContactListOptions(n -> { })));
+            assertThat(sesV2.getConfigurationSet(r -> r.configurationSetName(configSet)).contactListOptions().type())
+                    .isEqualTo(ContactListOptions.Type.NO_CONTACT_LIST_OPTIONS);
+            sesV2.deleteContactList(r -> r.contactListName(LIST));
+        } finally {
+            sesV2.deleteConfigurationSet(r -> r.configurationSetName(configSet));
+        }
     }
 }

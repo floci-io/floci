@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Unit test for the extracted contact domain. New facet: a multi-store service
@@ -37,7 +38,8 @@ class SesContactServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(), Clock.systemUTC());
+        service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), Clock.systemUTC());
         service.createContactList(LIST, "desc",
                 List.of(new Topic("Sports", "Sports", "OPT_OUT", "d")), List.of(), REGION);
     }

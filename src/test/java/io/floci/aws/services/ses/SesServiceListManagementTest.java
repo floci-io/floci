@@ -2,10 +2,16 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.ses.model.BulkEmailEntry;
+import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ConfigurationSetListManagementOptions;
 import io.floci.aws.services.ses.model.Contact;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.ListManagementOptions;
+import io.floci.aws.services.ses.model.MessageAttachment;
 import io.floci.aws.services.ses.model.MessageHeader;
+import io.floci.aws.services.ses.model.SendBulkEmailRequest;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
@@ -20,6 +26,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -283,5 +291,96 @@ class SesServiceListManagementTest {
         String rendered = SesTemplateService.applyTemplateData("<p>{{amazonSESUnsubscribeUrl}} {{name}}</p>",
                 JacksonConfig.jsonMapper().createObjectNode().put("name", "Bob"));
         assertEquals("<p>{{amazonSESUnsubscribeUrl}} Bob</p>", rendered);
+    }
+
+    @Test
+    void configurationSetOptions_applyToSimpleRawAndBulkSends() {
+        configurationSet("cs-list", null);
+
+        sendWith("cs-list", null, "unsub@example.com");
+        service.sendEmail(SendEmailRequest.builder().source(FROM).toAddresses(List.of("unsub@example.com"))
+                .configurationSetName("cs-list").region(REGION)
+                .content(new EmailContent.Raw(Base64.getEncoder().encodeToString(
+                        ("From: " + FROM + "\r\nTo: unsub@example.com\r\nSubject: s\r\n\r\nbody")
+                                .getBytes(StandardCharsets.UTF_8)))).build());
+        service.sendBulkEmail(SendBulkEmailRequest.builder().source(FROM).configurationSetName("cs-list")
+                .region(REGION).defaultContent(new EmailContent.InlineTemplate("s", "body", null, null, List.of()))
+                .entries(List.of(new BulkEmailEntry(List.of("unsub@example.com"), null, null, null, null, null)))
+                .build());
+
+        verify(smtpRelay, never()).relay(any());
+        verify(smtpRelay, never()).relayRaw(any());
+    }
+
+    @Test
+    void sendOptions_winOverTheConfigurationSet() {
+        configurationSet("cs-promos", "Promos");
+
+        sendWith("cs-promos", new ListManagementOptions(LIST, "Sports"), "noprefs@example.com");
+
+        assertEquals(List.of("noprefs@example.com"), capturedRelay().to());
+    }
+
+    @Test
+    void noContactListOptions_leavesTheSendUnmanaged() {
+        ConfigurationSet set = new ConfigurationSet("cs-none");
+        set.setContactListOptions(new ContactListOptions(true, null));
+        service.createConfigurationSet(set, REGION);
+
+        sendWith("cs-none", null, "unsub@example.com");
+
+        assertEquals(List.of("unsub@example.com"), capturedRelay().to());
+    }
+
+    @Test
+    void disabledTopic_sendsToAnUnsubscribedContactWithoutAnUnsubscribeLink() {
+        contacts.deleteContactList(LIST, REGION);
+        Topic receipts = new Topic("Receipts", "Receipts", "OPT_OUT", "d");
+        receipts.setSubscriptionManagement("DISABLED");
+        contacts.createContactList(LIST, "desc", List.of(receipts), List.of(), REGION);
+        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, REGION);
+        configurationSet("cs-receipts", "Receipts");
+
+        sendWith("cs-receipts", null, "unsub@example.com");
+
+        SmtpRelay.RelayMessage relayed = capturedRelay();
+        assertEquals(List.of("unsub@example.com"), relayed.to());
+        assertTrue(relayed.headers() == null || relayed.headers().isEmpty());
+    }
+
+    @Test
+    void refusedMessage_createsNoContact() {
+        configurationSet("cs-list", null);
+        byte[] blocked = "x".getBytes(StandardCharsets.UTF_8);
+        String mime = "From: " + FROM + "\r\nTo: new@example.com\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+                + "Content-Type: application/octet-stream; name=\"run.exe\"\r\n"
+                + "Content-Disposition: attachment; filename=\"run.exe\"\r\n\r\nx";
+        List<EmailContent> refused = List.of(
+                new EmailContent.Simple("s", "body", null, List.of(), List.of(new MessageAttachment("run.exe",
+                        blocked, null, null, null, null, null))),
+                new EmailContent.Raw(Base64.getEncoder().encodeToString(mime.getBytes(StandardCharsets.UTF_8))));
+
+        for (EmailContent content : refused) {
+            SendEmailRequest request = SendEmailRequest.builder().source(FROM)
+                    .toAddresses(List.of("new@example.com")).configurationSetName("cs-list").region(REGION)
+                    .content(content).build();
+            AwsException e = assertThrows(AwsException.class, () -> service.sendEmail(request));
+            assertEquals("MessageRejected", e.getErrorCode());
+            assertTrue(contacts.listContacts(LIST, REGION).contacts().stream()
+                    .noneMatch(contact -> "new@example.com".equals(contact.getEmailAddress())));
+        }
+    }
+
+    private void configurationSet(String name, String topicName) {
+        ConfigurationSet set = new ConfigurationSet(name);
+        set.setContactListOptions(new ContactListOptions(false,
+                new ConfigurationSetListManagementOptions(LIST, topicName)));
+        service.createConfigurationSet(set, REGION);
+    }
+
+    private void sendWith(String configurationSet, ListManagementOptions listManagement, String to) {
+        service.sendEmail(SendEmailRequest.builder().source(FROM).toAddresses(List.of(to))
+                .configurationSetName(configurationSet).listManagement(listManagement).region(REGION)
+                .content(new EmailContent.Simple("Subject", "body", null, List.of())).build());
     }
 }

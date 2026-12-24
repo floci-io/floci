@@ -17,6 +17,7 @@ import io.floci.aws.services.ses.model.BulkEmailEntry;
 import io.floci.aws.services.ses.model.BulkEmailEntryResult;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.Contact;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.EmailContent;
@@ -24,6 +25,7 @@ import io.floci.aws.services.ses.model.Identity;
 import io.floci.aws.services.ses.model.ListManagementOptions;
 import io.floci.aws.services.ses.model.MessageAttachment;
 import io.floci.aws.services.ses.model.MessageHeader;
+import io.floci.aws.services.ses.model.MessageSecurityOptions;
 import io.floci.aws.services.ses.model.MessageTag;
 import io.floci.aws.services.ses.model.SendBulkEmailRequest;
 import io.floci.aws.services.ses.model.SendEmailRequest;
@@ -576,22 +578,16 @@ public class SesService {
         String source = request.source();
         String region = request.region();
 
-        // Resolve suppression before recording the message so a bad ListManagementOptions (e.g. an
-        // unknown contact list) fails the whole send without leaving an orphaned SentEmail record.
         List<String> envelope = request.recipients();
-        Map<String, String> suppressedReasons = new LinkedHashMap<>(
-                collectSuppressedReasons(envelope, effectiveConfigSet, region));
-        // putIfAbsent so a suppression-list reason already set for an address (e.g. COMPLAINT) wins
-        // over the list-management opt-out and keeps its synthetic event type.
-        contactService.collectListManagementOptOuts(envelope, request.listManagement(), region,
-                SesService::extractEmailAddress).forEach(suppressedReasons::putIfAbsent);
+        ListManagementOptions listManagement = effectiveListManagement(request, effectiveConfigSet);
 
         // A single-recipient list-managed send gets a functional unsubscribe link: the
         // {{amazonSESUnsubscribeUrl}} body placeholder is replaced and the List-Unsubscribe headers
         // are added, matching AWS (which only injects these for a single recipient). The link
         // resolves to Floci's own /_aws/ses/unsubscribe endpoint.
-        if (hasListManagement(request.listManagement()) && envelope.size() == 1) {
-            String url = buildUnsubscribeUrl(region, request.listManagement(), extractEmailAddress(envelope.get(0)));
+        if (hasListManagement(listManagement) && envelope.size() == 1
+                && contactService.managesSubscriptions(listManagement, region)) {
+            String url = buildUnsubscribeUrl(region, listManagement, extractEmailAddress(envelope.get(0)));
             content = new EmailContent.Simple(content.subject(),
                     replaceUnsubscribePlaceholder(content.bodyText(), url),
                     replaceUnsubscribePlaceholder(content.bodyHtml(), url),
@@ -636,6 +632,8 @@ public class SesService {
             }
             rejected = rejected || scan == SesContentScan.Result.REJECTED;
         }
+        Map<String, String> suppressedReasons = resolveSuppressedReasons(envelope, listManagement,
+                effectiveConfigSet, region);
         SentEmail email = new SentEmail(messageId, region, source, request.toAddresses(),
                 request.ccAddresses(), request.bccAddresses(), request.replyToAddresses(), content.subject(),
                 content.bodyText(), content.bodyHtml());
@@ -775,15 +773,6 @@ public class SesService {
             accountService.requireAccountSendingEnabled(region);
         }
         requireTenantAssociations(tenant, effectiveSource, effectiveConfigSet, null, region);
-        // Resolve suppression before recording the message so a bad ListManagementOptions (e.g. an
-        // unknown contact list) fails the whole send without leaving an orphaned SentEmail record.
-        Map<String, String> suppressedReasons = new LinkedHashMap<>(
-                collectSuppressedReasons(effectiveDestinations, effectiveConfigSet, region));
-        // putIfAbsent so a suppression-list reason already set for an address (e.g. COMPLAINT) wins
-        // over the list-management opt-out and keeps its synthetic event type.
-        contactService.collectListManagementOptOuts(effectiveDestinations, request.listManagement(), region,
-                        SesService::extractEmailAddress)
-                .forEach(suppressedReasons::putIfAbsent);
 
         String messageId = UUID.randomUUID().toString();
         // The scan walks the decoded MIME, so a base64 attachment does not hide the content, and a
@@ -793,6 +782,8 @@ public class SesService {
             throw new AwsException("InvalidParameterValue", "Raw message could not be parsed.", 400);
         }
         rejectBlockedAttachments(parsed.message());
+        Map<String, String> suppressedReasons = resolveSuppressedReasons(effectiveDestinations,
+                effectiveListManagement(request, effectiveConfigSet), effectiveConfigSet, region);
         boolean rejected = scan == SesContentScan.Result.REJECTED;
         // AWS routes bounces to the Return-Path carried by the message, falling back to the
         // request's return path and then the sender. A rejected message keeps nothing read off its
@@ -1299,9 +1290,19 @@ public class SesService {
     }
 
     public ConfigurationSet createConfigurationSet(ConfigurationSet configSet, String region) {
-        return configSetService.createConfigurationSet(configSet, region,
+        return contactService.withContactListsLocked(() -> configSetService.createConfigurationSet(configSet, region,
                 domain -> isVerifiedDomainIdentity(domain, region),
-                pool -> dedicatedIpService.dedicatedIpPoolExists(pool, region));
+                pool -> dedicatedIpService.dedicatedIpPoolExists(pool, region),
+                options -> contactService.requireUsableByConfigurationSet(options, region)));
+    }
+
+    public void updateConfigurationSet(String configSetName, MessageSecurityOptions messageSecurityOptions,
+                                       ContactListOptions contactListOptions, String region) {
+        contactService.withContactListsLocked(() -> {
+            configSetService.update(configSetName, messageSecurityOptions, contactListOptions, region,
+                    options -> contactService.requireUsableByConfigurationSet(options, region));
+            return null;
+        });
     }
 
     // The option operations live in the service; the facade only supplies the cross-domain probes
@@ -1865,7 +1866,39 @@ public class SesService {
         return result;
     }
 
+    /**
+     * The suppression reason of each recipient, from the suppression list and then the contact list.
+     * Called after the checks that refuse a message, because the contact list lookup creates the missing
+     * contacts, and before the message is recorded, because an unknown contact list fails the send.
+     */
+    private Map<String, String> resolveSuppressedReasons(List<String> envelope, ListManagementOptions listManagement,
+                                                         String configurationSetName, String region) {
+        Map<String, String> reasons = new LinkedHashMap<>(
+                collectSuppressedReasons(envelope, configurationSetName, region));
+        // putIfAbsent so a suppression-list reason already set for an address (e.g. COMPLAINT) wins
+        // over the list-management opt-out and keeps its synthetic event type.
+        contactService.collectListManagementOptOuts(envelope, listManagement, region,
+                SesService::extractEmailAddress).forEach(reasons::putIfAbsent);
+        return reasons;
+    }
+
     private static final String UNSUBSCRIBE_PLACEHOLDER = SesTemplateService.UNSUBSCRIBE_PLACEHOLDER;
+
+    /**
+     * The contact list and topic of a send: the request's own, or those the configuration set's
+     * {@code ContactListOptions} apply to every email sent with it.
+     */
+    private ListManagementOptions effectiveListManagement(SendEmailRequest request, String configurationSetName) {
+        if (hasListManagement(request.listManagement()) || configurationSetName == null
+                || configurationSetName.isBlank()) {
+            return request.listManagement();
+        }
+        return configSetService.find(configurationSetName, request.region())
+                .map(ConfigurationSet::getContactListOptions)
+                .map(ContactListOptions::getListManagementOptions)
+                .map(options -> new ListManagementOptions(options.getContactListName(), options.getTopicName()))
+                .orElse(null);
+    }
 
     private static boolean hasListManagement(ListManagementOptions listManagement) {
         return listManagement != null && listManagement.contactListName() != null
@@ -2067,8 +2100,8 @@ public class SesService {
                 List<MessageHeader> mergedHeaders = mergeHeaders(template.headers(), entry.replacementHeaders());
                 EmailContent.Simple rendered = SesTemplateService.render(new EmailContent.InlineTemplate(
                         template.subject(), template.textPart(), template.htmlPart(), merged, mergedHeaders));
-                // SendBulkEmail has no ListManagementOptions field, so list-managed suppression
-                // does not apply to bulk sends and the entry request leaves it unset.
+                // SendBulkEmail has no ListManagementOptions field, so only the ContactListOptions of
+                // the configuration set can put a bulk send under list management.
                 SendEmailRequest entryRequest = SendEmailRequest.builder()
                         .source(request.source())
                         .sourceArn(request.sourceArn())
