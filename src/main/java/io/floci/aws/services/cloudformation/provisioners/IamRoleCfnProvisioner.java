@@ -349,6 +349,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                         () -> restoreDescription(resolvedRoleName, priorDescription, updatedDescription,
                                 roleIdToRestore))) {
                     cleanupSucceeded = false;
+                } else {
+                    // A snapshot a skipped rollback left can hold an older description than this one.
+                    recordDescription(r, priorDescription, priorDescription);
                 }
             }
             if (ownedTags != null) {
@@ -448,19 +451,24 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
      */
     private String updateDescription(StackResource resource, String roleName, String description, String roleId) {
         return iamService.withVerifiedRole(roleName, roleId, role -> {
-            String prior = Objects.requireNonNullElse(role.getDescription(), "");
-            if (prior.equals(description)) {
+            if (description.equals(role.getDescription())) {
                 return null;
             }
+            String prior = Objects.requireNonNullElse(role.getDescription(), "");
             iamService.updateRole(roleName, description, 0, roleId);
-            ObjectNode snapshot = (ObjectNode) readSnapshot(resource);
-            if (!snapshot.has("description")) {
-                snapshot.put("description", prior);
-            }
-            snapshot.withObject("/changes").put("description", description);
-            resource.getAttributes().put(DURATION_SNAPSHOT_ATTR, snapshot.toString());
+            recordDescription(resource, prior, description);
             return prior;
         });
+    }
+
+    /** Records what the update left as the description, and {@code prior} unless the snapshot has an older one. */
+    private static void recordDescription(StackResource resource, String prior, String written) {
+        ObjectNode snapshot = (ObjectNode) readSnapshot(resource);
+        if (!snapshot.has("description")) {
+            snapshot.put("description", prior);
+        }
+        snapshot.withObject("/changes").put("description", written);
+        resource.getAttributes().put(DURATION_SNAPSHOT_ATTR, snapshot.toString());
     }
 
     private void restoreDescription(String roleName, String prior, String written, String roleId) {

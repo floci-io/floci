@@ -579,6 +579,36 @@ class IamRoleCfnProvisionerTest {
         assertEquals("before", realIam.getRole("app-role").getDescription());
     }
 
+    /** The snapshot of a skipped rollback stays, so the description to go back to is older than the last update. */
+    @Test
+    void rollbackAfterASkippedOneRestoresTheOldestDescription() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described("first", 7200), ctx());
+        owner.provision(r, described("skipped", 7200), ctx());
+        assertThrows(AwsException.class, () -> owner.provision(r, described("failed", 7200,
+                "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));
+        assertEquals("skipped", realIam.getRole("app-role").getDescription());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+    }
+
+    @Test
+    void updateToAnEmptyDescriptionSetsItOnARoleWithoutOne() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described(null, 7200), ctx());
+
+        owner.provision(r, described("", 7200), ctx());
+
+        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertTrue(owner.rollbackUpdate(r));
+    }
+
     private JsonNode described(String description, int duration, String... managedPolicyArns) {
         ObjectNode properties = mapper.createObjectNode().put("RoleName", "app-role")
                 .put("MaxSessionDuration", duration);
