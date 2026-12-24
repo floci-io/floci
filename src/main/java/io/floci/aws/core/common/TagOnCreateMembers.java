@@ -134,15 +134,17 @@ final class TagOnCreateMembers {
      * What an operation needs: the tagging actions, every one of them unless {@code anyTagging} says any one will do,
      * whether one takes the CreateAction key, whether the operation's own action takes the request's tags as well,
      * the keys naming a resource type's tags that take them too ({@code requestTagKeys}, as prefixes such as
-     * {@code s3tables:TableBucketTag/}), the keys the request's tags are checked under ({@code requestTagNames}),
+     * {@code s3tables:TableBucketTag/}), the keys of its namespace for a request's tags its own action takes
+     * ({@code ownTagKeys}, such as {@code rds:req-tag/}, those {@link Table#requestTagActions} lists it for), the keys
+     * the request's tags are checked under ({@code requestTagNames}),
      * whether AWS grants the tagging actions on any resource ({@code *}), its members, the lists of the keys of the
      * tags it removes, for one whose request carries no tags, and, for each tagging action the Service Reference gives
      * keys of the operation's own action, those keys ({@code sharedKeys}), which the request gives it as it gives the
      * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
-                 List<Member> members,
+                 List<String> ownTagKeys, RequestTagNames requestTagNames, boolean anyResource,
+                 boolean anyTagging, boolean onOperation, List<Member> members,
                  List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys) {
     }
 
@@ -158,11 +160,17 @@ final class TagOnCreateMembers {
     /**
      * The file: the entries read from it, the operations not read, and, for each namespace whose tag specifications
      * name a resource type, the ARN of each type, still holding {@code ${Partition}}, {@code ${Region}} and
-     * {@code ${Account}}.
+     * {@code ${Account}}, and, for each action taking a key of its namespace for a request's tags, those keys as
+     * prefixes ({@code requestTagActions}): {@code rds:req-tag/} for {@code rds:AddTagsToResource}.
      */
     record Table(Map<String, Entry> entries, Set<String> notRead,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
-                 Map<String, Map<String, String>> resourceArns) {
+                 Map<String, Map<String, String>> resourceArns, Map<String, List<String>> requestTagActions) {
+
+        /** The keys of its namespace for a request's tags that {@code action} takes, as prefixes. */
+        List<String> requestTagKeys(String action) {
+            return keysTakenBy(requestTagActions, action);
+        }
     }
 
     private static final class Holder {
@@ -223,6 +231,7 @@ final class TagOnCreateMembers {
         if (!operations.isObject() || operations.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
+        Map<String, List<String>> requestTagActions = requestTagActions(document.path("requestTagActions"));
         Map<String, Entry> entries = new LinkedHashMap<>();
         Set<String> notRead = new LinkedHashSet<>();
         operations.properties().forEach(operation -> {
@@ -244,6 +253,7 @@ final class TagOnCreateMembers {
                         .toList(),
                         JsonNodes.asBoolean(entry.path("createAction"), false), requestTags,
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
+                        keysTakenBy(requestTagActions, operation.getKey()),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
                         JsonNodes.asBoolean(entry.path("anyTagging"), false),
@@ -256,6 +266,7 @@ final class TagOnCreateMembers {
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
+                        keysTakenBy(requestTagActions, operation.getKey()),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
@@ -286,7 +297,35 @@ final class TagOnCreateMembers {
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()),
-                Map.copyOf(resourceArns));
+                Map.copyOf(resourceArns), requestTagActions);
+    }
+
+    /**
+     * The keys of a namespace for a request's tags, by the actions taking them, from the file's actions by key: each
+     * key a prefix ending in {@code /}, each action one of the key's namespace.
+     */
+    private static Map<String, List<String>> requestTagActions(JsonNode keyed) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        keyed.properties().forEach(key -> {
+            String prefix = key.getKey();
+            String namespace = prefix.substring(0, prefix.indexOf(':') + 1);
+            JsonNode actions = key.getValue();
+            if (!prefix.matches("[a-z0-9-]+:[A-Za-z-]+/") || !actions.isArray() || actions.isEmpty()
+                    || !actions.valueStream().allMatch(action -> action.isString()
+                    && JsonNodes.asText(action).startsWith(namespace))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + prefix + " the actions " + actions
+                        + ", which is no key for a request's tags with the actions of its namespace taking it");
+            }
+            actions.valueStream().map(JsonNodes::asText)
+                    .forEach(action -> found.computeIfAbsent(action, ignored -> new ArrayList<>()).add(prefix));
+        });
+        found.replaceAll((action, prefixes) -> List.copyOf(prefixes));
+        return Map.copyOf(found);
+    }
+
+    /** The keys {@code byAction} gives {@code action}, none for an action it does not name. */
+    private static List<String> keysTakenBy(Map<String, List<String>> byAction, String action) {
+        return byAction.getOrDefault(action, List.of());
     }
 
     /**

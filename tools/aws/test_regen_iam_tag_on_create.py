@@ -54,8 +54,8 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES", "MEASURED_ON_OPERATION",
-                 "GUIDE_TAGGING_FETCHERS"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "REQUEST_TAG_ACTION_SOURCES", "QUERY_SERVICES",
+                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -677,6 +677,54 @@ def test_a_document_gives_the_request_s_tags_only_the_keys_its_source_names(corr
     assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
     del document["operations"]["svc:A"]["requestTagKeys"]
     assert r.validate(document) == [problem.format([])]
+
+
+def request_tag_action_source(corrections, tmp_path, prefix: str = "svc:req-tag/"):
+    path = tmp_path / "svc-condition-keys.json"
+    path.write_text(json.dumps({"requestTagKey": {"prefix": prefix}}), encoding="utf-8")
+    corrections.setattr(r, "REQUEST_TAG_ACTION_SOURCES", {"svc": path})
+
+
+def test_a_namespace_s_key_for_a_request_s_tags_is_given_the_actions_the_reference_lists_it_on(corrections, tmp_path):
+    request_tag_action_source(corrections, tmp_path)
+    write_models(tmp_path, SIMPLE)
+    documents = [reference("svc", {"CreateThing": ["svc:TagResource"]},
+                           tagging={"TagResource": ["svc:req-tag/${TagKey}"], "TagOther": ["svc:req-tag/${TagKey}"]},
+                           keys={"CreateThing": ["aws:RequestTag/${TagKey}"]})]
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    # Neither a create the reference does not list the key on, nor an action the file checks for no operation.
+    assert document["requestTagActions"] == {"svc:req-tag/": ["svc:TagResource"]}
+    assert json.loads(r.render(document)) == document
+    assert r.validate(document) == []
+    assert r.request_tag_action_changes(documents, document) == []
+    documents[0]["Actions"][-1]["ActionConditionKeys"].append("svc:req-tag/${TagKey}")
+    assert r.build(documents, "test", tmp_path, "botocore test")["requestTagActions"] == {
+        "svc:req-tag/": ["svc:CreateThing", "svc:TagResource"]}
+    assert r.request_tag_action_changes(documents, document) == [
+        "AWS lists svc:req-tag/${TagKey} otherwise than the file for svc:CreateThing"]
+
+
+def test_a_document_gives_only_a_source_s_key_and_only_actions_it_checks_with_tags(corrections, tmp_path):
+    document = good_document()
+    request_tag_action_source(corrections, tmp_path)
+    assert r.validate(document) == ["requestTagActions gives [], not the keys REQUEST_TAG_ACTION_SOURCES gives, "
+                                    "['svc:req-tag/']"]
+    for actions in ([], ["svc:Unread"], ["svc:TagResource", "svc:A"], "svc:A"):
+        document["requestTagActions"] = {"svc:req-tag/": actions}
+        assert r.validate(document) == [
+            "requestTagActions gives svc:req-tag/ no sorted list of actions the file checks with tags"]
+    document["requestTagActions"] = {"svc:req-tag/": ["svc:A"]}
+    assert r.validate(document) == []
+    request_tag_action_source(corrections, tmp_path, "other:req-tag/")
+    with pytest.raises(ValueError, match="gives other:req-tag/, not a key of svc"):
+        r.validate(document)
+
+
+def test_a_key_the_reference_lists_on_no_action_checked_with_tags_fails(corrections, tmp_path):
+    request_tag_action_source(corrections, tmp_path)
+    write_models(tmp_path, SIMPLE)
+    with pytest.raises(ValueError, match="on no action the file checks with tags"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
 
 
 def test_verify_fails_when_a_vendored_source_s_page_says_something_else(corrections, tmp_path):

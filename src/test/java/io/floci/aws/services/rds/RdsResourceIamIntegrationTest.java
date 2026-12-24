@@ -118,6 +118,59 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /** The user guide's policy to "Limit the set of tag keys and values that can be used to tag a resource". */
+    @Test
+    void theRequestTagKeyLimitsTheTagsAResourceCanBeGiven() {
+        String name = "iam-req-tag-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-req-tag-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":["rds:CreateDBParameterGroup","rds:AddTagsToResource"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:req-tag/Owner":["team-a","team-c"]}}}]
+                """);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            denied(() -> create(limited, "pg", name, "us-east-1", "team-b"));
+            String arn = create(limited, "pg", name, "us-east-1", "team-a");
+            try {
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "team-c")));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "team-b"))));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Review", "ok"))));
+                assertEquals(List.of(tag("Owner", "team-c")),
+                        root.listTagsForResource(r -> r.resourceName(arn)).tagList());
+            } finally {
+                delete(root, "pg", name);
+            }
+        }
+    }
+
+    /**
+     * A tag specification of a CreateDBInstance tags the instance's automated backup, the one type the API reference
+     * takes there, so its tags do not stand in for the instance's own.
+     */
+    @Test
+    void theTagsOfTheAutomatedBackupAreNotTheInstances() {
+        String name = "iam-spec-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-spec-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        for (String key : List.of("rds:req-tag/Owner", "aws:RequestTag/Owner")) {
+            policy(user, """
+                    [{"Effect":"Allow","Action":["rds:CreateDBInstance","rds:AddTagsToResource"],"Resource":"*",
+                      "Condition":{"StringEquals":{"%s":"team-a"}}}]
+                    """.formatted(key));
+            try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                    credentials.secretAccessKey(), Region.US_EAST_1)) {
+                denied(() -> limited.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                        .masterUserPassword("Password12345").tagSpecifications(specification ->
+                                specification.resourceType("auto-backup").tags(tag("Owner", "team-a")))));
+            }
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"cluster,cluster-pg,CreateDBCluster", "db,pg,CreateDBInstance"})
     void aCreateNeedsItsExplicitParameterGroupButTagsOnlyTheNewDatabase(String type, String groupType, String action) {

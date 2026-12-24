@@ -108,6 +108,13 @@ operation's `requestTagKeys` names it, and Floci gives it each tag of the reques
 User Guide says of `s3tables:TableBucketTag` that "When you create a table bucket with tags, this condition key acts on
 the tags in the request".
 
+A service can name a key of its own for the tags of a request, beside `aws:RequestTag`. Where a vendored source
+(`REQUEST_TAG_ACTION_SOURCES`), copied from an AWS page, says a key holds them, `requestTagActions` gives, for the start
+of that key, every action of the file the reference lists it on, and Floci gives it each tag of the request on a check
+of one of those actions alone: the Service Authorization Reference says `rds:req-tag/${TagKey}` filters by "the set of
+tag keys and values that can be used to tag a resource", and the reference lists it on `rds:AddTagsToResource` and on
+most creates, but not on `rds:CreateDBProxy`.
+
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
 gives, for each namespace with such a member, every resource type the reference lists as the ARN of
@@ -126,7 +133,8 @@ byte-identical. The two gates split along the sources:
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the same
   tagging actions, with the same `createAction`, `requestTags` and `sharedKeys`, for the same SDK clients, and
   every resource type in `resourceArns` must still have its ARN, every vendored source
-  (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`, `QUERY_NAMES`) must still say what its
+  (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `REQUEST_TAG_ACTION_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`,
+  `QUERY_NAMES`) must still say what its
   page or release does, and the
   reference must still give each create the key its source names. An operation AWS has added
   is reported without failing: until the next sync it tags on creation unchecked, which is where it
@@ -151,6 +159,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fetch_query_member_names
+import fetch_rds_conditions
 import fetch_rds_tag_actions
 import fetch_s3_access_points
 import fetch_s3_object_tag_keys
@@ -274,6 +283,19 @@ REQUEST_TAG_KEY_SOURCES: dict[str, Path] = {
 # The script that writes each namespace's source, whose page `verify_vendored_sources` reads it against.
 REQUEST_TAG_KEY_FETCHERS = {
     "s3tables": fetch_s3tables_tag_keys,
+}
+
+# The vendored sources giving a key of a namespace's own for the tags of a request (`requestTagKey`), each granted for
+# the namespace its page is about. Granted for RDS: its row in the Service Authorization Reference says
+# `rds:req-tag/${TagKey}` "Filters access by the set of tag keys and values that can be used to tag a resource";
+# tools/aws/fetch_rds_conditions.py vendors that page. Which actions take the key is the Service Reference's to say, and
+# is not stated here.
+REQUEST_TAG_ACTION_SOURCES: dict[str, Path] = {
+    "rds": REPO_ROOT / "tools/aws/sources/rds-condition-keys.json",
+}
+# The script that writes each namespace's source, whose pages `verify_vendored_sources` reads it against.
+REQUEST_TAG_ACTION_FETCHERS = {
+    "rds": fetch_rds_conditions,
 }
 
 # What each operation's API reference says of its tag members: whether one named other than a bare tag name holds the
@@ -1312,6 +1334,40 @@ def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -
     return problems
 
 
+def request_tag_prefixes() -> list[str]:
+    """The start of each key a vendored source (`REQUEST_TAG_ACTION_SOURCES`) says holds the tags of a request, sorted;
+    refused for a key of another namespace than the source is granted for."""
+    prefixes = []
+    for namespace, path in REQUEST_TAG_ACTION_SOURCES.items():
+        prefix = json.loads(path.read_text(encoding="utf-8"))["requestTagKey"]["prefix"]
+        if namespace_of(prefix) != namespace:
+            raise ValueError(f"{path.name} gives {prefix}, not a key of {namespace}")
+        prefixes.append(prefix)
+    return sorted(prefixes)
+
+
+def tagged_actions(operations: dict[str, dict]) -> set[str]:
+    """Every action the file checks with a request's tags: each operation whose own action takes them, and each tagging
+    action."""
+    return ({operation for operation, entry in operations.items() if entry.get("requestTags")}
+            | {action for entry in operations.values() for action in all_tagging(entry)})
+
+
+def request_tag_actions(documents: list[dict], operations: dict[str, dict]) -> dict[str, list[str]]:
+    """The actions the file checks with a request's tags (`tagged_actions`) that the reference lists each key of
+    `request_tag_prefixes` on, for the action itself or for a resource it acts on."""
+    actions = _actions(documents)
+    resource_keys = _resource_keys(documents)
+    found = {}
+    for prefix in request_tag_prefixes():
+        found[prefix] = sorted(action for action in tagged_actions(operations) if action in actions
+                               and f"{prefix}${{TagKey}}"
+                               in _condition_keys(namespace_of(action), actions[action], resource_keys))
+        if not found[prefix]:
+            raise ValueError(f"the reference lists {prefix}${{TagKey}} on no action the file checks with tags")
+    return found
+
+
 def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dict], dict[str, dict],
                                                                      dict[str, list[str]]]:
     """Every operation the reference lists with a tagging action, the ones of the namespaces this file reads, and the
@@ -1425,6 +1481,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
+    keyed_actions = request_tag_actions(documents, operations)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
@@ -1438,6 +1495,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "notCovered": dict(sorted(NOT_COVERED.items())),
         "otherNamespaces": [namespace for namespace in elsewhere if namespace not in NOT_COVERED],
         "resourceArns": resource_arns(documents, typed),
+        **({"requestTagActions": keyed_actions} if keyed_actions else {}),
         "operations": operations,
     }
 
@@ -1479,6 +1537,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "requestTagActions" in document:
+        lines.append(f'  "requestTagActions": {json.dumps(document["requestTagActions"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -1522,6 +1582,20 @@ def _shared_keys_hold(entry: dict) -> bool:
         for action, keys in shared.items())
 
 
+def _request_tag_action_problems(keyed: object, operations: dict[str, dict]) -> list[str]:
+    """Where `requestTagActions` is not, for each key a vendored source gives, sorted actions the file checks with a
+    request's tags."""
+    if not isinstance(keyed, dict) or list(keyed) != request_tag_prefixes():
+        return [f"requestTagActions gives {list(keyed) if isinstance(keyed, dict) else keyed!r}, not the keys "
+                f"REQUEST_TAG_ACTION_SOURCES gives, {request_tag_prefixes()}"]
+    # An entry too malformed to name its tagging actions is reported on its own.
+    tagged = tagged_actions({operation: entry for operation, entry in operations.items()
+                             if isinstance(entry.get("tagging"), list)}) if keyed else set()
+    return [f"requestTagActions gives {prefix} no sorted list of actions the file checks with tags"
+            for prefix, actions in keyed.items()
+            if not isinstance(actions, list) or not actions or actions != sorted(set(actions)) or set(actions) - tagged]
+
+
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than out of date."""
     problems: list[str] = []
@@ -1549,6 +1623,7 @@ def validate(document: dict) -> list[str]:
             for namespace, types in arns.items()):
         problems.append("resourceArns is not an ARN for each resource type of namespaces the file reads")
         arns = {}
+    problems += _request_tag_action_problems(document.get("requestTagActions", {}), operations)
     for operation, entry in operations.items():
         if not OPERATION_RE.match(operation) or namespace_of(operation) not in namespaces:
             problems.append(f"{operation!r} is not an operation of a namespace the file reads")
@@ -1801,6 +1876,14 @@ def verify_vendored_inputs() -> list[str]:
     return untrue
 
 
+def request_tag_action_changes(documents: list[dict], document: dict) -> list[str]:
+    """Where the reference lists a key for a request's tags on other actions of the file than it gives."""
+    actual = request_tag_actions(documents, document["operations"])
+    return [f"AWS lists {prefix}${{TagKey}} otherwise than the file for "
+            f"{', '.join(sorted(set(actions) ^ set(actual.get(prefix, []))))}"
+            for prefix, actions in document.get("requestTagActions", {}).items() if actions != actual.get(prefix)]
+
+
 def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, dict[str, str]] | None = None,
                    listed: dict[str, set[str]] | None = None) -> tuple[list[str], list[str]]:
     """What the file claims and AWS does not, and the operations AWS has added since. `arns` are the resource
@@ -1888,10 +1971,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sources = (verify_tag_action_sources()
                        + verify_vendored_sources(REQUEST_TAG_KEY_SOURCES, REQUEST_TAG_KEY_FETCHERS)
+                       + verify_vendored_sources(REQUEST_TAG_ACTION_SOURCES, REQUEST_TAG_ACTION_FETCHERS)
                        + [problem for fetcher in TYPED_REQUEST_TAG_FETCHERS + tuple(GUIDE_TAGGING_FETCHERS.values())
                           for problem in fetcher.problems(fetcher.read_pages())]
                        + verify_vendored_inputs()
                        + request_tag_key_problems(documents, upstream)
+                       + request_tag_action_changes(documents, document)
                        + stated_tagging_problems(documents, upstream))
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

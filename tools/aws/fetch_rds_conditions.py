@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Vendor what AWS says the Amazon RDS condition keys of a DB instance and of a resource's tags hold into
-tools/aws/sources/rds-condition-keys.json, a source of the request condition key table and of the request resource table.
+tools/aws/sources/rds-condition-keys.json, a source of the request condition key, request resource and tag-on-create
+tables.
 
 AWS's Service Reference lists eight keys on a DB instance (`rds:DatabaseClass`, `rds:Piops`) and on some actions,
 without saying what of either each holds. The Service Authorization Reference's rows do, in words:
@@ -12,6 +13,7 @@ without saying what of either each holds. The Service Authorization Reference's 
                         that does not have PIOPS enabled, specify 0
     rds:StorageSize     Filters access by the storage volume size (in GB)
     rds:pg-tag/${TagKey}  Filters access by the tag attached to a DB parameter group
+    rds:req-tag/${TagKey} Filters access by the set of tag keys and values that can be used to tag a resource
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html
 
@@ -37,6 +39,10 @@ parameter group and a subnet group in one statement conditioned on `rds:Database
 allows it on `"*"` where `rds:MultiAz` is false, and a third denies it on `"*"` where `rds:Piops` is not 0, which would
 refuse every create if a resource lacked the key. These keys are in the context of every resource a CreateDBInstance is
 checked on (`everyResource`, `every_resource`); the others are on the resources whose row in the reference lists them.
+
+One key holds the tags of the request rather than of a resource, the one whose row says "that can be used to tag a
+resource" (`requestTagKey`): `rds:req-tag/`, which the guide's policy to "Limit the set of tag keys and values that can
+be used to tag a resource" allows AddTagsToResource under.
 
 Nothing in the output is written by hand: a row, a sentence or a policy worded otherwise, and a key matching no member or
 several, are refused.
@@ -74,6 +80,7 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/rds-condition-keys.json"
 KEY_RE = re.compile(r"^rds:\S+$")
 TAG_KEY_RE = re.compile(r"^(?P<prefix>rds:[a-z-]+/)\$\{TagKey}$")
 TAG_ROW_RE = re.compile(r"^Filters access by the tag attached to an? (?P<resource>[A-Za-z ]+)$")
+REQUEST_TAG_ROW = "Filters access by the set of tag keys and values that can be used to tag a resource"
 # The row of a key saying whether a DB instance is in a VPC, the value it takes for one that is, and the guide's
 # sentence saying every DB instance is.
 VPC_ROW_RE = re.compile(r"whether the DB instance runs in an Amazon Virtual Private Cloud \(Amazon VPC\)\. To indicate "
@@ -212,6 +219,14 @@ def tag_keys(rows: list[tuple[str, str]]) -> list[dict]:
     return sorted(keys, key=lambda entry: entry["prefix"])
 
 
+def request_tag_key(rows: list[tuple[str, str]]) -> dict:
+    """The one key whose row says it holds the tags a request gives a resource, by the start of its name."""
+    keys = [named.group("prefix") for key, row in rows if row == REQUEST_TAG_ROW and (named := TAG_KEY_RE.match(key))]
+    if len(keys) != 1:
+        raise ValueError(f"{KEYS_PAGE} gives {keys or 'no key'} the tags of a request: its wording changed")
+    return {"prefix": keys[0], "row": REQUEST_TAG_ROW}
+
+
 def build(pages: Mapping[str, str], model: Mapping) -> dict:
     rows = key_rows(pages[KEYS_PAGE], KEY_RE, KEYS_PAGE)
     described = dict(rows)
@@ -262,12 +277,13 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore "
                     "names for it on each operation listing it, and the member of the DB instance holding it; the keys "
-                    "whose rows give them a resource's tags; and the user guide's policy conditioning every resource "
-                    "of a create.",
+                    "whose rows give them a resource's tags; the key whose row gives it a request's; and the user "
+                    "guide's policy conditioning every resource of a create.",
         },
         "keys": keys,
         "storedKeys": stored,
         "tagKeys": tag_keys(rows),
+        "requestTagKey": request_tag_key(rows),
         "everyResource": every_resource(pages[CREATE_PAGE], pages[CONDITIONS_PAGE]),
     }
 
@@ -285,7 +301,7 @@ def fetch_all(fetch: Callable[[str], str] = fetch_url) -> tuple[str, ...]:
 
 def stale(vendored: Mapping, *pages: str) -> bool:
     """Whether the pages and botocore now give something other than the vendored file, its date aside: what the
-    `--verify` of both generators reading it asks."""
+    `--verify` of the generators reading it asks."""
     built = build(dict(zip(PAGES, pages, strict=True)), rds_model())
     return any(vendored.get(key) != value for key, value in built.items() if key != "_source")
 
@@ -302,8 +318,8 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
     if args.verify:
         if stale(json.loads(OUTPUT.read_text(encoding="utf-8")), *pages):
             print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what AWS's Amazon RDS pages do: run "
-                  f"tools/aws/fetch_rds_conditions.py, then make iam-request-resources-sync and "
-                  f"tools/aws/regen_request_condition_keys.py", file=sys.stderr)
+                  f"tools/aws/fetch_rds_conditions.py, then make iam-request-resources-sync, make "
+                  f"iam-tag-on-create-sync and tools/aws/regen_request_condition_keys.py", file=sys.stderr)
             return 1
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches AWS's Amazon RDS pages")
         return 0

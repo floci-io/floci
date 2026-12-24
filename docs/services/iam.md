@@ -4268,10 +4268,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
-  than `aws:RequestTag/<key>`. Service-specific request tag keys not named after a type, such as
-  `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
-  requests are read as any REST service's are. A REST service is read once Floci routes its requests by
-  operation, as Inspector2 is; one it does not route yet is not read.
+  than `aws:RequestTag/<key>`. DMS's own key for a request's tags, `dms:req-tag/<key>`, is not set.
+  S3's `CreateBucket` and S3 Control's requests are read as any REST service's are. A REST service is read once
+  Floci routes its requests by operation, as Inspector2 is; one it does not route yet is not read.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
   documented "The tag-set must be encoded as URL Query parameters." IoT's `CreateTopicRule` sends a rule's `tags`
   in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". The
@@ -4285,6 +4284,13 @@ As with passed roles, an operation Floci does not serve is in the table too.
   with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
   only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
   read for them.
+- RDS's own key for a request's tags, `rds:req-tag/<key>`, holds each of them beside `aws:RequestTag/<key>`. Its row in
+  the Service Authorization Reference says it "Filters access by the set of tag keys and values that can be used to tag
+  a resource", vendored by `tools/aws/fetch_rds_conditions.py`, and the table's `requestTagActions` lists the actions
+  the Service Reference gives it: `rds:AddTagsToResource` and most creates, but not `rds:CreateDBProxy` nor
+  `rds:ModifyDBInstance`, whose tags are checked under it on `rds:AddTagsToResource` alone. `RemoveTagsFromResource`
+  takes the key too, but its request carries tag keys without values, so the key is not set there: a policy allowing a
+  removal only under `rds:req-tag/<key>` refuses it. AWS does not say what the key holds on a removal.
 - Request tag keys of a namespace's own: where an action takes no `aws:RequestTag` nor `aws:TagKeys`, the request's
   tags are checked under the keys a vendored page of the service names for them (the table's `requestTagNames`). S3
   alone has one: its user guide's page on tagging and access control policies names `s3:RequestObjectTag/<tag-key>`
