@@ -1,0 +1,186 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3express_access_points.py",
+    "retrieved": "2026-12-24",
+    "note": "What the S3 user guide's pages on access points for directory buckets say a request made through one is checked on: what must permit it, the example access point ARN, the condition keys and what each matches on, the key restricting access in an access point's scope, and the operations an access point takes; and what the IAM user guide says each part of an ARN holds, copied as they stand."
+  },
+  "permit": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "sentence": "For an application or user to access objects through an access point, both the access point and the underlying bucket policy must permit the request.",
+      "through": "access point",
+      "underlying": [
+        "bucket"
+      ]
+    }
+  ],
+  "formats": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "sentence": "Following is an example of an access point ARN:",
+      "thing": "access point",
+      "format": "arn:aws:s3express:{region}:{account-id}:accesspoint/{myaccesspoint}--{zoneID}--xa-s3"
+    }
+  ],
+  "defined": [
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "placeholder": "partition",
+      "sentence": "The partition in which the resource is located."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "placeholder": "service",
+      "sentence": "The service namespace that identifies the AWS product."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "placeholder": "region",
+      "sentence": "The Region code."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "placeholder": "account-id",
+      "sentence": "The ID of the AWS account that owns the resource, without the hyphens."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "placeholder": "resource-type",
+      "sentence": "The resource type."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "placeholder": "resource-id",
+      "sentence": "The resource identifier."
+    }
+  ],
+  "keys": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "key": "s3express:DataAccessPointArn",
+      "sentence": "This example shows how to filter access by the Amazon resource name (ARN) of an access point and matches all access points for AWS account 111122223333 in Region region :",
+      "matches": "the Amazon resource name (ARN) of an access point"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "key": "s3express:DataAccessPointAccount",
+      "sentence": "This example shows a string operator that you can use to match on the account ID of the owner of an access point.",
+      "matches": "the account ID of the owner of an access point"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "key": "s3express:AccessPointNetworkOrigin",
+      "sentence": "This example shows a string operator that you can use to match on the network origin, either Internet or VPC .",
+      "matches": "the network origin, either Internet or VPC"
+    }
+  ],
+  "scoped": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html",
+      "key": "s3express:Permissions",
+      "sentence": "You can use s3express:Permissions to restrict access to specific API operations in access point scope.",
+      "permissions": [
+        "PutObject",
+        "GetObject",
+        "DeleteObject",
+        "ListBucket (required for ListObjectsV2 )",
+        "GetObjectAttributes",
+        "AbortMultipartUpload",
+        "ListBucketMultipartUploads",
+        "ListMultipartUploadParts"
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "AbortMultipartUpload"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "CompleteMultipartUpload"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "CopyObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "CreateMultipartUpload"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "CreateSession"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "DeleteObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "DeleteObjects"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "GetObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "GetObjectAttributes"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "HeadBucket"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "HeadObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "ListMultipartUploads"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "ListObjectsV2"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "ListParts"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "PutObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "UploadPart"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-service-api-support.html",
+      "sentence": "You can use access points to access an object using the following S3 data operations.",
+      "operation": "UploadPartCopy"
+    }
+  ]
+}

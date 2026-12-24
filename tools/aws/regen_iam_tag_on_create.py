@@ -154,6 +154,7 @@ import fetch_query_member_names
 import fetch_rds_tag_actions
 import fetch_s3_access_points
 import fetch_s3_object_tag_keys
+import fetch_s3express_permissions
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
@@ -220,9 +221,11 @@ TYPED_REQUEST_TAG_FETCHERS = (fetch_s3_object_tag_keys,)
 # for the namespace its pages are about. Granted for S3: the page on tagging access points says "To allow tagging during
 # the CreateAccessPoint API operation, you must create a policy that includes both the s3:TagResource and
 # s3:CreateAccessPoint actions", while neither the reference nor the operation's API reference names a tagging action;
-# tools/aws/fetch_s3_access_points.py vendors that page and `guide_stated` reads it. The file is written by its script
+# tools/aws/fetch_s3_access_points.py vendors that page and `guide_stated` reads it. Granted for S3 Express One Zone:
+# the pages on tagging directory buckets and their access points say the same of CreateBucket and CreateAccessPoint
+# with s3express:TagResource; tools/aws/fetch_s3express_permissions.py vendors them. Each file is written by its script
 # from the pages, unchanged, and nothing about an operation is stated here.
-GUIDE_TAGGING_FETCHERS = {"s3": fetch_s3_access_points}
+GUIDE_TAGGING_FETCHERS = {"s3": fetch_s3_access_points, "s3express": fetch_s3express_permissions}
 # The words a model's documentation of a request's header member says it holds a tag set encoded as a query string in,
 # which have it read as one in every namespace: S3's PutObject, CopyObject and CreateMultipartUpload send the object's
 # tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must be encoded as URL Query parameters.

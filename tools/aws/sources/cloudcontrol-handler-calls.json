@@ -333,6 +333,63 @@
         "PolicyDocument"
       ]
     },
+    "AWS::IoT::JobTemplate": {
+      "calls": {
+        "create": [
+          "iot:CreateJobTemplate",
+          "iot:DescribeJobTemplate"
+        ],
+        "delete": [
+          "iot:DeleteJobTemplate"
+        ]
+      },
+      "identifier": [
+        "JobTemplateId"
+      ],
+      "properties": [
+        "AbortConfig",
+        "Description",
+        "DestinationPackageVersions",
+        "Document",
+        "DocumentSource",
+        "JobArn",
+        "JobExecutionsRetryConfig",
+        "JobExecutionsRolloutConfig",
+        "JobTemplateId",
+        "MaintenanceWindows",
+        "PresignedUrlConfig",
+        "Tags",
+        "TimeoutConfig"
+      ],
+      "required": [
+        "Description",
+        "JobTemplateId"
+      ]
+    },
+    "AWS::IoT::Thing": {
+      "calls": {
+        "create": [
+          "iot:CreateThing",
+          "iot:DescribeThing"
+        ],
+        "update": [
+          "iot:UpdateThing",
+          "iot:DescribeThing"
+        ],
+        "delete": [
+          "iot:DeleteThing",
+          "iot:DescribeThing"
+        ]
+      },
+      "identifier": [
+        "ThingName"
+      ],
+      "properties": [
+        "AttributePayload",
+        "ThingName"
+      ],
+      "required": []
+    },
     "AWS::Kinesis::Stream": {
       "calls": {
         "create": [

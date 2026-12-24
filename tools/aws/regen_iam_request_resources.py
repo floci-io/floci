@@ -464,6 +464,7 @@ import fetch_rds_conditions
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_access_points
+import fetch_s3express_access_points
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
 import fetch_secretsmanager_required_permissions
@@ -1057,8 +1058,6 @@ NOT_COVERED: dict[str, str] = {
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
     "execute-api": _REST,
-    "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
-                 "S3's routes, as the `s3` action its route maps it to",
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "
@@ -2159,12 +2158,12 @@ def access_point_tag_parents(namespace: str, kinds: dict[str, str]) -> list[str]
     if path is None:
         return []
     vendored = json.loads(path.read_text(encoding="utf-8"))
-    typed = {row["things"]: vendored_format_type(row["format"], kinds)[0] for row in vendored["formats"]}
+    typed = {format_thing(row): vendored_format_type(row["format"], kinds)[0] for row in vendored["formats"]
+             if format_thing(row) is not None}
     found = []
     for row in vendored.get("resourceTags", []):
-        via = [(things, kind) for things, kind in typed.items() if things.endswith(" ARNs")
-               and row["via"].lower() == things[:-len(" ARNs")].lower() + " arn"]
-        if len(via) != 1 or row["covers"].lower() != via[0][0][:-len(" ARNs")].lower():
+        via = [(thing, kind) for thing, kind in typed.items() if row["via"].lower() == thing.lower() + " arn"]
+        if len(via) != 1 or row["covers"].lower() != via[0][0].lower():
             raise ValueError(f"{path.name} says {row['key']} covers the tags of {row['covers']!r} via {row['via']!r}, "
                              f"not those of one type of {namespace}'s: run {vendored['_source']['fetcher']}")
         found.append(via[0][1])
@@ -7530,11 +7529,12 @@ def inference_routes(formats: dict[str, dict[str, str]], operations: dict[str, d
 
 # ---------------------------------------------------------------------------------------------------------------------
 # ACCESS_POINT_SOURCES: namespaces whose requests may be made through an access point, each with the vendored pages of
-# its user guide on access points (tools/aws/fetch_s3_access_points.py), read by `access_points`.
+# its user guide on access points, read by `access_points`: S3's (tools/aws/fetch_s3_access_points.py) and those on
+# access points for directory buckets for S3 Express One Zone (tools/aws/fetch_s3express_access_points.py).
 # ---------------------------------------------------------------------------------------------------------------------
-ACCESS_POINT_SOURCES = {"s3": fetch_s3_access_points.OUTPUT}
+ACCESS_POINT_SOURCES = {"s3": fetch_s3_access_points.OUTPUT, "s3express": fetch_s3express_access_points.OUTPUT}
 # The script that writes each namespace's source, whose pages `verify_sources` reads it against.
-ACCESS_POINT_FETCHERS = {"s3": fetch_s3_access_points}
+ACCESS_POINT_FETCHERS = {"s3": fetch_s3_access_points, "s3express": fetch_s3express_access_points}
 # botocore's documentation of the member an operation takes an access point in, in its bucket's place: "When you use
 # this action with an access point for general purpose buckets, you must provide the alias of the access point in place
 # of the bucket name or specify the access point ARN".
@@ -7558,10 +7558,22 @@ ATTACHED_RE = re.compile(r"^Access point attached to an? (?P<attached>.+)$")
 SUPPORTED_RE = re.compile(r"^Supported(?:\.(?: |$)|$)")
 
 
+def format_thing(row: dict) -> str | None:
+    """What a vendored access point format is the ARN of, in the singular: the thing an example ARN is introduced as an
+    ARN of ("Following is an example of an access point ARN"), or the things a format is introduced as ARNs of
+    ("Access point ARNs use the following format"); None for a format introduced otherwise ("ARNs for objects accessed
+    through an access point")."""
+    if "thing" in row:
+        return row["thing"]
+    return row["things"][:-len(" ARNs")] if row["things"].endswith(" ARNs") else None
+
+
 def vendored_format_type(format_: str, kinds: dict[str, str]) -> tuple[str, dict[str, str]]:
     """The one type of `kinds` whose reference format is the vendored `format_`, the user guide's `{placeholder}`s
     standing where the reference has a variable and its `aws` where the reference has `${Partition}` (the second part
-    of every ARN), with each placeholder's variable. A format of no type, or of several, is refused."""
+    of every ARN), with each placeholder's variable. A part made of placeholders and literals stands where the
+    reference has one variable and fills none: a directory bucket access point's `{myaccesspoint}--{zoneID}--xa-s3`,
+    its name. A format of no type, or of several, is refused."""
     parts = ARN_PART_RE.split(format_)
     found = []
     for kind, reference in kinds.items():
@@ -7574,6 +7586,8 @@ def vendored_format_type(format_: str, kinds: dict[str, str]) -> tuple[str, dict
             variable = re.fullmatch(r"\$\{(\w+)\}", other)
             if placeholder and variable:
                 variables[placeholder.group(1)] = variable.group(1)
+            elif variable and "{" in part and re.fullmatch(r"(?:\{[A-Za-z-]+\}|[A-Za-z0-9-]+)+", part):
+                continue
             elif part != other and not (index == 1 and other == "${Partition}" and part == "aws"):
                 break
         else:
@@ -7595,12 +7609,21 @@ def access_point_underlying(vendored: dict, kinds: dict[str, str], namespace: st
     return underlying, typed[0]
 
 
-def access_point_attached(vendored: dict, operations: dict[str, dict], namespace: str) -> dict[str, list[str]]:
+def access_point_attached(vendored: dict, operations: dict[str, dict], namespace: str,
+                          kinds: dict[str, str]) -> dict[str, list[str]]:
     """By what an access point is attached to, as each column of the vendored table of operations compatible with
     access points names it (`ATTACHED_RE`), the operations of the request resource table its cells say are supported
-    (`SUPPORTED_RE`). A column named otherwise is refused."""
+    (`SUPPORTED_RE`); a page listing the operations an access point takes, under no column, gives those of one attached
+    to the one type its pages say may underlie one (`access_point_underlying`), as the page on access points for
+    directory buckets lists "the following S3 data operations". A column named otherwise is refused."""
     found = {}
     for row in vendored["operations"]:
+        if "column" not in row:
+            held = found.setdefault(access_point_underlying(vendored, kinds, namespace)[1], [])
+            operation = f"{namespace}:{row['operation']}"
+            if operation in operations:
+                held.append(operation)
+            continue
         named = ATTACHED_RE.match(row["column"])
         if named is None:
             raise ValueError(f"{namespace}: the vendored table of operations compatible with access points has the "
@@ -7620,8 +7643,8 @@ def access_point_operations(models: dict[str, dict], vendored: dict, operations:
     points gives supported in its one column of an access point attached to that type (`access_point_attached`). Each
     read where the request resource table reads it."""
     _, typed = access_point_underlying(vendored, kinds, namespace)
-    attached = access_point_attached(vendored, operations, namespace)
-    columns = [name for name in attached if name.endswith(" " + typed)]
+    attached = access_point_attached(vendored, operations, namespace, kinds)
+    columns = [name for name in attached if name == typed or name.endswith(" " + typed)]
     if len(columns) != 1:
         raise ValueError(f"{namespace}: the vendored table of operations compatible with access points gives "
                          f"{columns}, not one column of an access point attached to a {typed}")
@@ -7639,24 +7662,29 @@ def access_point_operations(models: dict[str, dict], vendored: dict, operations:
 def access_point_keys(vendored: dict, typed: dict[str, str], own: str, variables: dict[str, str],
                       models: dict[str, dict], namespace: str) -> dict[str, dict]:
     """What each condition key the vendored policies page defines holds for a request made through an access point,
-    by what the page says it matches on: an ARN of the type whose format the naming page introduces as such ("an
-    access point ARN" of "Access point ARNs") is `{"arn": <type>}`; a placeholder of the access point's own format, its
-    words in what the key matches on and in what the page says the format encodes ("the account ID of the owner of an
-    access point", "the AWS account ID of the access point's owner" of `{account-id}`), is `{"variable": <variable>}`;
+    by what the page says it matches on: an ARN of the type whose format the pages introduce as such ("an access point
+    ARN" of "Access point ARNs", "the Amazon resource name (ARN) of an access point" of "an example of an access point
+    ARN", `format_thing`) is `{"arn": <type>}`; a placeholder of the access point's own format, its words in what the
+    key matches on and in what the page says the format encodes ("the account ID of the owner of an access point", "the
+    AWS account ID of the access point's owner" of `{account-id}`), or a part of an ARN the IAM user guide's page on
+    ARNs defines (`defined`, "account-id: The ID of the AWS account that owns the resource"), is
+    `{"variable": <variable>}`;
     values it names as "either <one> or <other>", every value of an enum a member of a record botocore answers holds,
     that member, `{"member": <member>}`. A key read as none of them, or as several, is refused."""
-    encoded = [part.lower() for row in vendored["encodes"] for part in row["encoded"]]
+    encoded = [part.lower() for row in vendored.get("encodes", []) for part in row["encoded"]]
+    defined = {row["placeholder"] for row in vendored.get("defined", [])}
     keys = {}
     for row in vendored["keys"]:
         matches = row["matches"]
         specs = []
-        for things, kind in typed.items():
-            if things.endswith(" ARNs") and re.fullmatch(rf"(?:an? |the )?{re.escape(things[:-len(' ARNs')])} ARN",
-                                                         matches, re.IGNORECASE):
+        for thing, kind in typed.items():
+            said = re.escape(thing)
+            if re.fullmatch(rf"(?:an? |the )?{said} ARN|(?:the )?Amazon resource name \(ARN\) of (?:an? |the )?{said}",
+                            matches, re.IGNORECASE):
                 specs.append({"arn": kind})
         for placeholder, variable in variables.items():
             words = placeholder.replace("-", " ")
-            if words in matches.lower() and any(words in part for part in encoded):
+            if words in matches.lower() and (any(words in part for part in encoded) or placeholder in defined):
                 specs.append({"variable": variable})
         either = re.search(r"\beither (?P<values>.+)$", matches)
         if either is not None:
@@ -7758,10 +7786,12 @@ def access_points(formats: dict[str, dict[str, str]], operations: dict[str, dict
             continue
         vendored = json.loads(source.read_text(encoding="utf-8"))
         kinds = formats[namespace]
-        typed, variables_of = {}, {}
+        typed, called, variables_of = {}, {}, {}
         for row in vendored["formats"]:
             kind, variables = vendored_format_type(row["format"], kinds)
-            typed[row["things"]] = kind
+            typed[row.get("things", row.get("thing"))] = kind
+            if format_thing(row) is not None:
+                called[format_thing(row)] = kind
             variables_of[kind] = variables
         owns = [kind for kind in variables_of
                 if all(kinds[other].startswith(kinds[kind] + "/") for other in variables_of if other != kind)]
@@ -7779,10 +7809,10 @@ def access_points(formats: dict[str, dict[str, str]], operations: dict[str, dict
                 raise ValueError(f"{namespace}: {operation} acts on {types}, which pair no one type it names with one "
                                  f"access point type")
             through[operation] = {named[0]: points[0]} if points else {}
-        keys = access_point_keys(vendored, typed, own, variables_of[own], models, namespace)
+        keys = access_point_keys(vendored, called, own, variables_of[own], models, namespace)
         found[namespace] = {"type": own, "operations": through,
                             "underlying": access_point_underlying(vendored, kinds, namespace)[0],
-                            "attached": access_point_attached(vendored, operations, namespace), "keys": keys,
+                            "attached": access_point_attached(vendored, operations, namespace, kinds), "keys": keys,
                             "made": access_point_made(keys, models, operations, own, namespace),
                             "confined": access_point_confined(models, namespace)}
     return found

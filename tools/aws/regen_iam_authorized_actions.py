@@ -364,6 +364,10 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# Namespaces whose Service Reference document lists no operation, each with the vendored pages that pair its actions
+# with operations (`with_vendored_operations`): S3 Express One Zone's, as tools/aws/fetch_s3express_permissions.py
+# copies the user guide's table of directory bucket operations and each operation's API reference page.
+VENDORED_OPERATION_SOURCES = {"s3express": REPO_ROOT / "tools/aws/sources/s3express-permissions.json"}
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -654,11 +658,12 @@ def _get_json(url: str):
 
 
 def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
-    """Every service's reference document and a provenance label for where they came from."""
+    """Every service's reference document and a provenance label for where they came from, a document listing no
+    operation given those its vendored pages pair its actions with (`with_vendored_operations`)."""
     if source_dir is not None:
         documents = [json.loads(path.read_text(encoding="utf-8"))
                      for path in sorted(source_dir.glob("*.json")) if not path.name.startswith("_")]
-        return documents, f"--source-dir {source_dir}"
+        return with_vendored_operations(documents), f"--source-dir {source_dir}"
     index = _get_json(INDEX_URL)
     if not isinstance(index, list) or not index:
         raise ValueError("the Service Reference index must be a non-empty list")
@@ -669,7 +674,66 @@ def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
         urls.append(entry["url"])
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         documents = list(pool.map(_get_json, urls))
-    return documents, INDEX_URL
+    return with_vendored_operations(documents), INDEX_URL
+
+
+def vendored_operations(namespace: str, source: dict, published: set[str]) -> list[dict]:
+    """The operations `source`, a namespace's vendored pages (`VENDORED_OPERATION_SOURCES`), pairs its actions with, as
+    the Service Reference lists another namespace's: each with the actions authorizing it and the SDK client whose
+    operations page links to it. An operation is authorized by the action its page says it is, beside the one a request
+    element it sets needs (CreateBucket's tags, `s3express:TagResource`), and by the one the table of operations gives
+    it, its client the one whose page pairs it; an action neither pairs with an operation is the operation of its own
+    name, when one client's operations page links to one and the pages say an action is the operation of its name
+    (`sameName`: "you usually allow or deny access to the API operation with the same name"), as the access point
+    operations, which the S3 user guide says "operate on the accesspoint resource type". A row whose operation no page
+    pairs with a client, an action paired by name without that sentence or whose name the operations pages of several
+    clients link to, and an action the namespace does not publish are refused."""
+    found: dict[tuple[str, str], set[str]] = {}
+    clients: dict[str, set[str]] = {}
+    for entry in source["permissions"]:
+        if entry["action"] not in published:
+            raise ValueError(f"{namespace}: the vendored pages name {entry['action']}, which the namespace does not "
+                             f"publish")
+        found.setdefault((entry["client"], entry["operation"]), set()).add(entry["action"])
+        clients.setdefault(entry["operation"], set()).add(entry["client"])
+    for row in source["table"]:
+        paired = clients.get(row["operation"], set())
+        if len(paired) != 1 or row["action"] not in published:
+            raise ValueError(f"{namespace}: the table gives {row['operation']} {row['action']}, which the pages pair "
+                             f"with {sorted(paired) or 'no client'}")
+        found[(next(iter(paired)), row["operation"])].add(row["action"])
+    for action, named in source["namesakes"].items():
+        if not source.get("sameName"):
+            raise ValueError(f"{namespace}: {action} pairs with no operation, and the pages no longer say an action is "
+                             f"the operation of its name")
+        if len(named) != 1 or action not in published:
+            raise ValueError(f"{namespace}: {action} pairs with no operation, and the operations pages of "
+                             f"{named or 'no client'} link to one of its name")
+        found.setdefault((named[0], action.split(":", 1)[1]), set()).add(action)
+    return [{"Name": operation,
+             "AuthorizedActions": [{"Name": action.split(":", 1)[1], "Service": namespace}
+                                   for action in sorted(actions)],
+             "SDK": [{"Name": client, "Package": "Boto3"}]}
+            for (client, operation), actions in sorted(found.items(), key=lambda item: (item[0][1], item[0][0]))]
+
+
+def with_vendored_operations(documents: list[dict],
+                             sources: dict[str, Path] = VENDORED_OPERATION_SOURCES) -> list[dict]:
+    """`documents`, each of a namespace `sources` gives vendored pages for given the operations they pair its actions
+    with (`vendored_operations`). A namespace whose document lists operations of its own is refused: the Service
+    Reference then pairs them, and the pages would be a second answer."""
+    found = []
+    for document in documents:
+        path = sources.get(document.get("Name"))
+        if path is not None:
+            if document.get("Operations"):
+                raise ValueError(f"the Service Reference now lists operations for {document['Name']}: read them "
+                                 f"instead of {path.name}")
+            published = {f"{document['Name']}:{action['Name']}" for action in document.get("Actions") or []}
+            document = {**document, "Operations": vendored_operations(
+                document["Name"], json.loads(path.read_text(encoding="utf-8")), published)}
+        found.append(document)
+    return found
 
 
 def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
@@ -4054,17 +4118,19 @@ def missing_object(documents: list[dict], permissions: dict | None,
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
-def copy_source(documents: list[dict], page: dict | None) -> dict[str, dict[str, dict[str, str]]]:
+def copy_source(documents: list[dict], page: dict | None,
+                vendored: dict[str, dict] | None = None) -> dict[str, dict[str, dict[str, str]]]:
     """The read each S3 operation that copies an object needs on its source, from the S3 user guide's Either row
     (`page`, `load_s3_required`) whose sentences say the copy reads "from the source bucket": "Required if you want to
     copy an object from the source bucket without specifying versionId in the request" for `without`, the action of a
     copy of the source's current version, and "... a specific version of an object from the source bucket by specifying
     versionId in the request" for `with`, that of a copy naming one. A row naming the source in one sentence and not the
     other, or giving no such choice, or an action or operation the Service Reference does not list, fails the
-    generation. Without the S3 reference document there is none."""
+    generation. Without the S3 reference document there is none. Each namespace's vendored pages
+    (`load_vendored_operation_sources`) give theirs too (`vendored_copy_sources`)."""
     reference = next((document for document in documents if document.get("Name") == "s3"), None)
     if reference is None:
-        return {}
+        return vendored_copy_sources(documents, vendored or {})
     listed = {action.get("Name") for action in reference.get("Actions") or []}
     operations = {operation.get("Name") for operation in reference.get("Operations") or []}
     found: dict[str, dict[str, str]] = {}
@@ -4084,7 +4150,39 @@ def copy_source(documents: list[dict], page: dict | None) -> dict[str, dict[str,
             raise ValueError(f"the S3 user guide gives s3:{head.group(1)} the source reads {choice}, but the Service "
                              f"Reference does not list {unlisted or 'the operation'}")
         found[head.group(1)] = {"without": choice["without"], "with": choice["with"]}
-    return {"s3": dict(sorted(found.items()))} if found else {}
+    return {**({"s3": dict(sorted(found.items()))} if found else {}),
+            **vendored_copy_sources(documents, vendored or {})}
+
+
+def vendored_copy_sources(documents: list[dict], vendored: dict[str, dict]) -> dict[str, dict[str, dict[str, str]]]:
+    """The read each operation copying an object needs on its source, as a namespace's vendored pages
+    (`VENDORED_OPERATION_SOURCES`) say it: an operation whose page says the copy needs an action on its source ("If the
+    source object that you want to copy is in a directory bucket, you must have the s3express:CreateSession permission
+    in the Action element of a policy to read the object"). The page names the one action whatever version the copy
+    names, so it is both `without` and `with`. Without the namespace's document there is none; an operation the document
+    does not list, or whose page names several actions on its source, is refused."""
+    listed = {document.get("Name"): {operation.get("Name") for operation in document.get("Operations") or []}
+              for document in documents}
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for namespace, source in sorted(vendored.items()):
+        if namespace not in listed:
+            continue
+        reads: dict[str, set[str]] = {}
+        for entry in source.get("permissions") or []:
+            if entry.get("copy") == "source":
+                reads.setdefault(entry["operation"], set()).add(entry["action"])
+        for operation, actions in sorted(reads.items()):
+            if len(actions) != 1 or operation not in listed[namespace]:
+                raise ValueError(f"{namespace}'s vendored pages give {operation} the source reads {sorted(actions)}, "
+                                 f"which is not one action of an operation its document lists")
+            action = next(iter(actions))
+            found.setdefault(namespace, {})[operation] = {"without": action, "with": action}
+    return found
+
+
+def load_vendored_operation_sources(sources: dict[str, Path] = VENDORED_OPERATION_SOURCES) -> dict[str, dict]:
+    """Each namespace's vendored pages (`VENDORED_OPERATION_SOURCES`), as `with_vendored_operations` reads them."""
+    return {namespace: json.loads(path.read_text(encoding="utf-8")) for namespace, path in sources.items()}
 
 
 def governance_bypass(documents: list[dict], page: dict | None, permissions: dict | None,
@@ -6219,7 +6317,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "conditionallyRequired": conditionally_required(documents, page),
         "governanceBypass": governance_bypass(documents, page, load_s3_api_permissions()),
         "missingObject": missing_object(documents, load_s3_api_permissions()),
-        "copySource": copy_source(documents, page),
+        "copySource": copy_source(documents, page, load_vendored_operation_sources()),
         "ownerAccount": owner_account(documents),
         "anonymousRefused": anonymous_refused(documents),
         "defaultKmsKey": default_kms_key(),
@@ -7383,6 +7481,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3_post_object_permissions
+                import fetch_s3express_permissions
                 import fetch_s3tables_required_permissions
                 import fetch_service_principal_grants
                 import fetch_stepfunctions_version_permissions
@@ -7396,6 +7495,9 @@ def main(argv: list[str] | None = None) -> int:
                     (S3TABLES_REQUIRED_PERMISSIONS, s3tables_required_permissions,
                      fetch_s3tables_required_permissions, lambda: (fetch_s3tables_required_permissions.fetch_all(),),
                      "S3 Tables API reference"),
+                    (VENDORED_OPERATION_SOURCES["s3express"], load_vendored_operation_sources()["s3express"],
+                     fetch_s3express_permissions, fetch_s3express_permissions.fetch_all,
+                     "S3 user guide and API reference"),
                     (DYNAMODB_REQUIRED_PERMISSIONS, dynamodb_required_permissions, fetch_dynamodb_required_permissions,
                      lambda: (fetch_dynamodb_required_permissions.fetch_all(),), "Amazon DynamoDB API reference"),
                     (STEPFUNCTIONS_VERSION_PERMISSIONS, stepfunctions_version_permissions,
@@ -7702,7 +7804,7 @@ def main(argv: list[str] | None = None) -> int:
                     "conditionallyRequired": conditionally_required(documents, page),
                     "governanceBypass": governance_bypass(documents, page, s3_api_permissions),
                     "missingObject": missing_object(documents, s3_api_permissions),
-                    "copySource": copy_source(documents, page),
+                    "copySource": copy_source(documents, page, load_vendored_operation_sources()),
                     "ownerAccount": owner_account(documents),
                     "anonymousRefused": anonymous_refused(documents),
                     "defaultKmsKey": default_kms_key(encryption_context),

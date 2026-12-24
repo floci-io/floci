@@ -4324,7 +4324,19 @@ the same file's `scopeNamespaces` gives it from the Service Reference and botoco
 `cloudwatch`, the Resource Groups Tagging API's `tagging` is `tag`, Cloud Control's `cloudcontrolapi` is
 `cloudformation`, the IoT Data plane's `iotdata` is `iot` and the IoT Jobs Data plane's `iot-jobs-data` is
 `iotjobsdata`. A name that is a namespace of its own is not moved: S3 Express One Zone's `s3express` stays `s3express`,
-and Floci, which serves no directory bucket, checks a request signed with it on S3's routes as an `s3` action. An
+and Floci, which serves no directory bucket, checks a request signed with it on S3's routes as an `s3` action. The
+tables still give each directory bucket operation the `s3express` action AWS authorizes it as, for when Floci serves
+them: the Service Reference lists no operation for `s3express`, so the generators read those the S3 user guide's
+[table of directory bucket operations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-authenticating-authorizing.html)
+and each operation's API reference page pair its actions with (`PutObject` with `s3express:CreateSession`,
+`DeleteBucketEncryption` with `s3express:PutEncryptionConfiguration`, a copy's source bucket with
+`s3express:CreateSession` too), and an access point operation, whose page names no action, with the action of its
+name, as the guide's page on authorizing them says "you usually allow or deny access to the API operation with the
+same name". Creating a directory bucket or one of its access points with tags also needs `s3express:TagResource`, as
+the guide's pages on tagging them say "To allow tagging during the CreateBucket API operation, you must create a policy
+that includes both the s3express:TagResource and s3express:CreateBucket actions". A vendored source,
+`tools/aws/sources/s3express-permissions.json`, written by `tools/aws/fetch_s3express_permissions.py`, copies those
+pages, and refuses a sentence naming an action in words it does not read. An
 operation the Service Reference authorizes as its own name under another namespace is checked as that namespace's
 operation: the IoT Jobs Data plane's `StartCommandExecution` is `iot:StartCommandExecution`, on the command and the
 thing its request names, and Glue's `GetCatalogDiscovery` and `PutCatalogDiscovery` are `aws-catalog:` actions.
@@ -5301,6 +5313,33 @@ floci populates:
   name the key for `s3:PutInventoryConfiguration` and link that member of the operation's request.
   `DeleteBucketInventoryConfiguration`, also checked as `s3:PutInventoryConfiguration`, lists no
   fields, so a `ForAllValues` Deny on the key refuses it, as the page warns.
+- The S3 Express One Zone keys, in the request condition key table for when Floci serves directory
+  buckets: `s3express:SessionMode` is a `CreateSession`'s `x-amz-create-session-mode` header, the
+  member named as the key; `s3express:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS
+  key its `x-amz-server-side-encryption-aws-kms-key-id` header names, as the user guide's
+  [page on SSE-KMS in directory buckets](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-UsingKMSEncryption.html)
+  says a policy denying s3express:CreateSession with a Null condition on the key refuses "if the
+  CreateSession request doesn't include an x-amz-server-side-encryption-aws-kms-key-id header", and
+  gives the key a KMS key's ARN; and `s3express:InventoryAccessibleOptionalFields` the same fields of
+  a `PutBucketInventoryConfiguration` as `s3:InventoryAccessibleOptionalFields`, since the example
+  bucket policies say "For directory buckets, use the s3express:InventoryAccessibleOptionalFields
+  condition key instead of s3:InventoryAccessibleOptionalFields". A vendored source,
+  `tools/aws/sources/s3express-condition-keys.json`, written by
+  `tools/aws/fetch_s3express_conditions.py`, copies those pages. A request through an access point for
+  directory buckets is read as one through an S3 access point is, from the user guide's
+  [page on their policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html)
+  ("both the access point and the underlying bucket policy must permit the request") and its list of "the
+  following S3 data operations" an access point takes, vendored by
+  `tools/aws/fetch_s3express_access_points.py`: each of them is checked on the bucket and on the access point
+  (`accessPoints.s3express` of the request resource table); `s3express:DataAccessPointArn` holds the access
+  point's ARN, `s3express:DataAccessPointAccount` its account, the ARN's `account-id`, which the IAM User Guide's
+  [page on ARNs](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html) defines as "The ID of
+  the AWS account that owns the resource", and `s3express:AccessPointNetworkOrigin` its network origin.
+  `s3express:Permissions`, which the page says restricts "access to specific API operations in access point
+  scope", is not put: no page says what it holds on a `CreateSession`.
+  `s3express:AllAccessRestrictedToLocalZoneGroup` holds the Local Zone network border group a request comes
+  from, which no Floci request has; and no page says what `s3express:LocationName`,
+  `s3express:x-amz-server-side-encryption` or the signing keys hold. None of them is put.
 - `s3:authType`, `s3:signatureversion`, `s3:signatureAge`, `s3:x-amz-content-sha256` and
   `s3:TlsVersion`, which no request member holds: how the request was signed and sent, as AWS's
   pages say, for each S3 action the Service Reference gives the key. The S3 developer guide's table
