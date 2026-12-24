@@ -1420,6 +1420,24 @@ class CliBackendTest {
     }
 
     @Test
+    void converseStream_releasesItsSlotWhenTheStreamEnds() throws Exception {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"ok"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """, Duration.ofSeconds(30), () -> () -> false, 1);
+        ByteArrayOutputStream held = new ByteArrayOutputStream();
+
+        backend.converseStream(MODEL_ID, request()).accept(held);
+        ObjectNode checked = CompletableFuture.supplyAsync(() -> backend.converse(MODEL_ID, request()))
+                .get(10, TimeUnit.SECONDS);
+
+        assertEquals("ok", checked.path("output").path("message").path("content").path(0).path("text")
+                .stringValue());
+        awaitNoRunningCommands(backend);
+    }
+
+    @Test
     void converse_timesOutInTheQueueAndKeepsTheSlotUntilAStoppedCommandExits() throws Exception {
         // Both deadlines pass at once. The running command ignores SIGTERM, so its slot stays taken
         // through the grace periods Floci gives it to stop, and the queued request times out meanwhile.

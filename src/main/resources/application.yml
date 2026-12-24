@@ -1140,6 +1140,8 @@ floci:
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
       guardrails:
         enabled: false   # apply Converse's guardrailConfig and InvokeModel's guardrail headers
+        semantic-checks: none   # none, or cli: cli.command's model checks topics, filters, grounding, context PII
+        # semantic-checks-model-id: my-classifier-model   # required, and not an ARN, when semantic-checks is cli
       cli:
         request-timeout-seconds: 300
         max-concurrency: 4     # commands running at once; more requests wait in order

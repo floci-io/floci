@@ -3752,6 +3752,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Applies a Converse request's {@code guardrailConfig} and an InvokeModel request's guardrail headers. */
         @WithDefault("false")
         boolean enabled();
+
+        /**
+         * {@code none} (default) or {@code cli}: with {@code cli}, a model run through the cli command reads the text
+         * for the policies no pattern can check. Not {@code off}, which YAML 1.1 reads as a boolean.
+         */
+        @WithDefault("none")
+        String semanticChecks();
+
+        /** The model id the cli command is asked to classify with. Required, and not an ARN, when {@code cli}. */
+        Optional<String> semanticChecksModelId();
     }
 
     interface BedrockCliConfig {
