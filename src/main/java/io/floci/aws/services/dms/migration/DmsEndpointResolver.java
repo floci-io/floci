@@ -76,7 +76,19 @@ public class DmsEndpointResolver {
     record ConnectionDetails(String host, int port, String database, String username, String password) {
     }
 
+    /** An RDS backend's network address and the gate lease keeping it awake; closing releases the lease. */
+    public record SourceEndpoint(EndpointInfo endpoint, RdsBackendGate.Lease lease) implements AutoCloseable {
+        @Override
+        public void close() {
+            if (lease != null) {
+                lease.close();
+            }
+        }
+    }
+
     private final RdsEndpointLocator rdsLocator;
+    private final RdsBackendGate backendGate;
+    private final RdsBackendEndpointResolver backendEndpointResolver;
     private final RdsBackendConnector backendConnector;
     private final RedshiftJdbcTargets redshiftTargets;
     private final RoleSecretReader secretReader;
@@ -85,18 +97,26 @@ public class DmsEndpointResolver {
     public DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
                                RdsBackendEndpointResolver backendEndpointResolver,
                                RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
-        this(rdsLocator, new RdsBackendConnector(backendGate, backendEndpointResolver, DmsEndpointResolver::open),
+        this(rdsLocator, backendGate, backendEndpointResolver,
+                new RdsBackendConnector(backendGate, backendEndpointResolver, DmsEndpointResolver::open),
                 redshiftTargets, secretReader);
     }
 
     /**
-     * Opens a source connection. A MySQL connection requires TLS, so the endpoint's password travels encrypted rather
-     * than through the unauthenticated RSA key exchange {@code caching_sha2_password} falls back to without it.
-     * MariaDB signs in with {@code mysql_native_password}, which never sends the password.
+     * Whether connections to {@code engine} require TLS so the endpoint's password travels encrypted rather than
+     * through the unauthenticated RSA key exchange {@code caching_sha2_password} falls back to without it. MariaDB
+     * signs in with {@code mysql_native_password}, which never sends the password.
+     */
+    static boolean requiresTls(DatabaseEngine engine) {
+        return engine == DatabaseEngine.MYSQL;
+    }
+
+    /**
+     * Opens a source connection. A MySQL connection requires TLS; see {@link #requiresTls(DatabaseEngine)}.
      */
     static Connection open(DatabaseEngine engine, EndpointInfo endpoint, String database, String username,
                            String password) throws SQLException {
-        if (engine != DatabaseEngine.MYSQL) {
+        if (!requiresTls(engine)) {
             return RdsBackendConnector.open(engine, endpoint, database, username, password);
         }
         return JdbcConnections.open(
@@ -104,9 +124,12 @@ public class DmsEndpointResolver {
                 RdsBackendConnector.connectionProperties(engine, username, password));
     }
 
-    DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendConnector backendConnector,
+    DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
+                        RdsBackendEndpointResolver backendEndpointResolver, RdsBackendConnector backendConnector,
                         RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
         this.rdsLocator = rdsLocator;
+        this.backendGate = backendGate;
+        this.backendEndpointResolver = backendEndpointResolver;
         this.backendConnector = backendConnector;
         this.redshiftTargets = redshiftTargets;
         this.secretReader = secretReader;
@@ -204,6 +227,26 @@ public class DmsEndpointResolver {
     public BackendConnection openSource(SourceDatabase source) throws SQLException, InterruptedException {
         return backendConnector.connect(source.runtimeId(), source.engine(), source.database(), source.username(),
                 source.password(), true);
+    }
+
+    /**
+     * Resolves the network address of {@code source} and acquires the gate lease keeping it awake, for a non-JDBC
+     * client such as a MySQL binary log reader. Closing the returned endpoint releases the lease.
+     */
+    public SourceEndpoint openSourceEndpoint(SourceDatabase source) throws InterruptedException {
+        RdsBackendGate.Lease lease = backendGate.enterRuntime(source.runtimeId(), true);
+        try {
+            EndpointInfo endpoint;
+            try {
+                endpoint = backendEndpointResolver.resolveBackendEndpoint(source.runtimeId(), source.engine());
+            } catch (RuntimeException e) {
+                throw new RdsBackendConnector.EndpointUnavailableException(source.runtimeId(), e);
+            }
+            return new SourceEndpoint(endpoint, lease);
+        } catch (RuntimeException e) {
+            lease.close();
+            throw e;
+        }
     }
 
     private Optional<RedshiftJdbcTargets.Backend> awsShapedTarget(DmsMigrationRun run, ConnectionDetails details) {
