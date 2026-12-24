@@ -106,13 +106,15 @@ class MySqlBinlogChangeSourceTest {
     }
 
     @Test
-    void failsWhenTheTableMapStillDoesNotMatchTheSource() throws Exception {
+    void failsWhenTheTableMapStillDoesNotMatchTheSource() {
         script(MySqlBinlogTestEvents.rotate(FILE, 4),
                 MySqlBinlogTestEvents.query(101, 400, "shop", "BEGIN"),
                 threeColumnMap(List.of()));
-        open(table -> TWO_COLUMNS);
 
-        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> poll(1));
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> {
+            open(table -> TWO_COLUMNS);
+            poll(1);
+        });
         assertTrue(failure.getMessage().contains("shop.orders"), failure.getMessage());
         assertTrue(failure.getMessage().contains("reload-target"), failure.getMessage());
     }
@@ -160,7 +162,7 @@ class MySqlBinlogChangeSourceTest {
     }
 
     @Test
-    void anErrorFromTheServerFailsWithoutReconnecting() throws Exception {
+    void anErrorFromTheServerFailsWithoutReconnecting() {
         script(MySqlBinlogTestEvents.rotate(FILE, 4),
                 new MySqlReplicationClient.ServerError(1236, "MySQL error 1236: could not find first log file"));
         script(MySqlBinlogTestEvents.rotate(FILE, 4));
