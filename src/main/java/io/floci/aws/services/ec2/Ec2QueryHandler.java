@@ -6361,7 +6361,7 @@ public class Ec2QueryHandler {
                 .end("instanceState")
                 .elem("privateDnsName", inst.getPrivateDnsName())
                 .elem("dnsName", inst.getPublicDnsName())
-                .elem("reason", inst.getStateTransitionReason())
+                .elem("reason", Objects.requireNonNullElse(inst.getStateTransitionReason(), ""))
                 .elem("keyName", inst.getKeyName())
                 .elem("amiLaunchIndex", String.valueOf(inst.getAmiLaunchIndex()))
                 .elem("instanceType", inst.getInstanceType())
@@ -6466,7 +6466,7 @@ public class Ec2QueryHandler {
                 break;
             }
         }
-        xml.elem("clientToken", inst.getClientToken());
+        xml.elem("clientToken", Objects.requireNonNullElse(inst.getClientToken(), ""));
         if (inst.getStateReasonCode() != null || inst.getStateReasonMessage() != null) {
             xml.start("stateReason")
                     .elem("code", inst.getStateReasonCode())
