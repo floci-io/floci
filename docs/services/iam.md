@@ -5783,6 +5783,12 @@ floci populates:
   "evaluates the key and value in each key-value encryption context pair". The table's `callerAccountKeys` names the
   keys holding the caller's account, which a request carries beside `aws:PrincipalAccount`, a request a service sends
   KMS as the caller included.
+- The `kms:RecipientAttestation` keys: each is read from a field of the attestation document in a request's
+  `Recipient`, on the five operations the developer guide's pages on
+  [attested platforms](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-attestation-common.html) give
+  it. `tools/aws/fetch_kms_attestation.py` vendors each key with its field in
+  `tools/aws/sources/kms-attestation.json`. The document is signed CBOR rather than JSON, so KMS itself verifies and
+  decodes it, once for all the keys, and one it refuses gives none (see [KMS](kms.md#attested-requests)).
 - The KMS keys the
   [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html) names the parameter
   of: the same fetcher vendors each key whose section says "based on the value of the KeyPairSpec parameter", "the

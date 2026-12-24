@@ -1958,6 +1958,8 @@ public class KmsService implements ResourceProvider {
     private static final String BLOB_PREFIX_V1 = "kms:";
     static final int MAX_PLAINTEXT_BYTES = 4096;
     static final int MAX_CIPHERTEXT_BYTES = 6144;
+    /** PublicKeyType's maximum length in the KMS model. */
+    static final int MAX_PUBLIC_KEY_BYTES = 8192;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     /** Encrypts for another service, recording the use as {@link #encrypt(String, byte[], Map, String)} does. */
@@ -2144,6 +2146,9 @@ public class KmsService implements ResourceProvider {
                               String keyArn, String keyPairSpec) {}
 
     public record VerifyMacResult(String keyArn) {}
+
+    /** A shared secret, with the ARN and the origin of the key it was derived with. */
+    record SharedSecret(byte[] secret, String keyArn, String keyOrigin) {}
 
     /** A signature, and the ARN of the key that made it. */
     public record SignResult(byte[] signature, String keyArn) {}
@@ -2429,6 +2434,8 @@ public class KmsService implements ResourceProvider {
             "ECDSA_SHA_256", "ECDSA_SHA_384", "ECDSA_SHA_512", "ED25519_SHA_512", "ED25519_PH_SHA_512",
             "SM2DSA", "ML_DSA_SHAKE_256");
 
+    private static final List<String> KEY_AGREEMENT_ALGORITHMS =
+            KmsRequestShapes.enumValues("DeriveSharedSecret", "KeyAgreementAlgorithm");
     private static final List<String> MAC_ALGORITHMS =
             List.of("HMAC_SHA_384", "HMAC_SHA_256", "HMAC_SHA_224", "HMAC_SHA_512");
 
@@ -2486,7 +2493,7 @@ public class KmsService implements ResourceProvider {
         return KmsKeySpec.Algorithm.valueOf(algorithm);
     }
 
-    private static void validateEnumMember(String member, String value, List<String> allowed) {
+    static void validateEnumMember(String member, String value, List<String> allowed) {
         if (value == null) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull(member));
@@ -2568,6 +2575,25 @@ public class KmsService implements ResourceProvider {
         byte[] expected = generateMac(kmsKey, message, algorithm);
         if (!MessageDigest.isEqual(expected, mac)) {
             throw new AwsException("KMSInvalidMacException", null, 400);
+        }
+    }
+
+    /**
+     * The raw secret the key {@code keyId} names, of KEY_AGREEMENT usage, shares with the holder of
+     * {@code peerPublicKey}, a DER-encoded public key on the same curve.
+     */
+    SharedSecret deriveSharedSecret(String keyId, String algorithm, byte[] peerPublicKey, String region) {
+        validateEnumMember("keyAgreementAlgorithm", algorithm, KEY_AGREEMENT_ALGORITHMS);
+        KmsKey kmsKey = resolveKey(keyId, region);
+        validateKeyUsage(kmsKey, KmsKeyUsage.KEY_AGREEMENT, "DeriveSharedSecret");
+        validateKeyIsUsableForCryptoOperations(kmsKey);
+        try {
+            return new SharedSecret(keyTypes.of(kmsKey.getKeySpec()).deriveSharedSecret(kmsKey, peerPublicKey),
+                    kmsKey.getArn(), kmsKey.getOrigin());
+        } catch (GeneralSecurityException e) {
+            LOG.debugv(e, "Could not derive a shared secret with key {0}", kmsKey.getKeyId());
+            throw new AwsException("ValidationException", "PublicKey must be a DER-encoded X.509 public key on the "
+                    + "same elliptic curve as the KMS key, " + kmsKey.getKeySpec() + ".", 400);
         }
     }
 

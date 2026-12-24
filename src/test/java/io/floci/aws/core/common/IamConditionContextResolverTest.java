@@ -53,6 +53,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -63,6 +64,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -376,6 +378,28 @@ class IamConditionContextResolverTest {
                 {"accessConfig":{"authenticationMode":null},"resourcesVpcConfig":{"endpointPrivateAccess":[]}}"""));
         assertNull(resolver.resolve("eks", "eks:CreateCluster", request));
         assertNull(resolver.resolve("eks", "eks:UpdateClusterConfig", request));
+    }
+
+    /**
+     * The keys of an attestation document hold what the service's own reader gives of it, asked once for all of them;
+     * one it refuses gives none.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDocumentAServiceReadsItselfIsReadOnceForEveryKeyOfIt() throws Exception {
+        CountingDocuments documents = new CountingDocuments();
+        IamConditionContextResolver reading = new IamConditionContextResolver(mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
+                spellings(documents), mock(Instance.class), requestContext,
+                new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog);
+        String request = "{\"Recipient\":{\"AttestationDocument\":\"%s\"}}";
+
+        assertEquals(Map.of("kms:RecipientAttestation:ImageSha384", List.of("aa"),
+                        "kms:RecipientAttestation:PCR0", List.of("aa"), "kms:RecipientAttestation:PCR3", List.of("bb")),
+                reading.resolve("kms", "kms:GenerateRandom", webRequest("POST", "/", request.formatted("signed"))));
+        assertEquals(List.of("AttestationDocumentType:signed"), documents.read);
+        assertNull(reading.resolve("kms", "kms:GenerateRandom",
+                webRequest("POST", "/", request.formatted("{\\\"pcrs\\\":{\\\"0\\\":\\\"aa\\\"}}"))));
     }
 
     /**
@@ -792,6 +816,29 @@ class IamConditionContextResolverTest {
         @Override
         public String spell(String shape, String value) {
             return shape + ":" + value;
+        }
+    }
+
+    /** Reads a KMS document as one register, counting how often it is asked to. */
+    private static final class CountingDocuments implements RequestConditionSpelling {
+        private final List<String> read = new ArrayList<>();
+
+        @Override
+        public String namespace() {
+            return "kms";
+        }
+
+        @Override
+        public String spell(String shape, String value) {
+            return value;
+        }
+
+        @Override
+        public Optional<JsonNode> document(String shape, String text) {
+            read.add(shape + ":" + text);
+            return "signed".equals(text)
+                    ? Optional.of(JacksonConfig.jsonMapper().readTree("{\"pcrs\":{\"0\":\"aa\",\"3\":\"bb\"}}"))
+                    : Optional.of(MissingNode.getInstance());
         }
     }
 

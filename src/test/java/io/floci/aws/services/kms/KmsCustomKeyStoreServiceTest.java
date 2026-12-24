@@ -125,7 +125,8 @@ class KmsCustomKeyStoreServiceTest {
         RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         KmsService kms = new KmsService(new InMemoryStorage<String, KmsKey>(), new InMemoryStorage<String, KmsAlias>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), regions);
-        return new KmsJsonHandler(kms, JacksonConfig.jsonMapper(), regions, service).handle(action, request, REGION);
+        return new KmsJsonHandler(kms, JacksonConfig.jsonMapper(), regions, service,
+                mock(KmsAttestationDocuments.class)).handle(action, request, REGION);
     }
 
     private static ObjectNode createRequest(String name) {

@@ -31,6 +31,7 @@
 | `Verify` | Verify a signature |
 | `GenerateMac` | Generate a MAC with an HMAC key |
 | `VerifyMac` | Verify a MAC with an HMAC key |
+| `DeriveSharedSecret` | Derive a raw shared secret by ECDH from a key agreement key and a peer's public key |
 | `CreateAlias` | Create a friendly name for a key |
 | `UpdateAlias` | Repoint an alias at a different key |
 | `DeleteAlias` | Remove an alias |
@@ -329,9 +330,19 @@ tag key returned, even if that tag has since been removed.
 
 ## DryRun
 
-`CreateGrant`, `RetireGrant`, `RevokeGrant`, `Encrypt`, `Decrypt`, `ReEncrypt`, the four `GenerateDataKey` actions, `Sign`, `Verify`, `GenerateMac` and `VerifyMac` take `DryRun`, each operation whose request botocore gives the member (`kms-request-shapes.json`). A dry run is checked as the call is, so a request the call would refuse keeps its error. A request the call would accept is answered with `DryRunOperationException` (HTTP 400) and changes nothing: no grant is created or removed, and no result is returned. `DryRun` is read as AWS reads it: a boolean, or a string naming one in any case (`true`, `yes`, `y`, `t`, `1`, `false`, `no`, `n`, `f`, `0`), with any other value refused with `SerializationException`. `DryRunModifiers` is not read, so a `Decrypt` or `ReEncrypt` dry run always checks its ciphertext.
+`CreateGrant`, `RetireGrant`, `RevokeGrant`, `Encrypt`, `Decrypt`, `ReEncrypt`, the four `GenerateDataKey` actions, `Sign`, `Verify`, `GenerateMac`, `VerifyMac` and `DeriveSharedSecret` take `DryRun`, each operation whose request botocore gives the member (`kms-request-shapes.json`). A dry run is checked as the call is, so a request the call would refuse keeps its error. A request the call would accept is answered with `DryRunOperationException` (HTTP 400) and changes nothing: no grant is created or removed, and no result is returned. `DryRun` is read as AWS reads it: a boolean, or a string naming one in any case (`true`, `yes`, `y`, `t`, `1`, `false`, `no`, `n`, `f`, `0`), with any other value refused with `SerializationException`. `DryRunModifiers` is not read, so a `Decrypt` or `ReEncrypt` dry run always checks its ciphertext.
 
 Every member botocore's model gives an operation as a boolean (`DryRun`, `MultiRegion`, `BypassPolicyLockoutSafetyCheck`) is read that way before the operation runs, so a number is refused with `SerializationException` (`NUMBER_VALUE can not be converted to a Boolean`). Floci runs no policy lockout safety check, so `BypassPolicyLockoutSafetyCheck` on `CreateKey`, `PutKeyPolicy` and `ReplicateKey` is read for its type alone; IAM gives a number no `kms:BypassPolicyLockoutSafetyCheck`, and such a request never goes on.
+
+## Attested Requests
+
+`Decrypt`, `DeriveSharedSecret`, `GenerateDataKey`, `GenerateDataKeyPair` and `GenerateRandom` take a `Recipient` holding the signed attestation document of an AWS Nitro Enclave or a NitroTPM. Floci verifies the document as AWS documents it for [Nitro Enclaves](https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html) and [NitroTPM](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.html): its COSE signature (ECDSA with SHA-384), its fields and their lengths, and its certificate chain up to the root of the AWS Nitro Attestation PKI. It is refused at 300 seconds old and at more than 150 seconds in the future, as the [KMS developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-attestation-common.html) says. Any document that fails is refused with `ValidationException`; AWS does not publish the message, so the text is Floci's own.
+
+The response carries `CiphertextForRecipient` in place of `Plaintext` (`PrivateKeyPlaintext` for `GenerateDataKeyPair`, `SharedSecret` for `DeriveSharedSecret`): the plaintext in a CMS `EnvelopedData` under the RSA public key of the document, with RSAES-OAEP and SHA-256 over an AES-256-CBC content key. A `Recipient` with no document, or whose document has no public key, is refused and never answered in plaintext.
+
+What a document holds, its limits and the root certificate are vendored from AWS's pages in `tools/aws/sources/kms-attestation.json` by `tools/aws/fetch_kms_attestation.py`, and read by `tools/aws/regen_kms_shapes.py` into `kms-request-shapes.json`.
+
+Only AWS's root is trusted by default, so only a document Nitro hardware signed is taken. To test an attested request without that hardware, sign documents under a root certificate of your own and name its PEM file in `FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH`. Whoever holds that root's private key can attest to anything.
 
 ## IAM Enforcement
 
@@ -348,6 +359,17 @@ Where an operation acts on several resources, the developer guide's [permissions
 `kms:EncryptionContext:<context-key>` holds the value of each pair of the encryption context an `Encrypt`, `Decrypt`, `GenerateDataKey`, `GenerateDataKeyWithoutPlaintext`, `GenerateDataKeyPair` or `GenerateDataKeyPairWithoutPlaintext` request carries, under the pair's key, which a policy names letter case aside, as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-encryption-context) says. Two pairs whose keys differ only in letter case are read as [IAM](iam.md) reads any key a request spells two ways: an `Allow` holds where both pairs match it, a `Deny` applies where either does. `kms:EncryptionContextKeys` holds the key of each of those pairs, without its value, as the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html) says: "This condition key evaluates only the key in each key-value encryption context pair". A request with no encryption context carries neither key. A request S3 sends KMS as the caller, for an object it encrypts or decrypts with a customer managed key, carries the encryption context S3 sends, the object's ARN under `aws:s3:arn` (see [IAM](iam.md)). A `ReEncrypt` carries both keys on each of the two parts it is checked as, from its own side: `kms:ReEncryptFrom` from the `SourceEncryptionContext` it decrypts with, and `kms:ReEncryptTo` from the `DestinationEncryptionContext` it encrypts with. Neither key is read yet from `CreateGrant`'s constraints.
 
 `kms:CallerAccount` holds the caller's account on every action the Service Reference gives it, a request another service sends KMS as the caller included, as the Service Authorization Reference says: "based on the AWS account ID of the caller".
+
+The `kms:RecipientAttestation` keys hold what the verified attestation document of a request's `Recipient` gives them (see [Attested Requests](#attested-requests)): `kms:RecipientAttestation:ImageSha384` and `kms:RecipientAttestation:PCR<n>` the registers of an enclave's document, in lower-case hexadecimal, `kms:RecipientAttestation:NitroTPMPCR<n>` those of a NitroTPM's, and `kms:RecipientAttestationDocumentAgeInSeconds` its age in whole seconds, rounded down. A request with no document, or with one Floci refuses, carries none of them, so a policy requiring one denies it, as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.html) says. `kms:RecipientAttestation:PCR8:ServiceName` holds the AWS service whose certificate signed the enclave's image. The guide says AWS KMS "maintains a mapping of PCR8 values to AWS service names", which AWS does not publish, so the key is absent unless `floci.services.kms.attestation.pcr8-service-names` maps the document's PCR8 to a service:
+
+```yaml
+floci:
+  services:
+    kms:
+      attestation:
+        pcr8-service-names:
+          "<PCR8 in hexadecimal>": ecs.amazonaws.com
+```
 
 `kms:TrailingDaysWithoutKeyUsage` holds, on `DisableKey` and `ScheduleKeyDeletion`, the whole days, rounded down, since the key's last successful cryptographic operation, or, for a key not used since tracking started, since the later of its creation and the start of tracking, as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-trailing-days-without-key-usage) gives it. Floci tracks a key's use from its creation. A key stored before Floci recorded uses starts its tracking when its record is first read, which under IAM enforcement is the first request checked on it, or at its last use where it was used before then, and keeps that start across restarts. The use is recorded on each successful operation the guide's [list of tracked operations](https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html#tracked-crypto-operations) names, on the key its result names, and on both keys of a `ReEncrypt`. That includes the uses another service makes of a key for its caller: writing an SSM `SecureString`, a Glue connection password, a Glue crawler's JDBC password and a Cognito custom sender code. Reading a `SecureString` with decryption makes no KMS request in Floci, so it records no use. A dry run records none. The use is recorded at once, while AWS may take up to an hour. Each key's last use is kept in the `kms-key-usage.json` store, journaled under `persistent` mode, since every use writes one. `GetKeyLastUsage` answers it: the key's `KeyCreationDate`, its `TrackingStartDate`, and a `KeyLastUsage` with the `Operation`, `Timestamp`, `KmsRequestId` and `CloudTrailEventId` of its last use, as [Key last usage](#key-last-usage) gives them, an empty object for a key not used since tracking started.
 
@@ -370,6 +392,7 @@ The same check applies when another service asks KMS, as the caller, to use a ke
 | `FLOCI_SERVICES_KMS_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS` | (none) | Comma separated external key store proxy hosts Floci may call at a private address |
 | `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` | (none) | Base64 encoded 32 byte key sealing external key store proxy secrets at rest |
+| `FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH` | (none) | PEM file of root certificates trusted beside AWS's for attestation documents |
 
 ## Examples
 

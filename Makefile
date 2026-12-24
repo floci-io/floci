@@ -39,11 +39,12 @@
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
 # from botocore's ECR model by tools/aws/regen_ecr_shapes.py.
 # src/main/resources/aws/kms-request-shapes.json, the KMS request shapes, the key members KMS
-# refuses an alias in, the values it takes in a parameter, the quota each operation meets and the
-# key policy of an AWS managed key, is generated from botocore's KMS model, the API reference
-# sentences tools/aws/fetch_kms_parameter_windows.py vendors, the developer guide's resource quotas
-# tools/aws/fetch_kms_resource_quotas.py vendors and its AWS managed key statement
-# tools/aws/fetch_kms_conditions.py vendors by tools/aws/regen_kms_shapes.py.
+# refuses an alias in, the values it takes in a parameter, the quota each operation meets, the
+# key policy of an AWS managed key and the attestation document a request carries, is generated
+# from botocore's KMS model, the API reference sentences tools/aws/fetch_kms_parameter_windows.py
+# vendors, the developer guide's resource quotas tools/aws/fetch_kms_resource_quotas.py vendors,
+# its AWS managed key statement tools/aws/fetch_kms_conditions.py vendors and the attestation
+# document tools/aws/fetch_kms_attestation.py vendors by tools/aws/regen_kms_shapes.py.
 # src/main/resources/aws/codeartifact-request-shapes.json, the constraints of the CodeArtifact requests
 # Floci reads the values of and the values CodeArtifact takes in a parameter, is generated from
 # botocore's CodeArtifact model and the user guide sentences
@@ -1154,6 +1155,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
+	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
+	tools/aws/test_fetch_kms_attestation.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
@@ -1315,7 +1318,9 @@ KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
 	tools/aws/fetch_kms_resource_quotas.py tools/aws/test_fetch_kms_resource_quotas.py tools/aws/regen_kms_shapes.py \
 	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
 	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/sources/kms-condition-keys.json \
-	tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py
+	tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
+	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
+	tools/aws/test_fetch_kms_attestation.py
 CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request-shapes.json \
 	tools/aws/sources/codeartifact-token-lifetimes.json tools/aws/fetch_codeartifact_token_lifetimes.py \
 	tools/aws/test_fetch_codeartifact_token_lifetimes.py tools/aws/regen_codeartifact_shapes.py \
@@ -2000,6 +2005,7 @@ kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference, 
 	$(PYTHON) tools/aws/fetch_kms_parameter_windows.py --verify
 	$(PYTHON) tools/aws/fetch_kms_resource_quotas.py --verify
 	$(PYTHON) tools/aws/fetch_kms_conditions.py --verify
+	$(PYTHON) tools/aws/fetch_kms_attestation.py --verify
 
 kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the pages it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q
