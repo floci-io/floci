@@ -79,7 +79,7 @@ class ApiGatewayIntegrationAuthorizerTest {
         regionResolver = mock(RegionResolver.class);
         when(regionResolver.partitionForRegion("us-east-1")).thenReturn("aws");
         authorizer = new ApiGatewayIntegrationAuthorizer(config, serviceCalls, serviceRoles, roleAccess, catalog,
-                regionResolver, iamEnforcement);
+                regionResolver, iamEnforcement, mock(IamConditionContextResolver.class));
     }
 
     @Test
@@ -244,7 +244,7 @@ class ApiGatewayIntegrationAuthorizerTest {
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), mock(Instance.class), mock(Instance.class),
                 new ResourceArnBuilder(), conditionContext);
         return new ApiGatewayIntegrationAuthorizer(config, serviceCalls, serviceRoles, generated, catalog,
-                regionResolver, iamEnforcement);
+                regionResolver, iamEnforcement, mock(IamConditionContextResolver.class));
     }
 
     private Optional<ServiceCallRefusal> refusal(String credentials, String callerAuthorization) {

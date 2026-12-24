@@ -15,7 +15,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -25,6 +24,7 @@ import java.util.UUID;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -130,7 +130,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodPublishesWhenTheCallersPoliciesAllowIt() throws Exception {
         String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn)))
+        executeAs(apiId, "/send", caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn)))
                 .statusCode(200).body(containsString("MessageId"));
     }
 
@@ -138,7 +138,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodIsRefusedWhenTheCallersPoliciesDoNotAllowThePublish() throws Exception {
         String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn + "-other")))
+        executeAs(apiId, "/send",
+                caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn + "-other")))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
@@ -154,7 +155,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String overPlainHttp = "{\"Effect\":\"Allow\",\"Action\":\"sns:Publish\",\"Resource\":\"" + topicArn
                 + "\",\"Condition\":" + EnforcementFixtures.condition("Bool", "aws:SecureTransport", "false") + "}";
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), overPlainHttp)).statusCode(403)
+        executeAs(apiId, "/send", caller(statement("execute-api:Invoke", "*"), overPlainHttp)).statusCode(403)
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
@@ -165,7 +166,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String direct = "{\"Effect\":\"Deny\",\"Action\":\"sns:Publish\",\"Resource\":\"*\",\"Condition\":"
                 + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "false") + "}";
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn), direct))
+        executeAs(apiId, "/send",
+                caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn), direct))
                 .statusCode(200).body(containsString("MessageId"));
     }
 
@@ -179,7 +181,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         allowPublishTo(otherTopic);
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
-        executeAs(apiId, caller).statusCode(200).body(containsString("MessageId"));
+        executeAs(apiId, "/send", caller).statusCode(200).body(containsString("MessageId"));
     }
 
     @Test
@@ -190,7 +192,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         allowPublishTo(otherTopic);
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
-        executeAs(apiId, caller).statusCode(403)
+        executeAs(apiId, "/send", caller).statusCode(403)
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
@@ -201,7 +203,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         SignedSession caller = caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", otherTopic));
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
-        executeAs(apiId, caller).statusCode(403)
+        executeAs(apiId, "/send", caller).statusCode(403)
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
@@ -328,11 +330,6 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     }
 
     /** A POST of {@code /send} signed for real by {@code caller}'s role session, which is what its token carries. */
-    private static ValidatableResponse executeAs(String apiId, SignedSession caller) throws Exception {
-        return EnforcementFixtures.executeApiPost(RestAssured.port, "/restapis/" + apiId + "/test/_user_request_/send",
-                "{}".getBytes(StandardCharsets.UTF_8), caller, REGION);
-    }
-
     private String createQueue() {
         String queue = name + "-queue";
         String queueUrl = signed("sqs").contentType("application/x-www-form-urlencoded")

@@ -5,6 +5,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -19,6 +20,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -32,8 +35,10 @@ import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -49,8 +54,9 @@ import static org.mockito.Mockito.verify;
  * call is answered with the gateway's 500 "Internal server error" and never reaches the function.
  * An integration that names {@code credentials} invokes as that role, which has to trust API Gateway
  * and be allowed to invoke the function. The caller-passthrough value, {@code arn:...:iam::*:user/*},
- * names the caller instead, and a request carries a caller only once one was authenticated, so on a
- * method that authenticates none the value decides nothing and the function policy decides alone.
+ * names the caller instead, and a request carries a caller only once one was authenticated: on an
+ * {@code AWS_IAM} method the caller has to be allowed to invoke the function, and on a method that
+ * authenticates none the value decides nothing and the function policy decides alone.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -308,6 +314,55 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
     }
 
+    /** API Gateway calls as the caller here, so the function policy's grant to API Gateway is not the caller's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS_PROXY", "AWS"})
+    void onlyAPassedThroughCallerAllowedToInvokeTheFunctionInvokesIt(String type) throws Exception {
+        String functionArn = createFunction("caller-" + suffix());
+        String apiId = createIamApi(type, functionArn);
+        addPermission(functionArn, "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/*/POST/items");
+
+        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*")))
+                .statusCode(500)
+                .header("x-amzn-ErrorType", equalTo("InternalServerErrorException"))
+                .body("message", equalTo("Internal server error"));
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+
+        executeAs(apiId, "/items",
+                caller(allow("execute-api:Invoke", "*"), allow("lambda:InvokeFunction", functionArn)))
+                .statusCode(200).body(containsString("invoked"));
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    /** The call is one a service makes for the principal, whose {@code aws:ViaAWSService} is true. */
+    @Test
+    void aPassedThroughCallersInvokeIsACallThroughAnAwsService() throws Exception {
+        String functionArn = createFunction("caller-" + suffix());
+        String apiId = createIamApi("AWS_PROXY", functionArn);
+        String throughAService = "{\"Effect\":\"Deny\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\","
+                + "\"Condition\":" + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "true") + "}";
+
+        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*"), allow("lambda:InvokeFunction", functionArn),
+                throughAService)).statusCode(500);
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void aPassedThroughCallersPolicySeesTheFunctionsTags() throws Exception {
+        String functionArn = createFunction("caller-" + suffix());
+        String apiId = createIamApi("AWS_PROXY", functionArn);
+        String tagged = "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\",\"Condition\":"
+                + EnforcementFixtures.condition("StringEquals", "aws:ResourceTag/team", "orders") + "}";
+        SignedSession caller = caller(allow("execute-api:Invoke", "*"), tagged);
+
+        executeAs(apiId, "/items", caller).statusCode(500);
+
+        lambda(REGION).body("{\"Tags\":{\"team\":\"orders\"}}").post("/2017-03-31/tags/{arn}", functionArn)
+                .then().statusCode(204);
+        executeAs(apiId, "/items", caller).statusCode(200);
+    }
+
     @Test
     void grantForTheConcreteRequestPathCoversAPathParameterResource() {
         String functionArn = createFunction("path-param-" + suffix());
@@ -384,6 +439,18 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         return UUID.randomUUID().toString().substring(0, 8);
     }
 
+    /** A signed session of a role allowed {@code statements}. */
+    private SignedSession caller(String... statements) {
+        String roleArn = EnforcementFixtures.createRole(roleCleanup, RestAssured.port, ACCOUNT, "/",
+                EnforcementFixtures.uniqueName("caller"),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}");
+        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, "session");
+    }
+
+    private static String allow(String action, String resource) {
+        return EnforcementFixtures.statement("Allow", action, resource);
+    }
+
     private static ValidatableResponse execute(String apiId) {
         return execute(apiId, "/items");
     }
@@ -399,6 +466,13 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     private String createApi(String resourcePath, String httpMethod, String type, String functionArn,
                              String credentials) {
         String apiId = createLambdaRestApi(resourcePath, httpMethod, type, functionArn, credentials);
+        cleanup.push(() -> apiGateway().delete("/restapis/" + apiId).then().statusCode(202));
+        return apiId;
+    }
+
+    /** An API whose {@code AWS_IAM} method passes its caller through to the function. */
+    private String createIamApi(String type, String functionArn) {
+        String apiId = createLambdaRestApi("/items", "POST", "AWS_IAM", type, functionArn, "arn:aws:iam::*:user/*");
         cleanup.push(() -> apiGateway().delete("/restapis/" + apiId).then().statusCode(202));
         return apiId;
     }
