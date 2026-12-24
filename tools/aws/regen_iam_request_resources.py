@@ -466,6 +466,7 @@ import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
 import fetch_secretsmanager_required_permissions
 import fetch_ses_address_conditions
+import fetch_ses_override_permissions
 import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
 import fetch_sqs_owner_accounts
@@ -9523,8 +9524,10 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
     is checked on the identity of its `FromEmailAddress` unless it names a `FromEmailAddressIdentityArn`, "the email
     address specified in the FromEmailAddress parameter". A source reads the key in its own client's model: its entries
     of another client's requests are not its. The reader takes an ARN member's X-header as the member
-    (`headerArns`)."""
+    (`headerArns`). A send a vendored source says is checked alike with one of those on what its request uses is checked
+    so too (`alike_key_resources`)."""
     found: dict[str, list[dict]] = {}
+    read_from: dict[tuple[str, str, str], set[str]] = {}
     for source in KEY_RESOURCE_SOURCES:
         document = json.loads(source.OUTPUT.read_text(encoding="utf-8"))
         named = document["identity"]
@@ -9549,22 +9552,91 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
                 raise ValueError(f"{source.__name__} reads {named['key']} for {operation}, which the file reads not")
             members = {path.split(".", 1)[0] for path in given.get("paths", [])}
             headers = set(given.get("headers", {}).get("names", []))
-            unless = set()
-            for resource in operations[operation]["resources"]:
-                member = resource.get("arn", "")
-                if not re.fullmatch(r"\w+", member):
-                    continue
-                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(models, name, member) or ""))
-                unless.update((member, match.group("member")) for match in ADDRESS_MEMBER_RE.finditer(text)
-                              if match.group("member") in members)
-                unless.update((member, "^" + match.group("header")) for match in ADDRESS_HEADER_RE.finditer(text)
-                              if match.group("header") in headers)
+            read_from[(operation, api, named["key"])] = members
             found.setdefault(operation, []).append({"type": named["type"], "variable": variables[0],
                                                     "key": named["key"],
-                                                    "unless": [{"member": member, "covers": covers}
-                                                               for member, covers in sorted(unless)],
+                                                    "unless": _covering(operations, models, operation, members,
+                                                                        headers),
                                                     "apis": [api]})
+    alike_key_resources(found, read_from, operations, namespaces, data)
     return with_key_defaults(dict(sorted(found.items())), operations, data, formats)
+
+
+def _covering(operations: dict[str, dict], models: dict[str, dict], operation: str, members: set[str],
+              headers: set[str]) -> list[dict]:
+    """The ARN members of the operation's request naming the resource a key's value names instead, each with the place
+    of the value it covers (`key_resources`): those whose botocore documentation names one of `members`, the members
+    the key is read from (`ADDRESS_MEMBER_RE`), or one of `headers`, the raw message's lines it is read from where they
+    stand in for them (`ADDRESS_HEADER_RE`, `^<line>`)."""
+    name = operation.split(":", 1)[1]
+    unless = set()
+    for resource in operations[operation]["resources"]:
+        member = resource.get("arn", "")
+        if not re.fullmatch(r"\w+", member):
+            continue
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(models, name, member) or ""))
+        unless.update((member, match.group("member")) for match in ADDRESS_MEMBER_RE.finditer(text)
+                      if match.group("member") in members)
+        unless.update((member, "^" + match.group("header")) for match in ADDRESS_HEADER_RE.finditer(text)
+                      if match.group("header") in headers)
+    return [{"member": member, "covers": covers} for member, covers in sorted(unless)]
+
+
+def _described(member: dict) -> tuple[str, str]:
+    """A request member's shape and the text of its botocore documentation, markup and runs of space aside."""
+    text = re.sub(r"<[^>]+>", " ", member.get("documentation", ""))
+    return member.get("shape", ""), re.sub(r"\s+", " ", text).strip()
+
+
+# The vendored sentences naming sends each checked alike on what its request uses, with the resource types they name:
+# the SES developer guide's page on configuration overrides, "Permission to send the email, such as ses:SendEmail or
+# ses:SendBulkEmail on the identity and configuration set that the request uses."
+ALIKE_SOURCES = (fetch_ses_override_permissions,)
+
+
+def alike_key_resources(found: dict[str, list[dict]], read_from: dict[tuple[str, str, str], set[str]],
+                        operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path) -> None:
+    """Gives each operation authorized as an action a vendored source says is checked alike with others on what its
+    request uses (`ALIKE_SOURCES`: the actions and the resource types the source names), for each API another of those
+    actions' operations is checked on a resource of such a type a key's value names in (`key_resources`), where it is
+    checked on none of that type for the API, that resource: the same type, variable and key, the key read as that
+    operation reads it (`readAs`), and the ARN members of its own request naming the resource instead (`_covering`).
+    Its request has to carry each member the key is read from in the other's, with the same shape and documentation
+    (`_described`), so the key holds the same thing of both: SES's v2 SendBulkEmail is checked on the identity of its FromEmailAddress,
+    "The email address to use as the "From" address for the email", unless it names a FromEmailAddressIdentityArn,
+    as its v2 SendEmail is. An operation of no such API's model is not given one there."""
+    for source in ALIKE_SOURCES:
+        document = json.loads(source.OUTPUT.read_text(encoding="utf-8"))
+        for requirement in document["requirements"]:
+            given = [(operation, spec) for operation, specs in sorted(found.items()) for spec in specs
+                     if operations[operation]["action"] in requirement["own"] and spec["type"] in requirement["on"]]
+            for operation in sorted(name for name, entry in operations.items()
+                                    if entry["action"] in requirement["own"]):
+                namespace, name = operation.split(":", 1)
+                models = load_models(data, set(namespaces.get(namespace, [])))
+                for other, spec in given:
+                    if operations[other]["action"] == operations[operation]["action"]:
+                        continue
+                    for api in spec["apis"]:
+                        model = next((model for model in models.values() if
+                                      f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}" == api),
+                                     None)
+                        own = _request_members(model, operation)
+                        if not own or any(each["type"] == spec["type"] and api in each["apis"]
+                                          for each in found.get(operation, [])):
+                            continue
+                        theirs = _request_members(model, other)
+                        members = read_from[(other, api, spec["key"])]
+                        unlike = sorted(member for member in members
+                                        if member not in own or _described(own[member]) != _described(theirs[member]))
+                        if unlike:
+                            raise ValueError(f"{source.__name__} says {operations[operation]['action']} is checked "
+                                             f"alike with {operations[other]['action']} on the {spec['type']} its "
+                                             f"request uses, but its {api} request carries no {', '.join(unlike)} "
+                                             f"as {other}'s does")
+                        found.setdefault(operation, []).append({
+                            "type": spec["type"], "variable": spec["variable"], "key": spec["key"], "readAs": other,
+                            "unless": _covering(operations, models, operation, members, set()), "apis": [api]})
 
 
 # The vendored sources naming what a request's sending identity uses by default where the request leaves a member out
@@ -9951,7 +10023,9 @@ def validate(document: dict) -> list[str]:
     keyed = document.get("keyResources", {})
     if not isinstance(keyed, dict) or not all(
             operation in operations and isinstance(specs, list) and specs and all(
-                isinstance(spec, dict) and set(spec) - {"defaults"} == {"type", "variable", "key", "unless", "apis"}
+                isinstance(spec, dict) and set(spec) - {"defaults", "readAs"} == {"type", "variable", "key", "unless",
+                                                                                   "apis"}
+                and ("readAs" not in spec or spec["readAs"] in operations and spec["readAs"] != operation)
                 and spec["type"] in document.get("arnFormats", {}).get(namespace_of(operation), {})
                 and f"${{{spec['variable']}}}" in document["arnFormats"][namespace_of(operation)][spec["type"]]
                 and re.fullmatch(r"[\w-]+:\w+", str(spec["key"]))
@@ -9972,7 +10046,8 @@ def validate(document: dict) -> list[str]:
                     for default in spec.get("defaults", [])) for spec in specs)
             for operation, specs in keyed.items()):
         problems.append("keyResources is not, by operation the file reads, the resources a condition key's value "
-                        "names, each with its type, the variable it fills, the key, the ARN members naming the "
+                        "names, each with its type, the variable it fills, the key, the operation it is read as, "
+                        "where another, the ARN members naming the "
                         "resource instead with the place of the value each covers, the APIs it is read for, and what "
                         "it records by default that a request leaving a member out uses, of a type the operation acts "
                         "on")

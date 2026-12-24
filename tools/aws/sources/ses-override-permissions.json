@@ -2,7 +2,7 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/ses/latest/dg/configuration-overrides.html",
     "fetcher": "tools/aws/fetch_ses_override_permissions.py",
-    "retrieved": "2026-12-22",
+    "retrieved": "2026-12-24",
     "note": "The sentences of the Amazon SES developer guide's page on configuration overrides saying where a send request carries them, what each of their members is, what a request containing one requires beside its own action and the condition keys that action is checked with, each copied as it stands with the names it gives; and each row of its categories table, with the settings it names."
   },
   "parameter": {
@@ -38,6 +38,10 @@
       "own": [
         "ses:SendEmail",
         "ses:SendBulkEmail"
+      ],
+      "on": [
+        "identity",
+        "configuration-set"
       ],
       "action": "ses:ApplyTrackingConfigurationOverrides"
     }

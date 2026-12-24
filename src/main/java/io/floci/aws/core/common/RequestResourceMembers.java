@@ -768,11 +768,14 @@ final class RequestResourceMembers {
      * identity whose policy "permits you to send for the email address specified in the Source parameter", and
      * SendRawEmail's {@code FromArn} the one for "a particular "From" address in the header of the raw email", which
      * gives the key only where the request names no Source; a measurement on AWS refuses a v2 SendEmail on the
-     * identity of its {@code FromEmailAddress}, which its {@code FromEmailAddressIdentityArn} covers. What the resource
-     * records by default that a request leaving a member out uses ({@code defaults}, {@link KeyDefault}) is read
-     * whatever names the resource.
+     * identity of its {@code FromEmailAddress}, which its {@code FromEmailAddressIdentityArn} covers. The key is read
+     * as a request of {@code readAs} reads it, the operation itself unless a vendored source says it is checked alike
+     * with another on what its request uses: SES's guide grants "ses:SendEmail or ses:SendBulkEmail on the identity and
+     * configuration set that the request uses", so a v2 SendBulkEmail's {@code FromEmailAddress} is read as its v2
+     * SendEmail's is. What the resource records by default that a request leaving a member out uses
+     * ({@code defaults}, {@link KeyDefault}) is read whatever names the resource.
      */
-    record KeyResource(String type, String variable, String key, List<Unless> unless, List<String> apis,
+    record KeyResource(String type, String variable, String key, String readAs, List<Unless> unless, List<String> apis,
                        List<KeyDefault> defaults) {
     }
 
@@ -1263,10 +1266,10 @@ final class RequestResourceMembers {
 
     /**
      * By operation, the resources a condition key's value names ({@link KeyResource}). One of a type with no format,
-     * filling no variable of it, from a key the request condition keys table reads the operation's request for no
-     * value of, or a key holding an ARN, or giving way to a member the operation reads no ARN from, could never be
-     * read, and fails the table, as does a default of a type the operation acts not on or that has no format, read from
-     * no member of a description, or for a request leaving no member out ({@link #keyDefaults}).
+     * filling no variable of it, from a key the request condition keys table reads the request of the operation it is
+     * read as for no value of, or a key holding an ARN, or giving way to a member the operation reads no ARN from,
+     * could never be read, and fails the table, as does a default of a type the operation acts not on or that has no
+     * format, read from no member of a description, or for a request leaving no member out ({@link #keyDefaults}).
      */
     private static Map<String, List<KeyResource>> keyResources(JsonNode operations,
                                                                Map<String, List<Resource>> entries,
@@ -1280,6 +1283,7 @@ final class RequestResourceMembers {
                 String type = JsonNodes.asText(spec.path("type"), "");
                 String variable = JsonNodes.asText(spec.path("variable"), "");
                 String key = JsonNodes.asText(spec.path("key"), "");
+                String readAs = JsonNodes.asText(spec.path("readAs"), name);
                 ArnFormat format = formats.getOrDefault(name.substring(0, name.indexOf(':')), Map.of()).get(type);
                 List<String> covers = spec.path("unless").valueStream()
                         .map(unless -> JsonNodes.asText(unless.path("covers"), "")).toList();
@@ -1288,18 +1292,21 @@ final class RequestResourceMembers {
                                 JsonNodes.asText(given.path("covers"), "").startsWith("^"))).toList();
                 List<String> apis = spec.path("apis").valueStream().map(api -> JsonNodes.asText(api, "")).toList();
                 if (format == null || !format.format().contains("${" + variable + "}")
-                        || !RequestConditionKeys.requestKeys(name).contains(key) || RequestConditionKeys.takesArns(key)
+                        || !RequestConditionKeys.requestKeys(readAs).contains(key)
+                        || RequestConditionKeys.takesArns(key)
+                        || spec.has("readAs") && (readAs.equals(name) || !entries.containsKey(readAs))
                         || unless.stream().anyMatch(given -> entries.getOrDefault(name, List.of()).stream()
                                 .noneMatch(resource -> given.member().equals(resource.arn())))
-                        || covers.stream().anyMatch(place -> !coversKey(name, key, place))
+                        || covers.stream().anyMatch(place -> !coversKey(readAs, key, place))
                         || apis.isEmpty() || !apis.stream().allMatch(api -> API.matcher(api).matches())) {
                     throw new IllegalStateException(RESOURCE_NAME + " names a resource of " + name + " by the key "
                             + spec + ", no variable of a type with a format filled from a key its request carries, "
                             + "giving way to members it reads an ARN from, for its APIs");
                 }
-                keyed.add(new KeyResource(type, variable, key, unless, apis, keyDefaults(name, spec.get("defaults"),
-                        formats.getOrDefault(name.substring(0, name.indexOf(':')), Map.of()),
-                        actsOn.getOrDefault(name, List.of()))));
+                keyed.add(new KeyResource(type, variable, key, readAs, unless, apis,
+                        keyDefaults(name, spec.get("defaults"),
+                                formats.getOrDefault(name.substring(0, name.indexOf(':')), Map.of()),
+                                actsOn.getOrDefault(name, List.of()))));
             });
             found.put(name, List.copyOf(keyed));
         });

@@ -1223,8 +1223,10 @@ public final class RequestResources {
      * its message's From line is checked on the Source's identity still; one covering a member covers the header
      * lines standing in for it too. A member giving no such ARN names no resource, so the key's stands, as the handler
      * sends from the caller's own identity then. The key is read as {@link IamConditionContextResolver#keyValues}
-     * reads it from {@code request}. What the resource records by default that the request uses is read first,
-     * whatever names the resource ({@link #defaulted}).
+     * reads it from {@code request} for the operation the resource is read as
+     * ({@link RequestResourceMembers.KeyResource#readAs}): a v2 SendBulkEmail's as its v2 SendEmail's. What the
+     * resource records by default that the request uses is read first, whatever names the resource
+     * ({@link #defaulted}).
      */
     private static List<String> keyed(RequestResourceMembers.Table table, String operation, Predicate<String> reads,
                                       Map<String, String> form, JsonNode body, SentRequest request, String partition,
@@ -1234,13 +1236,18 @@ public final class RequestResources {
         Set<String> arns = new LinkedHashSet<>();
         for (RequestResourceMembers.KeyResource resource : keyed) {
             RequestResourceMembers.ArnFormat format = formats(table, operation).get(resource.type());
-            if (resource.apis().stream().noneMatch(reads)) {
+            // A request whose API is not known is read for the resources of its own wire shape's APIs alone, as the
+            // key is read from their members alone: a v2 SendEmail's JSON body gives v1's none.
+            boolean query = !request.form().isEmpty();
+            if (resource.apis().stream().noneMatch(reads)
+                    || resource.apis().stream().noneMatch(api -> Api.sends(api, query))) {
                 continue;
             }
-            List<String> values = IamConditionContextResolver.keyValues(operation, resource.key(), request);
+            List<String> values = IamConditionContextResolver.keyValues(resource.readAs(), resource.key(), request);
             defaulted(arns, resource, values, formats(table, operation), form, body,
                     request.only(namingInstead(table, operation, resource)), region, stored);
-            boolean fromHeaders = IamConditionContextResolver.readsFromHeaders(operation, resource.key(), request);
+            boolean fromHeaders = IamConditionContextResolver.readsFromHeaders(resource.readAs(), resource.key(),
+                    request);
             if (resource.unless().stream().filter(unless -> !unless.header() || fromHeaders)
                     .flatMap(unless -> arnValues(operation, form, body, unless.member()).stream())
                     .anyMatch(value -> format.pattern().matcher(value).matches())) {

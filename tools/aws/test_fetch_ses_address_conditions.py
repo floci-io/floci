@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests for fetch_ses_address_conditions.py, on pages in the markup of SES's developer guide and API references, a
-guide page in the shape of AWS's data perimeter examples, and a capture in the shape of the published measurement."""
+guide page in the shape of AWS's data perimeter examples, a capture in the shape of the published measurement, and one
+in the shape of AWS's evaluation suite's wire captures."""
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -82,13 +84,16 @@ SAMPLE = ("# Amazon SES v2\n\n## Data perimeter controls\n\nIntro.\n\n## Email s
 FROM = "probe@example.invalid"
 REFUSED = ("User 'arn:aws:sts::000000000000:assumed-role/probe-role/classic-{session}' is not authorized to perform "
            "'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:{resource}'")
+RAW_FROM = {"in": "RawMessage.Data", "names": ["From"], "instances": "first"}
 EMULATED = {"keys": [
     {"key": "ses:Recipients", "form": "addrSpec",
-     "request": {"SendEmail": {"paths": ["Destination.ToAddresses"]}, "SendRawEmail": {"paths": ["Destinations"]}}},
+     "request": {"SendEmail": {"paths": ["Destination.ToAddresses"]}, "SendRawEmail": {
+         "paths": ["Destinations"], "headers": {"in": "RawMessage.Data", "names": ["To", "Cc", "Bcc"],
+                                                "instances": "every"}}}},
     {"key": "ses:FromAddress", "form": "addrSpec",
-     "request": {"SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"]}}},
+     "request": {"SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"], "headers": RAW_FROM}}},
     {"key": "ses:FromDisplayName", "form": "displayName",
-     "request": {"SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"]}}},
+     "request": {"SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"], "headers": RAW_FROM}}},
     {"key": "ses:FeedbackAddress", "form": "addrSpec",
      "request": {"SendEmail": {"paths": ["ReturnPath"]}, "SendRawEmail": {"paths": ["ReturnPath"]}}}]}
 
@@ -105,7 +110,12 @@ MODELS = {"ses": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequ
           "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
                                    "GetEmailIdentity": {"input": {"shape": "GetEmailIdentityRequest"},
                                                         "output": {"shape": "GetEmailIdentityResponse"}}},
-                    "shapes": {"SendEmailRequest": structure(*V2_MEMBERS, "ConfigurationSetName"),
+                    "shapes": {"SendEmailRequest": {"type": "structure", "members": {
+                        **structure(*V2_MEMBERS, "ConfigurationSetName")["members"],
+                        "Content": {"shape": "EmailContent"}}},
+                               "EmailContent": {"type": "structure", "members": {"Raw": {"shape": "RawMessage"}}},
+                               "RawMessage": {"type": "structure", "members": {"Data": {"shape": "RawMessageData"}}},
+                               "RawMessageData": {"type": "blob"},
                                "GetEmailIdentityRequest": structure("EmailIdentity"),
                                "GetEmailIdentityResponse": structure("ConfigurationSetName")}}}
 
@@ -173,9 +183,32 @@ def measured(resource: str = f"identity/{FROM}", extra: dict | None = None) -> s
                        "calls": calls + ([extra] if extra else [])})
 
 
+SENDER = "probe-rawhdr@example.com"
+UNVERIFIED = "Email address is not verified. The following identities failed the check in region US-WEST-2: {}"
+STEPS = [({"Destination": {"ToAddresses": ["success@simulator.amazonses.com"]}},
+          "To: success@simulator.amazonses.com\r\nSubject: p", "Missing required header 'From'."),
+         ({}, f"From: {SENDER}\r\nSubject: p", "Missing required header 'To'."),
+         ({"Destination": {"ToAddresses": ["success@simulator.amazonses.com"]}},
+          f"From: {SENDER}\r\nFrom: other@example.com\r\nSubject: p", "There can be only one From address."),
+         ({}, f"From: {SENDER}\r\nTo: success@simulator.amazonses.com\r\nSubject: p", UNVERIFIED.format(SENDER)),
+         ({"FromEmailAddress": "{{sender}}@example.com",
+           "Destination": {"ToAddresses": ["success@simulator.amazonses.com"]}},
+          f"From: {SENDER}\r\nSubject: p", UNVERIFIED.format("{{sender}}@example.com"))]
+TASK = "SendEmail Raw content takes its sender and recipients from the MIME headers when the request omits them."
+
+
+def capture(steps: list[tuple] | None = None) -> str:
+    return json.dumps({"id": "sesv2-send-email-raw-message-header-resolution", "task": TASK, "steps": [
+        {"index": index, "service": "sesv2", "operation": "SendEmail",
+         "input": {"method": "POST", "path": "/v2/email/outbound-emails", "body": {
+             **given, "Content": {"Raw": {"Data": base64.b64encode((message + "\r\n\r\nbody").encode()).decode()}}}},
+         "output": {"status": 400, "body": {"message": answer}}}
+        for index, (given, message, answer) in enumerate(STEPS if steps is None else steps, start=1)]})
+
+
 def pages(**replaced) -> dict[str, str]:
     found = {f.ACCESS: access(), f.TRANSACTIONAL: transactional(), f.SAMPLES: SAMPLE, f.MEASURED: measured(),
-             f.MANAGING: page(APPLIED), f.MAIL_MANAGER: page(INCLUDED),
+             f.MANAGING: page(APPLIED), f.MAIL_MANAGER: page(INCLUDED), f.CAPTURE: capture(),
              V2.format("SendEmail"): send_email(), V2.format("Destination"): destination(),
              V1.format("SendBounce"): send_bounce()}
     found.update(replaced)
@@ -188,13 +221,16 @@ def build(read: dict[str, str]) -> dict:
 
 def test_each_address_is_read_from_the_member_the_reference_gives_it_on_the_apis_the_emulator_does_not_read_it_on():
     built = build(pages())
+    from_line = {"in": "Content.Raw.Data", "names": ["From"], "instances": "first"}
     assert [(entry["key"], entry["client"], entry["form"], entry["request"]) for entry in built["keys"]] == [
         ("ses:FeedbackAddress", "sesv2", "addrSpec", {"SendEmail": {"paths": ["FeedbackForwardingEmailAddress"]}}),
         ("ses:FromAddress", "ses", "addrSpec", {"SendBounce": {"paths": ["BounceSender"]}}),
-        ("ses:FromAddress", "sesv2", "addrSpec", {"SendEmail": {"paths": ["FromEmailAddress"]}}),
-        ("ses:FromDisplayName", "sesv2", "displayName", {"SendEmail": {"paths": ["FromEmailAddress"]}}),
+        ("ses:FromAddress", "sesv2", "addrSpec", {"SendEmail": {"paths": ["FromEmailAddress"], "headers": from_line}}),
+        ("ses:FromDisplayName", "sesv2", "displayName", {"SendEmail": {"paths": ["FromEmailAddress"],
+                                                                       "headers": from_line}}),
         ("ses:Recipients", "sesv2", "addrSpec", {"SendEmail": {"paths": [
-            "Destination.ToAddresses", "Destination.CcAddresses", "Destination.BccAddresses"]}})]
+            "Destination.ToAddresses", "Destination.CcAddresses", "Destination.BccAddresses"], "headers": {
+            "in": "Content.Raw.Data", "names": ["To", "Cc", "Bcc"], "instances": "every"}}})]
     recipients = built["keys"][-1]["sentences"]["SendEmail"]
     assert recipients["Destination"] == V2_MEMBERS["Destination"][0]
     assert recipients["Destination.CcAddresses"] == DESTINATION["CcAddresses"]
@@ -302,7 +338,7 @@ def test_a_key_the_emulator_does_not_read_is_not_read_here():
 def test_a_member_used_only_for_sending_authorization_is_not_the_address():
     quoting = {**V2_MEMBERS, "FromEmailAddressIdentityArn": (AUTHORIZATION.format('"From" address'), None)}
     built = build(pages(**{V2.format("SendEmail"): send_email(quoting)}))
-    assert built["keys"][2]["request"] == {"SendEmail": {"paths": ["FromEmailAddress"]}}
+    assert built["keys"][2]["request"]["SendEmail"]["paths"] == ["FromEmailAddress"]
 
 
 def test_two_members_quoting_the_address_are_refused():
@@ -402,18 +438,87 @@ def test_stale_compares_what_the_pages_give_now(monkeypatch):
     read = pages()
     vendored = build(read)
     given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING],
-             read[f.MAIL_MANAGER])
+             read[f.MAIL_MANAGER], read[f.CAPTURE])
     assert not f.stale(vendored, *given, fetch=read.__getitem__)
     reworded = {**read, V2.format("Destination"): destination({**DESTINATION, "CcAddresses": DESTINATION[
         "CcAddresses"].replace("carbon copy", "courtesy copy")})}
     assert f.stale(vendored, *given, fetch=reworded.__getitem__)
     undefaulted = (read[f.ACCESS], transactional(defaulted=DEFAULTED.replace("ConfigurationSetName", "TenantName")),
-                   read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING], read[f.MAIL_MANAGER])
+                   read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING], read[f.MAIL_MANAGER], read[f.CAPTURE])
     models = {**MODELS, "sesv2": {**MODELS["sesv2"], "shapes": {
-        **MODELS["sesv2"]["shapes"], "SendEmailRequest": structure(*V2_MEMBERS, "ConfigurationSetName", "TenantName"),
+        **MODELS["sesv2"]["shapes"], "SendEmailRequest": {"type": "structure", "members": {
+            **structure(*V2_MEMBERS, "ConfigurationSetName", "TenantName")["members"],
+            "Content": {"shape": "EmailContent"}}},
         "GetEmailIdentityResponse": structure("ConfigurationSetName", "TenantName")}}}
     monkeypatch.setattr(f, "botocore_models", lambda: (models, "botocore test"))
     assert f.stale(vendored, *undefaulted, fetch=read.__getitem__)
     monkeypatch.setattr(f, "botocore_models", lambda: (MODELS, "botocore test"))
-    unnamed = (*given[:5], page(INCLUDED.replace(' and <code class="code">ses:SendRawEmail</code>', "")))
+    unnamed = (*given[:5], page(INCLUDED.replace(' and <code class="code">ses:SendRawEmail</code>', "")), given[6])
     assert f.stale(vendored, *unnamed, fetch=read.__getitem__)
+    unrefused = (*given[:6], capture([step for step in STEPS if "'To'" not in step[2]]))
+    assert f.stale(vendored, *unrefused, fetch=read.__getitem__)
+
+
+def test_a_v2_raw_message_stands_in_with_the_lines_the_emulator_reads_for_the_members_the_capture_shows_it_does():
+    built = build(pages())
+    assert built["raw"]["in"] == "Content.Raw.Data"
+    assert built["raw"]["task"] == TASK
+    assert [(each["line"], each["members"], each["keys"], each["refused"], each["passed"])
+            for each in built["raw"]["lines"]] == [
+        ("From", ["FromEmailAddress"], ["ses:FromAddress", "ses:FromDisplayName"], 1, [3, 4]),
+        ("To", ["Destination"], ["ses:Recipients"], 2, [4])]
+    assert [step["answer"] for step in built["raw"]["steps"]] == [answer for _, _, answer in STEPS]
+    assert "headers" not in built["keys"][0]["request"]["SendEmail"]
+
+
+def test_a_capture_refusing_no_send_for_a_line_it_lacks_is_refused():
+    with pytest.raises(ValueError, match="refuses no raw send for a header line its message lacks"):
+        build(pages(**{f.CAPTURE: capture([step for step in STEPS if "Missing" not in step[2]])}))
+
+
+def test_a_capture_sending_another_operation_too_is_refused():
+    other = json.loads(capture())
+    other["steps"][0]["operation"] = "SendBulkEmail"
+    with pytest.raises(ValueError, match="sends 2 operations, not one botocore models"):
+        build(pages(**{f.CAPTURE: json.dumps(other)}))
+
+
+def test_a_line_no_send_leaving_its_member_out_gets_past_is_refused():
+    with pytest.raises(ValueError, match="refuses step 2 for no 'To' line"):
+        build(pages(**{f.CAPTURE: capture([step for step in STEPS if step[2] != UNVERIFIED.format(SENDER)])}))
+
+
+def test_a_line_no_row_names_is_refused():
+    steps = [(given, message, "Missing required header 'Subject'.") if index == 0 else (given, message, answer)
+             for index, (given, message, answer) in enumerate(STEPS)]
+    with pytest.raises(ValueError, match="refuses step 1 for no 'Subject' line"):
+        build(pages(**{f.CAPTURE: capture(steps)}))
+
+
+def test_a_line_the_emulator_reads_the_key_from_none_of_is_refused(tmp_path, monkeypatch):
+    emulated = json.loads(json.dumps(EMULATED))
+    del emulated["keys"][0]["request"]["SendRawEmail"]["headers"]
+    source = tmp_path / "unheaded.json"
+    source.write_text(json.dumps(emulated))
+    monkeypatch.setattr(f, "EMULATOR_SOURCE", source)
+    with pytest.raises(ValueError, match="reads ses:Recipients in a raw message from no 'To' line"):
+        build(pages())
+
+
+def test_a_line_refused_twice_that_the_emulator_reads_every_one_of_is_refused(tmp_path, monkeypatch):
+    emulated = json.loads(json.dumps(EMULATED))
+    for entry in emulated["keys"][1:3]:
+        entry["request"]["SendRawEmail"]["headers"] = {**RAW_FROM, "instances": "every"}
+    source = tmp_path / "every.json"
+    source.write_text(json.dumps(emulated))
+    monkeypatch.setattr(f, "EMULATOR_SOURCE", source)
+    with pytest.raises(ValueError, match="refuses two 'From' lines, which AWS's emulator reads every one of"):
+        build(pages())
+
+
+@pytest.mark.parametrize("index,named", [(3, "other@example.com"), (4, SENDER)])
+def test_a_sender_refusal_naming_another_address_than_the_line_or_member_is_refused(index, named):
+    steps = [(given, message, UNVERIFIED.format(named)) if at == index else (given, message, answer)
+             for at, (given, message, answer) in enumerate(STEPS)]
+    with pytest.raises(ValueError, match=f"refuses step {index + 1} naming"):
+        build(pages(**{f.CAPTURE: capture(steps)}))

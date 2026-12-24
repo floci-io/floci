@@ -2035,8 +2035,8 @@ class RequestResourceMembersTest {
                  "FeedbackForwardingEmailAddressIdentityArn": "arn:aws:ses:us-east-1:111122223333:identity/example.com",
                  "Destination": {"ToAddresses": ["to@example.com"]}, "Content": {"Raw": {"Data": "AA=="}}}"""),
                 "aws", "us-east-1", "000000000000", stored);
-        // Sent with no route, the body is read for both APIs' entries, v1's keeping none of its members.
-        assertEquals(Set.of(Set.of(), Set.of("FromEmailAddressIdentityArn", "Content")), read.stream()
+        // Sent with no route, the body is read for the entries of its own wire shape's APIs alone, v2's.
+        assertEquals(Set.of(Set.of("FromEmailAddressIdentityArn", "Content")), read.stream()
                 .map(request -> request.body().properties().stream().map(Map.Entry::getKey)
                         .collect(Collectors.toSet())).collect(Collectors.toSet()));
     }
@@ -2066,6 +2066,7 @@ class RequestResourceMembersTest {
                 }
                 """);
         assertEquals(List.of(new RequestResourceMembers.KeyResource("identity", "IdentityName", "ses:FromAddress",
+                        "ses:SendRawEmail",
                         List.of(new RequestResourceMembers.Unless(new Member("SourceArn", false), false)),
                         List.of("query/2010-12-01"), List.of(new RequestResourceMembers.KeyDefault("configuration-set",
                                 "ConfigurationSetName", List.of(new Member("ConfigurationSetName", false)))))),
@@ -2081,6 +2082,7 @@ class RequestResourceMembersTest {
                 "{\"unless\": [{\"member\": \"FromArn\", \"covers\": \"Source\"}]}",
                 "{\"unless\": [{\"member\": \"SourceArn\", \"covers\": \"ReturnPath\"}]}",
                 "{\"unless\": [{\"member\": \"SourceArn\", \"covers\": \"^Sender\"}]}", "{\"apis\": []}",
+                "{\"readAs\": \"ses:SendRawEmail\"}", "{\"readAs\": \"ses:SendEmail\"}",
                 "{\"apis\": [\"query\"]}", "{\"defaults\": []}", "{\"defaults\": \"configuration-set\"}",
                 "{\"defaults\": [" + set.replace("\"configuration-set\"", "\"template\"") + "]}",
                 "{\"defaults\": [" + set.replace("\"configuration-set\"", "\"pool\"") + "]}",
@@ -2093,6 +2095,100 @@ class RequestResourceMembersTest {
             MAPPER.readTree(refused).properties().forEach(field -> spec.set(field.getKey(), field.getValue()));
             assertThrows(IllegalStateException.class, () -> parse(changed.toString()), refused);
         }
+    }
+
+    /**
+     * The table gives a resource a condition key's value names read as another operation reads the key where it says
+     * so ({@code readAs}), from a key that operation's request carries: SES's v2 SendBulkEmail's
+     * {@code ses:FromAddress} read as its v2 SendEmail's, which SendBulkEmail's own request carries for no action.
+     */
+    @Test
+    void aKeyResourceIsReadAsTheOperationItNames() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"ses": ["sesv2"]},
+                  "arnFormats": {"ses": {
+                    "identity": "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"}},
+                  "keyResources": {"ses:SendBulkEmail": [{"type": "identity", "variable": "IdentityName",
+                    "key": "ses:FromAddress", "readAs": "ses:SendEmail",
+                    "unless": [{"member": "FromEmailAddressIdentityArn", "covers": "FromEmailAddress"}],
+                    "apis": ["rest-json/2019-09-27"]}]},
+                  "operations": {
+                    "ses:SendBulkEmail": {"types": ["identity"],
+                      "resources": [{"types": ["identity"], "arn": "FromEmailAddressIdentityArn"}]},
+                    "ses:SendEmail": {"types": ["identity"],
+                      "resources": [{"types": ["identity"], "arn": "FromEmailAddressIdentityArn"}]}}
+                }
+                """);
+        assertEquals("ses:SendEmail", parse(document.toString()).keyResources().get("ses:SendBulkEmail").getFirst()
+                .readAs());
+        ObjectNode own = document.deepCopy();
+        ((ObjectNode) own.path("keyResources").path("ses:SendBulkEmail").path(0)).remove("readAs");
+        assertThrows(IllegalStateException.class, () -> parse(own.toString()));
+    }
+
+    /**
+     * A v2 bulk send is checked on the identity and configuration set it uses as a v2 send is, as the SES developer
+     * guide grants "ses:SendEmail or ses:SendBulkEmail on the identity and configuration set that the request uses":
+     * on the identity of its {@code FromEmailAddress}, read as the send reads {@code ses:FromAddress}, unless its
+     * {@code FromEmailAddressIdentityArn}, for "the email address specified in the FromEmailAddress parameter", names
+     * one, and, naming no configuration set, on its sending identity's default. Its
+     * {@code FeedbackForwardingEmailAddressIdentityArn} covers no From address.
+     */
+    @Test
+    void aV2BulkSendIsCheckedOnTheIdentityAndConfigurationSetItUses() {
+        String defaulted = "arn:aws:ses:us-east-1:000000000000:configuration-set/defaulted";
+        String named = "arn:aws:ses:us-east-1:000000000000:configuration-set/named";
+        String from = "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com";
+        String owner = "arn:aws:ses:us-east-1:000000000000:identity/example.com";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.describedByKey(any(), eq("sender@example.com"), eq("ConfigurationSetName"), any(),
+                eq("us-east-1"))).thenReturn(Optional.of(defaulted));
+        String sender = "\"FromEmailAddress\": \"Sender <sender@example.com>\"";
+        assertEquals(List.of(defaulted, from), sesV2("SendBulkEmail", sender, stored));
+        assertEquals(List.of(from), sesV2("SendBulkEmail", sender, null));
+        assertEquals(List.of(owner, defaulted), sesV2("SendBulkEmail",
+                sender + ", \"FromEmailAddressIdentityArn\": \"" + owner + "\"", stored));
+        assertEquals(List.of(named, from), sesV2("SendBulkEmail", sender + ", \"ConfigurationSetName\": \"named\"",
+                stored));
+        assertEquals(List.of(owner, from), sesV2("SendBulkEmail",
+                sender + ", \"FeedbackForwardingEmailAddressIdentityArn\": \"" + owner + "\"", null));
+    }
+
+    /**
+     * A v2 raw send leaving its {@code FromEmailAddress} out sends from its message's From line, as a capture on AWS
+     * shows ("a From header alone reaches the sender gate naming that address and an explicit FromEmailAddress
+     * overrides the header"): it is checked on the identity of the line's first mailbox, and on that identity's
+     * default configuration set, unless its {@code FromEmailAddressIdentityArn}, or an X-header standing in for it,
+     * names the identity; a {@code FromEmailAddress} it gives wins over the line.
+     */
+    @Test
+    void aV2RawSendLeavingItsFromAddressOutIsCheckedOnTheIdentityOfItsFromLine() {
+        String defaulted = "arn:aws:ses:us-east-1:000000000000:configuration-set/defaulted";
+        String from = "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com";
+        String owner = "arn:aws:ses:us-east-1:000000000000:identity/example.com";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.describedByKey(any(), eq("sender@example.com"), eq("ConfigurationSetName"), any(),
+                eq("us-east-1"))).thenReturn(Optional.of(defaulted));
+        String content = "\"Content\": {\"Raw\": {\"Data\": \"" + Base64.getEncoder().encodeToString(
+                "From: Sender <sender@example.com>, other@example.com\r\nTo: to@example.com\r\n\r\nbody"
+                        .getBytes(StandardCharsets.UTF_8)) + "\"}}";
+        assertEquals(List.of(defaulted, from), sesV2("SendEmail", content, stored));
+        assertEquals(List.of(from), sesV2("SendEmail", content, null));
+        assertEquals(List.of("arn:aws:ses:us-east-1:000000000000:identity/other@example.com"),
+                sesV2("SendEmail", content + ", \"FromEmailAddress\": \"other@example.com\"", null));
+        assertEquals(List.of(owner), sesV2("SendEmail", content + ", \"FromEmailAddressIdentityArn\": \"" + owner
+                + "\"", null));
+        String headed = "\"Content\": {\"Raw\": {\"Data\": \"" + Base64.getEncoder().encodeToString(
+                ("X-SES-FROM-ARN: " + owner + "\r\nFrom: sender@example.com\r\n\r\nbody")
+                        .getBytes(StandardCharsets.UTF_8)) + "\"}}";
+        assertEquals(List.of(owner), sesV2("SendEmail", headed, null));
+    }
+
+    /** The resources a v2 {@code operation} whose JSON body holds {@code members} is checked on. */
+    private static List<String> sesV2(String operation, String members, StoredResourceArns stored) {
+        return RequestResources.of("ses:" + operation, json("{" + members + "}"), "aws", "us-east-1", "000000000000",
+                stored);
     }
 
     private static List<String> sesSend(String operation, String members) {
