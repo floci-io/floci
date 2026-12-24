@@ -1533,6 +1533,26 @@ inherited tags included. A nested stack the update re-deployed with a different 
 different parameter values, including in a descendant, is not restored: the stack ends `UPDATE_ROLLBACK_FAILED` rather than
 claiming a nested deployment rollback Floci does not implement yet.
 
+## One entity, one logical ID
+
+A resource fails with `<physical id> already exists in stack <stack ARN>` when the entity it names
+already belongs to another logical ID of the stack, for example after a logical ID is renamed while
+`TableName` stays. Nothing is written, and the stack rolls back. The names an update moves away
+from or removes stay taken until it ends, also with `DeletionPolicy: Retain`. AWS refuses some of
+these templates earlier, before the deployment starts.
+
+Floci compares the type's primary identifier in AWS's resource schema. It does not check:
+
+- a type whose identifier AWS generates, such as the queue URL of `AWS::SQS::Queue` or the ARN of
+  `AWS::SNS::Topic` and `AWS::Events::Rule`, even when the template names the entity
+- `AWS::Scheduler::Schedule` and `AWS::Batch::JobDefinition`
+- an identifier property that is omitted or does not resolve, except `EventBusName` of
+  `AWS::Events::EventBusPolicy`, which then means the `default` bus
+- an identifier behind a dynamic reference (`{{resolve:...}}`) whose value changed since the last
+  deployment
+- an entity an earlier update removed from the template and failed to delete
+- another stack
+
 ## Failed update rollbacks
 
 When an update fails, Floci rolls back the resources it changed. A resource whose rollback fails

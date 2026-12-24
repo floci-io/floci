@@ -3319,6 +3319,10 @@ public class CloudFormationService implements ResourceProvider {
 
             List<StackResource> failedResources = new ArrayList<>();
             if (resources.isObject()) {
+                CfnResourceClaims claims = new CfnResourceClaims();
+                if (!isCreate) {
+                    claims.seed(previousState.resources(), previousResources, previousEngine);
+                }
                 CreationOrder order = topologicalSort(resources, conditions);
                 List<String> sortedLogicalIds = order.sorted();
                 Set<String> templateIds = new LinkedHashSet<>();
@@ -3375,12 +3379,19 @@ public class CloudFormationService implements ResourceProvider {
                         // AWS::NoValue removes the property, wherever the template puts it, so no
                         // provisioner sees it: not a member, a list item or a whole property.
                         JsonNode props = engine.omitNoValue(resDef.path("Properties"));
+                        String priorId = previousResource == null ? null : previousResource.getPhysicalId();
+                        CfnResourceClaims.Identity identity = CfnResourceClaims.identity(type, logicalId, props, engine);
+                        String conflictingId = claims.claim(identity, logicalId, stack.getResources());
+                        if (conflictingId != null) {
+                            StackResource failure = failed(conflictingId + " already exists in stack " + stack.getStackId());
+                            failure.setPhysicalId(priorId);
+                            return failure;
+                        }
                         if (STACK_TYPE.equals(type)) {
                             return executeNestedStack(stack, logicalId,
                                     props.isMissingNode() ? null : props,
                                     engine, operationTags, region, accountId, isCreate, previousResource);
                         }
-                        String priorId = previousResource == null ? null : previousResource.getPhysicalId();
                         JsonNode previousDefinition = previousResources.path(logicalId);
                         JsonNode priorProps = type.equals(JsonNodes.asText(previousDefinition.path("Type")))
                                 && previousDefinition.path("Properties").isObject()

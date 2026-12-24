@@ -466,6 +466,17 @@ public class CloudFormationTemplateEngine {
         return resolveNode(omitNoValue(node));
     }
 
+    /** Returns null if a reference did not resolve and leaves the unresolved list as it was. */
+    JsonNode resolveKnownNode(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            JsonNode resolved = resolveNodeOmittingNoValue(node);
+            return unresolvedIntrinsics.size() == before ? resolved : null;
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
+    }
+
     /**
      * The template node with every {@code AWS::NoValue} that stands for a member, a list item or an
      * {@code Fn::If} branch left out, and every {@code Fn::If} outside another function replaced by
