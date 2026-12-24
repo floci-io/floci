@@ -13,11 +13,15 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.NavigableMap;
 import java.util.Random;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /** A Query of a local secondary index answers what sorting the matching items of the partition would. */
@@ -65,13 +69,40 @@ class DynamoDbLocalIndexRowsTest {
         DynamoDbTableItems items = new DynamoDbTableItems();
         items.updateIndexes(table);
         items.put("a", item("p0", "s0", 1));
+
+        assertEquals(List.of("s0"), sortKeys(rows(items).values()));
+    }
+
+    @Test
+    void anUpdatedItemKeepsItsRowUntilAnIndexKeyChanges() {
+        DynamoDbTableItems items = new DynamoDbTableItems();
+        items.updateIndexes(table);
+        items.put("a", item("p0", "s0", 1));
+        items.put("b", item("p0", "s1", 2));
+
+        String rowKey = rows(items).firstKey();
+
+        ObjectNode renamed = item("p0", "s0", 1);
+        renamed.putObject("name").put("S", "new");
+        items.put("a", renamed);
+        assertEquals(List.of("s0", "s1"), sortKeys(rows(items).values()));
+        assertSame(renamed, rows(items).firstEntry().getValue());
+        assertSame(rowKey, rows(items).firstKey(), "the row was added again");
+
+        items.put("a", item("p0", "s0", 3));
+        assertEquals(List.of("s1", "s0"), sortKeys(rows(items).values()));
+
+        ObjectNode withoutNumber = item("p0", "s0", 3);
+        withoutNumber.remove("n");
+        items.put("a", withoutNumber);
+        assertEquals(List.of("s1"), sortKeys(rows(items).values()));
+    }
+
+    private NavigableMap<String, JsonNode> rows(DynamoDbTableItems items) {
         DynamoDbAccessPath path = DynamoDbAccessPath.resolve(table, INDEX);
-
-        int rows = items.readIndex(DynamoDbIndexRows.Key.of(path), () -> fail("built by the first read"),
-                index -> index.range(index.position(partition("p0"), true),
-                        index.position(partition("p0"), false), true).size());
-
-        assertEquals(1, rows);
+        return items.readIndex(DynamoDbIndexRows.Key.of(path), () -> fail("built by the first read"),
+                index -> new TreeMap<>(index.range(index.position(partition("p0"), true),
+                        index.position(partition("p0"), false), true)));
     }
 
     private void randomWrite(Random random) {
@@ -119,7 +150,7 @@ class DynamoDbLocalIndexRowsTest {
         return Integer.parseInt(item.path("n").path("N").asString());
     }
 
-    private static List<String> sortKeys(List<JsonNode> items) {
+    private static List<String> sortKeys(Collection<JsonNode> items) {
         return items.stream().map(item -> item.path("sk").path("S").asString()).toList();
     }
 

@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 
@@ -46,7 +47,14 @@ final class DynamoDbIndexRows {
     }
 
     void put(String itemKey, JsonNode item) {
-        remove(itemKey);
+        String rowKeyBefore = rowKeysByItemKey.get(itemKey);
+        if (rowKeyBefore != null) {
+            // Most updates leave the keys alone. The row then stays where it is, and one search replaces its item.
+            if (rows.computeIfPresent(rowKeyBefore, (key, before) -> hasSameKeys(before, item) ? item : null) != null) {
+                return;
+            }
+            rowKeysByItemKey.remove(itemKey);
+        }
         if (accessPath.contains(item)) {
             DynamoDbSortableKey key = rowKey(item);
             String rowKey = key.text();
@@ -57,6 +65,11 @@ final class DynamoDbIndexRows {
             }
             rowKeysByItemKey.put(itemKey, rowKey);
         }
+    }
+
+    private boolean hasSameKeys(JsonNode before, JsonNode item) {
+        return Stream.concat(indexKeyNames.stream(), tableKeyNames.stream())
+                .allMatch(name -> Objects.equals(before.get(name), item.get(name)));
     }
 
     void remove(String itemKey) {
