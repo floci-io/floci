@@ -850,7 +850,7 @@ DynamoDB transaction, is checked as each part's action. With
 caller-passthrough value on a method whose signature was verified. The caller is asked for API Gateway's own call,
 so none of the client's connection keys (its source IP, an endpoint it came through) apply, and a request naming
 another account's topic needs the caller's policies to allow the topic as named and the topic of that name in the
-caller's own account, as a direct request does. Without them, or with that value on a method
+API's account, in which the integration's call runs. Without them, or with that value on a method
 nobody signed, the target's resource policy decides alone, for the request's
 execute-api ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`, in the API's Region). A
 role API Gateway cannot assume answers `500` "Internal server error", as for Lambda. A call the role or the resource
