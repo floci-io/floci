@@ -1210,7 +1210,8 @@ def test_the_vendored_table_covers_its_namespaces():
     assert set(document["memberTypes"]) == set(document["memberShapes"])
     # Each action is read in the protocol of the client whose model gives its members; OpenTunnel's WebSocket upgrade
     # has no model, and its handler reads its parameters itself.
-    assert set(document["protocols"]) == set(document["members"]) - {"ec2-instance-connect:OpenTunnel"}
+    assert set(document["protocols"]) == set(document["members"]) - {
+        "ec2-instance-connect:OpenTunnel", "airflow:AccessAirflowResource"}
     assert {document["protocols"][action] for action in ("cloudwatch:UpdateResourceMetricsConfiguration",
                                                          "eks:CreateCluster", "events:PutRule",
                                                          "lambda:CreateWebFunction", "redshift:GetClusterCredentials",
@@ -1246,6 +1247,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
     "tools/aws/fetch_eic_tunnel_parameters.py",
     "tools/aws/test_fetch_eic_tunnel_parameters.py",
+    "tools/aws/sources/mwaa-airflow-access.json",
+    "tools/aws/fetch_mwaa_airflow_access.py",
+    "tools/aws/test_fetch_mwaa_airflow_access.py",
     "tools/aws/sources/bedrock-guardrail-condition-keys.json",
     "tools/aws/fetch_bedrock_guardrail_conditions.py",
     "tools/aws/test_fetch_bedrock_guardrail_conditions.py",
@@ -2796,3 +2800,33 @@ def test_the_table_check_refuses_upload_keys_its_creation_does_not_read_its_acti
         changed = json.loads(json.dumps(document))
         changed["uploadKeys"]["s3:UploadPart"] = wrong
         assert [problem for problem in validate(changed) if refused in problem], wrong
+
+
+def test_an_operation_authorized_as_another_action_is_read_from_its_vendored_members():
+    source = {"operation": "CheckAuthorization", "action": "airflow:AccessAirflowResource",
+              "parameters": ["ResourceType", "TeamNames"], "lists": ["TeamNames"]}
+    model = r.parameter_model(source)
+    assert list(model["operations"]) == ["AccessAirflowResource"]
+    named = {key: r.named_member("airflow:AccessAirflowResource", key, {"source": model}, listed)
+             for key, listed in (("airflow:ResourceType", False), ("airflow:TeamNames", True))}
+    assert named == {"airflow:ResourceType": ("source", "ResourceType"), "airflow:TeamNames": ("source", "TeamNames")}
+
+
+def test_the_airflow_access_check_reads_each_key_the_guide_gives_and_the_values_it_lists():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    source = json.loads(r.PARAMETER_SOURCES["airflow"]["source"].read_text(encoding="utf-8"))
+    assert table["members"][source["action"]] == {
+        entry["key"]: ["?" + entry["key"].split(":", 1)[1]] for entry in sorted(source["keys"], key=lambda e: e["key"])}
+    assert table["keyValues"] == {entry["key"]: entry["values"] for entry in source["keys"] if "values" in entry}
+
+
+def test_the_airflow_access_check_is_authorized_as_the_action_its_records_name():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["operationActions"] == {"airflow:CheckAuthorization": "airflow:AccessAirflowResource"}
+    with pytest.raises(ValueError, match="takes no key"):
+        r.operation_actions({"airflow:CreateEnvironment": ["aws:RequestTag/${TagKey}"]})
+
+
+def test_values_of_a_key_no_action_takes_are_refused():
+    with pytest.raises(ValueError, match="no action takes it"):
+        r.key_values({"airflow:AccessAirflowResource": ["airflow:ResourceId"]})

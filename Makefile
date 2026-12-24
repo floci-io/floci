@@ -1148,6 +1148,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
 	tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
+	tools/aws/sources/mwaa-airflow-access.json \
+	tools/aws/fetch_mwaa_airflow_access.py tools/aws/test_fetch_mwaa_airflow_access.py \
 	tools/aws/sources/s3tables-condition-keys.json tools/aws/fetch_s3tables_conditions.py \
 	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-guardrail-condition-keys.json tools/aws/fetch_bedrock_guardrail_conditions.py \

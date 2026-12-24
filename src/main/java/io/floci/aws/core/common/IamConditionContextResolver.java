@@ -938,6 +938,22 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * As {@link #requestConditions(String, Function)}, for a request already read into its members, each with its
+     * values, which are spelled as the key's documentation does ({@link RequestConditionKeys#supportedValue}).
+     */
+    static Map<String, List<String>> requestConditions(String action, Map<String, List<String>> members) {
+        Map<String, List<String>> carried = requestConditions(action,
+                member -> members.getOrDefault(member.startsWith("?") ? member.substring(1) : member, List.of()),
+                NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, null);
+        Map<String, List<String>> conditions = new HashMap<>();
+        if (carried != null) {
+            carried.forEach((key, values) -> conditions.put(key, values.stream()
+                    .map(value -> RequestConditionKeys.supportedValue(key, value)).toList()));
+        }
+        return conditions;
+    }
+
+    /**
      * The keys a request for {@code action} carries in its own members, such as a Redshift DbUser, the record names
      * of a Route 53 change batch or an EKS cluster's endpoint access, read as its namespace's protocol carries them
      * (a Query form, an XML, JSON or CBOR body), from the table in {@code request-condition-keys.json}; null when it

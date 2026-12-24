@@ -3758,6 +3758,26 @@ class IamEnforcementFilterTest {
     }
 
     @Test
+    void anOperationAwsDoesNotModelIsCheckedAsTheActionAndWithTheKeysTheTableGivesIt() {
+        String arn = "arn:aws:airflow:us-east-1:111122223333:environment/env";
+        String auth = signedForExecuteApi("ASIAROLEC").replace("/execute-api/", "/airflow/");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("airflow:AccessAirflowResource"),
+                eq(arn), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        assertTrue(filterWithPolicy(METHOD_POLICY, "111122223333").signedCallerOperationRefusal(auth,
+                "airflow:CheckAuthorization", arn, Map.of("ResourceType", List.of("asset_alias"),
+                        "ResourceAction", List.of("GET"), "TeamNames", List.of("data", "ops"))).isEmpty());
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), context.capture());
+        assertEquals(List.of("AssetAlias"), context.getValue().get("airflow:ResourceType"));
+        assertEquals(List.of("GET"), context.getValue().get("airflow:ResourceAction"));
+        assertEquals(List.of("data", "ops"), context.getValue().get("airflow:TeamNames"));
+        // What the request leaves out is absent, so a policy naming a DAG does not match the DAG list.
+        assertFalse(context.getValue().containsKey("airflow:ResourceId"));
+    }
+
+    @Test
     void aSignedCallerThePoliciesAllowHasNoRefusal() {
         String auth = signedForExecuteApi("ASIAROLEA");
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("execute-api:Invoke"),

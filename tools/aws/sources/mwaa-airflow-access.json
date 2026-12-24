@@ -1,0 +1,85 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/mwaa/latest/userguide/identity-center-integration.html",
+    "records": "https://docs.aws.amazon.com/mwaa/latest/userguide/monitoring-cloudtrail.html",
+    "fetcher": "tools/aws/fetch_mwaa_airflow_access.py",
+    "retrieved": "2026-12-24",
+    "note": "The operation the MWAA user guide's CloudTrail records show for an authorization check, the action it is authorized as and the members of its request; and each condition key the guide's page on IAM Identity Center gives the action, with its values, copied as it stands."
+  },
+  "operation": "CheckAuthorization",
+  "action": "airflow:AccessAirflowResource",
+  "parameters": [
+    "Name",
+    "ResourceType",
+    "ResourceAction",
+    "ResourceId",
+    "TeamNames",
+    "DagAccessEntity"
+  ],
+  "lists": [
+    "TeamNames"
+  ],
+  "optional": [
+    "ResourceId",
+    "DagAccessEntity",
+    "TeamNames"
+  ],
+  "keys": [
+    {
+      "key": "airflow:ResourceType",
+      "type": "String",
+      "row": "The type of Apache Airflow resource. Supported values: DAG, Connection, Variable, Pool, Asset, AssetAlias, Configuration, View, CustomView.",
+      "values": [
+        "DAG",
+        "Connection",
+        "Variable",
+        "Pool",
+        "Asset",
+        "AssetAlias",
+        "Configuration",
+        "View",
+        "CustomView"
+      ]
+    },
+    {
+      "key": "airflow:ResourceAction",
+      "type": "String",
+      "row": "The action being performed. Supported values: GET, POST, PUT, DELETE, LIST.",
+      "values": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "LIST"
+      ]
+    },
+    {
+      "key": "airflow:ResourceId",
+      "type": "String",
+      "row": "The ID of a specific resource. For example, a DAG ID."
+    },
+    {
+      "key": "airflow:DagAccessEntity",
+      "type": "String",
+      "row": "The sub-resource within a DAG being accessed. Only applies when airflow:ResourceType is DAG. Supported values for Apache Airflow 3.3.1: AUDIT_LOG, CODE, DEPENDENCIES, HITL_DETAIL, RUN, TASK, TASK_INSTANCE, TASK_LOGS, VERSION, WARNING, XCOM. These values are defined by Apache Airflow core and may change in future Apache Airflow versions.",
+      "values": [
+        "AUDIT_LOG",
+        "CODE",
+        "DEPENDENCIES",
+        "HITL_DETAIL",
+        "RUN",
+        "TASK",
+        "TASK_INSTANCE",
+        "TASK_LOGS",
+        "VERSION",
+        "WARNING",
+        "XCOM"
+      ]
+    },
+    {
+      "key": "airflow:TeamNames",
+      "type": "ArrayOfString",
+      "row": "The list of IAM Identity Center groups the user belongs to, populated automatically from IAM Identity Center when the user assumes a Permission Set role. Use ForAnyValue:StringEquals when writing conditions on this key."
+    }
+  ]
+}

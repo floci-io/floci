@@ -203,6 +203,8 @@ public class MwaaEnvironmentManager {
             "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager";
     /** The one of an environment with IAM Identity Center, which also keeps what belongs to a team to its members. */
     private static final String TEAM_AUTH_MANAGER = "mwaa_auth_manager.MwaaAuthManager";
+    /** Where that auth manager asks what a user may do. */
+    private static final String CHECK_AUTHORIZATION_URL = "FLOCI_MWAA_CHECK_AUTHORIZATION_URL";
     private static final String TEAM_AUTH_MANAGER_RESOURCE = "/mwaa/mwaa_auth_manager.py";
     /** Where it is copied, relative to Airflow's home: a folder Airflow imports from. */
     private static final String TEAM_AUTH_MANAGER_FILE = "config/mwaa_auth_manager.py";
@@ -623,7 +625,8 @@ public class MwaaEnvironmentManager {
             return false;
         }
         Map<String, String> airflowEnv = envVariables(airflow.get());
-        if (!hasSecrets(airflowEnv) || !letsUsersBeSet(environment.getAirflowVersion(), airflowEnv)) {
+        if (!hasSecrets(airflowEnv) || !letsUsersBeSet(environment.getAirflowVersion(), airflowEnv)
+                || MwaaIdentityCenter.isEnabled(environment) && !airflowEnv.containsKey(CHECK_AUTHORIZATION_URL)) {
             return false;
         }
         ContainerInfo info = lifecycleManager.adopt(airflow.get().getId(), List.of(AIRFLOW_WEBSERVER_PORT),
@@ -774,9 +777,13 @@ public class MwaaEnvironmentManager {
     }
 
     private static Map<String, String> envVariables(InspectContainerResponse container) {
-        Map<String, String> variables = new HashMap<>();
         String[] entries = container.getConfig() == null ? null : container.getConfig().getEnv();
-        for (String entry : entries == null ? new String[0] : entries) {
+        return variablesOf(entries == null ? List.of() : List.of(entries));
+    }
+
+    private static Map<String, String> variablesOf(List<String> entries) {
+        Map<String, String> variables = new HashMap<>();
+        for (String entry : entries) {
             int equals = entry.indexOf('=');
             if (equals > 0) {
                 variables.put(entry.substring(0, equals), entry.substring(equals + 1));
@@ -897,6 +904,10 @@ public class MwaaEnvironmentManager {
                 "_AIRFLOW_WWW_USER_PASSWORD=" + adminPassword));
         boolean identityCenter = MwaaIdentityCenter.isEnabled(environment);
         Set<String> teams = MwaaTeams.of(environment).keySet();
+        if (identityCenter) {
+            env.add(CHECK_AUTHORIZATION_URL + "=" + variablesOf(env).get("AWS_ENDPOINT_URL")
+                    + MwaaAuthorizationController.PATH);
+        }
         env.addAll(webserverEnv(airflowVersion, environment.getAirflowConfigurationOptions(), identityCenter));
         env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions(), airflowVersion));
         if (!teams.isEmpty() && env.removeIf(entry -> entry.startsWith(DAG_BUNDLES + "="))) {

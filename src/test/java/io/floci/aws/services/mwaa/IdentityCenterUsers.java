@@ -24,14 +24,19 @@ record IdentityCenterUsers(SsoAdminService ssoAdmin, IdentityStoreService identi
         return groupId;
     }
 
-    /** Creates a Permission Set and assigns it for the account; {@code type} is {@code USER} or {@code GROUP}. */
-    void assign(String permissionSet, String session, String account, String principalId, String type) {
+    /**
+     * Creates a Permission Set, assigns it for the account and returns its ARN; {@code type} is {@code USER} or
+     * {@code GROUP}.
+     */
+    String assign(String permissionSet, String session, String account, String principalId, String type) {
         ObjectNode request = MAPPER.createObjectNode().put("InstanceArn", ssoAdmin.getInstanceArn())
                 .put("Name", permissionSet).put("SessionDuration", session);
+        String arn = ssoAdmin.createPermissionSet(request).arn();
         ssoAdmin.createAssignment(MAPPER.createObjectNode().put("InstanceArn", ssoAdmin.getInstanceArn())
-                .put("PermissionSetArn", ssoAdmin.createPermissionSet(request).arn())
+                .put("PermissionSetArn", arn)
                 .put("TargetId", account).put("TargetType", "AWS_ACCOUNT")
                 .put("PrincipalId", principalId).put("PrincipalType", type));
+        return arn;
     }
 
     private ObjectNode inStore() {

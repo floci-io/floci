@@ -142,7 +142,23 @@ aws mwaa update-environment --name my-environment \
   --identity-center-configuration StartUrl=https://example.awsapps.com/start,IdentityStoreId=$STORE_ID
 ```
 
-Everyone who signs in is an Airflow Admin, whichever role they select: the role's `airflow:AccessAirflowResource` permissions are not checked. Signing out of IAM Identity Center does not end a session in Airflow.
+With [IAM enforcement](iam.md) on, each request a user makes in the Airflow UI or its REST API is checked as `airflow:AccessAirflowResource` on the environment, with the policies of the role they signed in with and the condition keys AWS documents: `airflow:ResourceType`, `airflow:ResourceAction`, `airflow:ResourceId`, `airflow:DagAccessEntity` and `airflow:TeamNames`, the names of the user's groups. A request they do not allow gets `403`. The DAG list asks for `LIST` and the home page for `GET`, both without a `ResourceId`, so allow both:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "airflow:AccessAirflowResource",
+  "Resource": "arn:aws:airflow:us-east-1:000000000000:environment/my-environment",
+  "Condition": {
+    "StringEquals": {
+      "airflow:ResourceType": "DAG",
+      "airflow:ResourceAction": ["GET", "LIST"]
+    }
+  }
+}
+```
+
+A changed policy applies once the Permission Set is provisioned again, without a new sign-in; a changed group at the next one. The menu shows every page, also those the role cannot open. Without enforcement everyone who signs in is an Airflow Admin, whichever role they select. As on AWS, Airflow's Security menu is not available. Signing out of IAM Identity Center does not end a session in Airflow.
 
 ### Multi-team environments (`Teams`)
 
@@ -361,5 +377,5 @@ The following are current, known gaps:
 
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- The [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in always signs in as an Airflow Admin.
+- The [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in does not need the `identitystore` permissions AWS requires in the Permission Set, and its access checks are not in CloudTrail as `CheckAuthorization`.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.

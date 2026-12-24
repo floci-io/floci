@@ -1017,6 +1017,47 @@ class MwaaServiceTest {
                 mwaaService.getEnvironment("cli-token-env")), token));
     }
 
+    @Test
+    void aPluginsPathAnUpdateChangesDropsTheVersionOfTheFileBefore() {
+        CreateEnvironmentRequest create = createRequest("arn:aws:s3:::my-bucket", "dags");
+        create.setPluginsS3Path("plugins.zip");
+        create.setPluginsS3ObjectVersion("v1");
+        mwaaService.createEnvironment("moved-plugins-env", create);
+        UpdateEnvironmentRequest samePath = new UpdateEnvironmentRequest();
+        samePath.setPluginsS3Path("plugins.zip");
+        assertEquals("v1", mwaaService.updateEnvironment("moved-plugins-env", samePath)
+                .getPluginsS3ObjectVersion());
+
+        UpdateEnvironmentRequest newPath = new UpdateEnvironmentRequest();
+        newPath.setPluginsS3Path("plugins-2.zip");
+        assertNull(mwaaService.updateEnvironment("moved-plugins-env", newPath).getPluginsS3ObjectVersion());
+    }
+
+    @Test
+    void aSourceBucketAnUpdateChangesDropsTheVersionsItDoesNotName() {
+        CreateEnvironmentRequest create = createRequest("arn:aws:s3:::my-bucket", "dags");
+        create.setPluginsS3Path("plugins.zip");
+        create.setPluginsS3ObjectVersion("v1");
+        create.setRequirementsS3Path("requirements.txt");
+        create.setRequirementsS3ObjectVersion("v2");
+        create.setStartupScriptS3Path("startup.sh");
+        create.setStartupScriptS3ObjectVersion("v3");
+        mwaaService.createEnvironment("moved-bucket-env", create);
+        UpdateEnvironmentRequest sameBucket = new UpdateEnvironmentRequest();
+        sameBucket.setSourceBucketArn("arn:aws:s3:::my-bucket");
+        assertEquals("v1", mwaaService.updateEnvironment("moved-bucket-env", sameBucket)
+                .getPluginsS3ObjectVersion());
+
+        UpdateEnvironmentRequest newBucket = new UpdateEnvironmentRequest();
+        newBucket.setSourceBucketArn("arn:aws:s3:::my-other-bucket");
+        newBucket.setRequirementsS3ObjectVersion("v4");
+        Environment updated = mwaaService.updateEnvironment("moved-bucket-env", newBucket);
+
+        assertNull(updated.getPluginsS3ObjectVersion());
+        assertEquals("v4", updated.getRequirementsS3ObjectVersion());
+        assertNull(updated.getStartupScriptS3ObjectVersion());
+    }
+
     /** Exercises the real (non-mock) create/delete path — the outer class's {@code mwaaService}
      *  always runs with {@code mock=true}, which never touches {@code PortAllocator} at all. */
     @Nested
@@ -1509,42 +1550,6 @@ class MwaaServiceTest {
             Environment environment = realModeService.createEnvironment("pinned-env", request);
 
             verify(environmentManager).startEnvironment(environment, "2.10.5", startup, requirements, plugins);
-        }
-
-        @Test
-        void aPluginsPathAnUpdateChangesDropsTheVersionOfTheFileBefore() {
-            Environment environment = storedEnvironment("moved-plugins-env", EnvironmentStatus.AVAILABLE);
-            environment.setPluginsS3Path("plugins.zip");
-            environment.setPluginsS3ObjectVersion("v1");
-            UpdateEnvironmentRequest samePath = new UpdateEnvironmentRequest();
-            samePath.setPluginsS3Path("plugins.zip");
-            assertEquals("v1", realModeService.updateEnvironment("moved-plugins-env", samePath)
-                    .getPluginsS3ObjectVersion());
-
-            UpdateEnvironmentRequest newPath = new UpdateEnvironmentRequest();
-            newPath.setPluginsS3Path("plugins-2.zip");
-            assertNull(realModeService.updateEnvironment("moved-plugins-env", newPath).getPluginsS3ObjectVersion());
-        }
-
-        @Test
-        void aSourceBucketAnUpdateChangesDropsTheVersionsItDoesNotName() {
-            Environment environment = storedEnvironment("moved-bucket-env", EnvironmentStatus.AVAILABLE);
-            environment.setPluginsS3ObjectVersion("v1");
-            environment.setRequirementsS3ObjectVersion("v2");
-            environment.setStartupScriptS3ObjectVersion("v3");
-            UpdateEnvironmentRequest sameBucket = new UpdateEnvironmentRequest();
-            sameBucket.setSourceBucketArn(environment.getSourceBucketArn());
-            assertEquals("v1", realModeService.updateEnvironment("moved-bucket-env", sameBucket)
-                    .getPluginsS3ObjectVersion());
-
-            UpdateEnvironmentRequest newBucket = new UpdateEnvironmentRequest();
-            newBucket.setSourceBucketArn("arn:aws:s3:::my-other-bucket");
-            newBucket.setRequirementsS3ObjectVersion("v4");
-            Environment updated = realModeService.updateEnvironment("moved-bucket-env", newBucket);
-
-            assertNull(updated.getPluginsS3ObjectVersion());
-            assertEquals("v4", updated.getRequirementsS3ObjectVersion());
-            assertNull(updated.getStartupScriptS3ObjectVersion());
         }
 
         @Test

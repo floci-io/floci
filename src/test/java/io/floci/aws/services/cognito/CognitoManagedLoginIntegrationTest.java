@@ -79,10 +79,6 @@ class CognitoManagedLoginIntegrationTest {
     private static final String POST_AUTHENTICATION_ARN = "arn:aws:lambda:::post-authentication";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    /**
-     * Only the PreTokenGeneration and PostAuthentication triggers are configured on any pool here, each by
-     * the tests that stub it, so nothing else invokes it.
-     */
     @InjectMock
     LambdaService lambdaService;
 
@@ -142,7 +138,7 @@ class CognitoManagedLoginIntegrationTest {
     @Test
     void emailRegistrationConfirmsBeforeLogin() throws Exception {
         String email = "signup-" + System.nanoTime() + "@example.com";
-        String clientId = codeClient(registrationPool(Map.of()));
+        String clientId = codeClient(emailPool(Map.of()));
         Map<String, String> query = authorizeRequest(clientId);
         Response login = loginPage(null, "/cognito-idp/oauth2/authorize", query);
         String signup = pageLink(login, "Create account");
@@ -155,12 +151,10 @@ class CognitoManagedLoginIntegrationTest {
         post(null, registration, Map.of("_csrf", "wrong", "username", email, "password", PASSWORD))
                 .then().statusCode(403);
         Response created = post(null, registration, fields);
-        created.then().statusCode(303);
-        assertNull(created.getCookie("cognito"));
+        Response confirm = redirectPage(null, created);
         String location = created.getHeader("Location");
         assertEquals("/cognito-idp/confirm", URI.create(location).getPath());
         assertFalse(location.contains(PASSWORD));
-        Response confirm = follow(null, location);
         assertEquals("/cognito-idp/confirm", formAction(confirm.asString()));
         String back = pageLink(confirm, "Back to sign in");
         assertEquals("/cognito-idp/login", URI.create(back).getPath());
@@ -178,7 +172,7 @@ class CognitoManagedLoginIntegrationTest {
         redeem(null, clientId, code(submit(null, signIn, email, PASSWORD)), VERIFIER).then().statusCode(200);
 
         Response duplicate = post(null, follow(null, signup), fields);
-        Response existing = follow(null, duplicate.then().statusCode(303).extract().header("Location"));
+        Response existing = redirectPage(null, duplicate);
         assertEquals(back, pageLink(existing, "Back to sign in"));
         Response refused = post(null, existing, Map.of("resend", "true"));
         refused.then().statusCode(400).body(containsString("Could not resend"));
@@ -195,24 +189,21 @@ class CognitoManagedLoginIntegrationTest {
                 Map.of("AdminCreateUserConfig", Map.of("AllowAdminCreateUserOnly", true)),
                 Map.of("VerificationMessageTemplate", Map.of("DefaultEmailOption", "CONFIRM_WITH_LINK")),
                 Map.of("Schema", List.of(Map.of("Name", "family_name", "AttributeDataType", "String", "Required", true))))) {
-            Map<String, String> query = authorizeRequest(codeClient(registrationPool(settings)));
-            Response login = loginPage(null, "/cognito-idp/oauth2/authorize", query);
-            assertFalse(login.asString().contains("Create account"));
-            for (String path : List.of("/cognito-idp/signup", "/cognito-idp/confirm")) {
-                browserGet(null, path, query, null).then().statusCode(400);
-                given().cookie("XSRF-TOKEN", login.getCookie("XSRF-TOKEN")).formParams(hiddenFields(login.asString()))
-                        .formParam("username", "new@example.com").formParam("password", PASSWORD)
-                        .post(path).then().statusCode(400);
-            }
+            assertPagesUnavailable(codeClient(emailPool(settings)), "Create account", "/signup", "/confirm");
         }
     }
 
     @Test
     void customDomainChoiceBasedLoginOffersRegistrationAndEnforcesRequiredName() throws Exception {
-        String poolId = registrationPool(Map.of(
+        String poolId = emailPool(Map.of(
                 "Schema", List.of(Map.of("Name", "name", "AttributeDataType", "String", "Required", true)),
+                "LambdaConfig", Map.of("PostAuthentication", POST_AUTHENTICATION_ARN,
+                        "PreTokenGeneration", PRE_TOKEN_GENERATION_ARN),
                 "Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("EMAIL_OTP")))));
         String clientId = choiceBasedClient(poolId);
+        for (String arn : List.of(POST_AUTHENTICATION_ARN, PRE_TOKEN_GENERATION_ARN)) {
+            when(lambdaService.invoke(anyString(), eq(arn), any(), any())).thenReturn(triggerResponse(Map.of()));
+        }
         String domain = "signup-" + System.nanoTime() + ".teos.localhost.floci.io";
         cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
         Response login = loginPage(domain, "/oauth2/authorize", authorizeRequest(clientId));
@@ -224,19 +215,188 @@ class CognitoManagedLoginIntegrationTest {
         post(domain, signup, Map.of("username", email, "password", PASSWORD, "name", " ")).then().statusCode(400);
         assertEquals(0, emailsTo(email).size());
         Response created = post(domain, signup, Map.of("username", email, "password", PASSWORD, "name", "Alice"));
-        Response confirm = follow(domain, created.then().statusCode(303).extract().header("Location"));
+        Response confirm = redirectPage(domain, created);
         assertEquals("/confirm", formAction(confirm.asString()));
         assertEquals("/login", URI.create(pageLink(confirm, "Back to sign in")).getPath());
         String pin = confirmationCode(email, 0);
-        Response back = post(domain, confirm, Map.of("confirmation", pin));
-        back.then().statusCode(200);
-        assertNull(input(back.asString(), "password"));
+        Response wrong = post(domain, confirm, Map.of("confirmation", differentCode(pin)));
+        wrong.then().statusCode(400);
+        assertNull(wrong.getCookie("cognito"));
+        verify(lambdaService, never()).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+        Response signedIn = post(domain, wrong, Map.of("confirmation", pin));
+        verify(lambdaService).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+        verify(lambdaService, never()).invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any());
+        assertNotNull(signedIn.getCookie("cognito"));
+        assertEquals("client-state", queryOf(signedIn.getHeader("Location")).get("state"));
+        JsonNode token = jwtPayload(redeem(domain, clientId, code(signedIn), VERIFIER)
+                .then().statusCode(200).extract().path("id_token"));
+        assertEquals("client-nonce", token.path("nonce").asString());
+        verify(lambdaService).invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any());
+        assertEquals(1, emailsTo(email).size());
         assertEquals("Alice", userAttribute(poolId, email, "name"));
     }
 
-    private static String registrationPool(Map<String, Object> settings) throws Exception {
+    @Test
+    void passwordResetPreservesTheGrantAndStillRequiresMfa() throws Exception {
+        String message = "arn:aws:lambda:::reset-message";
+        String confirmed = "arn:aws:lambda:::reset-confirmed";
+        String poolId = emailPool(Map.of("LambdaConfig", Map.of(
+                "CustomMessage", message, "PostConfirmation", confirmed,
+                "PostAuthentication", POST_AUTHENTICATION_ARN)));
+        String email = addEmailUser(poolId, true, true);
+        Pool pool = new Pool(poolId, codeClient(poolId), email, null);
+        String phone = addVerifiedPhone(pool);
+        configureMessageMfa(pool, true);
+        for (String arn : List.of(message, confirmed, POST_AUTHENTICATION_ARN)) {
+            when(lambdaService.invoke(anyString(), eq(arn), any(), any())).thenReturn(triggerResponse(Map.of()));
+        }
+        Map<String, String> query = authorizeRequest(pool.clientId());
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize", query);
+        Response start = follow(null, pageLink(login, "Forgot password?"));
+        assertEquals("/cognito-idp/forgotPassword", formAction(start.asString()));
+        assertEquals(query, queryOf(pageLink(start, "Back to sign in")));
+        post(null, start, Map.of("_csrf", "bad", "username", email)).then().statusCode(403);
+        assertEquals(0, emailsTo(email).size());
+
+        Response reset = redirectPage(null, post(null, start, Map.of("username", email)));
+        assertEquals("/cognito-idp/confirmforgotPassword", formAction(reset.asString()));
+        assertEquals(query, queryOf(pageLink(reset, "Back to sign in")));
+        assertTrigger(message, "CustomMessage_ForgotPassword");
+        String pin = confirmationCode(email, 0);
+        String password = "Changed1234!";
+        Map<String, String> fields = Map.of("code", pin, "new_password", password);
+        post(null, reset, Map.of("_csrf", "bad", "code", pin, "new_password", password)).then().statusCode(403);
+        Response wrong = post(null, reset, Map.of("code", differentCode(pin), "new_password", password));
+        wrong.then().statusCode(400);
+        assertFalse(wrong.asString().contains(password));
+        assertNull(wrong.getCookie("cognito"));
+        verify(lambdaService, never()).invoke(anyString(), eq(confirmed), any(), any());
+
+        Response back = post(null, wrong, fields);
+        assertEquals(query, queryOf(back.getHeader("Location")));
+        Response signIn = redirectPage(null, back);
+        assertEquals("/cognito-idp/login", formAction(signIn.asString()));
+        post(null, reset, fields).then().statusCode(400);
+        assertTrigger(confirmed, "PostConfirmation_ConfirmForgotPassword");
+        submit(null, signIn, email, PASSWORD).then().statusCode(400);
+        Response challenge = submit(null, signIn, email, password);
+        assertEquals("SMS_MFA", hiddenFields(challenge.asString()).get("mfa"));
+        assertNull(challenge.getCookie("cognito"));
+        verify(lambdaService, never()).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+        Response signedIn = post(null, challenge, Map.of("code", CognitoCodes.sixDigitCode(latestSms(phone))));
+        assertEquals("client-state", queryOf(signedIn.getHeader("Location")).get("state"));
+        JsonNode token = jwtPayload(redeem(null, pool.clientId(), code(signedIn), VERIFIER)
+                .then().statusCode(200).extract().path("id_token"));
+        assertEquals("client-nonce", token.path("nonce").asString());
+    }
+
+    private void assertTrigger(String arn, String source) throws Exception {
+        ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService).invoke(anyString(), eq(arn), event.capture(), any());
+        assertEquals(source, MAPPER.readTree(event.getValue()).path("triggerSource").asString());
+    }
+
+    @Test
+    void recoveryHidesUnknownAccountsAndReplacesExpiredOrRejectedCodes() throws Exception {
+        String poolId = emailPool(Map.of("Policies", Map.of("PasswordPolicy", Map.of("MinimumLength", 8))));
+        String email = addEmailUser(poolId, true, true);
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(codeClient(poolId)));
+        Response start = follow(null, pageLink(login, "Forgot password?"));
+        Response reset = redirectPage(null, post(null, start, Map.of("username", email)));
+        Response unknown = redirectPage(null, post(null, start, Map.of("username", "missing@example.com")));
+        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(unknown.asString()));
+        Map<String, String> resend = Map.of("resend", "true");
+        Response limited = redirectPage(null, post(null, reset, resend));
+        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(limited.asString()));
+        assertEquals(1, emailsTo(email).size());
+
+        clock.advance(Duration.ofSeconds(31));
+        Response replacement = redirectPage(null, post(null, limited, resend));
+        String first = confirmationCode(email, 0);
+        String second = confirmationCode(email, 1);
+        if (!first.equals(second)) {
+            post(null, replacement, Map.of("code", first, "new_password", PASSWORD)).then().statusCode(400);
+        }
+        Response weak = post(null, replacement, Map.of("code", second, "new_password", "x"));
+        weak.then().statusCode(400).body(containsString("Password rejected"));
+        post(null, weak, Map.of("code", second, "new_password", PASSWORD)).then().statusCode(400);
+        Response retry = redirectPage(null, post(null, weak, resend));
+        clock.advance(Duration.ofHours(2));
+        post(null, retry, Map.of("code", confirmationCode(email, 2), "new_password", PASSWORD))
+                .then().statusCode(400).body(containsString("request a new one"));
+    }
+
+    @Test
+    void recoveryUsesThePoolsPreferredSmsChannel() throws Exception {
+        String poolId = emailPool(Map.of("AccountRecoverySetting", Map.of(
+                "RecoveryMechanisms", List.of(Map.of("Name", "verified_phone_number", "Priority", 1)))));
+        String email = addEmailUser(poolId, true, true);
+        Pool pool = new Pool(poolId, codeClient(poolId), email, null);
+        String phone = addVerifiedPhone(pool);
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()));
+        Response start = follow(null, pageLink(login, "Forgot password?"));
+        Response reset = redirectPage(null, post(null, start, Map.of("username", email)));
+        assertEquals(0, emailsTo(email).size());
+        redirectPage(null, post(null, reset, Map.of(
+                "code", CognitoCodes.sixDigitCode(latestSms(phone)), "new_password", "Changed1234!")));
+    }
+
+    @Test
+    void customDomainRecoveryReturnsToChoiceBasedSignIn() throws Exception {
+        PasswordlessPool pool = newPasswordlessPool(List.of("PASSWORD", "EMAIL_OTP"), true);
+        String domain = "reset-" + System.nanoTime() + ".teos.localhost.floci.io";
+        cognitoJson("CreateUserPoolDomain", customDomain(domain, pool.poolId(), requestCertificate(domain)));
+        Response login = loginPage(domain, "/oauth2/authorize", authorizeRequest(pool.clientId()));
+        Response start = follow(domain, pageLink(login, "Forgot password?"));
+        assertEquals("/forgotPassword", formAction(start.asString()));
+        Response reset = redirectPage(domain, post(domain, start, Map.of("username", pool.email())));
+        assertEquals("/confirmforgotPassword", formAction(reset.asString()));
+        Response back = redirectPage(domain, post(domain, reset, Map.of(
+                "code", confirmationCode(pool.email(), 0), "new_password", "Changed1234!")));
+        assertEquals("/login", formAction(back.asString()));
+        assertNull(input(back.asString(), "password"));
+    }
+
+    @Test
+    void adminOnlyRecoveryAndPasswordlessSignInExcludePasswordReset() throws Exception {
+        String adminOnly = emailPool(Map.of("AccountRecoverySetting", Map.of(
+                "RecoveryMechanisms", List.of(Map.of("Name", "admin_only", "Priority", 1)))));
+        assertRecoveryUnavailable(codeClient(adminOnly));
+        for (String factor : List.of("EMAIL_OTP", "SMS_OTP")) {
+            String pool = emailPool(Map.of("Policies", Map.of(
+                    "SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of(factor)))));
+            assertRecoveryUnavailable(choiceBasedClient(pool));
+        }
+    }
+
+    private static void assertRecoveryUnavailable(String client) {
+        assertPagesUnavailable(client, "Forgot password?", "/forgotPassword", "/confirmforgotPassword");
+    }
+
+    private static void assertPagesUnavailable(String client, String link, String... paths) {
+        Map<String, String> query = authorizeRequest(client);
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize", query);
+        assertFalse(login.asString().contains(link));
+        for (String path : paths) {
+            browserGet(null, "/cognito-idp" + path, query, null).then().statusCode(400);
+            given().cookie("XSRF-TOKEN", login.getCookie("XSRF-TOKEN")).formParams(hiddenFields(login.asString()))
+                    .formParam("username", "new@example.com").formParam("password", PASSWORD)
+                    .post("/cognito-idp" + path).then().statusCode(400);
+        }
+    }
+
+    private static Response redirectPage(String host, Response response) {
+        response.then().statusCode(303);
+        assertNull(response.getCookie("cognito"));
+        Response page = follow(host, response.getHeader("Location"));
+        page.then().statusCode(200);
+        assertNull(page.getCookie("cognito"));
+        return page;
+    }
+
+    private static String emailPool(Map<String, Object> settings) throws Exception {
         Map<String, Object> pool = new LinkedHashMap<>(settings);
-        pool.put("PoolName", "register-" + System.nanoTime());
+        pool.put("PoolName", "email-" + System.nanoTime());
         pool.put("UsernameAttributes", List.of("email"));
         pool.put("AutoVerifiedAttributes", List.of("email"));
         return cognitoJson("CreateUserPool", MAPPER.writeValueAsString(pool)).path("UserPool").path("Id").asString();

@@ -2044,6 +2044,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * As {@link #signedCallerRefusal(String, String, String, Map)}, for {@code operation}, one AWS does not model,
+     * whose action and whose condition keys, read from its request's {@code members}, are those
+     * {@code request-condition-keys.json} gives: Amazon MWAA's check of what a user does in Apache Airflow.
+     */
+    public Optional<CallerRefusal> signedCallerOperationRefusal(String authorizationHeader, String operation,
+                                                                String resource, Map<String, List<String>> members) {
+        String action = RequestConditionKeys.authorizedAs(operation);
+        return signedCallerRefusal(authorizationHeader, action, resource,
+                IamConditionContextResolver.requestConditions(action, members));
+    }
+
+    /**
      * As {@link #signedCallerRefusal(String, String, String, Map)}, for a resource of a kind that holds no
      * resource-based policy, whatever policy a resource of another kind under the same ARN holds: an HTTP API's route
      * ("Resource policies aren't currently supported for HTTP APIs", API Gateway developer guide), whose ARN has the
