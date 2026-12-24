@@ -1108,12 +1108,20 @@ is slow, so callers see `available` and `deleted` immediately. `ModifyTransitGat
 `DeleteTransitGateway` echo the gateway without its `tagSet`, matching AWS; `CreateTransitGateway`
 and `DescribeTransitGateways` include it.
 
+The transit gateway describe actions, and `SearchTransitGatewayRoutes`, refuse `MaxResults` outside 5 to 1000: above 1000 is
+`InvalidParameterValue`, 1 to 4 is `InvalidMaxResults` ("Expecting a value greater than or equal
+to 5."), and zero or a negative value is `InvalidParameter`. A filter name the action does not
+model is refused with `InvalidParameterValue`. Deleting a gateway again answers it in state
+`deleted`, and `DescribeTransitGateways` by id still returns a deleted gateway with that state,
+while the unfiltered list no longer carries it. A peering attachment naming a same-account peer
+gateway that does not exist is refused, and the requester of a peering cannot accept it.
+
 ### Transit Gateway VPC Attachments
 
 | Action | Description |
 |--------|-------------|
 | CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. As on AWS, a missing `SubnetIds`, `TransitGatewayId` or `VpcId` is refused first (`MissingParameter`, naming each, in AWS's words: "The request must include the SubnetIds parameter. ..." for one, "The request must include the following parameters: ..." for several), then a subnet that doesn't exist, a malformed id among them (`InvalidSubnetID.NotFound`), before the gateway and the VPC are looked up. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes, as AWS looks the subnets up before it answers. |
-| DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. Filters are `state`, `tag-key`, `tag-value`, `transit-gateway-attachment-id`, `transit-gateway-id` and `vpc-id`; any other filter name is refused with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
 | ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
@@ -1210,7 +1218,7 @@ gateway](#traffic-through-a-transit-gateway).
 | CreateTransitGatewayRoute | Adds a static or blackhole route to a route table, to a VPC attachment or a peering attachment of the table's gateway. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
 | DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
-| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
+| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `MaxResults` outside 5 to 1000 is refused as for the describe actions. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
 | ExportTransitGatewayRoutes | Reports the S3 object a route-table export would be written to. `DryRun=true` is answered with `DryRunOperation`. |
 
 A route table asked for by name is never a default one; only the table a gateway mints for itself

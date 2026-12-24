@@ -170,51 +170,56 @@ class Ec2TransitGatewayPeeringRoutingTest {
     /** Both sides in one Region: each route to it is a blackhole once, and a repeat delete changes nothing more. */
     @Test
     void deletingAPeeringWithinOneRegionBlackholesItsRoutes() throws Exception {
-        TransitGateway other = service.createTransitGateway(EAST, "other", null, List.of());
+        // Two accounts, as a requester cannot accept its own peering, even between two of its gateways in a Region.
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        Ec2Service accounts = Ec2ServiceFixtures.mockModeService(context, mock(RamService.class));
+        accounts.setTransitGatewayRouters(routers);
+        TransitGateway own = accounts.createTransitGateway(EAST, "own", null, List.of());
+        String ownTable = own.getOptions().getAssociationDefaultRouteTableId();
+        context.setAccountId(STRANGER);
+        TransitGateway other = accounts.createTransitGateway(EAST, "other", null, List.of());
         String otherTable = other.getOptions().getAssociationDefaultRouteTableId();
-        String local = service.createTransitGatewayPeeringAttachment(EAST, east, other.getTransitGatewayId(), ACCOUNT,
-                EAST, null, List.of()).getTransitGatewayAttachmentId();
-        service.acceptTransitGatewayPeeringAttachment(EAST, local);
-        service.createTransitGatewayRoute(EAST, eastTable, "10.12.0.0/16", local, false);
-        service.createTransitGatewayRoute(EAST, otherTable, "10.10.0.0/16", local, false);
+        String local = accounts.createTransitGatewayPeeringAttachment(EAST, other.getTransitGatewayId(),
+                own.getTransitGatewayId(), ACCOUNT, EAST, null, List.of()).getTransitGatewayAttachmentId();
+        context.setAccountId(ACCOUNT);
+        accounts.acceptTransitGatewayPeeringAttachment(EAST, local);
+        accounts.createTransitGatewayRoute(EAST, ownTable, "10.12.0.0/16", local, false);
+        context.setAccountId(STRANGER);
+        accounts.createTransitGatewayRoute(EAST, otherTable, "10.10.0.0/16", local, false);
 
-        assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
-        service.awaitRouterUpdates();
+        assertEquals("deleted", accounts.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+        accounts.awaitRouterUpdates();
         clearInvocations(routers);
-        assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
-        service.awaitRouterUpdates();
+        assertEquals("deleted", accounts.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+        accounts.awaitRouterUpdates();
 
-        assertEquals(List.of(List.of("10.12.0.0/16", "blackhole", "")), routes(EAST, eastTable));
-        assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(EAST, otherTable));
+        assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(accounts, EAST, otherTable));
+        context.setAccountId(ACCOUNT);
+        assertEquals(List.of(List.of("10.12.0.0/16", "blackhole", "")), routes(accounts, EAST, ownTable));
         // The repeat delete updates the routers and removes the link again, after them, so a link whose removal
         // failed the first time goes now (removing one that's gone already does nothing).
         InOrder order = inOrder(routers);
-        order.verify(routers, atLeastOnce()).ensure(eq(east), any());
+        order.verify(routers, atLeastOnce()).ensure(eq(own.getTransitGatewayId()), any());
         order.verify(routers).removeLink(local);
     }
 
     /**
-     * A request from another account naming the caller's gateway, but not the caller's account as the peer, is no
-     * peering of the caller's: its tables don't find it, as they find no other account's attachment.
+     * A request from another account naming the caller's gateway, but not the caller's account as the peer, names
+     * a gateway that is not the caller's to the caller's own account: it is refused, so no such peering exists.
      */
     @Test
-    void aRequestNamingTheCallersGatewayForAnotherAccountIsNoPeeringOfTheCallers() {
+    void aRequestNamingTheCallersGatewayForAnotherAccountIsRefused() {
         RequestContext context = new RequestContext();
         context.setAccountId(ACCOUNT);
         Ec2Service accounts = Ec2ServiceFixtures.mockModeService(context, mock(RamService.class));
         TransitGateway own = accounts.createTransitGateway(EAST, "own", null, List.of());
         context.setAccountId(STRANGER);
         String strangers = accounts.createTransitGateway(EAST, "strangers", null, List.of()).getTransitGatewayId();
-        String request = accounts.createTransitGatewayPeeringAttachment(EAST, strangers, own.getTransitGatewayId(),
-                STRANGER, EAST, null, List.of()).getTransitGatewayAttachmentId();
-        context.setAccountId(ACCOUNT);
-        String ownTable = own.getOptions().getAssociationDefaultRouteTableId();
 
-        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
-                () -> accounts.associateTransitGatewayRouteTable(EAST, ownTable, request)).getErrorCode());
-        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
-                () -> accounts.createTransitGatewayRoute(EAST, ownTable, "10.13.0.0/16", request, false))
-                .getErrorCode());
+        assertEquals("InvalidTransitGatewayID.NotFound", assertThrows(AwsException.class,
+                () -> accounts.createTransitGatewayPeeringAttachment(EAST, strangers, own.getTransitGatewayId(),
+                        STRANGER, EAST, null, List.of())).getErrorCode());
     }
 
     /** Requested from another account naming the caller's, and accepted, each account works its own side. */

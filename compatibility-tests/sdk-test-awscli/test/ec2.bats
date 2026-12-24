@@ -347,9 +347,13 @@ create_sg_pair() {
     run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$tgw"
     assert_success
 
+    # As on AWS, a deleted gateway stays describable in state deleted, and deleting it again is a no-op.
     run aws_cmd ec2 describe-transit-gateways --transit-gateway-ids "$tgw"
-    assert_failure
-    assert_output --partial "InvalidTransitGatewayID.NotFound"
+    assert_success
+    [ "$(json_get "$output" '.TransitGateways[0].State')" = "deleted" ]
+    run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$tgw"
+    assert_success
+    [ "$(json_get "$output" '.TransitGateway.State')" = "deleted" ]
 }
 
 @test "EC2: describing an unknown transit gateway is rejected" {
@@ -455,11 +459,12 @@ create_attachment_fixture() {
 
 @test "EC2: a transit gateway peering is accepted, holds its gateway, and is deleted" {
     local out peer_tgw account id
+    # The accepter is another account: the requester cannot accept its own request.
+    account=000000000002
     out=$(aws_cmd ec2 create-transit-gateway --description "bats peering requester")
     TRANSIT_GATEWAY_ID=$(json_get "$out" '.TransitGateway.TransitGatewayId')
-    out=$(aws_cmd ec2 create-transit-gateway --description "bats peering accepter")
+    out=$(AWS_ACCESS_KEY_ID=$account aws_cmd ec2 create-transit-gateway --description "bats peering accepter")
     peer_tgw=$(json_get "$out" '.TransitGateway.TransitGatewayId')
-    account=$(json_get "$out" '.TransitGateway.OwnerId')
 
     run aws_cmd ec2 create-transit-gateway-peering-attachment \
         --transit-gateway-id "$TRANSIT_GATEWAY_ID" \
@@ -472,21 +477,29 @@ create_attachment_fixture() {
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachment.State')" = "pendingAcceptance" ]
 
     # How the accepter module finds it: by its own gateway and the pending state.
-    run aws_cmd ec2 describe-transit-gateway-peering-attachments \
+    AWS_ACCESS_KEY_ID=$account run aws_cmd ec2 describe-transit-gateway-peering-attachments \
         --filters "Name=transit-gateway-id,Values=$peer_tgw" "Name=state,Values=pendingAcceptance"
     assert_success
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].TransitGatewayAttachmentId')" = "$id" ]
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].AccepterTgwInfo.TransitGatewayId')" = "$peer_tgw" ]
+
+    # Tags belong to the account that set them: the requester sees its own, the accepter does not.
+    run aws_cmd ec2 describe-transit-gateway-peering-attachments --transit-gateway-attachment-ids "$id"
+    assert_success
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].Tags[0].Value')" = "bats-peering" ]
 
     run aws_cmd ec2 accept-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
+    # The error code for a non-accepter accept is unverified against AWS, so only the failure is pinned.
+    assert_failure
+
+    AWS_ACCESS_KEY_ID=$account run aws_cmd ec2 accept-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
     assert_success
 
     run aws_cmd ec2 describe-transit-gateway-peering-attachments --transit-gateway-attachment-ids "$id"
     assert_success
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].State')" = "available" ]
 
-    run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$peer_tgw"
+    AWS_ACCESS_KEY_ID=$account run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$peer_tgw"
     assert_failure
     assert_output --partial "IncorrectState"
 
@@ -500,7 +513,7 @@ create_attachment_fixture() {
     run aws_cmd ec2 delete-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
     assert_success
 
-    run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$peer_tgw"
+    AWS_ACCESS_KEY_ID=$account run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$peer_tgw"
     assert_success
 }
 
