@@ -3,18 +3,12 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsPartitions;
-import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.kms.KmsJsonHandler;
+import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.core.Response;
-import tools.jackson.databind.JsonNode;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -28,15 +22,13 @@ import java.util.List;
 @ApplicationScoped
 class ApsWorkspaceKeys {
 
-    private final IamEnforcementFilter iam;
+    private final CallerKeyRequests requests;
     private final KmsService kms;
-    private final KmsJsonHandler kmsHandler;
 
     @Inject
-    ApsWorkspaceKeys(IamEnforcementFilter iam, KmsService kms, KmsJsonHandler kmsHandler) {
-        this.iam = iam;
+    ApsWorkspaceKeys(CallerKeyRequests requests, KmsService kms) {
+        this.requests = requests;
         this.kms = kms;
-        this.kmsHandler = kmsHandler;
     }
 
     /**
@@ -54,15 +46,7 @@ class ApsWorkspaceKeys {
             return;
         }
         AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
-        if (authorization != null && iam.enforces()) {
-            // Sent from AMP's endpoint in the request's Region, which kms:ViaService names.
-            for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded(namespaced(operation))) {
-                iam.forwardedRefusal(authorization, use, keyArn, key.accountId(), region,
-                        request(use, keyArn, region)).ifPresent(refusal -> {
-                            throw new AwsException("AccessDeniedException", refusal, 403);
-                        });
-            }
-        }
+        requests.authorize(namespaced(operation), keyArn, key.accountId(), region, authorization, null);
         kms.dataKeyRefusal(keyArn, key.accountId(), key.region()).ifPresent(refusal -> {
             throw unusable(refusal.error());
         });
@@ -85,45 +69,18 @@ class ApsWorkspaceKeys {
             return () -> { };
         }
         AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
-        List<String> grants = new ArrayList<>();
-        Runnable retire = () -> grants.forEach(grant -> RequestScopes.callAsService(key.accountId(), region, () -> {
-            kms.retireGrant(null, keyArn, grant, region);
-            return null;
-        }));
         try {
-            for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded(namespaced(operation))) {
-                JsonNode request = request(use, keyArn, region);
-                Response made = RequestScopes.callAsService(key.accountId(), region,
-                        () -> kmsHandler.handle(kmsOperation(use), request, region));
-                // The grant a CreateGrant answers with, by the id its response gives it.
-                if (made.getEntity() instanceof JsonNode answer && answer.path("GrantId").isString()) {
-                    grants.add(answer.path("GrantId").asString());
-                }
-            }
+            List<String> grants = requests.make(namespaced(operation), keyArn, key.accountId(), region, null);
+            return () -> requests.retire(grants, keyArn, key.accountId(), region);
         } catch (AwsException e) {
-            retire.run();
             throw unusable(e);
         }
-        return retire;
     }
 
     /** The error AMP answers a request with whose key AWS KMS refuses with {@code error}, as the model gives it. */
     private static AwsException unusable(AwsException error) {
         return new AwsException("ValidationException",
                 AwsErrorMessages.relayed(error.getMessage(), "Kms", error.getHttpStatus()), 400);
-    }
-
-    /**
-     * The request AMP sends for {@code use}: the members the table gives it, sent from AMP's endpoint in
-     * {@code region}, and the key, under each key member the AWS KMS operation requires.
-     */
-    private static JsonNode request(IamAuthorizedActions.Forwarded use, String keyArn, String region) {
-        String via = AwsPartitions.forRegionOrCommercial(region).regionalHostname(use.endpoint(), region);
-        return KmsJsonHandler.requestForKey(kmsOperation(use), keyArn, use.requestSentFrom(via));
-    }
-
-    private static String kmsOperation(IamAuthorizedActions.Forwarded use) {
-        return use.action().substring(use.action().indexOf(':') + 1);
     }
 
     private static String namespaced(String operation) {

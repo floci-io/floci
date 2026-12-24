@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.ws.rs.core.Response;
@@ -45,7 +46,7 @@ class ApsWorkspaceKeysTest {
     private final IamEnforcementFilter iam = mock(IamEnforcementFilter.class);
     private final KmsService kms = mock(KmsService.class);
     private final KmsJsonHandler handler = mock(KmsJsonHandler.class);
-    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(iam, kms, handler);
+    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms);
 
     @Test
     void aRequestNamingNoKeyAsksNothingOfKms() {

@@ -3196,7 +3196,9 @@ names, so they are checked on the ARN of each role the MWAA user guide lists, an
 MWAA manages access to your environment by mapping your IAM principals to one or more of Apache Airflow's default
 roles". The caller then has the roles they are allowed ([Airflow roles](mwaa.md#airflow-roles)).
 `tools/aws/fetch_mwaa_airflow_roles.py` copies the guide's sentences and policies into
-`tools/aws/sources/mwaa-airflow-roles.json`, from which `oneOf` in `iam-request-resources.json` is generated. Amazon
+`tools/aws/sources/mwaa-airflow-roles.json`, from which `oneOf` in `iam-request-resources.json` is generated. An
+environment created with a customer managed key also needs the requests MWAA makes to AWS KMS for its creator, see
+[MWAA](mwaa.md#customer-managed-key-kmskey). Amazon
 Detective's routes are checked the same way: a behavior graph by the ARN its body gives, an operation of no resource
 type on `*`. CloudWatch RUM's routes are checked the same way: an app monitor by the name its path gives, and an
 `aws:ResourceTag` condition reads the tags RUM holds on it. Amazon AppIntegrations' routes are checked the same way:

@@ -112,6 +112,8 @@ A line is sent when its level is `LogLevel` or above, and one that names no leve
 
 `CreateEnvironment` takes the ID or the ARN of a KMS key and `GetEnvironment` returns it as given. The key must be an enabled, symmetric customer managed key of the environment's account and Region. As on AWS, an alias or a multi-Region key is refused, and the key cannot be changed later. The environment gets on it the four grants the user guide lists, `mwaa-grant-for-env-mgmt-role-<name>`, `mwaa-grant-for-lambda-exec-<name>`, `mwaa-grant-for-cfn-mgmt-<name>` and `mwaa-fargate-access-for-<name>`, for `airflow.<region>.amazonaws.com`; deleting the environment removes them. A log group created for the environment names the key in `kmsKeyId`. Without `KmsKey`, AWS uses a key of its own, and `GetEnvironment` returns none.
 
+With [IAM enforcement](iam.md) on, the caller needs `kms:DescribeKey` and `kms:CreateGrant` on the key, as Amazon MWAA asks KMS for both on their behalf. Each request is decided on the caller's policies and the key's, with `kms:ViaService` `airflow.<region>.amazonaws.com`, and each grant with its principals and operations (`kms:GranteePrincipal`, `kms:RetiringPrincipal`, `kms:GrantOperations`). A caller refused one gets `AccessDeniedException` with KMS's message and no environment. `tools/aws/fetch_mwaa_kms_permissions.py` vendors the policy and the grants from the MWAA user guide. The policy also covers managing an environment, so what a creation needs of it is what the CloudFormation resource's create handler needs too.
+
 The environment's containers and volumes on your machine are not encrypted with the key, and disabling it does not stop the environment.
 
 ### Customer-managed endpoints (`EndpointManagement`)
@@ -359,6 +361,5 @@ The following are current, known gaps:
 
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
 - The [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in always signs in as an Airflow Admin.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.
