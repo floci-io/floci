@@ -46,8 +46,7 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action, String resourceArn) {
         List<ResourcePolicy> policies = getResourcePolicies(credentialScope, resourceArn);
-        if (S3ObjectActions.forOperation("CreateBucket").equals(action) && !policies.isEmpty()
-                && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
+        if (createsBucket(action) && !policies.isEmpty() && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
             return List.of();
         }
         return policies;
@@ -93,6 +92,48 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         }
         String versionId = S3ObjectActions.versionNamed(action, context);
         return s3Service.aclGrantsAccount(bucketName, key, versionId, action, account) ? List.of(account) : List.of();
+    }
+
+    /**
+     * Keeps a request an ACL grant admitted on who owns the object, a deletion or a write, where nothing else the
+     * bucket holds allowed it, for the delete or the store to check again ({@link S3Service#ownershipGrantDecided}).
+     */
+    @Override
+    public void decidedByGrants(String resourceArn, String action, String account) {
+        AwsArnUtils.Arn arn = s3Arn(resourceArn);
+        if (arn == null || S3ControlArnUtils.regionalBucketForm(arn)) {
+            return;
+        }
+        int slash = arn.resource().indexOf('/');
+        if (slash > 0) {
+            s3Service.ownershipGrantDecided(extractBucketName(arn), arn.resource().substring(slash + 1), action,
+                    account);
+        }
+    }
+
+    /**
+     * Whether the bucket of {@code resourceArn} refuses a caller of {@code account} for its public policy
+     * ({@link S3Service#restrictsAccount}): the user guide says {@code RestrictPublicBuckets} "blocks all cross-account
+     * access to the access point or bucket (except by AWS service principals)" whose policy is public, even what the
+     * policy delegates to a named account, and "any denial resulting from the RestrictPublicBuckets setting is
+     * explicit". A regional tagging ARN's bucket is the one in the account it names, whose policy
+     * {@link #getResourcePolicies(String, String)} reads. A bucket creation naming an existing bucket is answered as a
+     * name already taken, which reads no policy of the bucket either.
+     */
+    @Override
+    public boolean refuses(String resourceArn, String action, String account) {
+        AwsArnUtils.Arn arn = s3Arn(resourceArn);
+        String bucketName = arn == null ? null : extractBucketName(arn);
+        if (bucketName == null || bucketName.isEmpty() || "*".equals(bucketName) || createsBucket(action)) {
+            return false;
+        }
+        return S3ControlArnUtils.regionalBucketForm(arn)
+                ? s3Service.restrictsAccount(arn.accountId(), bucketName, account)
+                : s3Service.restrictsAccount(bucketName, account);
+    }
+
+    private static boolean createsBucket(String action) {
+        return S3ObjectActions.forOperation("CreateBucket").equals(action);
     }
 
     /** The Region the bucket of {@code resourceArn} lives in ({@link S3Service#findBucketRegion}); null for none. */

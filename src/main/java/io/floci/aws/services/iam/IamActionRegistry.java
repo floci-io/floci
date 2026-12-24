@@ -467,6 +467,18 @@ public class IamActionRegistry {
     }
 
     /**
+     * The path a request was routed at, as {@link #resolveRoute} matches it: as sent, without a trailing slash and
+     * without the internal prefix a route filter moved it under; null for a context that gives no path.
+     */
+    public static String matchedPath(ContainerRequestContext ctx) {
+        if (ResteasyRequests.of(ctx) == null
+                && (ctx.getUriInfo() == null || ctx.getUriInfo().getRequestUri() == null)) {
+            return null;
+        }
+        return withoutInternalPrefix(ctx, routedPath(ctx));
+    }
+
+    /**
      * The path without the internal prefix a route filter moved the request under ({@link SignedServiceRoute}), which
      * is the path the service's model gives the operation and the vendored routes hold; the path itself when it was
      * moved under none.

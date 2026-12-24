@@ -4,11 +4,16 @@ import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsMessageType;
 
+import javax.crypto.KeyAgreement;
 import java.security.GeneralSecurityException;
+import java.security.InvalidKeyException;
+import java.security.KeyFactory;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 
 final class EccNistKeyType implements KmsKeyType {
 
@@ -36,6 +41,21 @@ final class EccNistKeyType implements KmsKeyType {
                           KmsMessageType messageType) throws GeneralSecurityException {
         PublicKey publicKey = AsymmetricKeys.publicKey(key, "EC");
         return AsymmetricKeys.verify(publicKey, jcaAlgorithm(algorithm, messageType), message, signature);
+    }
+
+    @Override
+    public byte[] deriveSharedSecret(KmsKey key, byte[] peerPublicKey) throws GeneralSecurityException {
+        ECPublicKey peer = (ECPublicKey) KeyFactory.getInstance("EC").generatePublic(
+                new X509EncodedKeySpec(peerPublicKey));
+        ECPublicKey own = (ECPublicKey) AsymmetricKeys.publicKey(key, "EC");
+        if (!peer.getParams().getCurve().equals(own.getParams().getCurve())) {
+            throw new InvalidKeyException("The public key is not on the curve of " + key.getKeySpec());
+        }
+        KeyAgreement agreement = KeyAgreement.getInstance("ECDH");
+        agreement.init(AsymmetricKeys.privateKey(key, "EC"));
+        // The provider refuses a public key that is no point of the curve.
+        agreement.doPhase(peer, true);
+        return agreement.generateSecret();
     }
 
     private static String jcaAlgorithm(KmsKeySpec.Algorithm algorithm, KmsMessageType messageType) {

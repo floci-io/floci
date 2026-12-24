@@ -131,16 +131,18 @@ class CloudFormationPolicyDocumentIntrinsicsIntegrationTest {
     }
 
     private static void createStack(String stackName, String template) {
-        given()
+        submitStack(stackName, template).then().statusCode(200);
+    }
+
+    private static Response submitStack(String stackName, String template) {
+        return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "CreateStack")
             .formParam("StackName", stackName)
             .formParam("TemplateBody", template)
         .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+            .post("/");
     }
 
     private static Response cfnQuery(String action, String stackName) {
@@ -192,44 +194,34 @@ class CloudFormationPolicyDocumentIntrinsicsIntegrationTest {
     }
 
     @Test
-    void unresolvableIntrinsicInAPolicyDocumentFailsTheResourceInsteadOfStoringAName() {
+    void aPolicyDocumentReadingAnUndeclaredResourceIsRefusedInsteadOfStoringAName() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-unresolvable-policy-" + suffix;
         String roleName = "unresolvable-role-" + suffix;
         String policyName = "unresolvable-policy-" + suffix;
 
-        createStack(stackName, stackWithUnresolvablePolicyResource(roleName, policyName));
-        CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE", CFN_AUTH);
+        submitStack(stackName, stackWithUnresolvablePolicyResource(roleName, policyName))
+            .then()
+            .statusCode(400)
+            .body(containsString("ValidationError"))
+            .body(containsString("Template error: instance of Fn::GetAtt references undefined resource NoSuchBucket"));
 
-        String status = cfnQuery("DescribeStacks", stackName).then().statusCode(200).extract().asString();
-        assertFalse(status.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"),
-                "an unresolved intrinsic in a policy document must not deploy: " + status);
-
-        String events = cfnQuery("DescribeStackEvents", stackName).then().statusCode(200).extract().asString();
-        assertTrue(events.contains("unresolved CloudFormation intrinsics"),
-                "expected a failure reason naming the unresolved intrinsic, got: " + events);
-        assertTrue(events.contains("NoSuchBucket.Arn"),
-                "expected the failure reason to name the intrinsic that failed, got: " + events);
+        cfnQuery("DescribeStacks", stackName).then().statusCode(400).body(containsString("does not exist"));
     }
 
     @Test
-    void unresolvableIntrinsicInAnInlineUserPolicyFailsTheResourceInsteadOfStoringAName() {
+    void anInlineUserPolicyReadingAnUndeclaredResourceIsRefusedInsteadOfStoringAName() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-unresolvable-user-policy-" + suffix;
         String userName = "unresolvable-user-" + suffix;
         String policyName = "unresolvable-user-policy-" + suffix;
 
-        createStack(stackName, stackWithUnresolvableUserPolicy(userName, policyName));
-        CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE", CFN_AUTH);
+        submitStack(stackName, stackWithUnresolvableUserPolicy(userName, policyName))
+            .then()
+            .statusCode(400)
+            .body(containsString("ValidationError"))
+            .body(containsString("Template error: instance of Fn::GetAtt references undefined resource NoSuchBucket"));
 
-        String status = cfnQuery("DescribeStacks", stackName).then().statusCode(200).extract().asString();
-        assertFalse(status.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"),
-                "an unresolved intrinsic in an inline user policy must not deploy: " + status);
-
-        String events = cfnQuery("DescribeStackEvents", stackName).then().statusCode(200).extract().asString();
-        assertTrue(events.contains("unresolved CloudFormation intrinsics"),
-                "expected a failure reason naming the unresolved intrinsic, got: " + events);
-        assertTrue(events.contains("NoSuchBucket.Arn"),
-                "expected the failure reason to name the intrinsic that failed, got: " + events);
+        cfnQuery("DescribeStacks", stackName).then().statusCode(400).body(containsString("does not exist"));
     }
 }

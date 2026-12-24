@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -45,6 +46,8 @@ public class TableDefinition {
     private Instant pointInTimeRecoveryStartDateTime;
     private boolean deletionProtectionEnabled;
     private boolean iopsUpdating;
+    // Set only while a restore keeps the table CREATING.
+    private RestoreSummary restoreSummary;
     private boolean streamEnabled;
     private String streamArn;
     private String streamViewType;
@@ -174,11 +177,12 @@ public class TableDefinition {
         if (attributeDefinitions == null) {
             return null;
         }
-        return attributeDefinitions.stream()
-                .filter(definition -> attributeName.equals(definition.getAttributeName()))
-                .map(AttributeDefinition::getAttributeType)
-                .findFirst()
-                .orElse(null);
+        for (AttributeDefinition definition : attributeDefinitions) {
+            if (attributeName.equals(definition.getAttributeName())) {
+                return definition.getAttributeType();
+            }
+        }
+        return null;
     }
 
     public String getTableStatus() { return tableStatus; }
@@ -267,6 +271,9 @@ public class TableDefinition {
     public void setPointInTimeRecoveryStartDateTime(Instant pointInTimeRecoveryStartDateTime) {
         this.pointInTimeRecoveryStartDateTime = pointInTimeRecoveryStartDateTime;
     }
+
+    public RestoreSummary getRestoreSummary() { return restoreSummary; }
+    public void setRestoreSummary(RestoreSummary restoreSummary) { this.restoreSummary = restoreSummary; }
 
     public boolean isIopsUpdating() { return iopsUpdating; }
     public void setIopsUpdating(boolean iopsUpdating) { this.iopsUpdating = iopsUpdating; }
@@ -370,21 +377,27 @@ public class TableDefinition {
 
     @JsonIgnore
     public String getPartitionKeyName() {
-        return keySchema.stream()
-                .filter(k -> "HASH".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElseThrow();
+        String name = keyAttributeName("HASH");
+        if (name == null) {
+            throw new NoSuchElementException("No partition key");
+        }
+        return name;
     }
 
     /** Returns the sort key attribute name, or null if none. */
     @JsonIgnore
     public String getSortKeyName() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElse(null);
+        return keyAttributeName("RANGE");
+    }
+
+    // A loop on purpose: every key of every request asks for these names.
+    private String keyAttributeName(String keyType) {
+        for (KeySchemaElement key : keySchema) {
+            if (keyType.equals(key.getKeyType())) {
+                return key.getAttributeName();
+            }
+        }
+        return null;
     }
 
     /**

@@ -48,6 +48,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -88,6 +89,7 @@ public class IamConditionContextResolver {
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();
+    private static final BiFunction<String, String, JsonNode> JSON_DOCUMENTS = (member, text) -> jsonDocument(text);
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
     /** The variable in a key's name, which each value the table reads for it fills: {@code ${EncryptionContextKey}}. */
@@ -422,31 +424,61 @@ public class IamConditionContextResolver {
      * builds.
      */
     private static Map<String, String> recordKeys(String namespace, String resource) {
+        String partition = AwsArnUtils.parse(resource).partition();
+        Map<String, String> keys = new LinkedHashMap<>();
+        typeKeys(namespace, resource).forEach((key, spec) -> {
+            if (spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
+                keys.put(key, spec.member());
+            }
+        });
+        return keys;
+    }
+
+    /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
+    private static Map<String, RequestResourceMembers.ResourceKey> typeKeys(String namespace, String resource) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
-        Map<String, String> keys = new LinkedHashMap<>();
+        Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         table.resourceKeys().getOrDefault(namespace, Map.of()).forEach((type, typeKeys) -> {
             RequestResourceMembers.ArnFormat format = formats.get(type);
             if (format != null && format.pattern().matcher(resource).matches()) {
-                typeKeys.forEach((key, spec) -> {
-                    if (spec.arn() == null && spec.fill().isEmpty()) {
-                        keys.put(key, spec.member());
-                    }
-                });
+                keys.putAll(typeKeys);
             }
         });
         return keys;
     }
 
     /**
+     * {@code context} without the keys AWS does not offer in the partition of {@code resource}, which a request may
+     * give too: a CreateDocument in another partition carries no {@code ssm:DocumentType}.
+     */
+    private static Map<String, List<String>> withoutKeysOfOtherPartitions(Map<String, List<String>> context,
+                                                                          String resource) {
+        if (context == null || !AwsArnUtils.isArn(resource)) {
+            return context;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        List<String> unread = typeKeys(arn.service(), resource).entrySet().stream()
+                .filter(key -> !key.getValue().readIn(arn.partition()))
+                .map(Map.Entry::getKey).toList();
+        if (unread.isEmpty()) {
+            return context;
+        }
+        Map<String, List<String>> read = new LinkedHashMap<>(context);
+        read.keySet().removeIf(key -> unread.stream().anyMatch(key::equalsIgnoreCase));
+        return read;
+    }
+
+    /**
      * {@code context} with the condition keys the resource {@code resource} names gives a request for
      * {@code action}, as each resource a request names is checked: its stored tags
-     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}).
+     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), and without the keys AWS does
+     * not offer in its partition.
      */
     public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
                                                          String resource) {
-        return withResourceTags(withResourceTags(context, resourceTags(action, resource)),
-                resourceKeys(action, resource));
+        return withResourceTags(withResourceTags(withoutKeysOfOtherPartitions(context, resource),
+                resourceTags(action, resource)), resourceKeys(action, resource));
     }
 
     /**
@@ -571,13 +603,44 @@ public class IamConditionContextResolver {
             case "lambda" -> lambdaConditionContext(action, ctx);
             default -> null;
         });
-        Map<String, List<String>> members = requestMemberConditions(credentialScope, action, operation, ctx);
+        Map<String, List<String>> members = withApiConditions(
+                requestMemberConditions(credentialScope, action, operation, ctx), action, operation, ctx);
         if (own == null || members == null) {
             return own == null ? members : own;
         }
         Map<String, List<String>> conditions = new LinkedHashMap<>(own);
         members.forEach(conditions::putIfAbsent);
         return conditions;
+    }
+
+    /**
+     * {@code members} with each key the request holds by the API it reached the service by
+     * ({@link RequestConditionKeys#apiValues}), where its members give that key none: a request of SES's API v2 holds
+     * {@code ses:ApiVersion} {@code 2}, and one of its API v1 {@code 1}. The API is the one its route or its Query form
+     * names ({@link RequestResources#requestApi}), never a member a caller adds, read as its members are read
+     * ({@link #apiReads}): a v1 request declaring v2's API version in its form, or none, is run by v1's handler and
+     * holds {@code 1}. {@code members} as they are where the request's API is not known or the table gives none.
+     */
+    private static Map<String, List<String>> withApiConditions(Map<String, List<String>> members, String action,
+                                                               String operation, ContainerRequestContext ctx) {
+        Map<String, Map<String, String>> values = RequestConditionKeys.apiValues(
+                RequestConditionKeys.entry(action, operation));
+        if (values.isEmpty() || operation == null) {
+            return members;
+        }
+        Set<String> apis = new LinkedHashSet<>();
+        values.values().forEach(byApi -> apis.addAll(byApi.keySet()));
+        Predicate<String> reads = apiReads(apis, RequestResources.requestApi(operation, ctx), ctx);
+        if (reads == null) {
+            return members;
+        }
+        Map<String, List<String>> conditions = members == null ? new LinkedHashMap<>() : new LinkedHashMap<>(members);
+        values.forEach((key, byApi) -> byApi.forEach((named, value) -> {
+            if (reads.test(named)) {
+                conditions.putIfAbsent(key, List.of(value));
+            }
+        }));
+        return conditions.isEmpty() ? null : conditions;
     }
 
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
@@ -775,7 +838,7 @@ public class IamConditionContextResolver {
      * spells one, is no member of a body, so it gives none.
      */
     public static List<String> bodyValues(String member, JsonNode body) {
-        return body == null ? List.of() : memberValues(body, member, false);
+        return body == null ? List.of() : memberValues(body, member, false, JSON_DOCUMENTS);
     }
 
     /** The value a handler binding a parameter reads: none for one absent or blank. */
@@ -875,6 +938,22 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * As {@link #requestConditions(String, Function)}, for a request already read into its members, each with its
+     * values, which are spelled as the key's documentation does ({@link RequestConditionKeys#supportedValue}).
+     */
+    static Map<String, List<String>> requestConditions(String action, Map<String, List<String>> members) {
+        Map<String, List<String>> carried = requestConditions(action,
+                member -> members.getOrDefault(member.startsWith("?") ? member.substring(1) : member, List.of()),
+                NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, null);
+        Map<String, List<String>> conditions = new HashMap<>();
+        if (carried != null) {
+            carried.forEach((key, values) -> conditions.put(key, values.stream()
+                    .map(value -> RequestConditionKeys.supportedValue(key, value)).toList()));
+        }
+        return conditions;
+    }
+
+    /**
      * The keys a request for {@code action} carries in its own members, such as a Redshift DbUser, the record names
      * of a Route 53 change batch or an EKS cluster's endpoint access, read as its namespace's protocol carries them
      * (a Query form, an XML, JSON or CBOR body), from the table in {@code request-condition-keys.json}; null when it
@@ -903,10 +982,11 @@ public class IamConditionContextResolver {
             return null;
         }
         String namespace = action.substring(0, action.indexOf(':'));
+        RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         // An action whose members the table reads for some APIs alone is read in the protocol of the API the request
         // reached the service by: SES's SendEmail in v1's Query form or in v2's JSON body.
         Predicate<String> reads = operation == null ? null
-                : apiReads(entry, RequestResources.requestApi(operation, ctx), ctx);
+                : apiReads(RequestConditionKeys.entryApis(entry), RequestResources.requestApi(operation, ctx), ctx);
         String protocol = reads == null ? RequestConditionKeys.protocol(entry)
                 : RequestConditionKeys.protocol(entry, reads);
         List<String> bodyMembers = Stream.concat(keys.stream()
@@ -940,8 +1020,10 @@ public class IamConditionContextResolver {
                 return null;
             }
             jsonBody = json;
+            BiFunction<String, String, JsonNode> documents = documents(entry, spelling);
             body = member -> json == null ? List.of()
-                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
+                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)),
+                            documents);
             filled = member -> json == null ? Map.of()
                     : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
@@ -984,7 +1066,6 @@ public class IamConditionContextResolver {
         // the action's resource named by its ID is the one of that ID in the request's account.
         ValueArns found = new ValueArns((resource, value) -> foundArn(resource, value, region),
                 idArns(region, requestContext.getAccountId()));
-        RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
@@ -1001,7 +1082,7 @@ public class IamConditionContextResolver {
             Function<String, List<String>> own = member -> !member.startsWith(field) ? values.apply(member)
                     : unselected.contains(member) ? List.of()
                     : memberValues(element, member.substring(field.length()),
-                            "boolean".equals(RequestConditionKeys.type(entry, member)));
+                            "boolean".equals(RequestConditionKeys.type(entry, member)), JSON_DOCUMENTS);
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
                     filled, named, found, spelling), Map.of()));
@@ -1011,15 +1092,14 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * Which of the APIs the table reads some of {@code entry}'s members for alone
-     * ({@link RequestConditionKeys#memberApis}) a request of {@code api} is read as: its own, where it is one of them;
-     * else, for a request in Query's wire
+     * Which of {@code apis}, those the table reads some of an entry's members for alone
+     * ({@link RequestConditionKeys#memberApis}) or gives a key a value on ({@link RequestConditionKeys#apiValues}), a
+     * request of {@code api} is read as: its own, where it is one of them; else, for a request in Query's wire
      * protocol, which names its API by a {@code Version} the caller writes, the one Query API among them, as the
      * handler serving that API runs the request whatever Version it declares, or none (an SES SendEmail declaring
      * 2011-01-01 is sent as v1's). Null where the request's API is not known.
      */
-    private static Predicate<String> apiReads(String entry, RequestResources.Api api, ContainerRequestContext ctx) {
-        Set<String> apis = RequestConditionKeys.entryApis(entry);
+    private static Predicate<String> apiReads(Set<String> apis, RequestResources.Api api, ContainerRequestContext ctx) {
         if (api != null && apis.stream().anyMatch(api::reads) || !RequestResources.queryWire(ctx)) {
             return api == null ? null : api::reads;
         }
@@ -1230,11 +1310,13 @@ public class IamConditionContextResolver {
      * The scalar values of the member at {@code member} in a JSON body, a path as the table writes it: the values at
      * the path ({@link #jsonValues}), or, for a string member holding a JSON document, the path after {@code #} read
      * in each document it holds (an EventBridge rule's {@code EventPattern#source.*}, the literal strings of its
-     * {@code source}). A document that is not JSON, which the handler refuses, names nothing. A {@code bool} member
+     * {@code source}), as {@code documents} reads the document of the member it is given. A document it cannot read,
+     * which the handler refuses, names nothing. A {@code bool} member
      * is read as AWS's JSON deserializers read one ({@link JsonBooleanCoercion#deserialized}): a string {@code yes}
      * is {@code true}, and a number, which they refuse before the request is authorized, names nothing.
      */
-    private static List<String> memberValues(JsonNode body, String member, boolean bool) {
+    private static List<String> memberValues(JsonNode body, String member, boolean bool,
+                                             BiFunction<String, String, JsonNode> documents) {
         int document = member.indexOf('#');
         if (document < 0) {
             return jsonValues(body, member.split("\\."), 0, new ArrayList<>(), bool);
@@ -1242,14 +1324,35 @@ public class IamConditionContextResolver {
         List<String> found = new ArrayList<>();
         for (String text : jsonValues(body, member.substring(0, document).split("\\."), 0, new ArrayList<>(),
                 false)) {
-            try {
-                jsonValues(DOCUMENT_MAPPER.readTree(text), member.substring(document + 1).split("\\."), 0, found,
-                        bool);
-            } catch (JacksonException ignored) {
-                // A document that is not JSON names nothing; the handler refuses the request.
-            }
+            jsonValues(documents.apply(member, text), member.substring(document + 1).split("\\."), 0, found, bool);
         }
         return found;
+    }
+
+    /** The JSON document {@code text} is; null for one that is not JSON, which the handler refuses. */
+    private static JsonNode jsonDocument(String text) {
+        try {
+            return DOCUMENT_MAPPER.readTree(text);
+        } catch (JacksonException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Reads the document a member of a request for {@code entry} holds, by the member and its text: as {@code spelling}
+     * reads one of the member's shape, or else as JSON. Each document is read once, whichever of its fields the
+     * request's keys are read from: KMS verifies the signature of an attestation document, which 59 keys are read from.
+     */
+    private static BiFunction<String, String, JsonNode> documents(String entry, RequestConditionSpelling spelling) {
+        if (spelling == null) {
+            return JSON_DOCUMENTS;
+        }
+        Map<List<String>, Optional<JsonNode>> read = new HashMap<>();
+        return (member, text) -> {
+            String shape = RequestConditionKeys.shape(entry, member);
+            return read.computeIfAbsent(Arrays.asList(shape, text), document -> spelling.document(shape, text)
+                    .or(() -> Optional.ofNullable(jsonDocument(text)))).orElse(null);
+        };
     }
 
     /**
@@ -1572,8 +1675,8 @@ public class IamConditionContextResolver {
      * The values {@code key} takes in a request for {@code action} carrying {@code request}, read as
      * {@link #requestConditions(String, SentRequest, String, String)} reads them with no resource looked up, as its
      * members give them, unspelled. The request resources table names a resource by the value of a key holding no ARN
-     * so ({@link RequestResourceMembers.KeyResource}): SES's v1 sends are checked on the identity of their
-     * {@code ses:FromAddress}.
+     * so ({@link RequestResourceMembers.KeyResource}): SES's v1 sends, and its v2 SendEmail, are checked on the identity
+     * of their {@code ses:FromAddress}.
      */
     static List<String> keyValues(String action, String key, SentRequest request) {
         Map<String, List<String>> conditions = sentConditions(action, request, resource -> List.of(),
@@ -1586,7 +1689,7 @@ public class IamConditionContextResolver {
      * {@link #requestConditions(String, SentRequest, String, String)} reads it ({@link #headersStandIn}).
      */
     static boolean readsFromHeaders(String action, String key, SentRequest request) {
-        return headersStandIn(action, key, sentValues(action, request));
+        return headersStandIn(action, key, sentValues(action, request, null));
     }
 
     /**
@@ -1603,15 +1706,19 @@ public class IamConditionContextResolver {
         // A Query request fills no key from a map's entries, as the filter reads one.
         Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
                 : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
-        return requestConditions(action, sentValues(action, request), filled, resourceArns, valueArns, spelling);
+        return requestConditions(action, sentValues(action, request, spelling), filled, resourceArns, valueArns,
+                spelling);
     }
 
     /** The values each member of a request for {@code action} carrying {@code request} gives, formatted. */
-    private static Function<String, List<String>> sentValues(String action, SentRequest request) {
+    private static Function<String, List<String>> sentValues(String action, SentRequest request,
+                                                             RequestConditionSpelling spelling) {
         JsonNode body = request.body();
         boolean form = !request.form().isEmpty();
+        BiFunction<String, String, JsonNode> documents = documents(action, spelling);
         Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
-                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
+                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)),
+                        documents);
         // A member the table reads for some APIs alone is read in a request of their protocols alone, a form for
         // Query's and a JSON body for the others': a v2 SendEmail's JSON body gives no ses:FromAddress from a Source
         // member v1's form has.
@@ -1823,8 +1930,9 @@ public class IamConditionContextResolver {
 
     /**
      * The condition keys of the request {@code use} gives, which a service makes on {@code target} for its caller:
-     * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), the service it comes
-     * through under the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
+     * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), those its action
+     * holds on such a call alone ({@link RequestConditionKeys#forwardedValues}), the service it comes through under
+     * the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
      *
      * @param partition     the partition of the caller, whose service endpoint the request comes through
      * @param callerAccount the caller's account, whose resources the request names by name
@@ -1840,6 +1948,7 @@ public class IamConditionContextResolver {
             context.putAll(carried);
         }
         putForwardedCallValues(context);
+        RequestConditionKeys.forwardedValues(use.action()).forEach((key, value) -> context.put(key, List.of(value)));
         if (use.viaService() != null) {
             AwsPartition endpoints = AwsPartitions.find(partition)
                     .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
@@ -2381,6 +2490,21 @@ public class IamConditionContextResolver {
                     bucket, key, versionId);
             return null;
         }
+        return objectTagConditions(tags);
+    }
+
+    /**
+     * {@code s3:ExistingObjectTag/<key>} for {@code action} on an object version already read whose tags are
+     * {@code tags}, where the action takes the key ({@link S3ControlTagConditionKeys}); null otherwise or for none. A
+     * service reading an object for itself checks the tags of the version it opened, as
+     * {@link #existingObjectTags(String, String)} checks the current one's.
+     */
+    public static Map<String, List<String>> existingObjectTags(String action, Map<String, String> tags) {
+        return S3ControlTagConditionKeys.takes(action, S3ControlTagConditionKeys.EXISTING_OBJECT_TAG)
+                ? objectTagConditions(tags) : null;
+    }
+
+    private static Map<String, List<String>> objectTagConditions(Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
             return null;
         }

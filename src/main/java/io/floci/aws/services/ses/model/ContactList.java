@@ -25,7 +25,7 @@ public class ContactList {
     private String description;
 
     @JsonProperty("Topics")
-    private List<Topic> topics = new ArrayList<>();
+    private List<Topic> topics;
 
     @JsonProperty("Tags")
     private List<Tag> tags = new ArrayList<>();
@@ -48,10 +48,9 @@ public class ContactList {
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
 
+    /** {@code null} when no topics were given, which SES reports apart from an empty list. */
     public List<Topic> getTopics() { return topics; }
-    public void setTopics(List<Topic> topics) {
-        this.topics = topics == null ? new ArrayList<>() : topics;
-    }
+    public void setTopics(List<Topic> topics) { this.topics = topics; }
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) {

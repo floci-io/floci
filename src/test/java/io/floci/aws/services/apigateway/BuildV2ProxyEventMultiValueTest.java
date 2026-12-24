@@ -11,6 +11,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
@@ -90,6 +91,7 @@ class BuildV2ProxyEventMultiValueTest {
 
     @ParameterizedTest
     @EnumSource(Builder.class)
+    @ResourceLock(Resources.GLOBAL)
     void headerNamesUseLocaleIndependentCaseFolding(Builder builder) throws Exception {
         requestHeaders.add("X-Identity", "identity-value");
         Locale original = Locale.getDefault();

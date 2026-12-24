@@ -34,6 +34,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.ssooidc.SsoOidcController;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
@@ -409,6 +410,33 @@ class IamEnforcementFilterTest {
                 + "authorized to perform: dynamodb:PutItem on resource: "), entityString(denied.getValue()));
         assertTrue(entityString(denied.getValue())
                 .contains("because no identity-based policy allows the dynamodb:PutItem action"));
+    }
+
+    @Test
+    void aRefusalIsLoggedWithTheCallersArnBesideItsKey() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIAAPP/20260629/us-east-1/dynamodb/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String session = "arn:aws:sts::000000000000:assumed-role/app-role/app-session";
+        requestContext.setAccountId("000000000000");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIAAPP");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
+        when(containerRequest.getHeaderString("Content-Type")).thenReturn("application/json");
+        stubClaim(containerRequest, WireProtocol.AWS_JSON_1_0, dynamoDbDescriptor());
+        when(iamService.resolveCallerContext(eq("ASIAAPP"), any()))
+                .thenReturn(new CallerContext(List.of(), null, null, null, session));
+        lenient().when(actionRegistry.resolve("dynamodb", containerRequest)).thenReturn("dynamodb:PutItem");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("dynamodb:PutItem"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        List<String> logged = LogCapture.formattedFromThisThread(IamEnforcementFilter.class,
+                () -> newFilter().filter(containerRequest)).stream()
+                .filter(line -> line.startsWith("IAM enforcement DENY")).toList();
+
+        assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.get(0).startsWith("IAM enforcement DENY: akid=ASIAAPP caller=" + session
+                + " action=dynamodb:PutItem resource="), logged.get(0));
     }
 
     @Test
@@ -2313,6 +2341,51 @@ class IamEnforcementFilterTest {
         verify(containerRequest, never()).abortWith(any());
     }
 
+    /**
+     * Of the resources a caller needs only one of, those their policies refuse are left out and the handler is given
+     * the values of the ones they allow; with every one refused the request is.
+     */
+    @Test
+    void oneAllowedResourceOfThoseARequestNeedsOneOfIsEnough() {
+        String roles = "arn:aws:airflow:us-east-1:000000000000:role/etl/";
+        when(arnBuilder.buildResources(any(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of(roles + "Admin", roles + "Op", roles + "Viewer"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), eq(roles + "Viewer"), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        ContainerRequestContext allowed = webLogin();
+
+        newFilter().filter(allowed);
+
+        verify(allowed, never()).abortWith(any());
+        assertEquals(new AuthorizedValues(List.of("Viewer"), List.of("Admin", "Op", "Viewer")),
+                requestContext.getAuthorizedValues());
+
+        requestContext.setAuthorizedValues(null);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), eq(roles + "Viewer"), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        ContainerRequestContext refused = webLogin();
+
+        newFilter().filter(refused);
+
+        verify(refused).abortWith(any(Response.class));
+        assertNull(requestContext.getAuthorizedValues());
+    }
+
+    private ContainerRequestContext webLogin() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAMWAA/20261223/us-east-1/airflow/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAMWAA");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("airflow", containerRequest)).thenReturn("airflow:CreateWebLoginToken");
+        when(iamService.resolveCallerContext(eq("AKIAMWAA"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
+    }
+
     @Test
     void filterDeniesWhenALaterTargetOfAMultiResourceRequestFailsThePolicy() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
@@ -3682,6 +3755,26 @@ class IamEnforcementFilterTest {
         // The message names the session, and a policy's aws:PrincipalArn is the role it assumed
         assertEquals(List.of(roleArn), context.getValue().get("aws:PrincipalArn"));
         assertFalse(context.getValue().containsKey("aws:SecureTransport"));
+    }
+
+    @Test
+    void anOperationAwsDoesNotModelIsCheckedAsTheActionAndWithTheKeysTheTableGivesIt() {
+        String arn = "arn:aws:airflow:us-east-1:111122223333:environment/env";
+        String auth = signedForExecuteApi("ASIAROLEC").replace("/execute-api/", "/airflow/");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("airflow:AccessAirflowResource"),
+                eq(arn), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        assertTrue(filterWithPolicy(METHOD_POLICY, "111122223333").signedCallerOperationRefusal(auth,
+                "airflow:CheckAuthorization", arn, Map.of("ResourceType", List.of("asset_alias"),
+                        "ResourceAction", List.of("GET"), "TeamNames", List.of("data", "ops"))).isEmpty());
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), context.capture());
+        assertEquals(List.of("AssetAlias"), context.getValue().get("airflow:ResourceType"));
+        assertEquals(List.of("GET"), context.getValue().get("airflow:ResourceAction"));
+        assertEquals(List.of("data", "ops"), context.getValue().get("airflow:TeamNames"));
+        // What the request leaves out is absent, so a policy naming a DAG does not match the DAG list.
+        assertFalse(context.getValue().containsKey("airflow:ResourceId"));
     }
 
     @Test

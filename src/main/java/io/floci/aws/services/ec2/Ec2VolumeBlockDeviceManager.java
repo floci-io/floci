@@ -74,8 +74,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckTime;
-    /** Whether the first helper container this process found was checked against the configured image. */
-    private boolean helperImageChecked;
+    /** ID of the most recent helper this process created or adopted. */
+    private String checkedHelperId;
 
     @Inject
     public Ec2VolumeBlockDeviceManager(DockerClient dockerClient,
@@ -679,6 +679,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "loop=$(find_loops \"$file\" | head -n1)\n"
                 + "if [ -z \"$loop\" ]; then\n"
                 + "  loop=$(losetup -f 2>/dev/null)\n"
+                // util-linux appends " (lost)" when the free device has no node inside the helper.
+                + "  loop=${loop%\" (lost)\"}\n"
                 + "  if [ -n \"$loop\" ]; then\n"
                 + "    minor=$(echo \"$loop\" | sed 's/[^0-9]*//g')\n"
                 + "    if [ -n \"$minor\" ] && [ ! -b \"$loop\" ]; then\n"
@@ -846,25 +848,23 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     }
 
     /**
-     * Whether the helper container found is used as it is. The first one this process finds may have been left by an
-     * earlier one that stopped uncleanly, on another image (alpine:3.21, the default before snapshots held data, has
-     * no zstd): it is removed so it is created again on the configured image. Its loop devices stay bound, as they do
-     * when the helper is removed on shutdown. Checked once, so a helper on the base image after a failed build is not
-     * rebuilt on every call.
+     * A container found under the helper name may run an older image without zstd. Check each new container ID
+     * before adopting it. A helper we started, including the base-image fallback after a failed build, can be reused.
      */
     private boolean adoptsHelper(InspectContainerResponse inspect) {
-        if (helperImageChecked) {
+        String helperId = inspect.getId();
+        if (helperId != null && helperId.equals(checkedHelperId)) {
             return true;
         }
-        helperImageChecked = true;
         String wanted = config.services().ec2().volumeHelperImage();
         String found = inspect.getConfig() != null ? inspect.getConfig().getImage() : null;
         if (wanted == null || found == null || wanted.equals(found)) {
+            checkedHelperId = helperId;
             return true;
         }
         LOG.infov("EC2 volume helper container {0} runs {1}, not {2}: creating it again", inspect.getName(), found,
                 wanted);
-        lifecycleManager.stopAndRemove(inspect.getId(), null, 0);
+        lifecycleManager.stopAndRemove(helperId, null, 0);
         return false;
     }
 
@@ -915,7 +915,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             }
 
             ContainerSpec spec = builder.build();
-            return lifecycleManager.createAndStart(spec).containerId();
+            checkedHelperId = lifecycleManager.createAndStart(spec).containerId();
+            return checkedHelperId;
         } catch (Exception e) {
             LOG.warnv("Failed to create and start EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return null;

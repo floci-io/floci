@@ -104,6 +104,31 @@ class DynamoDbItemSizeServiceTest {
         assertRefused(() -> update("b", "SET b = :pad", MAX_ITEM_SIZE + 1, 0));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {}                                                                                        | 0
+            {"n": {"Action": "ADD", "Value": {"N": "1"}}}                                             | 3
+            {"l": {"Action": "PUT", "Value": {"L": [{"S": "abc"}]}}}                                  | 8
+            {"s": {"Action": "DELETE", "Value": {"SS": ["xyz"]}}, "longname": {"Action": "DELETE"}}   | 0
+            """)
+    void attributeUpdatesAreMeasuredByTheNamesAndValuesOfPutAndAddBeforeTheCondition(String others, int otherBytes) {
+        int limit = MAX_ITEM_SIZE - "b".length() - otherBytes;
+
+        AwsException atLimit = assertThrows(AwsException.class, () -> legacyUpdate(others, limit));
+        assertEquals("The conditional request failed", atLimit.getMessage());
+        assertRefused(() -> legacyUpdate(others, limit + 1));
+    }
+
+    private void legacyUpdate(String others, int padding) throws Exception {
+        ObjectNode updates = (ObjectNode) JacksonConfig.jsonMapper().readTree(others);
+        updates.putObject("b").set("Value", stringValue("x".repeat(padding)));
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("TableName", TABLE);
+        request.set("Key", key("a"));
+        request.set("AttributeUpdates", updates);
+        request.putObject("Expected").putObject("absent").set("Value", stringValue("x"));
+        handler.handle("UpdateItem", request, REGION);
+    }
+
     @Test
     void updateItemCountsATargetNameAndEachValueTheOperandUses() {
         assertStatementCeiling(withC(), "SET c = if_not_exists(c, :v)", null, null, 1);

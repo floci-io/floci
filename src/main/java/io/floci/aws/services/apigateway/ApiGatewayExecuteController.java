@@ -1747,12 +1747,12 @@ public class ApiGatewayExecuteController {
      * {@link ApiGatewayIntegrationAuthorizer#serviceCallRefusal} decides it, or nothing when it may. The source ARN
      * names the API, the stage, the request verb and the concrete request path in the API's Region, and the
      * integration's credentials have the stage's variables resolved. A request without an action is left for the
-     * dispatch to refuse.
+     * dispatch to refuse. {@code verifiedCredential} is the credential an {@code AWS_IAM} method verified the
+     * signature of, which an integration passing the caller through calls as.
      */
     private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
             GatewayResponseScope scope, Integration integration, String service, String action, SentRequest request,
-            String region, String stageName, String httpMethod, String requestPath,
-            ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+            String region, String stageName, String httpMethod, String requestPath, String verifiedCredential) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
             return Optional.empty();
         }
@@ -1760,7 +1760,8 @@ public class ApiGatewayExecuteController {
         String credentials = StageVariables.substitute(integration.getCredentials(),
                 scope.stage() == null ? null : scope.stage().getVariables());
         return integrationAuthorizer.serviceCallRefusal(credentials, service, action, request, region, sourceArn,
-                AwsArnUtils.parse(sourceArn).accountId(), iamIdentity != null);
+                AwsArnUtils.parse(sourceArn).accountId(),
+                IntegrationCaller.of(credentials, verifiedCredential).authorization());
     }
 
     /**
@@ -2327,7 +2328,7 @@ public class ApiGatewayExecuteController {
                 Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
                         integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
                         query ? SentRequest.form(formParams) : SentRequest.json(requestJson), region, stageName,
-                        httpMethod, path, iamIdentity);
+                        httpMethod, path, verifiedCredential);
                 if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
@@ -3477,7 +3478,7 @@ public class ApiGatewayExecuteController {
                 }
                 CloudMapInstanceResolver.Endpoint instance;
                 try {
-                    instance = cloudMapInstanceResolver.pickInstance(integrationUri).orElse(null);
+                    instance = cloudMapInstanceResolver.pickInstance(integrationUri, region).orElse(null);
                 } catch (AwsException e) {
                     LOG.warnv("Cloud Map service unresolvable for v2 integration: {0}: {1}",
                             integrationUri, e.getMessage());

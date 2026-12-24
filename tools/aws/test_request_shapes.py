@@ -275,7 +275,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
     (regen_backup_shapes, "backup/2018-11-15", "backup-request-shapes.json", {}),
     (regen_codebuild_shapes, "codebuild/2016-10-06", "codebuild-request-shapes.json", {}),
-    (regen_ssm_shapes, "ssm/2014-11-06", "ssm-request-shapes.json", {}),
+    (regen_ssm_shapes, "ssm/2014-11-06", "ssm-request-shapes.json",
+     {"extend": regen_ssm_shapes.readings}),
     (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),
     (regen_memorydb_shapes, "memorydb/2021-01-01", "memorydb-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
@@ -295,6 +296,29 @@ def test_each_script_runs_the_shared_main_with_its_model_and_output(script, mode
         "description": script.__doc__,
         **options,
     })]
+
+
+def test_a_sessions_tags_hold_the_member_documented_as_the_thing_the_guide_names_and_a_policy_variable():
+    vendored = {"tags": [{"tag": "aws:x:by", "policyVariable": "aws:userid"},
+                         {"tag": "aws:x:on", "idOf": "managed node"}],
+                "characters": ["Unicode letters", "0-9", "space", "-", "\\", "]", "@"]}
+    model = {"operations": {"StartSession": {"input": {"shape": "StartSessionRequest"}}}, "shapes": {
+        "StartSessionRequest": {"type": "structure", "members": {"Target": {"shape": "S"}, "Reason": {"shape": "S"}}},
+        "Session": {"type": "structure", "members": {
+            "Target": {"shape": "S", "documentation": "<p>The managed node that the session connected to.</p>"},
+            "Reason": {"shape": "S", "documentation": "<p>The reason.</p>"},
+            # Not what a request starting a session gives.
+            "Details": {"shape": "S", "documentation": "<p>What the managed node answered.</p>"}}}}}
+    document = {}
+    regen_ssm_shapes.session_tags(model, document, vendored)
+    assert document == {"sessionTags": {"idPattern": r"[\p{L}0-9 \-\\\]@]*", "tags": {
+        "aws:x:by": {"policyVariable": "aws:userid"}, "aws:x:on": {"member": "Target"}}}}
+
+    model["shapes"]["Session"]["members"]["Reason"]["documentation"] = "<p>Why the managed node is used.</p>"
+    with pytest.raises(ValueError, match="as the managed node aws:x:on holds the ID of"):
+        regen_ssm_shapes.session_tags(model, {}, vendored)
+    with pytest.raises(ValueError, match="'any digit', which name no one character"):
+        regen_ssm_shapes.character_pattern(["any digit"])
 
 
 CONSTRAINED_MODEL = {
@@ -702,6 +726,21 @@ def test_dynamodbstreams_shapes_keep_the_measured_enum_order_and_the_timestamp()
     assert shapes["SequenceNumber"] == {"type": "string", "min": 21, "max": 40}
     assert shapes["GetShardIteratorInput"]["members"]["Timestamp"] == "Timestamp"
     assert shapes["Timestamp"] == {"type": "timestamp"}
+
+
+def test_bedrock_runtime_shapes_carry_invoke_model_with_the_measured_trace_order():
+    doc = json.loads(regen_bedrock_runtime_shapes.OUTPUT.read_text(encoding="utf-8"))
+
+    assert doc["operations"]["InvokeModel"] == "InvokeModelRequest"
+    assert doc["operations"]["InvokeModelWithResponseStream"] == "InvokeModelWithResponseStreamRequest"
+    assert doc["shapes"]["Trace"]["enum"] == ["ENABLED", "ENABLED_FULL", "DISABLED"]
+
+
+def test_bedrock_runtime_prepare_refuses_a_trace_enum_the_model_changed():
+    model = {"shapes": {"Trace": {"type": "string", "enum": ["ENABLED", "DISABLED"]}}}
+
+    with pytest.raises(SystemExit):
+        regen_bedrock_runtime_shapes.prepare(model)
 
 
 def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():

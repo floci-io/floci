@@ -32,6 +32,11 @@ public interface KmsKeyType {
         throw new IllegalStateException(key.getKeySpec() + " does not generate MACs");
     }
 
+    /** The raw secret {@code key} and the holder of {@code peerPublicKey}, a DER-encoded public key, share by ECDH. */
+    default byte[] deriveSharedSecret(KmsKey key, byte[] peerPublicKey) throws GeneralSecurityException {
+        throw new IllegalStateException(key.getKeySpec() + " does not agree on keys");
+    }
+
     /**
      * Validates and stores imported key material for the specified KMS key.
      *

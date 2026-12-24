@@ -13,6 +13,8 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 
@@ -49,6 +51,25 @@ public final class Ec2QueryHandlerFixtures {
         String body = String.valueOf(response.getEntity());
         assertEquals(200, response.getStatus(), action + ": " + body);
         return body;
+    }
+
+    /** Asserts that {@code response} is a dry run's {@code DryRunOperation}: the request would have succeeded. */
+    public static void assertDryRunOperation(Response response) {
+        String body = String.valueOf(response.getEntity());
+        assertEquals(412, response.getStatus(), body);
+        assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+    }
+
+    /** The ids of the volumes DescribeVolumes lists in the handler's Region, sorted. */
+    public static List<String> describedVolumeIds(Ec2QueryHandler handler) {
+        return XmlParser.extractAll(ok(handler, "DescribeVolumes"), "volumeId").stream().sorted().toList();
+    }
+
+    /** The id of the volume a successful CreateVolume {@code response} made. */
+    public static String volumeId(Response response) {
+        String body = String.valueOf(response.getEntity());
+        assertEquals(200, response.getStatus(), body);
+        return XmlParser.extractFirst(body, "volumeId", null);
     }
 
     /** Asserts that {@code response} is a 400 error with {@code code} and {@code message}. */

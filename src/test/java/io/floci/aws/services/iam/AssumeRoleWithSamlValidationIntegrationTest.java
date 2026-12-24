@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SamlMetadata;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -377,6 +378,28 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRole(false);
         assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
                 .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    @Test
+    void trustPolicyDenialIsLoggedWithTheProviderAndSubject() {
+        String role = createRole(false);
+        String assertion = assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true);
+
+        List<String> logged = trustRefusalsLogged(role, () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("IAM trust policy DENY: caller=" + PROVIDER
+                + " subject=saml-subject action=sts:AssumeRoleWithSAML role=" + role), logged);
+    }
+
+    @Test
+    void trustPolicyRefusingTheAssertionsTagsIsLoggedForTheTagging() {
+        String role = createRole(true);
+        String assertion = assertionCarryingTags(role, tag("Project", "Automation"));
+
+        List<String> logged = trustRefusalsLogged(role, () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("IAM trust policy DENY: caller=" + PROVIDER
+                + " subject=saml-subject action=sts:TagSession role=" + role), logged);
     }
 
     @Test
@@ -959,6 +982,12 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .formParam("PrincipalArn", provider)
                 .formParam("SAMLAssertion", assertion)
                 .header("Authorization", auth("sts"));
+    }
+
+    /** The lines STS logs naming {@code role} while {@code request} runs. */
+    private static List<String> trustRefusalsLogged(String role, Runnable request) {
+        return LogCapture.formatted(StsQueryHandler.class, request).stream().filter(line -> line.contains(role))
+                .toList();
     }
 
     private static String createRole(boolean allow) {

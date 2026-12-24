@@ -13,11 +13,14 @@ public class BackupTagHandler implements TagHandler {
 
     private final BackupService service;
     private final BackupAuditService audit;
+    private final BackupRestoreTestingService restoreTesting;
 
     @Inject
-    public BackupTagHandler(BackupService service, BackupAuditService audit) {
+    public BackupTagHandler(BackupService service, BackupAuditService audit,
+                            BackupRestoreTestingService restoreTesting) {
         this.service = service;
         this.audit = audit;
+        this.restoreTesting = restoreTesting;
     }
 
     @Override
@@ -58,6 +61,9 @@ public class BackupTagHandler implements TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
+        if (BackupRestoreTestingService.isPlanArn(arn)) {
+            return restoreTesting.listTags(arn);
+        }
         return BackupAuditService.isAuditArn(arn) ? audit.listTags(arn) : service.listTags(arn);
     }
 
@@ -65,6 +71,8 @@ public class BackupTagHandler implements TagHandler {
     public void tagResource(String region, String arn, Map<String, String> tags) {
         if (BackupAuditService.isAuditArn(arn)) {
             audit.tagResource(arn, tags);
+        } else if (BackupRestoreTestingService.isPlanArn(arn)) {
+            restoreTesting.tagResource(arn, tags);
         } else {
             service.tagResource(arn, tags);
         }
@@ -74,6 +82,8 @@ public class BackupTagHandler implements TagHandler {
     public void untagResource(String region, String arn, List<String> tagKeys) {
         if (BackupAuditService.isAuditArn(arn)) {
             audit.untagResource(arn, tagKeys);
+        } else if (BackupRestoreTestingService.isPlanArn(arn)) {
+            restoreTesting.untagResource(arn, tagKeys);
         } else {
             service.untagResource(arn, tagKeys);
         }

@@ -2,6 +2,8 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -37,6 +39,7 @@ public class S3TablesService {
     private static final String TABLE_INFIX = "/table/";
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
+    private static final int MAX_LIST_TABLES = 1000;
     private static final String SSE_AES256 = "AES256";
     private static final String SSE_KMS = "aws:kms";
     private static final int MAX_TAGS = 50;
@@ -66,6 +69,9 @@ public class S3TablesService {
     public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
                                          Object storageClassConfiguration, Map<String, String> tags, String region) {
         validateBucketName(name);
+        if (encryptionConfiguration != null) {
+            validateEncryption(encryptionConfiguration);
+        }
         validateCreateTags(tags);
         String key = storageKey(region, name);
         String arn = bucketArn(region, name);
@@ -441,6 +447,37 @@ public class S3TablesService {
                 .sorted(Comparator.comparing(S3Table::getName)).toList();
         withWarehouses(bucket, listed, region);
         return listed;
+    }
+
+    /**
+     * The {@code maxTables} tables after {@code continuationToken}. Synchronized like the listing it
+     * wraps: {@link #renameTable} moves a name and a namespace inside the same {@link S3Table}, so a
+     * rename that lands between the read and the cursor cut the page from names no longer stored.
+     */
+    public synchronized PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName,
+                                                            String prefix, Integer maxTables,
+                                                            String continuationToken, String region) {
+        if (maxTables != null && (maxTables < 1 || maxTables > MAX_LIST_TABLES)) {
+            throw badRequest("maxTables must be between 1 and " + MAX_LIST_TABLES + ".");
+        }
+        List<S3Table> tables = listTables(tableBucketArn, namespaceName, prefix, region);
+        // The cursor names one table of one filtered listing, so another prefix cannot resume it.
+        return Pagination.paginate(tables, S3TablesService::cursorOf,
+                maxTables == null ? Integer.MAX_VALUE : maxTables, continuationToken,
+                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix,
+                token -> badRequest("Invalid continuationToken."));
+    }
+
+    /**
+     * The {@code ListTables} cursor: the name, then the namespace under the lowest character a
+     * {@code String} holds. A bucket-wide listing can carry one name in two namespaces, and a cursor
+     * that names only the table resumes past both of them, dropping a table at the page boundary.
+     * Nothing sorts below the separator, so the name keeps its plain ordering against every other name
+     * however it is spelled, which a printable separator could not promise for names holding
+     * characters below it.
+     */
+    private static String cursorOf(S3Table table) {
+        return table.getName() + '\u0000' + table.getNamespace();
     }
 
     public synchronized void deleteTable(String tableBucketArn, String namespaceName, String name, String region) {

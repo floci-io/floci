@@ -288,6 +288,37 @@ class S3GlobalBucketNamespaceTest {
         assertObjectOwner(service, "owner-copy-mpu-bucket", "multipart.txt", ACCOUNT_B);
     }
 
+    /**
+     * A WRITE grant on a bucket lets another account delete an object it owns there, and no other: the S3 user guide's
+     * ACL overview allows "the bucket and object owners of existing objects" their deletions, which the DeleteObject
+     * page says always need {@code s3:DeleteObject}. It gives no version deletion, and an account the bucket no longer
+     * grants WRITE deletes nothing, even an object it owns.
+     */
+    @Test
+    void aWriteGrantLetsAnotherAccountDeleteOnlyAnObjectItOwns() {
+        S3Service service = globalOwnerService();
+        String bucket = "owner-delete-bucket";
+        String grantee = "id=\"" + AwsCanonicalUserId.forAccount(ACCOUNT_B) + "\"";
+        String delete = S3ObjectActions.forOperation("DeleteObject");
+        caller.set(ACCOUNT_A);
+        createBucketWithOwnership(service, bucket, "ObjectWriter");
+        putOwnedObject(service, bucket, "owners.txt", null);
+        service.putBucketAcl(bucket, null, null, null, grantee, null, null, null);
+        caller.set(ACCOUNT_B);
+        putOwnedObject(service, bucket, "writers.txt", null);
+        caller.set(ACCOUNT_A);
+
+        assertTrue(service.aclGrantsAccount(bucket, "writers.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "owners.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "missing.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, null, null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "writers.txt", "v1",
+                S3ObjectActions.forVersion(delete, "v1"), ACCOUNT_B));
+
+        service.putBucketAcl(bucket, null, null, grantee, null, null, null, null);
+        assertFalse(service.aclGrantsAccount(bucket, "writers.txt", null, delete, ACCOUNT_B));
+    }
+
     private S3Service globalOwnerService() {
         Instance<RequestContext> context = mutableContext();
         AccountAwareStorageBackend<Bucket> buckets =

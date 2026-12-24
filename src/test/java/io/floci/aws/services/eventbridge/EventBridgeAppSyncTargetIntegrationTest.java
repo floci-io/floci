@@ -187,14 +187,14 @@ class EventBridgeAppSyncTargetIntegrationTest {
     @Test
     void aMissingRoleCannotExecuteTheMutation() {
         target.setRoleArn(null);
-        assertRefused("AccessDeniedException");
+        assertRefused("FAILED_TO_ASSUME_ROLE");
     }
 
     @Test
     void aMissingRoleCannotBypassEnforcementWithAnEmptyFieldPlan() {
         target.setRoleArn(null);
         lenient().when(sidecar.plan(any(), any(), any(), any())).thenReturn(new PlanResult("MUTATION", List.of()));
-        assertRefused("AccessDeniedException");
+        assertRefused("FAILED_TO_ASSUME_ROLE");
     }
 
     @Test

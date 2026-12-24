@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.S3PublicAccessBlocks.configuration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -112,6 +113,49 @@ class CloudFrontS3AuthServingTest {
 
         given().header("Host", distribution.getDomainName()).when().get("/index.html")
                 .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+    }
+
+    @Test
+    void anOaiGrantInAPublicObjectAclIsIgnoredWhileTheBucketIgnoresPublicAcls() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oai-ignored-" + suffix;
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putObjectAcl(bucket, "index.html", null, publicCanonicalReadAcl(oai.getS3CanonicalUserId()),
+                null, null, null, null, null, null);
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, true, false, false));
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(403);
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, false, false, false));
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+    }
+
+    @Test
+    void anOaiMissingObjectIsAccessDeniedWhileTheBucketIgnoresItsPublicBucketAcl() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oai-ignored-list-" + suffix;
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), null));
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putBucketAcl(bucket, publicCanonicalReadAcl(oai.getS3CanonicalUserId()),
+                null, null, null, null, null, null);
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, true, false, false));
+        assertAccessDenied(distribution, "/missing.html");
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, false, false, false));
+        assertNoSuchKey(distribution, "/missing.html");
     }
 
     @Test
@@ -443,6 +487,21 @@ class CloudFrontS3AuthServingTest {
                   </AccessControlList>
                 </AccessControlPolicy>
                 """.formatted(canonicalUserId);
+    }
+
+    /**
+     * {@link #canonicalReadAcl}, with READ_ACP granted to the AuthenticatedUsers group as well, which makes the ACL
+     * public without letting that group read or list anything.
+     */
+    private static String publicCanonicalReadAcl(String canonicalUserId) {
+        return canonicalReadAcl(canonicalUserId).replace("</AccessControlList>", """
+                <Grant>
+                  <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group">
+                    <URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</URI>
+                  </Grantee>
+                  <Permission>READ_ACP</Permission>
+                </Grant>
+                </AccessControlList>""");
     }
 
     static String viewerAuthorization(String accessKeyId) {

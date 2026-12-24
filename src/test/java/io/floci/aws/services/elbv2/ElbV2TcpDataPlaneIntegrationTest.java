@@ -2,7 +2,6 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.LogCapture;
@@ -17,7 +16,6 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.NetSocket;
-import io.vertx.core.net.PemKeyCertOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -231,12 +229,9 @@ class ElbV2TcpDataPlaneIntegrationTest {
 
     @Test
     void tcpListenerPassesTlsThroughToTarget() throws Exception {
-        CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
-                .generateSelfSignedCertificate("localhost", List.of(), KeyAlgorithm.RSA_2048);
-        replaceBackend(new NetServerOptions().setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
-                        .setKeyValue(Buffer.buffer(certificate.privateKeyPem()))
-                        .setCertValue(Buffer.buffer(certificate.certificatePem()))),
-                socket -> socket.handler(socket::write));
+        NetServerOptions options = new NetServerOptions();
+        CertificateGenerator.GeneratedCertificate certificate = ElbV2TlsTargets.selfSigned(options, "localhost");
+        replaceBackend(options, socket -> socket.handler(socket::write));
         KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
         trustStore.load(null, null);
         trustStore.setCertificateEntry("target", Pem.parseCertificate(certificate.certificatePem()));

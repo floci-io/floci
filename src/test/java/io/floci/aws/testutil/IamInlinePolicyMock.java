@@ -86,7 +86,7 @@ public final class IamInlinePolicyMock {
     }
 
     private static InlinePolicyChange change(String previous, Runnable delete, Consumer<String> write) {
-        return new InlinePolicyChange(previous, () -> {
+        return new InlinePolicyChange(previous, "principal-id", 0, () -> {
             if (previous == null) {
                 delete.run();
             } else {

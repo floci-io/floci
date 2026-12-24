@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class SsoPortalService {
@@ -86,20 +87,37 @@ public class SsoPortalService {
     }
 
     public PortalRoleCredentials getRoleCredentials(String accessToken, String accountId, String roleName) {
-        TokenSession session = requirePortalSession(accessToken);
+        String userId = requirePortalSession(accessToken).principalId();
         if (accountId == null || !accountId.matches("\\d{12}")) {
             throw new AwsException("InvalidRequestException", "accountId must be a 12-digit AWS account identifier.", 400);
         }
         if (roleName == null || roleName.isBlank()) {
             throw new AwsException("InvalidRequestException", "roleName is required.", 400);
         }
-        Assignment assignment = ssoAdminService.portalAssignmentsForUser(session.principalId()).stream()
+        return credentialsFor(userId, assignmentOf(userId, accountId, permissionSetArn -> roleName.equals(
+                ssoAdminService.permissionSetForPortal(permissionSetArn).name())));
+    }
+
+    /**
+     * Credentials of the role the permission set {@code permissionSetArn} has in the account, for a user IAM Identity
+     * Center has authenticated, as an application that signed them in gets them. Its ARN names it, as an instance can
+     * have a permission set of the same name as another's.
+     */
+    public PortalRoleCredentials roleCredentials(String userId, String accountId, String permissionSetArn) {
+        return credentialsFor(userId, assignmentOf(userId, accountId, permissionSetArn::equals));
+    }
+
+    private Assignment assignmentOf(String userId, String accountId, Predicate<String> permissionSet) {
+        return ssoAdminService.portalAssignmentsForUser(userId).stream()
                 .filter(candidate -> accountId.equals(candidate.accountId()))
-                .filter(candidate -> roleName.equals(
-                        ssoAdminService.permissionSetForPortal(candidate.permissionSetArn()).name()))
+                .filter(candidate -> permissionSet.test(candidate.permissionSetArn()))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "The requested account role is not assigned to this user.", 404));
+    }
+
+    private PortalRoleCredentials credentialsFor(String userId, Assignment assignment) {
+        String accountId = assignment.accountId();
         IamRole role = ssoAdminService.provisionedRoleForPortal(assignment.permissionSetArn(), accountId);
         Instant expiration = Instant.now().plusSeconds(role.getMaxSessionDuration());
         String accessKeyId = "ASIA" + random(UPPER_ALPHANUMERIC, 16);
@@ -107,7 +125,7 @@ public class SsoPortalService {
         String sessionToken = random(SECRET_CHARACTERS, 200);
         String roleArn = role.getArn();
         // IAM Identity Center names the role session after the user, as GetCallerIdentity and EKS then report it.
-        String sessionName = ssoAdminService.portalSessionName(assignment, session.principalId()).orElse(null);
+        String sessionName = ssoAdminService.portalSessionName(assignment, userId).orElse(null);
         iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
                 roleArn, expiration, null, sessionName);
         return new PortalRoleCredentials(accessKeyId, expiration.toEpochMilli(), secretAccessKey, sessionToken);

@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -132,8 +133,9 @@ class MwaaWebProxyLoginTest {
         proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> "env1".equals(environmentName) && "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion));
+                (environmentName, token) -> "env1".equals(environmentName) && "good-token".equals(token)
+                        ? Optional.of(AirflowUser.ADMIN) : Optional.empty(),
+                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion), null);
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
     }
@@ -259,8 +261,9 @@ class MwaaWebProxyLoginTest {
         proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"));
+                (environmentName, token) -> "good-token".equals(token)
+                        ? Optional.of(AirflowUser.ADMIN) : Optional.empty(),
+                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"), null);
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort, SelfSignedCertificate.create("localhost").keyCertOptions());
         tlsClient = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)

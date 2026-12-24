@@ -296,6 +296,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface StorageConfig extends CoreStorageConfig {
+        /** JSON file of explicit legacy Region ownership mappings; absent means preserve default ownership. */
+        Optional<String> regionMigrationFile();
+
         /** The path on the host machine where data is stored. Useful for Docker-in-Docker. */
         @Override
         @WithDefault("${floci.storage.persistent-path}")
@@ -1832,7 +1835,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int vectorIndexBackfillSeconds();
 
         /**
-         * Milliseconds CreateTable keeps a table CREATING. 0 makes it ACTIVE at once.
+         * Milliseconds CreateTable or a restore keeps a table CREATING. 0 makes it ACTIVE at once.
          * Env: FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS
          */
         @WithDefault("0")
@@ -3188,6 +3191,25 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /** External key stores ({@code EXTERNAL_KEY_STORE} custom key stores). */
         KmsXksConfig xks();
+
+        /** The attestation documents a request's {@code Recipient} carries. */
+        KmsAttestationConfig attestation();
+    }
+
+    interface KmsAttestationConfig {
+        /**
+         * A PEM file of root certificates trusted beside the AWS Nitro Attestation PKI's, for attestation documents
+         * made where there is no Nitro hardware. Unset, KMS takes AWS's own documents alone, as AWS does. Env:
+         * {@code FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH}
+         */
+        Optional<String> trustedRootCertificatesPath();
+
+        /**
+         * The AWS service {@code kms:RecipientAttestation:PCR8:ServiceName} holds for each value of an enclave's PCR8,
+         * in hexadecimal, such as {@code ecs.amazonaws.com}. Empty by default: AWS keeps this mapping and publishes no
+         * value of it.
+         */
+        Map<String, String> pcr8ServiceNames();
     }
 
     interface KmsXksConfig {
@@ -5257,6 +5279,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          *  and on every DAG-sync pass in which the requirements file's ETag changed. */
         @WithDefault("true")
         boolean installRequirements();
+
+        /**
+         * Publish the AmazonMWAA and AWS/MWAA CloudWatch metrics of every running environment once a minute.
+         * Env: FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     /** Core's init-hook keys; {@code init-hooks.dir} defaults to {@code /etc/floci/init}. */

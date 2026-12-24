@@ -95,14 +95,253 @@ class CloudFormationUndefinedDependencyIntegrationTest {
         assertEquals(original, cfn.getTemplate(request -> request.stackName(stackId)).templateBody());
     }
 
+    @Test
+    void createRejectsReadsOfLogicalIdsTheTemplateDoesNotDeclare() {
+        String template = """
+                Conditions:
+                  Disabled: {Fn::Equals: [one, two]}
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      QueueName: {Ref: MissingName}
+                      Tags:
+                        - Key: sub
+                          Value: {Fn::Sub: 'a-${MissingSub}'}
+                        - Key: branch
+                          Value: {Fn::If: [Disabled, {Ref: MissingBranch}, kept]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertMissingDependencies(error, "MissingName, MissingSub, MissingBranch");
+        CloudFormationException absent = assertThrows(CloudFormationException.class,
+                () -> cfn.describeStacks(request -> request.stackName(name)));
+        assertTrue(absent.awsErrorDetails().errorMessage().contains("does not exist"));
+    }
+
+    @Test
+    void createRejectsAGetAttOnAResourceTheTemplateDoesNotDeclare() {
+        String template = """
+                Parameters:
+                  QueueLabel: {Type: String, Default: example}
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: arn
+                          Value: {Fn::GetAtt: [QueueLabel, Arn]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertValidationError(error, "Template error: instance of Fn::GetAtt references undefined resource QueueLabel");
+    }
+
+    @Test
+    void createRejectsAGetAttOnAPseudoParameter() {
+        String template = """
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: arn
+                          Value: {Fn::GetAtt: ['AWS::Region', Arn]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertValidationError(error, "Template error: instance of Fn::GetAtt references undefined resource AWS::Region");
+    }
+
+    @Test
+    void createRejectsARefInTheAttributeOperandOfAGetAtt() {
+        String template = """
+                Resources:
+                  First: {Type: 'AWS::SQS::Queue'}
+                  Second:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: attribute
+                          Value: {Fn::GetAtt: [First, {Ref: MissingAttribute}]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertMissingDependencies(error, "MissingAttribute");
+    }
+
+    @Test
+    void createRejectsNamesThatOnlyLookLikePseudoParametersOrEscapes() {
+        String template = """
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: pseudo
+                          Value: {Ref: 'AWS::NotAParameter'}
+                        - Key: sub
+                          Value: {Fn::Sub: 'a-${AWS::AlsoNotAParameter}'}
+                        - Key: escape
+                          Value: {Ref: '!Literal'}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertMissingDependencies(error, "AWS::NotAParameter, AWS::AlsoNotAParameter, !Literal");
+    }
+
+    @Test
+    void createRejectsASubAttributeReadOfAnUndeclaredResource() {
+        String template = """
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: arn
+                          Value: {Fn::Sub: 'a-${Missing.Arn}'}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertValidationError(error, "Template error: instance of Fn::Sub references invalid resource attribute Missing.Arn");
+    }
+
+    @Test
+    void createAcceptsReadsOfParametersPseudoParametersAndEscapedSubVariables() {
+        String template = """
+                Parameters:
+                  QueueLabel: {Type: String, Default: example}
+                Resources:
+                  First: {Type: 'AWS::SQS::Queue'}
+                  Second:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: label
+                          Value: {Ref: QueueLabel}
+                        - Key: region
+                          Value: {Ref: 'AWS::Region'}
+                        - Key: sub
+                          Value: {Fn::Sub: '${QueueLabel}-${AWS::StackName}-${!Literal}-${First.QueueName}'}
+                        - Key: arn
+                          Value: {Fn::GetAtt: [First, Arn]}
+                """;
+        createStack(template);
+
+        CfnStackWaits.awaitStatus(cfn, stackId, "CREATE_COMPLETE");
+    }
+
+    @Test
+    void updateRejectsARefToAnUndeclaredLogicalIdAndPreservesTheStack() {
+        String original = """
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: label
+                          Value: first
+                """;
+        createStack(original);
+        CfnStackWaits.awaitStatus(cfn, stackId, "CREATE_COMPLETE");
+        String invalid = original.replace("Value: first", "Value: {Ref: Missing}");
+        CloudFormationException error = assertThrows(CloudFormationException.class,
+                () -> cfn.updateStack(request -> request.stackName(stackId).templateBody(invalid)));
+
+        assertMissingDependencies(error, "Missing");
+        assertEquals(original, cfn.getTemplate(request -> request.stackName(stackId)).templateBody());
+        assertEquals("CREATE_COMPLETE",
+                cfn.describeStacks(request -> request.stackName(stackId)).stacks().get(0).stackStatusAsString());
+    }
+
+    /**
+     * ValidateTemplate makes the same checks of the names. AWS's emulator evaluation suite records the
+     * Ref and the Fn::Sub variable for it (cfnerr-validate-unresolved-ref,
+     * cfnerr-validate-sub-undefined-variable).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"{Ref: GhostResource}", "{Fn::Sub: 'a-${GhostResource}'}"})
+    void validateTemplateRejectsAReadOfALogicalIdTheTemplateDoesNotDeclare(String read) {
+        String template = """
+                Resources:
+                  Topic:
+                    Type: AWS::SNS::Topic
+                    Properties:
+                      DisplayName: %s
+                """.formatted(read);
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> validate(template));
+
+        assertMissingDependencies(error, "GhostResource");
+        validate("Parameters:\n  GhostResource: {Type: String}\n" + template);
+    }
+
+    @Test
+    void validateTemplateRejectsAnAttributeReadOfAResourceTheTemplateDoesNotDeclare() {
+        String template = """
+                Parameters:
+                  QueueLabel: {Type: String, Default: example}
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: arn
+                          Value: {Fn::GetAtt: [QueueLabel, Arn]}
+                """;
+        CloudFormationException getAtt = assertThrows(CloudFormationException.class, () -> validate(template));
+        CloudFormationException sub = assertThrows(CloudFormationException.class,
+                () -> validate(template.replace("{Fn::GetAtt: [QueueLabel, Arn]}", "{Fn::Sub: 'a-${Missing.Arn}'}")));
+
+        assertValidationError(getAtt, "Template error: instance of Fn::GetAtt references undefined resource QueueLabel");
+        assertValidationError(sub, "Template error: instance of Fn::Sub references invalid resource attribute Missing.Arn");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "Transform: ExampleMacro\n"})
+    void validateTemplateRejectsADependsOnTargetThatIsNoResource(String transform) {
+        String template = transform + """
+                Parameters:
+                  QueueLabel: {Type: String, Default: example}
+                Resources:
+                  First: {Type: 'AWS::SQS::Queue'}
+                  Second:
+                    Type: AWS::SQS::Queue
+                    DependsOn: [First, QueueLabel, Missing]
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> validate(template));
+
+        assertMissingDependencies(error, "QueueLabel, Missing");
+        validate(template.replace("[First, QueueLabel, Missing]", "[First]"));
+    }
+
+    @Test
+    void validateTemplateLeavesTheReadsOfATemplateWithATransformToItsMacro() {
+        validate("""
+                Transform: ExampleMacro
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      QueueName: {Ref: DeclaredByTheMacro}
+                """);
+    }
+
+    private void validate(String template) {
+        cfn.validateTemplate(request -> request.templateBody(template));
+    }
+
     private void createStack(String template) {
         stackId = cfn.createStack(request -> request.stackName(name).templateBody(template)).stackId();
     }
 
     private static void assertMissingDependencies(CloudFormationException error, String targets) {
+        assertValidationError(error, "Template format error: Unresolved resource dependencies [" + targets
+                + "] in the Resources block of the template");
+    }
+
+    private static void assertValidationError(CloudFormationException error, String message) {
         assertEquals(400, error.statusCode());
         assertEquals("ValidationError", error.awsErrorDetails().errorCode());
-        assertEquals("Template format error: Unresolved resource dependencies [" + targets
-                + "] in the Resources block of the template", error.awsErrorDetails().errorMessage());
+        assertEquals(message, error.awsErrorDetails().errorMessage());
     }
 }

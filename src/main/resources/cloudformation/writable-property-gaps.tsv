@@ -18,7 +18,6 @@ AWS::ApiGateway::RestApi	FailOnWarnings	accepted and ignored
 AWS::ApiGateway::RestApi	MinimumCompressionSize	accepted and ignored
 AWS::ApiGateway::RestApi	Mode	accepted and ignored
 AWS::ApiGateway::RestApi	Parameters	accepted and ignored
-AWS::ApiGateway::RestApi	Policy	accepted and ignored
 AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored
 AWS::ApiGateway::RestApi	Tags	accepted and ignored
 AWS::ApiGateway::RestApi	Version	accepted and ignored
@@ -408,12 +407,7 @@ AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
 AWS::Logs::LogGroup	DeletionProtectionEnabled	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
-AWS::Logs::LogGroup	KmsKeyId	accepted and ignored
 AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
-AWS::MWAA::Environment	EndpointManagement	accepted and ignored, as Floci's Amazon MWAA API does not store it
-AWS::MWAA::Environment	IdentityCenterConfiguration	accepted and ignored, as Floci's Amazon MWAA API does not store it
-AWS::MWAA::Environment	KmsKey	accepted and ignored, as Floci's Amazon MWAA API does not store it
-AWS::MWAA::Environment	Teams	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::Organizations::Account	RoleName	accepted and ignored
 AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
 AWS::Pipes::Pipe	LogConfiguration	accepted and ignored
@@ -567,6 +561,7 @@ AWS::RedshiftServerless::Namespace	FinalSnapshotRetentionPeriod	accepted and ign
 AWS::RedshiftServerless::Namespace	NamespaceResourcePolicy	accepted and ignored
 AWS::RedshiftServerless::Namespace	RedshiftIdcApplicationArn	accepted and ignored
 AWS::RedshiftServerless::Namespace	SnapshotCopyConfigurations	accepted and ignored
+AWS::RedshiftServerless::Namespace	SystemTableIntegration	accepted and ignored
 AWS::RedshiftServerless::Workgroup	RecoveryPointId	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	SnapshotArn	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	SnapshotName	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
@@ -590,6 +585,11 @@ AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3::Bucket	MetricsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	ReplicationConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	WebsiteConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	LoggingConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	MetricsConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	StorageClassConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	UnreferencedFileRemoval	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Vectors::VectorBucket	LoggingConfiguration	accepted and ignored
 AWS::SNS::Subscription	DeliveryPolicy	accepted and ignored
 AWS::SNS::Subscription	Region	accepted and ignored
@@ -623,7 +623,3 @@ AWS::Transfer::User	Policy	rejected with a ValidationError, not supported by Flo
 AWS::Transfer::User	PosixProfile	rejected with a ValidationError, not supported by Floci (docs/services/cloudformation.md, Transfer Family)
 AWS::WAFv2::LoggingConfiguration	LoggingFilter	accepted and ignored
 AWS::WAFv2::LoggingConfiguration	RedactedFields	accepted and ignored
-AWS::WAFv2::WebACL	AnalyticsConfig	accepted and ignored
-AWS::WAFv2::WebACL	ApplicationConfig	accepted and ignored
-AWS::WAFv2::WebACL	MonetizationConfig	accepted and ignored
-AWS::WAFv2::WebACL	OnSourceDDoSProtectionConfig	accepted and ignored

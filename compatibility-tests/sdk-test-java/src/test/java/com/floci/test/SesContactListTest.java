@@ -221,4 +221,27 @@ class SesContactListTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("ContactListName can contain up to 64 characters");
     }
+
+    @Test
+    @Order(14)
+    void updateContactList_removesWhatTheRequestLeavesOut() {
+        Topic weekly = Topic.builder().topicName("weekly").displayName("Weekly")
+                .defaultSubscriptionStatus(SubscriptionStatus.OPT_IN).build();
+        sesV2.createContactList(CreateContactListRequest.builder()
+                .contactListName(LIST).description("newsletter").topics(weekly).build());
+
+        sesV2.updateContactList(UpdateContactListRequest.builder()
+                .contactListName(LIST).description("updated").build());
+        GetContactListResponse withoutTopics = sesV2.getContactList(
+                GetContactListRequest.builder().contactListName(LIST).build());
+        assertThat(withoutTopics.description()).isEqualTo("updated");
+        assertThat(withoutTopics.hasTopics()).isFalse();
+
+        sesV2.updateContactList(UpdateContactListRequest.builder()
+                .contactListName(LIST).topics(weekly).build());
+        GetContactListResponse withoutDescription = sesV2.getContactList(
+                GetContactListRequest.builder().contactListName(LIST).build());
+        assertThat(withoutDescription.description()).isNull();
+        assertThat(withoutDescription.topics()).extracting(Topic::topicName).containsExactly("weekly");
+    }
 }

@@ -15,6 +15,18 @@ case "$request" in
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
+  *'"modelId":"cli-guardrail-unaware"'*)
+    # ConverseGuardrailIntegrationTest: refuses guardrailConfig like agent-cli-adapters, answers otherwise.
+    case "$request" in
+      *'"guardrailConfig"'*)
+        echo '{"error":{"kind":"validation","message":"guardrailConfig is not supported by agent-cli-adapters yet."}}'
+        ;;
+      *)
+        echo '{"contentBlockDelta":{"delta":{"text":"Hello from the cli backend"}}}'
+        echo '{"messageStop":{"stopReason":"end_turn"}}'
+        ;;
+    esac
+    ;;
   *'"modelId":"anthropic.cli-masked"'*'{Codename}'*)
     # InvokeModelGuardrailIntegrationTest: tells whether the guardrail masked the prompt before it arrived.
     echo '{"contentBlockDelta":{"delta":{"text":"The prompt arrived masked."}}}'
@@ -36,6 +48,12 @@ case "$request" in
     # A timeout reported after the first content, once the stream has started.
     echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
     echo '{"error":{"kind":"timeout","message":"The model took too long."}}'
+    ;;
+  *'"modelId":"cli-stop-sequence"'* | *'"modelId":"anthropic.cli-stop-sequence"'*)
+    # Stops on a stop sequence and reports it, with fields no request asks for.
+    echo '{"contentBlockDelta":{"delta":{"text":"1 2 3"}}}'
+    echo '{"messageStop":{"stopReason":"stop_sequence","additionalModelResponseFields":{"stop_sequence":"###","usage":{"output_tokens":5,"input_tokens":3},"unrequested":true}}}'
+    echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
   *'"modelId":"cli-tool"'*'"toolResult":'*)
     # The turn after a tool call: keeps the request next to $1 for the test to read, then answers.

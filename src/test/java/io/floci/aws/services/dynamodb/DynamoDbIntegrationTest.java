@@ -5016,8 +5016,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Value provided in ExpressionAttributeValues "
-                    + "unused in expressions: keys: {:unused}"));
+            .body("message", equalTo("ExpressionAttributeValues can only be specified when using expressions"));
 
         // Only the unused entries are reported: #used is referenced, #a and #b are not.
         given()

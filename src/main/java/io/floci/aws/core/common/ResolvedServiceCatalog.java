@@ -18,6 +18,7 @@ import io.floci.aws.services.aps.ApsDataPlaneController;
 import io.floci.aws.services.aps.ApsScraperController;
 import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
+import io.floci.aws.services.backup.BackupRestoreTestingController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreController;
@@ -673,7 +674,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "backup", storageMode(config.storage().services().backup().mode(), config.storage().mode()),
                         config.storage().services().backup().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("backup"), Set.of(), Set.of(BackupController.class)),
+                        Set.of(), Set.of("backup"), Set.of(),
+                        Set.of(BackupController.class, BackupRestoreTestingController.class)),
                 descriptor("resource-explorer-2", "resourceexplorer2",
                         config.services().resourceexplorer2().enabled(), true,
                         "resourceexplorer2",

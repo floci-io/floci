@@ -623,11 +623,15 @@ document AWS would refuse is stored.
 | DeleteRolePolicy | Deletes an inline policy from a role. |
 | ListRolePolicies | Lists inline policy names stored on a role. |
 
-Inline policies share an aggregate size limit per principal: 2,048 characters for a user,
-5,120 for a group, and 10,240 for a role. Whitespace does not count. A replacement counts
-instead of the previous document with the same policy name; exceeding the limit returns
-`LimitExceeded` (HTTP 409) and preserves the stored policies. These limits match the
-[AWS IAM quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html).
+Inline policies share an aggregate size limit per principal, the one the character limits of the
+[IAM and AWS STS quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+give each entity: 2,048 characters for a user, 5,120 for a group, and 10,240 for a role, white space
+not counted, as the same page notes. A replacement counts instead of the previous document with the
+same policy name; exceeding the limit returns `LimitExceeded` (HTTP 409) and preserves the stored
+policies. `tools/aws/fetch_iam_quotas.py` vendors the sizes and the note on white space into
+`src/main/resources/aws/iam-quotas.json`, which is what Floci reads them from, with every row of the
+page's tables and of the General Reference's table of
+[IAM quotas](https://docs.aws.amazon.com/general/latest/gr/iam-service.html).
 
 Every write that takes a policy document holds it to being one, which nothing here did before. All
 of them model `MalformedPolicyDocument` and none of them answered it, so a document that was no
@@ -691,6 +695,12 @@ nested compensations can still unwind in reverse order. Mutation ownership lasts
 the current process and active rollback handles. Historical
 oversized documents can be restored only when the other policies still match their captured
 state. A failed compensation is reported as a rollback failure.
+
+When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each
+policy with the document the update left. A document written since is kept and reported as a rollback
+failure, after the other principals got their previous policies back. A policy the update did not
+change is left as it is. `ContinueUpdateRollback` retries what is still owed, so a document that had
+no room because another policy used the quota returns once that room is free again.
 
 ### Instance Profiles
 
@@ -2702,10 +2712,23 @@ across accounts last, as S3 names them, and the policy of the [VPC endpoint](#vp
 made through after the others. The policy evaluator's decision record says which, so the message comes from the same
 evaluation that refused the request. Each policy type's name and both reasons are those the guide's examples give,
 vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
-`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise;
-Floci gives this format for every service, except that S3 answers `Access Denied` alone to a caller
-outside the bucket owner's organization and EC2's `UnauthorizedOperation` puts `You are not authorized to
-perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
+`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise.
+AWS's evaluation suite records the message each API answered a refused call with, and where every one it records an
+API answering on `*`, or on another resource, is worded alike, Floci answers that API's refusals on it in that form:
+SES's v1 API names the caller, the action and the resource quoted, with no reason, and S3 the resource in double
+quotes, while Secrets Manager, Glue, X-Ray and others name no resource for a refusal on `*`. Where an API's messages
+are worded more than one way, each action whose own agree is answered in theirs: SES v2's `SendEmail` on its sender
+identity as v1 words it, as a published measurement on AWS records, Lambda MicroVMs' `ListMicrovmImageBuilds`
+`User: <caller> is not authorized to perform this operation`, and STS's `TagSession` with no reason, while STS's
+`AssumeRole`, worded more than one way, keeps this format, as does CloudWatch Logs' `PutSubscriptionFilter`, whose
+recorded refusals name an account in the caller's place (`User with accountId: <account> ...`, a destination's
+access policy refusing the account), which no refusal of the caller is. `tools/aws/fetch_access_denied_forms.py` vendors
+every message the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the
+check it is read from, the API that answered it and the action of the call whose answer it is compared with, and
+`tools/aws/regen_iam_access_denied_forms.py` gives each API, and each action of it, the forms it agrees on in
+`src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
+except that S3 answers `Access Denied` alone to a caller outside the bucket owner's organization and EC2's
+`UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.
 
 A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
@@ -3177,7 +3200,15 @@ names, and for a job submitted from a definition's name alone the latest active 
 includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
-environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it. Amazon
+environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.
+`CreateWebLoginToken` and `InvokeRestApi` act on an Airflow role of the environment, which no member of either request
+names, so they are checked on the ARN of each role the MWAA user guide lists, and one a policy allows is enough: "Amazon
+MWAA manages access to your environment by mapping your IAM principals to one or more of Apache Airflow's default
+roles". The caller then has the roles they are allowed ([Airflow roles](mwaa.md#airflow-roles)).
+`tools/aws/fetch_mwaa_airflow_roles.py` copies the guide's sentences and policies into
+`tools/aws/sources/mwaa-airflow-roles.json`, from which `oneOf` in `iam-request-resources.json` is generated. An
+environment created with a customer managed key also needs the requests MWAA makes to AWS KMS for its creator, see
+[MWAA](mwaa.md#customer-managed-key-kmskey). Amazon
 Detective's routes are checked the same way: a behavior graph by the ARN its body gives, an operation of no resource
 type on `*`. CloudWatch RUM's routes are checked the same way: an app monitor by the name its path gives, and an
 `aws:ResourceTag` condition reads the tags RUM holds on it. Amazon AppIntegrations' routes are checked the same way:
@@ -3360,7 +3391,13 @@ permissions for PromQL" table gives the paths of each, which its own script vend
 operation is authorized as the first action its paths require, and needs each further one on every request (a
 companion with `always`, which a request is checked as whatever it sets). So `GetSeries` and `GetLabels` are
 checked as `cloudwatch:ListMetrics`, and `QueryMetrics` as `cloudwatch:GetMetricData` with `cloudwatch:ListMetrics`
-always. A
+always. What acts on an account's CloudWatch dataset comes from the user guide's table of CloudWatch data events,
+which its own script vendors (`tools/aws/fetch_cloudwatch_dataset_events.py`) with the guide's one supported dataset
+and its OTLP endpoint: an event the table logs on `AWS::CloudWatch::Dataset`, whose action acts on `dataset`, is
+checked on `dataset/default` in the request's account and Region, the id read from the guide's format of the ARN and
+its example event. `QueryMetrics`, `GetSeries` and `GetLabels` are so checked, and `PutMetricData` sent through the
+OTLP endpoint is, for a request routed at the endpoint's path alone (`route`, `/v1/metrics`), so the classic
+`PutMetricData`, which the table logs on a metric, is still checked on `*`. A
 package a request names with no `namespace` is checked with its namespace empty, as the guide writes
 such an ARN (`package/my_domain/my_repo/npm//react`), and a package group by its pattern percent-encoded as
 CodeArtifact writes it into the group's ARN (`/npm/team/*` is `/npm/team/%2a`): a variable the reference names
@@ -4301,7 +4338,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - A Deny statement's `NotPrincipal` spares an IAM caller only when it names the caller's account as well as the caller itself, the user, role or role session (the account alone for the account root), and never spares a caller that has a permissions boundary attached, as the IAM User Guide's "AWS JSON policy elements: NotPrincipal" describes: without the account, AWS "might deny access to the entire account", and with a boundary it "will always deny". An Allow with `NotPrincipal`, which Access Analyzer warns can grant to anonymous callers, grants everyone it does not name, and one that names nobody spares nobody and so covers nobody, rather than covering every caller there is; a Deny written that way denies nobody for the same reason.
 - In cross-account scenarios or resource-controlled access, an explicit **Allow** in a resource policy grants access to the principal.
 - A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one that no resource-based policy can give the action on, which its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares, a Redshift snapshot another account authorizes, an Organizations handshake sent to the caller, accepted or declined): that account has no policy to judge it by, its service sharing the resource by its own means, and whether the caller may use it is the handler's to answer. Which policies give nothing is vendored in `resource-policy-requirements.json` from the AWS pages saying so: a service whose resources take no resource-based policy (Systems Manager's and Amazon Redshift's IAM pages, "Systems Manager doesn't support resource-based policies", and the IAM User Guide's table of services that work with IAM, whose "Resource-based policies" column gives "No" for AWS RAM), and one whose policy gives only the actions its page lists, as an Organizations delegation policy gives those the Organizations User Guide lists ("The following actions are supported for delegation policy:"), describing a handshake among them and accepting or declining one not. So an invitee accepts or declines the handshake inviting it on its own policies, while describing it is judged across accounts, the delegation policy deciding beside the invitee's own. Every other service's resource of another account is judged across accounts, its policy or none deciding: a repository the ECR registry a request names does not hold has no policy, so the request is refused as one on a repository holding none.
-- Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, OAM sink policies, the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: an OpenSearch domain access policy, which governs the domain's subresources and never its configuration API; an EFS file system policy, which governs NFS client access; the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
+- Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, MSK cluster policies, OAM sink policies, the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: an OpenSearch domain access policy, which governs the domain's subresources and never its configuration API; an EFS file system policy, which governs NFS client access; the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
 - A statement that names the caller only through its account, by its id, its root ARN or its S3 canonical user ID, delegates to the account, as the IAM User Guide's "AWS account principals" describes: across accounts it is the resource owner's half of the grant, and within the account it grants nothing on its own, so the caller's identity policies have to allow the request. A statement naming the user, role or role session itself, or `"*"`, grants on its own within the account.
 - For detailed S3 bucket policy behavior and configuration, see [S3 Bucket Policy Enforcement](s3.md#bucket-policy-enforcement).
 - Lambda function policies, the statements `AddPermission` adds, take part the same way. An invoke of another account's function by ARN runs it in that account, so its function policy has to allow the caller as well; see [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
@@ -5528,10 +5565,14 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, the actions
-  whose keys are read from their requests, and the request members, come from `request-condition-keys.json`, which
-  `tools/aws/regen_request_condition_keys.py` generates from the Service Reference, pinned botocore and those
-  vendored sources. Regenerate with `make request-condition-keys-sync`.
+  gives of the TCP connection the action establishes. The endpoint's own tags are read too, under
+  `aws:ResourceTag/<key>` and `ec2:ResourceTag/<key>`. Amazon MWAA's `CheckAuthorization`, which botocore does not model
+  either, is authorized as `airflow:AccessAirflowResource`, with the members and the key values that
+  `tools/aws/sources/mwaa-airflow-access.json`, written by `tools/aws/fetch_mwaa_airflow_access.py`, copies from the
+  [MWAA user guide](https://docs.aws.amazon.com/mwaa/latest/userguide/identity-center-integration.html). With the
+  vendored pages the bullets below name, the actions whose keys are read from their requests, and the request members,
+  come from `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
+  Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
   A key the Service Reference lists on some of the resource types an action acts on, neither on all of them nor on
   the action itself, is in the check of a resource of those types alone, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
@@ -5764,6 +5805,12 @@ floci populates:
   "evaluates the key and value in each key-value encryption context pair". The table's `callerAccountKeys` names the
   keys holding the caller's account, which a request carries beside `aws:PrincipalAccount`, a request a service sends
   KMS as the caller included.
+- The `kms:RecipientAttestation` keys: each is read from a field of the attestation document in a request's
+  `Recipient`, on the five operations the developer guide's pages on
+  [attested platforms](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-attestation-common.html) give
+  it. `tools/aws/fetch_kms_attestation.py` vendors each key with its field in
+  `tools/aws/sources/kms-attestation.json`. The document is signed CBOR rather than JSON, so KMS itself verifies and
+  decodes it, once for all the keys, and one it refuses gives none (see [KMS](kms.md#attested-requests)).
 - The KMS keys the
   [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html) names the parameter
   of: the same fetcher vendors each key whose section says "based on the value of the KeyPairSpec parameter", "the
@@ -5840,6 +5887,24 @@ floci populates:
   `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
   `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
   request-resource table gives the access entry these keys as its `resourceKeys`.
+- `ssm:DocumentType` on every operation acting on a Systems Manager document: the `DocumentType` of the document
+  Systems Manager holds, or of the AWS-owned one the request names, so the user guide's policies for approval policies
+  and Session Manager preferences cover `GetDocument`, `DescribeDocument`, `UpdateDocument` and `DeleteDocument` as
+  well as `CreateDocument`, whose request gives the type. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssystemsmanager.html)
+  row reads "a document belonging to a specific document type. Only available in "aws", "aws-cn", and "aws-us-gov"
+  partitions", so a request in another partition carries no such key. `ssm:DocumentCategories`, "a specific category
+  enum", is read from the document's `CategoryEnum`. Floci keeps no categories, so no document carries that key.
+  `tools/aws/fetch_ssm_conditions.py` vendors both rows into `tools/aws/sources/ssm-condition-keys.json`, and
+  `tools/aws/regen_iam_request_resources.py` finds each property in botocore's `DocumentDescription`, the one record
+  holding both, giving `resourceKeys` its member and `partitions`.
+- `ssm:resourceTag/aws:ssmmessages:target-id` and `ssm:resourceTag/aws:ssmmessages:session-id` on a Session Manager
+  session: the ID of its managed node, and the `aws:userid` of the caller that started it. They are the tags the
+  [user guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/getting-started-restrict-access-examples.html)
+  says Session Manager applies to every session, read by `ssm:ResumeSession`, `ssm:TerminateSession` and
+  `ssmmessages:OpenDataChannel` (see [Systems Manager](ssm.md#limit-users-to-their-own-sessions)). The same fetcher
+  vendors the guide's sentences, and `tools/aws/regen_ssm_shapes.py` gives `ssm-request-shapes.json` what each tag
+  holds.
 - `emr-containers:JobTemplateArn`: the ARN of the job template a `StartJobRun` starts its run from, which the request
   gives by its ID in `jobTemplateId`, so the key holds `arn:aws:emr-containers:us-east-1:123456789012:/jobtemplates/`
   followed by that ID; a run started from no template carries none. No member is named as the key, so a vendored

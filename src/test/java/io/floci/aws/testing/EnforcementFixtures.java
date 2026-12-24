@@ -288,21 +288,29 @@ public final class EnforcementFixtures {
      */
     public static ValidatableResponse executeApiGet(int port, String path, SignedSession session, String region)
             throws Exception {
-        return given().headers(executeApiHeaders("localhost:" + port, path, session, region)).when().get(path).then();
+        return given().headers(executeApiHeaders("GET", "localhost:" + port, path, null, session, region))
+                .when().get(path).then();
     }
 
     /** As above, on the execute-api host {@code host}, which the request names in its {@code Host} header. */
     public static ValidatableResponse executeApiGetOnHost(String host, String path, SignedSession session,
                                                           String region) throws Exception {
-        return given().headers(executeApiHeaders(host, path, session, region)).header("Host", host)
+        return given().headers(executeApiHeaders("GET", host, path, null, session, region)).header("Host", host)
                 .when().get(path).then();
     }
 
-    /** The headers a GET of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
-    private static Map<String, String> executeApiHeaders(String host, String path, SignedSession session,
-                                                         String region) throws Exception {
-        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
-                host, null, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
+    /** As {@link #executeApiGet}, a POST of the JSON {@code body}. */
+    public static ValidatableResponse executeApiPost(int port, String path, byte[] body, SignedSession session,
+                                                     String region) throws Exception {
+        return given().headers(executeApiHeaders("POST", "localhost:" + port, path, body, session, region))
+                .contentType("application/json").body(body).when().post(path).then();
+    }
+
+    /** The headers a {@code method} of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
+    private static Map<String, String> executeApiHeaders(String method, String host, String path, byte[] body,
+                                                         SignedSession session, String region) throws Exception {
+        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders(method, path,
+                Map.of(), host, body, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
         headers.put("X-Amz-Security-Token", session.sessionToken());
         return headers;
     }

@@ -152,8 +152,8 @@ AWS::EventsV2::Subscriber	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
-AWS::IAM::ManagedPolicy	unchecked:replaying the previous properties is not checked yet
-AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::ManagedPolicy	own
+AWS::IAM::Policy	own
 AWS::IAM::Role	own
 AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
@@ -212,6 +212,8 @@ AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
 AWS::S3::Bucket	own
 AWS::S3::BucketPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::S3Tables::Namespace	own
+AWS::S3Tables::TableBucket	own
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
 AWS::SES::ConfigurationSet	own

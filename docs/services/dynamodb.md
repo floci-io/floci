@@ -261,6 +261,12 @@ each map on its document path again and leaves the other maps as they are. A val
 keeps the order of that attribute.
 Set `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER=false` to turn the shuffle off. The setting works with the native backend only. With the `local` backend, responses keep the order DynamoDB Local returns.
 
+## Lone surrogates
+
+As on DynamoDB, a lone UTF-16 surrogate in a request, such as `"\ud800"`, is read as `?` in key and attribute
+values. In an attribute name it is refused. The same applies to the records `ImportTable` and `StartBulkPutItems` read from S3, and to
+the keys IAM conditions such as `dynamodb:LeadingKeys` are checked against.
+
 ## Time to Live
 
 With TTL enabled, a sweep runs every 60 seconds and deletes the items whose TTL attribute holds an
@@ -387,7 +393,7 @@ region is rejected.
 | `FLOCI_STORAGE_SERVICES_DYNAMODB_ITEM_SHARDS` | `1` | With the `per-table` layout, how many files each table is split into |
 | `FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS` | `4` | Seconds a vector index added by `UpdateTable` spends in resource allocation |
 | `FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_BACKFILL_SECONDS` | `10` | Seconds that index then spends backfilling before it goes `ACTIVE` |
-| `FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS` | `0` | Milliseconds `CreateTable` keeps a table `CREATING` |
+| `FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS` | `0` | Milliseconds `CreateTable` or a restore keeps a table `CREATING` |
 | `FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS` | `0` | Milliseconds `DeleteTable` keeps a table `DELETING` |
 | `FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS` | `0` | Milliseconds an `UpdateTable` that changes throughput, billing mode, stream or table class keeps the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays in resource allocation, with the table `UPDATING` |
@@ -504,8 +510,9 @@ aws dynamodb create-table \
 
 Deviations from AWS:
 
-- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, built when it
-  is first read. An LSI reads the base table. Both apply the projection on the way out.
+- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, updated with
+  every write. After a restart it is built when it is first read, or by the next change of the indexes.
+  An LSI reads the base table. Both apply the projection on the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which
@@ -577,8 +584,10 @@ Deviations from AWS:
   minutes on AWS.
 - **`SearchVectors` is served on Floci's ordinary endpoint.** AWS gives the operation a dedicated
   search endpoint. The SDKs honor an endpoint override, so this is invisible to callers.
-- **`VectorSearchRequestBytes` is a fixed figure, not a measured one.** It uses the same 1024 byte
-  floor AWS uses. AWS's own value above that floor is not deterministic.
+- **`VectorSearchRequestBytes` can differ a little from AWS.** The 1024 byte floor is the same, and so is
+  the cost of a result with only strings, numbers, booleans and nulls. A result with a list, a map or a
+  set came out 2 bytes higher than on AWS. AWS also adds a part that varies between searches, and Floci
+  adds 4 bytes for each dimension instead, which is lower.
 
 ## Export to S3
 
@@ -760,7 +769,7 @@ aws dynamodb restore-table-from-backup --backup-arn $BACKUP_ARN \
 
 `RestoreTableFromBackup` creates a new table with the keys, indexes, billing mode, throughput and encryption of the backup. As on AWS, the new table has no stream, TTL, point-in-time recovery, tags or deletion protection, and its table class is `STANDARD`. The overrides follow AWS. A GSI or LSI override must match a source index by key schema and projection, and a vector index override must match one by name. `BillingModeOverride` `PROVISIONED` needs throughput for the table and for every GSI that is kept. To restore a backup into another region, call `RestoreTableFromBackup` in that region with `SSESpecificationOverride`.
 
-Deviations from AWS: a restore is done before the response is sent. The response still says `CREATING` with `RestoreInProgress: true`, as on AWS, but the table is `ACTIVE` right away. So `BackupInUseException` and `TableInUseException` for a restore in progress never happen. `BackupSizeBytes` is always 0. Backups made by AWS Backup (`BackupType` `AWS_BACKUP`) are not emulated.
+Deviations from AWS: a restore is done before the response is sent. The response still says `CREATING` with `RestoreInProgress: true`, as on AWS, but the table is `ACTIVE` right away. Set `FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS` to keep it `CREATING` for a while. Until then, deleting the backup, restoring from it again or restoring to the same table is refused, as on AWS. `BackupSizeBytes` is always 0. Backups made by AWS Backup (`BackupType` `AWS_BACKUP`) are not emulated.
 
 ## Point-in-time recovery
 

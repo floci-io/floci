@@ -7597,16 +7597,16 @@ public class Ec2QueryHandler {
     // ─── Volume handlers ──────────────────────────────────────────────────────
 
     /**
-     * CreateVolume's size checks, each measured, in AWS's order: a negative size is refused, a snapshot or not, before
-     * the snapshot is looked up, then an unknown volume type; without a snapshot a volume needs a size, within its
-     * volume type's range (gp2 when the request names none); with one, 0 counts as unset, and the range is checked once
-     * the snapshot's size is known.
+     * CreateVolume's size, IOPS and throughput checks, each measured, in AWS's order: a negative size, then a negative
+     * Iops or Throughput, is refused, a snapshot or not, before the snapshot is looked up, then an unknown volume type;
+     * without a snapshot a volume needs a size, and {@link Ec2Service#requireCreatableVolume} checks the rest (gp2 when
+     * the request names no type); with one, 0 counts as unset, and the rest is checked once the snapshot's size is known.
      */
-    private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType) {
-        if (size < 0) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value (" + sizeStr + ") for parameter size is invalid. Value must be a positive integer.", 400);
-        }
+    private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType,
+                                          Integer iops, Integer throughput) {
+        requireNotNegative("size", size);
+        requireNotNegative("iops", iops);
+        requireNotNegative("throughput", throughput);
         Ec2Service.requireCreatableVolumeType(volumeType);
         if (snapshotId != null && !snapshotId.isBlank()) {
             return;
@@ -7614,7 +7614,16 @@ public class Ec2QueryHandler {
         if (sizeStr == null) {
             throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
         }
-        Ec2Service.requireVolumeSizeInRange(volumeType, size);
+        Ec2Service.requireCreatableVolume(volumeType, size, iops, throughput);
+    }
+
+    /** CreateVolume's error for a negative {@code parameter} (measured for size, iops and throughput). */
+    private static void requireNotNegative(String parameter, Integer value) {
+        if (value != null && value < 0) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + value + ") for parameter " + parameter + " is invalid. Value must be a positive integer.",
+                    400);
+        }
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
@@ -7627,7 +7636,8 @@ public class Ec2QueryHandler {
         // Unset is null: only an explicit false is refused for an encrypted snapshot.
         Boolean encrypted = encryptedStr == null || encryptedStr.isBlank() ? null : "true".equalsIgnoreCase(encryptedStr);
         String iopsStr = p.getFirst("Iops");
-        int iops = iopsStr != null ? Integer.parseInt(iopsStr) : 0;
+        // Unset is null: an explicit 0 is refused, as AWS refuses it.
+        Integer iops = iopsStr != null ? Integer.valueOf(iopsStr) : null;
         String throughputStr = p.getFirst("Throughput");
         Integer throughput = null;
         if (throughputStr != null) {
@@ -7641,14 +7651,15 @@ public class Ec2QueryHandler {
         String snapshotId = p.getFirst("SnapshotId");
         String kmsKeyId = p.getFirst("KmsKeyId");
 
-        requireVolumeSize(sizeStr, size, snapshotId, volumeType);
+        requireVolumeSize(sizeStr, size, snapshotId, volumeType, iops, throughput);
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
             // keeps the real call's error (measured); the real call checks them once a ClientToken retry is ruled out.
             // So does one still pending, or in error (measured for pending). Asking an encrypted snapshot's volume to
             // be unencrypted is refused by the real call only: AWS answers that dry run with DryRunOperation (measured).
-            Ec2Service.requireCompletedData(service.requireVolumeSnapshot(region, snapshotId, null, volumeType, size));
+            Ec2Service.requireCompletedData(service.requireVolumeSnapshot(region, snapshotId, null, volumeType, size,
+                    iops, throughput));
         }
         // Answered once the parameters and tags are read, everything a real create checks, so a
         // dry run stores no volume and creates no backing file.

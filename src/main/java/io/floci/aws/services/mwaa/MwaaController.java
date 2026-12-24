@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -13,6 +14,7 @@ import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.proxy.AirflowUser;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -24,8 +26,11 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -47,15 +52,17 @@ import java.util.Map;
 public class MwaaController {
 
     private final MwaaService mwaaService;
+    private final MwaaKmsKey kmsKeys;
     private final ObjectMapper objectMapper;
     private final IamService iamService;
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
 
     @Inject
-    public MwaaController(MwaaService mwaaService, ObjectMapper objectMapper, IamService iamService,
+    public MwaaController(MwaaService mwaaService, MwaaKmsKey kmsKeys, ObjectMapper objectMapper, IamService iamService,
                           RegionResolver regionResolver, RequestContext requestContext) {
         this.mwaaService = mwaaService;
+        this.kmsKeys = kmsKeys;
         this.objectMapper = objectMapper;
         this.iamService = iamService;
         this.regionResolver = regionResolver;
@@ -64,9 +71,13 @@ public class MwaaController {
 
     @PUT
     @Path("/environments/{name}")
-    public Response createEnvironment(@PathParam("name") String name, JsonNode body) {
-        Environment environment = mwaaService.createEnvironment(name,
-                checked("CreateEnvironment", name, body, CreateEnvironmentRequest.class));
+    public Response createEnvironment(@PathParam("name") String name, JsonNode body, @Context HttpHeaders headers,
+                                      @Context UriInfo uriInfo) {
+        CreateEnvironmentRequest request = checked("CreateEnvironment", name, body, CreateEnvironmentRequest.class);
+        String authorization = IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
+        kmsKeys.authorize(name, request.getKmsKey(), regionResolver.getRegion(), authorization);
+        Environment environment = mwaaService.createEnvironment(name, request);
         return Response.ok(Map.of("Arn", environment.getArn())).build();
     }
 
@@ -124,7 +135,11 @@ public class MwaaController {
     @POST
     @Path("/webtoken/{name}")
     public Response createWebLoginToken(@PathParam("name") String name) {
-        return Response.ok(mwaaService.createWebLoginToken(name, callerName())).build();
+        return Response.ok(mwaaService.createWebLoginToken(name, callerName(), airflowUser())).build();
+    }
+
+    private AirflowUser airflowUser() {
+        return AirflowUser.of(callerName(), requestContext.getAuthorizedValues());
     }
 
     /**
@@ -146,6 +161,6 @@ public class MwaaController {
     @POST
     @Path("/restapi/{name}")
     public Response invokeRestApi(@PathParam("name") String name, InvokeRestApiRequest request) {
-        return Response.ok(mwaaService.invokeRestApi(name, request)).build();
+        return Response.ok(mwaaService.invokeRestApi(name, request, airflowUser())).build();
     }
 }

@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -289,8 +290,10 @@ class RequestResourcesTest {
     void cancellingAMoveTaskIsCheckedOnTheSourceQueueItsDescriptionGives() {
         String queue = "arn:aws:sqs:us-east-1:000000000000:dlq";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.described("TaskHandle", "handle", "SourceArn", "us-east-1")).thenReturn(Optional.of(queue));
-        when(stored.described("TaskHandle", "none", "SourceArn", "us-east-1")).thenReturn(Optional.empty());
+        when(stored.described(eq("TaskHandle"), eq("handle"), eq("SourceArn"), any(), eq("us-east-1")))
+                .thenReturn(Optional.of(queue));
+        when(stored.described(eq("TaskHandle"), eq("none"), eq("SourceArn"), any(), eq("us-east-1")))
+                .thenReturn(Optional.empty());
         Map<String, List<String>> expected = new LinkedHashMap<>();
         for (String action : List.of("sqs:CancelMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
                 "sqs:GetQueueAttributes")) {
@@ -2761,6 +2764,22 @@ class RequestResourcesTest {
         assertEquals(List.of(analyzer + "/archive-rule/r"), RequestResources.of("access-analyzer:CreateArchiveRule",
                 rest("PUT", "{\"analyzerName\":\"other\",\"ruleName\":\"r\"}", Map.of()), "aws", "us-east-1",
                 "111111111111", null, Map.of("analyzerName", "a")));
+    }
+
+    /** An MWAA login is checked on each Airflow role the table lists for the environment its path names. */
+    @Test
+    void anMwaaLoginNamesEachAirflowRoleOfItsEnvironment() {
+        for (String operation : List.of("airflow:CreateWebLoginToken", "airflow:InvokeRestApi")) {
+            List<String> roles = RequestResources.of(operation, rest("POST", "{}", Map.of()), "aws", "us-east-1",
+                    "111111111111", null, Map.of("Name", "etl"));
+
+            assertTrue(roles.contains("arn:aws:airflow:us-east-1:111111111111:role/etl/Viewer"), roles.toString());
+            Map<String, String> oneOf = RequestResources.oneOf(operation, roles);
+            assertEquals(roles, List.copyOf(oneOf.keySet()));
+            oneOf.forEach((arn, role) -> assertTrue(arn.endsWith(":role/etl/" + role), arn));
+        }
+        assertEquals(Map.of(), RequestResources.oneOf("airflow:GetEnvironment",
+                List.of("arn:aws:airflow:us-east-1:111111111111:environment/etl")));
     }
 
     private static ContainerRequestContext rest(String method, String body, Map<String, String> query) {

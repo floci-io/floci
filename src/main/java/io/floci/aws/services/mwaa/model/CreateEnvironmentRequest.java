@@ -18,6 +18,12 @@ public class CreateEnvironmentRequest {
     @JsonProperty("ExecutionRoleArn")
     private String executionRoleArn;
 
+    @JsonProperty("KmsKey")
+    private String kmsKey;
+
+    @JsonProperty("EndpointManagement")
+    private String endpointManagement;
+
     @JsonProperty("SourceBucketArn")
     private String sourceBucketArn;
 
@@ -57,6 +63,12 @@ public class CreateEnvironmentRequest {
     @JsonProperty("AirflowVersion")
     private String airflowVersion;
 
+    @JsonProperty("IdentityCenterConfiguration")
+    private IdentityCenterConfiguration identityCenterConfiguration;
+
+    @JsonProperty("Teams")
+    private Map<String, TeamConfig> teams;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -88,6 +100,12 @@ public class CreateEnvironmentRequest {
 
     public String getExecutionRoleArn() { return executionRoleArn; }
     public void setExecutionRoleArn(String executionRoleArn) { this.executionRoleArn = executionRoleArn; }
+
+    public String getKmsKey() { return kmsKey; }
+    public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
+
+    public String getEndpointManagement() { return endpointManagement; }
+    public void setEndpointManagement(String endpointManagement) { this.endpointManagement = endpointManagement; }
 
     public String getSourceBucketArn() { return sourceBucketArn; }
     public void setSourceBucketArn(String sourceBucketArn) { this.sourceBucketArn = sourceBucketArn; }
@@ -136,6 +154,14 @@ public class CreateEnvironmentRequest {
 
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
+
+    public IdentityCenterConfiguration getIdentityCenterConfiguration() { return identityCenterConfiguration; }
+    public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
+        this.identityCenterConfiguration = identityCenterConfiguration;
+    }
+
+    public Map<String, TeamConfig> getTeams() { return teams; }
+    public void setTeams(Map<String, TeamConfig> teams) { this.teams = teams; }
 
     public Integer getMaxWorkers() { return maxWorkers; }
     public void setMaxWorkers(Integer maxWorkers) { this.maxWorkers = maxWorkers; }

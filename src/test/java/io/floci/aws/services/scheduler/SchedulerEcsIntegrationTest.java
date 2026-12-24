@@ -119,8 +119,27 @@ class SchedulerEcsIntegrationTest {
                 .body("tasks[0].overrides.containerOverrides[0].command", nullValue());
     }
 
+    @Test
+    void refusesAnInputThatIsNoTaskOverride() {
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+
+        requestEcsSchedule(uniqueName("ecs-bad-input"), fireAt, "arn:aws:ecs:us-east-1:000000000000:cluster/c",
+                "arn:aws:ecs:us-east-1:000000000000:task-definition/t", null, "{\"Cpu\":\"256\"}")
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Unable to convert target input to TaskOverride, JSON syntax error in input: "
+                        + "[Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); "
+                        + "line: 1, column: 9]"));
+    }
+
     private void createEcsSchedule(String name, Instant fireAt, String clusterArn, String taskDefinitionArn,
                                    String group, String input) {
+        requestEcsSchedule(name, fireAt, clusterArn, taskDefinitionArn, group, input).statusCode(200);
+        harness.trackSchedule(name);
+    }
+
+    private static ValidatableResponse requestEcsSchedule(String name, Instant fireAt, String clusterArn,
+                                                          String taskDefinitionArn, String group, String input) {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
         request.put("ScheduleExpression", atExpression(fireAt));
         request.putObject("FlexibleTimeWindow").put("Mode", "OFF");
@@ -136,10 +155,9 @@ class SchedulerEcsIntegrationTest {
         if (group != null) {
             ecsParameters.put("Group", group);
         }
-        given().contentType("application/json").body(request.toString())
+        return given().contentType("application/json").body(request.toString())
                 .when().post("/schedules/" + name)
-                .then().statusCode(200);
-        harness.trackSchedule(name);
+                .then();
     }
 
     private static ValidatableResponse describeTaskStartedBy(String cluster, String startedBy) {

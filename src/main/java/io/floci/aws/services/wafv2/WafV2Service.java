@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -17,6 +18,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * WAF v2 management-plane business logic. Resources are stored by Region, Scope and Id: WAF v2 is Regional, a
@@ -98,7 +101,7 @@ public class WafV2Service {
 
     // ──────────────────────────── Web ACL ────────────────────────────
 
-    public WebAcl createWebAcl(WebAcl acl, String scope, String name, String region) {
+    public synchronized WebAcl createWebAcl(WebAcl acl, String scope, String name, String region) {
         validateScope(scope);
         requireName(name);
         if (findByName(webAclStore, scope, name, region) != null) {
@@ -124,9 +127,10 @@ public class WafV2Service {
         return require(webAclStore, scope, id, name);
     }
 
-    public String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        checkApplicationConfigUnchanged(existing.getApplicationConfig(), changes.getApplicationConfig());
         existing.setDescription(changes.getDescription());
         existing.setDefaultAction(changes.getDefaultAction());
         existing.setRules(changes.getRules());
@@ -137,11 +141,26 @@ public class WafV2Service {
         existing.setTokenDomains(changes.getTokenDomains());
         existing.setAssociationConfig(changes.getAssociationConfig());
         existing.setDataProtectionConfig(changes.getDataProtectionConfig());
+        existing.setOnSourceDDoSProtectionConfig(changes.getOnSourceDDoSProtectionConfig());
+        if (changes.getApplicationConfig() != null) {
+            existing.setApplicationConfig(changes.getApplicationConfig());
+        }
+        existing.setMonetizationConfig(changes.getMonetizationConfig());
+        existing.setAnalyticsConfig(changes.getAnalyticsConfig());
         existing.setCapacity(computeCapacity(changes.getRules()));
         return rotate(existing, webAclStore);
     }
 
-    public void deleteWebAcl(String scope, String id, String name, String lockToken) {
+    /** UpdateWebACL keeps an omitted ApplicationConfig and refuses one that changes the stored entries. */
+    private void checkApplicationConfigUnchanged(String stored, String requested) {
+        if (stored != null && requested != null
+                && !objectMapper.readTree(stored).equals(objectMapper.readTree(requested))) {
+            throw new AwsException("WAFInvalidParameterException",
+                    "ApplicationConfig entries must match the existing values.", 400);
+        }
+    }
+
+    public synchronized void deleteWebAcl(String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         boolean associated = associationStore.scan(k -> true).stream()
@@ -189,7 +208,7 @@ public class WafV2Service {
         return require(ipSetStore, scope, id, name);
     }
 
-    public String updateIpSet(String scope, String id, String description,
+    public synchronized String updateIpSet(String scope, String id, String description,
                               List<String> addresses, String name, String lockToken) {
         IpSet existing = require(ipSetStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
@@ -199,9 +218,10 @@ public class WafV2Service {
         return rotate(existing, ipSetStore);
     }
 
-    public void deleteIpSet(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteIpSet(String scope, String id, String name, String lockToken) {
         IpSet existing = require(ipSetStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        requireUnreferenced(existing);
         ipSetStore.delete(keyOf(existing));
     }
 
@@ -233,7 +253,7 @@ public class WafV2Service {
         return require(regexStore, scope, id, name);
     }
 
-    public String updateRegexPatternSet(String scope, String id, String description,
+    public synchronized String updateRegexPatternSet(String scope, String id, String description,
                                         List<String> regexList, String name, String lockToken) {
         RegexPatternSet existing = require(regexStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
@@ -242,9 +262,10 @@ public class WafV2Service {
         return rotate(existing, regexStore);
     }
 
-    public void deleteRegexPatternSet(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteRegexPatternSet(String scope, String id, String name, String lockToken) {
         RegexPatternSet existing = require(regexStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        requireUnreferenced(existing);
         regexStore.delete(keyOf(existing));
     }
 
@@ -255,7 +276,7 @@ public class WafV2Service {
 
     // ──────────────────────────── Rule group ────────────────────────────
 
-    public RuleGroup createRuleGroup(RuleGroup group, String scope, String name, String region) {
+    public synchronized RuleGroup createRuleGroup(RuleGroup group, String scope, String name, String region) {
         validateScope(scope);
         requireName(name);
         if (findByName(ruleGroupStore, scope, name, region) != null) {
@@ -277,7 +298,7 @@ public class WafV2Service {
         return require(ruleGroupStore, scope, id, name);
     }
 
-    public String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         existing.setDescription(changes.getDescription());
@@ -287,9 +308,10 @@ public class WafV2Service {
         return rotate(existing, ruleGroupStore);
     }
 
-    public void deleteRuleGroup(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteRuleGroup(String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        requireUnreferenced(existing);
         ruleGroupStore.delete(keyOf(existing));
     }
 
@@ -604,6 +626,34 @@ public class WafV2Service {
     private <V> List<V> listByScope(StorageBackend<String, V> store, String scope) {
         String prefix = homeRegion(scope, regionResolver.getRegion()) + KEY_SEPARATOR + scope + ":";
         return new ArrayList<>(store.scan(k -> k.startsWith(prefix)));
+    }
+
+    /** Refuses to delete a resource a rule of a web ACL or rule group of its scope still references. */
+    private void requireUnreferenced(WafV2Resource resource) {
+        boolean referenced = Stream.concat(
+                        listByScope(webAclStore, resource.getScope()).stream().map(WebAcl::getRules),
+                        listByScope(ruleGroupStore, resource.getScope()).stream().map(RuleGroup::getRules))
+                .anyMatch(rules -> references(rules, resource.getArn()));
+        if (referenced) {
+            throw new AwsException("WAFAssociatedItemException",
+                    "AWS WAF couldn\u2019t perform the operation because your resource is being used by another "
+                            + "resource or it\u2019s associated with another resource.", 400);
+        }
+    }
+
+    /** Whether a statement at any depth names {@code arn}: the API spells the member ARN, CloudFormation Arn. */
+    private boolean references(String rulesJson, String arn) {
+        if (rulesJson == null || rulesJson.isBlank()) {
+            return false;
+        }
+        try {
+            JsonNode rules = objectMapper.readTree(rulesJson);
+            return Stream.of("ARN", "Arn").flatMap(member -> rules.findValues(member).stream())
+                    .anyMatch(value -> arn.equals(JsonNodes.asText(value)));
+        } catch (JacksonException ignored) {
+            // Rules that are not JSON (a CloudFormation string property) name no resource.
+            return false;
+        }
     }
 
     private <V extends WafV2Resource> String rotate(V resource, StorageBackend<String, V> store) {

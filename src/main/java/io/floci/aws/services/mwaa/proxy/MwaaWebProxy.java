@@ -1,11 +1,13 @@
 package io.floci.aws.services.mwaa.proxy;
 
+import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.MwaaEnvironmentManager;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.vertx.core.Future;
+import io.vertx.core.MultiMap;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
@@ -31,11 +33,17 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -56,11 +64,14 @@ import java.util.regex.Pattern;
  * AWS-documented {@code {"stdout": "<base64>", "stderr": "<base64>"}} shape.
  *
  * <p>{@code POST /aws_mwaa/login} is intercepted too. A valid {@code CreateWebLoginToken} token in
- * its {@code token} form field signs in to Airflow's own login form as the environment's admin, and
+ * its {@code token} form field signs in to Airflow's own login form as its {@link AirflowUser}, and
  * the response hands back Airflow's {@code session} cookie with a redirect to {@code /home}, the
  * cookie Amazon MWAA's REST API guide has clients send to {@code /api/v1}. On Airflow 3 the same guide moves the
  * login to {@code POST /pluginsv2/aws_mwaa/login}, answered with {@code 200} and Airflow's API token in the
  * {@code _token} cookie, which clients send to {@code /api/v2} as a bearer token.
+ *
+ * <p>With IAM Identity Center on, users sign in through {@link IdentityCenterLogin} only: the guide keeps the token
+ * login for environments without it.
  */
 public class MwaaWebProxy {
 
@@ -70,7 +81,9 @@ public class MwaaWebProxy {
     private static final String AIRFLOW_LOGIN_PATH = "/login/";
     private static final String LOGIN_PATH_V3 = "/pluginsv2/aws_mwaa/login";
     private static final String AIRFLOW_TOKEN_PATH = "/auth/token";
-    private static final String TOKEN_COOKIE = "_token";
+    static final String TOKEN_COOKIE = "_token";
+    private static final String USERS_PATH = "/api/v1/users";
+    private static final String USERS_PATH_V3 = "/auth/fab/v1/users";
     private static final String API_ROOT = "/api/v1";
     private static final String API_ROOT_V3 = "/api/v2";
     /** Amazon MWAA ends an InvokeRestApi call after 10 seconds and fails one whose response exceeds 6 MB. */
@@ -90,36 +103,44 @@ public class MwaaWebProxy {
     private final int backendPort;
     private final TokenValidator cliTokenValidator;
     private final CliExecutor cliExecutor;
-    private final TokenValidator webTokenValidator;
+    private final WebLogins webLogins;
+    /** By username, the last sign-in still setting up its Airflow user, which the user's next one waits for. */
+    private final Map<String, Future<AirflowAccount>> settingUp = new HashMap<>();
     private final AirflowAccount airflowAccount;
     private final boolean airflow3;
     private final WorkerExecutor cliWorkers;
 
     private final Duration restApiTimeout;
+    /** {@code null} for an environment without IAM Identity Center. */
+    private final IdentityCenterLogin identityCenterLogin;
 
     private HttpServer server;
     private HttpClient client;
 
     public MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
                         TokenValidator cliTokenValidator, CliExecutor cliExecutor,
-                        TokenValidator webTokenValidator, AirflowAccount airflowAccount) {
-        this(environmentName, vertx, backendHost, backendPort, cliTokenValidator, cliExecutor, webTokenValidator,
-                airflowAccount, REST_API_TIMEOUT);
+                        WebLogins webLogins, AirflowAccount airflowAccount,
+                        IdentityCenterSignIn identityCenter) {
+        this(environmentName, vertx, backendHost, backendPort, cliTokenValidator, cliExecutor, webLogins,
+                airflowAccount, identityCenter, REST_API_TIMEOUT);
     }
 
     MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
-                 TokenValidator cliTokenValidator, CliExecutor cliExecutor, TokenValidator webTokenValidator,
-                 AirflowAccount airflowAccount, Duration restApiTimeout) {
+                 TokenValidator cliTokenValidator, CliExecutor cliExecutor, WebLogins webLogins,
+                 AirflowAccount airflowAccount, IdentityCenterSignIn identityCenter, Duration restApiTimeout) {
         this.environmentName = environmentName;
         this.vertx = vertx;
         this.backendHost = backendHost;
         this.backendPort = backendPort;
         this.cliTokenValidator = cliTokenValidator;
         this.cliExecutor = cliExecutor;
-        this.webTokenValidator = webTokenValidator;
+        this.webLogins = webLogins;
         this.airflowAccount = airflowAccount;
         this.restApiTimeout = restApiTimeout;
         this.airflow3 = MwaaEnvironmentManager.isAirflow3(airflowAccount.airflowVersion());
+        this.identityCenterLogin = identityCenter == null ? null : new IdentityCenterLogin(vertx, environmentName,
+                identityCenter, (teams, session) -> airflowToken(new AirflowCall(), airflowAccount, teams, session),
+                this::tokenCookie);
         this.cliWorkers = vertx.createSharedWorkerExecutor(CLI_WORKER_POOL_NAME, CLI_WORKER_POOL_SIZE);
     }
 
@@ -175,7 +196,7 @@ public class MwaaWebProxy {
             handleCli(req);
         } else if (req.method() == HttpMethod.POST && (airflow3 ? LOGIN_PATH_V3 : LOGIN_PATH).equals(req.path())) {
             handleLogin(req);
-        } else {
+        } else if (identityCenterLogin == null || !identityCenterLogin.handle(req)) {
             forward(req);
         }
     }
@@ -210,20 +231,30 @@ public class MwaaWebProxy {
     }
 
     private void handleLogin(HttpServerRequest req) {
+        if (identityCenterLogin != null) {
+            req.response().setStatusCode(403)
+                    .putHeader("Content-Type", "application/json")
+                    .end("{\"message\":\"This environment's users sign in with IAM Identity Center\"}");
+            return;
+        }
         req.setExpectMultipart(true);
         req.endHandler(ignored -> {
             String token = req.getFormAttribute("token");
-            if (token == null || !webTokenValidator.isValid(environmentName, token)) {
+            Optional<AirflowUser> user = token == null ? Optional.empty() : webLogins.userOf(environmentName, token);
+            if (user.isEmpty()) {
                 req.response().setStatusCode(401)
                         .putHeader("Content-Type", "application/json")
                         .end("{\"message\":\"Missing, invalid or expired web login token\"}");
                 return;
             }
+            AirflowCall call = new AirflowCall();
+            Future<AirflowAccount> account = accountOf(call, user.get());
             Future<Void> signIn = airflow3
-                    ? airflowToken(new AirflowCall()).compose(airflowToken -> req.response()
-                            .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
-                            .end())
-                    : signInToAirflow(new AirflowCall()).compose(cookies -> {
+                    ? account.compose(its -> airflowToken(call, its, Set.of(), null))
+                            .compose(airflowToken -> req.response()
+                                    .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
+                                    .end())
+                    : account.compose(its -> signInToAirflow(call, its)).compose(cookies -> {
                         HttpServerResponse response = req.response().setStatusCode(302).putHeader("Location", "/home");
                         cookies.forEach(cookie -> response.headers().add("Set-Cookie", cookie));
                         return response.end();
@@ -242,10 +273,10 @@ public class MwaaWebProxy {
 
     /**
      * Signs in through Airflow's login form the way a browser does: GET it for the CSRF token and
-     * the anonymous session cookie, POST the admin credentials back with both, and return the
+     * the anonymous session cookie, POST the account's credentials back with both, and return the
      * {@code Set-Cookie} headers of the redirect Airflow answers a successful sign-in with.
      */
-    private Future<List<String>> signInToAirflow(AirflowCall call) {
+    private Future<List<String>> signInToAirflow(AirflowCall call, AirflowAccount account) {
         return call.open(backendRequest(HttpMethod.GET, AIRFLOW_LOGIN_PATH))
                 .compose(get -> send(get, null, loginPage -> loginPage.body()
                         .map(body -> Map.entry(loginPage, body.toString(StandardCharsets.UTF_8)))))
@@ -256,7 +287,7 @@ public class MwaaWebProxy {
                                 post.putHeader("Cookie", cookie);
                             }
                             post.putHeader("Content-Type", "application/x-www-form-urlencoded");
-                            return send(post, loginForm(csrfToken(loginPage.getValue()), airflowAccount),
+                            return send(post, loginForm(csrfToken(loginPage.getValue()), account),
                                     response -> response.body().compose(ignored -> signedInCookies(response)));
                         }));
     }
@@ -276,21 +307,139 @@ public class MwaaWebProxy {
         return answer;
     }
 
-    /** An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. */
-    private Future<String> airflowToken(AirflowCall call) {
+    /**
+     * An API token for the account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. The auth
+     * manager of an environment with IAM Identity Center has the token name {@code teams} as the ones of its user, and
+     * the {@code session} their requests are checked under, null for none.
+     */
+    private Future<String> airflowToken(AirflowCall call, AirflowAccount account, Set<String> teams,
+                                        String session) {
         ObjectNode credentials = JSON.createObjectNode()
-                .put("username", airflowAccount.username())
-                .put("password", airflowAccount.password());
+                .put("username", account.username())
+                .put("password", account.password());
+        if (!teams.isEmpty()) {
+            teams.forEach(credentials.putArray("teams")::add);
+        }
+        if (session != null) {
+            credentials.put("session", session);
+        }
         return call.open(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
                 .compose(request -> send(request.putHeader("Content-Type", "application/json"),
                         Buffer.buffer(credentials.toString()), response -> response.body().compose(body -> {
                     String token = response.statusCode() == 201
                             ? JSON.readTree(body.getBytes()).path("access_token").asString("") : "";
                     return token.isEmpty()
-                            ? Future.failedFuture("Airflow did not accept the environment's admin sign-in (HTTP "
+                            ? Future.failedFuture("Airflow did not accept the sign-in (HTTP "
                                     + response.statusCode() + ")")
                             : Future.succeededFuture(token);
                 })));
+    }
+
+    /** The header a request to Airflow's REST API carries for the account. */
+    private Future<Map.Entry<String, String>> signedIn(AirflowCall call, AirflowAccount account) {
+        return airflow3
+                ? airflowToken(call, account, Set.of(), null)
+                        .map(token -> Map.entry("Authorization", "Bearer " + token))
+                : signInToAirflow(call, account).map(cookies -> Map.entry("Cookie", sessionCookie(cookies)));
+    }
+
+    /**
+     * The Airflow account of {@code user}, made at their first sign-in. It has the default roles they are allowed,
+     * and keeps the custom ones it was given in Airflow: "Any of the 5 default roles (such as Admin) not authorized by
+     * IAM which are added using the Apache Airflow UI will be removed on next user log-in".
+     */
+    private synchronized Future<AirflowAccount> accountOf(AirflowCall call, AirflowUser user) {
+        if (user.isAdmin()) {
+            return Future.succeededFuture(airflowAccount);
+        }
+        // One at a time for a user: Airflow 3.0 answers 500 to two requests creating the same one at once.
+        String username = user.username();
+        Future<AirflowAccount> before = settingUp.getOrDefault(username, Future.succeededFuture());
+        Future<AirflowAccount> account = before.otherwiseEmpty().compose(ignored -> setUpAccount(call, user)
+                .timeout(restApiTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                .onFailure(e -> call.end()));
+        settingUp.put(username, account);
+        account.onComplete(ignored -> isSetUp(username, account));
+        return account;
+    }
+
+    private synchronized void isSetUp(String username, Future<AirflowAccount> account) {
+        settingUp.remove(username, account);
+    }
+
+    private Future<AirflowAccount> setUpAccount(AirflowCall call, AirflowUser user) {
+        AirflowAccount account = new AirflowAccount(user.username(), passwordOf(user), airflowAccount.airflowVersion());
+        String users = airflow3 ? USERS_PATH_V3 : USERS_PATH;
+        String own = users + "/" + SigV4Canonicalization.uriEncode(user.username());
+        return signedIn(call, airflowAccount)
+                .compose(admin -> usersApi(call, HttpMethod.GET, own, admin, null).compose(found -> {
+                    if (found.statusCode() != 401 || !airflow3) {
+                        return Future.succeededFuture(Map.entry(admin, found));
+                    }
+                    // Airflow 3.0 still serves these from Flask-AppBuilder's own API, which takes no API token.
+                    Map.Entry<String, String> basic = basicCredentials();
+                    return usersApi(call, HttpMethod.GET, own, basic, null).map(answer -> Map.entry(basic, answer));
+                }))
+                .compose(looked -> {
+                    Map.Entry<String, String> admin = looked.getKey();
+                    AirflowRestResponse found = looked.getValue();
+                    if (found.statusCode() == 200) {
+                        return usersApi(call, HttpMethod.PATCH, own + "?update_mask=roles,password", admin,
+                                accountBody(user, account, found.body()));
+                    }
+                    if (found.statusCode() != 404) {
+                        return Future.succeededFuture(found);
+                    }
+                    return usersApi(call, HttpMethod.POST, users, admin, accountBody(user, account, null));
+                })
+                .compose(answer -> answer.statusCode() / 100 == 2 ? Future.succeededFuture(account)
+                        : Future.failedFuture("Airflow did not set the roles of " + user.username() + " (HTTP "
+                                + answer.statusCode() + ")"));
+    }
+
+    /** The account with the default roles the user is allowed, and those of {@code held}'s that are no default. */
+    private static ObjectNode accountBody(AirflowUser user, AirflowAccount account, JsonNode held) {
+        Set<String> names = new LinkedHashSet<>(user.roles());
+        if (held != null) {
+            for (JsonNode role : held.path("roles")) {
+                String name = role.path("name").asString("");
+                if (!name.isEmpty() && !user.defaultRoles().contains(name)) {
+                    names.add(name);
+                }
+            }
+        }
+        // Airflow requires an email of its own for each user, and a last name, which may be a space.
+        ObjectNode body = JSON.createObjectNode().put("username", account.username())
+                .put("password", account.password()).put("email", account.username())
+                .put("first_name", user.name()).put("last_name", " ");
+        names.forEach(name -> body.withArray("roles").addObject().put("name", name));
+        return body;
+    }
+
+    private Future<AirflowRestResponse> usersApi(AirflowCall call, HttpMethod method, String uri,
+                                                 Map.Entry<String, String> credentials, ObjectNode body) {
+        return call.open(backendRequest(method, uri)).compose(request -> send(
+                request.putHeader(credentials.getKey(), credentials.getValue())
+                        .putHeader("Content-Type", "application/json"),
+                body == null ? null : Buffer.buffer(body.toString()), response -> limitedBody(response)
+                        .map(answered -> new AirflowRestResponse(response.statusCode(), jsonOf(answered)))));
+    }
+
+    private Map.Entry<String, String> basicCredentials() {
+        String credentials = airflowAccount.username() + ":" + airflowAccount.password();
+        return Map.entry("Authorization", "Basic "
+                + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** The password of the user's Airflow account, the same at each sign-in and known only to this environment. */
+    private String passwordOf(AirflowUser user) {
+        try {
+            return HexFormat.of().formatHex(BackendAuthenticator.hmac(
+                    airflowAccount.password().getBytes(StandardCharsets.UTF_8),
+                    user.username().getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Could not derive the password of an Airflow account", e);
+        }
     }
 
     /**
@@ -304,14 +453,12 @@ public class MwaaWebProxy {
     }
 
     /**
-     * Calls Airflow's REST API as the environment's admin, for {@code InvokeRestApi}, waiting for the answer. The time
+     * Calls Airflow's REST API as {@code user}, for {@code InvokeRestApi}, waiting for the answer. The time
      * limit covers the sign-in too. When it passes, the request still running ends, and none is sent after it.
      */
-    AirflowRestResponse callRestApi(InvokeRestApiRequest request) throws IOException {
+    AirflowRestResponse callRestApi(InvokeRestApiRequest request, AirflowUser user) throws IOException {
         AirflowCall call = new AirflowCall();
-        Future<AirflowRestResponse> answer = (airflow3
-                ? airflowToken(call).map(token -> Map.entry("Authorization", "Bearer " + token))
-                : signInToAirflow(call).map(cookies -> Map.entry("Cookie", sessionCookie(cookies))))
+        Future<AirflowRestResponse> answer = accountOf(call, user).compose(account -> signedIn(call, account))
                 .compose(credentials -> call.open(backendRequest(HttpMethod.valueOf(request.method()),
                                 restApiUri(airflow3 ? API_ROOT_V3 : API_ROOT, request)))
                         .compose(backend -> {
@@ -416,7 +563,7 @@ public class MwaaWebProxy {
         String location = response.getHeader("Location");
         if (response.statusCode() != 302 || sessionCookie(response.cookies()) == null
                 || !leavesTheLoginForm(location)) {
-            return Future.failedFuture("Airflow did not accept the environment's admin sign-in (HTTP "
+            return Future.failedFuture("Airflow did not accept the sign-in (HTTP "
                     + response.statusCode() + (location != null ? ", redirected to " + location : "") + ")");
         }
         return Future.succeededFuture(response.cookies());
@@ -468,8 +615,12 @@ public class MwaaWebProxy {
     }
 
     private void forward(HttpServerRequest req) {
-        req.bodyHandler(body -> HttpRelay.forward(client, req, body, backendHost, backendPort,
-                HttpRelay.endToEnd(req.headers())));
+        MultiMap headers = HttpRelay.endToEnd(req.headers());
+        if (identityCenterLogin != null && !identityCenterLogin.isSignedIn(req)) {
+            // Airflow then answers as it does anyone who is not signed in, and its UI leads to the sign-in.
+            headers.remove("Cookie").remove("Authorization");
+        }
+        req.bodyHandler(body -> HttpRelay.forward(client, req, body, backendHost, backendPort, headers));
     }
 
     static String extractBearerToken(String authorizationHeader) {
@@ -525,7 +676,13 @@ public class MwaaWebProxy {
         boolean isValid(String environmentName, String token);
     }
 
-    /** The Airflow web UI account a valid web login token signs in as, on an Airflow of {@code airflowVersion}. */
+    /** Whom a web login token signs in, empty for a token that is not valid. */
+    @FunctionalInterface
+    public interface WebLogins {
+        Optional<AirflowUser> userOf(String environmentName, String token);
+    }
+
+    /** An Airflow web UI account a valid web login token signs in as, on an Airflow of {@code airflowVersion}. */
     public record AirflowAccount(String username, String password, String airflowVersion) {
     }
 

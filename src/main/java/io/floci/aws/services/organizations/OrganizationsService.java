@@ -1,6 +1,7 @@
 package io.floci.aws.services.organizations;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurge;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ClosedAccountLookup;
@@ -179,7 +180,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final AccountAwareStorageBackend<OrganizationPolicy> policies;
     private final AccountAwareStorageBackend<CreateAccountStatus> createAccountStatuses;
     private final AccountAwareStorageBackend<Handshake> handshakes;
-    private final Consumer<String> storagePurge;
+    private final Consumer<String> accountPurge;
     // A permanently closed account is one the storage purge has recorded: its record outlives the organization.
     private final Predicate<String> purgedAccounts;
     private final Duration postClosurePeriod;
@@ -193,7 +194,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     public OrganizationsService(StorageFactory storageFactory, ObjectMapper objectMapper,
                                 EmulatorConfig config, RegionResolver regionResolver,
                                 AccountAccessRoleProvisioner accountAccessRoleProvisioner,
-                                Instance<AccountPlacementListener> placementListeners) {
+                                Instance<AccountPlacementListener> placementListeners,
+                                AccountPurge accountPurge) {
         EmulatorConfig.OrganizationsServiceConfig organizationsConfig = config.services().organizations();
         this.scpEnforcementEnabled = organizationsConfig.scpEnforcementEnabled();
         this.managementAccountEmail = organizationsConfig.managementAccountEmail()
@@ -215,7 +217,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 new TypeReference<Map<String, CreateAccountStatus>>() {});
         this.handshakes = storageFactory.create("organizations", "organizations-handshakes.json",
                 new TypeReference<Map<String, Handshake>>() {});
-        this.storagePurge = storageFactory::purgeAccount;
+        this.accountPurge = accountPurge::purge;
         this.purgedAccounts = storageFactory::isPurged;
         this.postClosurePeriod = requireValidPostClosurePeriod(
                 Duration.ofDays(organizationsConfig.postClosurePeriodDays()));
@@ -288,7 +290,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                          boolean scpEnforcementEnabled,
                          String managementAccountEmail,
                          AccountAccessRoleProvisioner accountAccessRoleProvisioner,
-                         Consumer<String> storagePurge,
+                         Consumer<String> accountPurge,
                          Predicate<String> purgedAccounts,
                          Duration postClosurePeriod) {
         this.objectMapper = objectMapper;
@@ -305,7 +307,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 : requireValidConfiguredEmail(managementAccountEmail);
         this.accountAccessRoleProvisioner = accountAccessRoleProvisioner;
         this.placementListeners = List.of();
-        this.storagePurge = storagePurge;
+        this.accountPurge = accountPurge;
         this.purgedAccounts = purgedAccounts;
         this.postClosurePeriod = requireValidPostClosurePeriod(postClosurePeriod);
     }
@@ -879,9 +881,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (now.isBefore(account.getClosedTimestamp().plus(postClosurePeriod))) {
             return;
         }
-        // The purge records the account before it deletes anything, and the account leaves its organization last:
-        // an interrupted sweep leaves a closed member whose period is over, which the next sweep takes up again.
-        storagePurge.accept(account.getId());
+        // The account leaves its organization last: a sweep that fails or is interrupted leaves a closed member whose
+        // period is over, which stays refused and which the next sweep takes up again.
+        accountPurge.accept(account.getId());
         dropMember(organization, account);
         LOG.infov("Account {0} is permanently closed and has left organization {1}", account.getId(),
                 organization.getId());

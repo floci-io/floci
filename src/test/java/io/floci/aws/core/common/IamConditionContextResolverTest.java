@@ -53,6 +53,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -63,6 +64,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -149,8 +151,10 @@ class IamConditionContextResolverTest {
     /**
      * A v1 send's Query form gives ses:FromAddress and ses:FromDisplayName its Source's address and display name,
      * ses:Recipients every address of its Destination and ses:FeedbackAddress its ReturnPath's, as the AWS emulator
-     * reads them; a TenantName member, v2's, gives none. A v2 send's JSON body gives its TenantName, and no v1 member
-     * it carries gives anything.
+     * reads them; a TenantName or EndpointId member, v2's, gives none. A v2 send's JSON body gives its TenantName, its
+     * EndpointId as ses:MultiRegionEndpointId, and the addresses of the members the SES API v2 reference gives as
+     * them, its FromEmailAddress's, its Destination's and its FeedbackForwardingEmailAddress's, and no v1 member it
+     * carries gives anything.
      */
     @Test
     void aSendIsReadForTheAddressesItsOwnApiCarries() {
@@ -161,15 +165,26 @@ class IamConditionContextResolverTest {
         form.put("Destination.BccAddresses.member.1", "bcc@example.com");
         form.put("ReturnPath", "bounce@example.com");
         form.put("TenantName", "t1");
+        form.put("EndpointId", "abcdef12.g3h");
         assertEquals(Map.of("ses:FromAddress", List.of("me@example.com"), "ses:FromDisplayName", List.of("Me"),
                         "ses:Recipients", List.of("to@example.com", "bcc@example.com"),
                         "ses:FeedbackAddress", List.of("bounce@example.com")),
                 resolver.requestConditions("ses:SendEmail", new SentRequest(null, form), "us-east-1",
                         "000000000000"));
-        assertEquals(Map.of("ses:TenantName", List.of("t1")), resolver.requestConditions("ses:SendEmail",
-                SentRequest.json(json("""
-                        {"FromEmailAddress":"me@example.com","Source":"me@example.com","ReturnPath":"b@example.com",
-                         "Destination":{"ToAddresses":["to@example.com"]},"TenantName":"t1"}""")),
+        assertEquals(Map.of("ses:TenantName", List.of("t1"), "ses:MultiRegionEndpointId", List.of("abcdef12.g3h"),
+                        "ses:FromAddress", List.of("me@example.com"), "ses:Recipients", List.of("to@example.com")),
+                resolver.requestConditions("ses:SendEmail", SentRequest.json(json("""
+                        {"FromEmailAddress":"me@example.com","Source":"Other <o@example.com>",
+                         "ReturnPath":"b@example.com","Destination":{"ToAddresses":["to@example.com"]},
+                         "TenantName":"t1","EndpointId":"abcdef12.g3h"}""")),
+                "us-east-1", "000000000000"));
+        assertEquals(Map.of("ses:FromAddress", List.of("me@example.com"), "ses:FromDisplayName", List.of("Me"),
+                        "ses:Recipients", List.of("to@example.com", "cc@example.com", "bcc@example.com"),
+                        "ses:FeedbackAddress", List.of("bounce@example.com")),
+                resolver.requestConditions("ses:SendEmail", SentRequest.json(json("""
+                        {"FromEmailAddress":"Me <me@example.com>","FeedbackForwardingEmailAddress":"bounce@example.com",
+                         "Destination":{"ToAddresses":["to@example.com"],"CcAddresses":["Cc <cc@example.com>"],
+                                        "BccAddresses":["bcc@example.com"]}}""")),
                 "us-east-1", "000000000000"));
     }
 
@@ -366,6 +381,28 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * The keys of an attestation document hold what the service's own reader gives of it, asked once for all of them;
+     * one it refuses gives none.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDocumentAServiceReadsItselfIsReadOnceForEveryKeyOfIt() throws Exception {
+        CountingDocuments documents = new CountingDocuments();
+        IamConditionContextResolver reading = new IamConditionContextResolver(mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
+                spellings(documents), mock(Instance.class), requestContext,
+                new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog);
+        String request = "{\"Recipient\":{\"AttestationDocument\":\"%s\"}}";
+
+        assertEquals(Map.of("kms:RecipientAttestation:ImageSha384", List.of("aa"),
+                        "kms:RecipientAttestation:PCR0", List.of("aa"), "kms:RecipientAttestation:PCR3", List.of("bb")),
+                reading.resolve("kms", "kms:GenerateRandom", webRequest("POST", "/", request.formatted("signed"))));
+        assertEquals(List.of("AttestationDocumentType:signed"), documents.read);
+        assertNull(reading.resolve("kms", "kms:GenerateRandom",
+                webRequest("POST", "/", request.formatted("{\\\"pcrs\\\":{\\\"0\\\":\\\"aa\\\"}}"))));
+    }
+
+    /**
      * A key naming a path of members reads the member at that path, and a key holding a variable is read once for
      * each entry or element its member steps through, under the name each fills the variable with: KMS's encryption
      * context by each pair's key, CodeBuild's secondary sources by each source's identifier. A blank key, an element
@@ -471,6 +508,47 @@ class IamConditionContextResolverTest {
                 {"KeyId":"k","Plaintext":"eA==","EncryptionAlgorithm":"RSAES_OAEP_SHA_256"}"""));
         assertEquals(Map.of("kms:EncryptionAlgorithm", List.of("RSAES_OAEP_SHA_256")),
                 resolver.resolve("kms", "kms:Encrypt", request));
+    }
+
+    /**
+     * A key the KMS developer guide says "only applies for Forward access sessions" holds the value its example allows
+     * the services integrated with AWS KMS with on the request a service makes for its caller, and none on the caller's
+     * own: {@code kms:GrantIsForAWSResource} is true on the CreateGrant AMP makes for a workspace's key, beside the
+     * members the request carries and the endpoint it comes through, and absent from a principal's own CreateGrant and
+     * from a forwarded action the guide does not give it on.
+     */
+    @Test
+    void aKeyThatAppliesOnlyToAServicesCallHoldsItsValueOnTheRequestAServiceMakesAlone() {
+        String raw = "{\"KeyId\":\"k\",\"GranteePrincipal\":\"aps.us-east-1.amazonaws.com\","
+                + "\"Operations\":[\"Decrypt\"]}";
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(raw));
+        Map<String, List<String>> own = resolver.resolve("kms", "kms:CreateGrant", request);
+        assertEquals(List.of("aps.us-east-1.amazonaws.com"), own.get("kms:GranteePrincipal"));
+        assertFalse(own.containsKey("kms:GrantIsForAWSResource"), String.valueOf(own));
+        String key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        IamConditionContextResolver forwarding = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        });
+        IamAuthorizedActions.Forwarded grant = new IamAuthorizedActions.Forwarded("kms:CreateGrant", "key",
+                "kms:ViaService", "aps", false, null, null, null, null);
+        Map<String, List<String>> forwarded = forwarding.forwardedConditions(grant, key, "us-east-1", "aws",
+                "111122223333", json(raw));
+        assertEquals(List.of("true"), forwarded.get("kms:GrantIsForAWSResource"));
+        assertEquals(List.of("aps.us-east-1.amazonaws.com"), forwarded.get("kms:ViaService"));
+        assertEquals(List.of("aps.us-east-1.amazonaws.com"), forwarded.get("kms:GranteePrincipal"));
+        IamAuthorizedActions.Forwarded describe = new IamAuthorizedActions.Forwarded("kms:DescribeKey", "key",
+                "kms:ViaService", "aps", false, null, null, null, null);
+        assertFalse(forwarding.forwardedConditions(describe, key, "us-east-1", "aws", "111122223333", null)
+                .containsKey("kms:GrantIsForAWSResource"));
     }
 
     /**
@@ -738,6 +816,29 @@ class IamConditionContextResolverTest {
         @Override
         public String spell(String shape, String value) {
             return shape + ":" + value;
+        }
+    }
+
+    /** Reads a KMS document as one register, counting how often it is asked to. */
+    private static final class CountingDocuments implements RequestConditionSpelling {
+        private final List<String> read = new ArrayList<>();
+
+        @Override
+        public String namespace() {
+            return "kms";
+        }
+
+        @Override
+        public String spell(String shape, String value) {
+            return value;
+        }
+
+        @Override
+        public Optional<JsonNode> document(String shape, String text) {
+            read.add(shape + ":" + text);
+            return "signed".equals(text)
+                    ? Optional.of(JacksonConfig.jsonMapper().readTree("{\"pcrs\":{\"0\":\"aa\",\"3\":\"bb\"}}"))
+                    : Optional.of(MissingNode.getInstance());
         }
     }
 
@@ -1489,7 +1590,7 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(callers), reading.jsonRequestConditions("secretsmanager:GetSecretValue", byName,
                 "us-east-1", "222222222222").get("secretsmanager:SecretId"));
         IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("secretsmanager:GetSecretValue",
-                "Secret", null, null, false, null, null, null);
+                "Secret", null, null, false, null, null, null, null);
         assertEquals(List.of(callers), reading.forwardedConditions(use,
                 "arn:aws:secretsmanager:us-east-1:333333333333:secret:target-MnOpQr", "us-east-1", "aws",
                 "222222222222", byName).get("secretsmanager:SecretId"));
@@ -1534,6 +1635,40 @@ class IamConditionContextResolverTest {
                 webRequest("POST", "/virtualclusters/vc1/jobruns", "{\"clientToken\":\"t\"}"));
         assertTrue(untemplated == null || !untemplated.containsKey("emr-containers:JobTemplateArn"),
                 String.valueOf(untemplated));
+    }
+
+    /**
+     * SES's Mail Manager keys, which its developer guide pairs with what each restricts: a CreateIngressPoint request
+     * holds the type it selects as {@code ses:MailManagerIngressPointType}, and the ARNs of the traffic policy and the
+     * rule set it attaches by their IDs as {@code ses:MailManagerTrafficPolicyArn} and
+     * {@code ses:MailManagerRuleSetArn}; an UpdateIngressPoint request holds those of what it supplies alone, as the
+     * guide says a key is "included in the request context only when the corresponding value is supplied".
+     */
+    @Test
+    void aMailManagerIngressPointRequestHoldsTheTypeItSelectsAndTheArnsOfWhatItAttaches() throws Exception {
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ses";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        });
+        String prefix = "arn:aws:ses:us-east-1:123456789012:mailmanager-";
+
+        assertEquals(Map.of("ses:MailManagerIngressPointType", List.of("OPEN"),
+                        "ses:MailManagerRuleSetArn", List.of(prefix + "rule-set/rs-1"),
+                        "ses:MailManagerTrafficPolicyArn", List.of(prefix + "traffic-policy/tp-1")),
+                reading.resolve("ses", "ses:CreateIngressPoint", webRequest("POST",
+                        "/service/MailManagerSvc/operation/CreateIngressPoint", "{\"IngressPointName\":\"in\","
+                                + "\"Type\":\"OPEN\",\"RuleSetId\":\"rs-1\",\"TrafficPolicyId\":\"tp-1\"}")));
+        assertEquals(Map.of("ses:MailManagerTrafficPolicyArn", List.of(prefix + "traffic-policy/tp-2")),
+                reading.resolve("ses", "ses:UpdateIngressPoint", webRequest("POST",
+                        "/service/MailManagerSvc/operation/UpdateIngressPoint",
+                        "{\"IngressPointId\":\"inp-1\",\"TrafficPolicyId\":\"tp-2\"}")));
     }
 
     /**
@@ -1708,7 +1843,7 @@ class IamConditionContextResolverTest {
                 read++;
             }
         }
-        assertEquals(49, read);
+        assertEquals(53, read);
         assertEquals(6, found);
         assertEquals(4, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(

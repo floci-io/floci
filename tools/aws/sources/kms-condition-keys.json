@@ -9,8 +9,8 @@
       "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html"
     ],
     "fetcher": "tools/aws/fetch_kms_conditions.py",
-    "retrieved": "2026-12-19",
-    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from; each key whose row says it holds a property of the KMS key an operation uses, with the property; and each key whose row says it holds what is associated with the KMS key, with the kind of thing and what of each its section of the guide says a policy names it by; each of those two with the policy type its section's table gives it on KMS key resource operations; and the key the page on creating a kind of KMS key says allows creating it, with the operation, the parameter value and the value AWS's sample answers for the key's property; and each row of the ABAC page's table of condition keys, with the policy type it is read in and the operations it applies to; and the statement the guide says is in the key policy of an AWS managed key, what it says every one's policy holds, each row of its table of ViaService names and the format of an AWS managed key's alias the concepts page gives."
+    "retrieved": "2026-12-23",
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from; each key whose row says it holds a property of the KMS key an operation uses, with the property; and each key whose row says it holds what is associated with the KMS key, with the kind of thing and what of each its section of the guide says a policy names it by; each of those two with the policy type its section's table gives it on KMS key resource operations; and the key the page on creating a kind of KMS key says allows creating it, with the operation, the parameter value and the value AWS's sample answers for the key's property; and each row of the ABAC page's table of condition keys, with the policy type it is read in and the operations it applies to; and the statement the guide says is in the key policy of an AWS managed key, what it says every one's policy holds, each row of its table of ViaService names and the format of an AWS managed key's alias the concepts page gives; and each key whose section of the guide says it applies only for forward access sessions, with its condition type, the operations its first sentence names and, for a Boolean one, the value its example allows the services integrated with AWS KMS with."
   },
   "keys": [
     {
@@ -1249,5 +1249,27 @@
     ],
     "aliasSentence": "You can also identify AWS managed keys by their aliases, which have the format aws/ service-name, such as aws/redshift.",
     "aliasFormat": "aws/service-name"
-  }
+  },
+  "forwarded": [
+    {
+      "key": "kms:GrantIsForAWSResource",
+      "conditionType": "Boolean",
+      "operations": [
+        "CreateGrant",
+        "ListGrants",
+        "RevokeGrant"
+      ],
+      "operationsSentence": "Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations only when an AWS service integrated with AWS KMS calls the operation on the user's behalf.",
+      "sentence": "This condition key only applies for Forward access sessions.",
+      "value": "true",
+      "valueSentence": "It allows AWS services that are integrated with AWS KMS, such as Amazon EBS, to create grants on this KMS key on behalf of the specified principal."
+    },
+    {
+      "key": "kms:ViaService",
+      "conditionType": "String",
+      "operations": [],
+      "operationsSentence": "The kms:ViaService condition key limits use of an KMS key to requests from specified AWS services.",
+      "sentence": "This condition key only applies for Forward access sessions."
+    }
+  ]
 }

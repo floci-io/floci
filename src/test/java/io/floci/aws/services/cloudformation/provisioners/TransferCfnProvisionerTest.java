@@ -298,7 +298,7 @@ class TransferCfnProvisionerTest {
     void userCreateRecordsArnRefAndExactAttributes() throws Exception {
         User user = user("alice");
         when(transfer.createUser("s-12345678901234567", "us-east-1", "alice", "role-arn", "/b/home", null,
-                List.of(), Map.of())).thenReturn(user);
+                List.of(), Map.of(), List.of("ssh-rsa AAAA"))).thenReturn(user);
         StackResource resource = userResource();
 
         provisioner.provision(resource, mapper.readTree("""
@@ -309,7 +309,8 @@ class TransferCfnProvisionerTest {
         assertEquals(Map.of("Arn", user.getArn(),
                 "__FlociTransferServerTemplateTagKeys", "[]",
                 "__FlociTransferUserTemplateSshKeys", "[\"ssh-rsa AAAA\"]"), resource.getAttributes());
-        verify(transfer).importSshPublicKey("s-12345678901234567", "alice", "ssh-rsa AAAA");
+        verify(transfer).createUser("s-12345678901234567", "us-east-1", "alice", "role-arn", "/b/home", null,
+                List.of(), Map.of(), List.of("ssh-rsa AAAA"));
     }
 
     @Test
@@ -326,7 +327,7 @@ class TransferCfnProvisionerTest {
                 context(user.getArn()));
 
         assertEquals(user.getArn(), resource.getPhysicalId());
-        verify(transfer, never()).createUser(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).createUser(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -379,39 +380,6 @@ class TransferCfnProvisionerTest {
                 context(user.getArn()));
 
         verify(transfer, never()).deleteSshPublicKey(any(), any(), any());
-    }
-
-    @Test
-    void userCreateRemovesUserWhenKeyImportFails() throws Exception {
-        User user = user("alice");
-        when(transfer.createUser(eq(SERVER_ID), eq("us-east-1"), eq("alice"), eq("r"), any(), any(), any(),
-                any())).thenReturn(user);
-        AwsException importFailure = new AwsException("InvalidRequestException", "bad key", 400);
-        when(transfer.importSshPublicKey(SERVER_ID, "alice", "ssh-rsa BAD")).thenThrow(importFailure);
-
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(userResource(),
-                mapper.readTree("{\"ServerId\":\"s-12345678901234567\",\"UserName\":\"alice\","
-                        + "\"Role\":\"r\",\"SshPublicKeys\":[\"ssh-rsa BAD\"]}"), context(null)));
-
-        assertSame(importFailure, failure);
-        verify(transfer).deleteUser(SERVER_ID, "alice");
-    }
-
-    @Test
-    void userCreateKeepsOriginalErrorWhenCleanupFails() throws Exception {
-        User user = user("alice");
-        when(transfer.createUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
-        AwsException importFailure = new AwsException("InvalidRequestException", "bad key", 400);
-        when(transfer.importSshPublicKey(any(), any(), any())).thenThrow(importFailure);
-        AwsException cleanupFailure = new AwsException("InternalFailure", "boom", 500);
-        doThrow(cleanupFailure).when(transfer).deleteUser(SERVER_ID, "alice");
-
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(userResource(),
-                mapper.readTree("{\"ServerId\":\"s-12345678901234567\",\"UserName\":\"alice\","
-                        + "\"Role\":\"r\",\"SshPublicKeys\":[\"ssh-rsa BAD\"]}"), context(null)));
-
-        assertSame(importFailure, failure);
-        assertEquals(cleanupFailure, failure.getSuppressed()[0]);
     }
 
     @Test
@@ -482,7 +450,7 @@ class TransferCfnProvisionerTest {
     void userUserNameChangeCreatesReplacement() throws Exception {
         User replacement = user("bob");
         when(transfer.createUser("s-12345678901234567", "us-east-1", "bob", "role-arn", null, null, List.of(),
-                Map.of())).thenReturn(replacement);
+                Map.of(), List.of())).thenReturn(replacement);
         StackResource resource = userResource();
 
         provisioner.provision(resource, mapper.readTree(

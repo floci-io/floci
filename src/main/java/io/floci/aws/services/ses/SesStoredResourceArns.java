@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -12,7 +13,8 @@ import java.util.Optional;
 /**
  * What IAM asks SES of the resources a request names: the tags it keeps on an identity, a configuration set, a
  * template, a contact list, a custom verification email template, a dedicated IP pool or a tenant, which the
- * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}).
+ * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}),
+ * and the configuration set a send naming none uses.
  */
 @ApplicationScoped
 public class SesStoredResourceArns implements StoredResourceArns {
@@ -36,6 +38,24 @@ public class SesStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return "tenant".equals(type) && names.size() == 1 ? ses.tenantArn(names.getFirst(), region) : Optional.empty();
+    }
+
+    /**
+     * What the identity a send from the address in {@code FromEmailAddress} uses records in {@code described}: its
+     * default {@code ConfigurationSetName}, as botocore names that member of GetEmailIdentity's answer, which names
+     * the configuration set a send naming none uses ({@link SesService#defaultConfigurationSetArn}); none for a send
+     * whose raw message names a set of its own, which the send uses instead, or a delegate sender's send, under
+     * another account's identity its {@code FromEmailAddressIdentityArn} names, to which SES applies no default.
+     * None for another member.
+     */
+    @Override
+    public Optional<String> described(String member, String value, String described, JsonNode request,
+                                      String region) {
+        if (!"FromEmailAddress".equals(member) || !"ConfigurationSetName".equals(described)) {
+            return Optional.empty();
+        }
+        return ses.defaultConfigurationSetArn(value, SesV2Json.fromIdentityArn(request),
+                SesV2Json.rawMessageData(request), region);
     }
 
     @Override

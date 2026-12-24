@@ -8,6 +8,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -32,6 +34,18 @@ public class Environment {
 
     @JsonProperty("ExecutionRoleArn")
     private String executionRoleArn;
+
+    @JsonProperty("KmsKey")
+    private String kmsKey;
+
+    @JsonProperty("EndpointManagement")
+    private String endpointManagement;
+
+    @JsonProperty("DatabaseVpcEndpointService")
+    private String databaseVpcEndpointService;
+
+    @JsonProperty("WebserverVpcEndpointService")
+    private String webserverVpcEndpointService;
 
     @JsonProperty("AirflowVersion")
     private String airflowVersion;
@@ -65,6 +79,12 @@ public class Environment {
 
     @JsonProperty("LoggingConfiguration")
     private LoggingConfiguration loggingConfiguration;
+
+    @JsonProperty("IdentityCenterConfiguration")
+    private IdentityCenterConfiguration identityCenterConfiguration;
+
+    @JsonProperty("Teams")
+    private Map<String, TeamConfig> teams;
 
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
@@ -135,6 +155,11 @@ public class Environment {
     /** The copy of the metadata database its containers' next start puts back; null when it starts on the one it has. */
     @JsonIgnore
     private String databaseSnapshot;
+    /** The access key of the role's session the Airflow container was last handed; null for one started without. */
+    @JsonIgnore
+    private String executionRoleKeyId;
+    @JsonIgnore
+    private final List<EnvironmentStatus> unsentStatuses = new ArrayList<>();
     /** When the containers of the update in progress, or of going back from it, were started. */
     @JsonIgnore
     private Instant updateStartedAt;
@@ -154,13 +179,46 @@ public class Environment {
     public void setLastUpdate(LastUpdate lastUpdate) { this.lastUpdate = lastUpdate; }
 
     public EnvironmentStatus getStatus() { return status; }
-    public void setStatus(EnvironmentStatus status) { this.status = status; }
+    public synchronized void setStatus(EnvironmentStatus status) {
+        if (this.status != null && this.status != status) {
+            unsentStatuses.add(status);
+        }
+        this.status = status;
+    }
+
+    /** Counts the status it has as a change too: that of a new environment, which reading a stored one is not. */
+    public synchronized void announceStatus() {
+        unsentStatuses.add(status);
+    }
+
+    /** The statuses it went through since this was last asked, in order. */
+    public synchronized List<EnvironmentStatus> takeStatusChanges() {
+        List<EnvironmentStatus> changes = List.copyOf(unsentStatuses);
+        unsentStatuses.clear();
+        return changes;
+    }
 
     public String getExecutionRoleArn() { return executionRoleArn; }
     public void setExecutionRoleArn(String executionRoleArn) { this.executionRoleArn = executionRoleArn; }
 
     public String getAirflowVersion() { return airflowVersion; }
     public void setAirflowVersion(String airflowVersion) { this.airflowVersion = airflowVersion; }
+
+    public String getKmsKey() { return kmsKey; }
+    public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
+
+    public String getEndpointManagement() { return endpointManagement; }
+    public void setEndpointManagement(String endpointManagement) { this.endpointManagement = endpointManagement; }
+
+    public String getDatabaseVpcEndpointService() { return databaseVpcEndpointService; }
+    public void setDatabaseVpcEndpointService(String databaseVpcEndpointService) {
+        this.databaseVpcEndpointService = databaseVpcEndpointService;
+    }
+
+    public String getWebserverVpcEndpointService() { return webserverVpcEndpointService; }
+    public void setWebserverVpcEndpointService(String webserverVpcEndpointService) {
+        this.webserverVpcEndpointService = webserverVpcEndpointService;
+    }
 
     public String getSourceBucketArn() { return sourceBucketArn; }
     public void setSourceBucketArn(String sourceBucketArn) { this.sourceBucketArn = sourceBucketArn; }
@@ -200,6 +258,14 @@ public class Environment {
 
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
+
+    public IdentityCenterConfiguration getIdentityCenterConfiguration() { return identityCenterConfiguration; }
+    public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
+        this.identityCenterConfiguration = identityCenterConfiguration;
+    }
+
+    public Map<String, TeamConfig> getTeams() { return teams; }
+    public void setTeams(Map<String, TeamConfig> teams) { this.teams = teams; }
 
     public String getWebserverUrl() { return webserverUrl; }
     public void setWebserverUrl(String webserverUrl) { this.webserverUrl = webserverUrl; }
@@ -261,13 +327,19 @@ public class Environment {
     public Environment getUpdatingFrom() { return updatingFrom; }
     public void setUpdatingFrom(Environment updatingFrom) { this.updatingFrom = updatingFrom; }
 
+    public String getExecutionRoleKeyId() { return executionRoleKeyId; }
+    public void setExecutionRoleKeyId(String executionRoleKeyId) { this.executionRoleKeyId = executionRoleKeyId; }
+
     public Instant getUpdateStartedAt() { return updateStartedAt; }
     public void setUpdateStartedAt(Instant updateStartedAt) { this.updateStartedAt = updateStartedAt; }
 
     public String getDatabaseSnapshot() { return databaseSnapshot; }
     public void setDatabaseSnapshot(String databaseSnapshot) { this.databaseSnapshot = databaseSnapshot; }
 
-    /** Takes over every setting UpdateEnvironment can change, as {@code other} has it. */
+    /**
+     * Takes over every setting UpdateEnvironment can change, as {@code other} has it, and the web server's endpoint
+     * service, which comes and goes with the access mode.
+     */
     public void copySettingsFrom(Environment other) {
         executionRoleArn = other.executionRoleArn;
         airflowVersion = other.airflowVersion;
@@ -284,6 +356,9 @@ public class Environment {
         airflowConfigurationOptions = other.airflowConfigurationOptions;
         environmentClass = other.environmentClass;
         webserverAccessMode = other.webserverAccessMode;
+        identityCenterConfiguration = other.identityCenterConfiguration;
+        teams = other.teams;
+        webserverVpcEndpointService = other.webserverVpcEndpointService;
         maxWorkers = other.maxWorkers;
         minWorkers = other.minWorkers;
         schedulers = other.schedulers;

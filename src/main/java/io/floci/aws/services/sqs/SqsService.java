@@ -2,6 +2,7 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -49,6 +50,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -63,11 +65,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class SqsService implements Resettable, ResourceProvider {
+public class SqsService implements Resettable, ResourceProvider, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SqsService.class);
     private static final int DEDUP_WINDOW_SECONDS = 300; // 5 minutes
@@ -75,6 +79,8 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
+    private static final int MAX_BATCH_ENTRY_ID_LENGTH = 80;
+    private static final Pattern BATCH_ENTRY_ID = Pattern.compile("[A-Za-z0-9_-]+");
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -149,6 +155,21 @@ public class SqsService implements Resettable, ResourceProvider {
         boolean awaitRequested(long millis) throws InterruptedException {
             return requested.await(millis, TimeUnit.MILLISECONDS);
         }
+
+        /** Moves one message, unless the task is cancelled. False when nothing was moved. */
+        synchronized boolean unlessRequested(BooleanSupplier move) {
+            return !isRequested() && move.getAsBoolean();
+        }
+
+        /** Cancels the task and returns once no move of it is under way, so that none delivers afterwards. */
+        void requestAndAwaitMove() {
+            request();
+            awaitMove();
+        }
+
+        private synchronized void awaitMove() {
+            // A move holds this monitor until its message is delivered.
+        }
     }
 
     private static final class MoveTaskStore {
@@ -186,6 +207,10 @@ public class SqsService implements Resettable, ResourceProvider {
                 cleanup();
                 evictOldestTerminalTasks();
             }
+        }
+
+        private synchronized void remove(String taskHandle) {
+            entries.remove(taskHandle);
         }
 
         private synchronized void clear() {
@@ -471,6 +496,42 @@ public class SqsService implements Resettable, ResourceProvider {
         moveTaskCancellation.values().forEach(MoveTaskCancellation::request);
         moveTaskCancellation.clear();
         moveTasksByHandle.clear();
+    }
+
+    /** Drops the messages and deduplication state of the account's queues, and stops the move tasks out of them. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (MoveTask task : moveTasksByHandle.values()) {
+            if (accountId.equals(AwsArnUtils.accountOrDefault(task.sourceArn(), null))) {
+                MoveTaskCancellation cancellation = moveTaskCancellation.remove(task.taskHandle());
+                if (cancellation != null) {
+                    // A move under way would otherwise deliver to a queue dropped below, and bring it back.
+                    cancellation.requestAndAwaitMove();
+                }
+                moveTasksByHandle.remove(task.taskHandle());
+            }
+        }
+        messagesByQueue.forEach((storageKey, messages) -> {
+            if (isQueueOf(accountId, storageKey)) {
+                messagesByQueue.remove(storageKey);
+                messages.close();
+            }
+        });
+        for (Map<String, ?> queueState : List.of(deduplicationCache, deduplicationIdentityCache, deduplicationLocks,
+                redrivePolicyCache)) {
+            queueState.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
+        }
+        // Last, so that a receive parked on one of the queues wakes up to find it gone.
+        for (String storageKey : queueLocks.keySet()) {
+            if (isQueueOf(accountId, storageKey)) {
+                notifyReceivers(storageKey);
+                queueLocks.remove(storageKey);
+            }
+        }
+    }
+
+    private static boolean isQueueOf(String accountId, String storageKey) {
+        return accountId.equals(queuePathAccount(storageKey, null));
     }
 
     /**
@@ -1457,6 +1518,30 @@ public class SqsService implements Resettable, ResourceProvider {
     }
 
     /**
+     * Reject a batch call whose entry {@code Id}s are not distinct, or hold anything but up to
+     * {@value #MAX_BATCH_ENTRY_ID_LENGTH} alphanumeric characters, hyphens and underscores. AWS fails the whole
+     * request and processes no entry. An entry without an {@code Id} fails it as well, since {@code Id} is required.
+     */
+    public void validateBatchEntryIds(List<String> ids) {
+        Set<String> seen = new HashSet<>();
+        for (String id : ids) {
+            if (id == null) {
+                throw new AwsException("MissingParameter",
+                        "The request must contain the parameter Entries." + (seen.size() + 1) + ".Id.", 400);
+            }
+            if (id.isEmpty() || id.length() > MAX_BATCH_ENTRY_ID_LENGTH || !BATCH_ENTRY_ID.matcher(id).matches()) {
+                throw new AwsException("AWS.SimpleQueueService.InvalidBatchEntryId",
+                        "A batch entry id can only contain alphanumeric characters, hyphens and underscores. "
+                                + "It can be at most " + MAX_BATCH_ENTRY_ID_LENGTH + " letters long.", 400);
+            }
+            if (!seen.add(id)) {
+                throw new AwsException("AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+                        "Id " + id + " repeated.", 400);
+            }
+        }
+    }
+
+    /**
      * Validate that the combined payload of a {@code SendMessageBatch} call fits within
      * the 1 MiB batch limit (or the raised configured maximum), independent of the queue's
      * {@code MaximumMessageSize}, which bounds each entry. AWS counts the batch limit as the sum of
@@ -2060,12 +2145,13 @@ public class SqsService implements Resettable, ResourceProvider {
         long toMove = srcCounts.visible() + srcCounts.inFlight() + srcCounts.delayed();
 
         String taskHandle = "task-" + UUID.randomUUID();
+        // Before the task itself, so that whoever finds the task can cancel it.
+        MoveTaskCancellation cancelled = new MoveTaskCancellation();
+        moveTaskCancellation.put(taskHandle, cancelled);
         moveTasksByHandle.put(taskHandle, new MoveTask(
                 taskHandle, sourceArn, destinationArn,
                 maxNumberOfMessagesPerSecond, "RUNNING",
                 0L, toMove, clock.millis(), null));
-        MoveTaskCancellation cancelled = new MoveTaskCancellation();
-        moveTaskCancellation.put(taskHandle, cancelled);
 
         // Move the first message synchronously inside the request scope so callers
         // that poll the destination immediately after StartMessageMoveTask returns
@@ -2073,14 +2159,14 @@ public class SqsService implements Resettable, ResourceProvider {
         // remainder runs on the background worker at the requested rate, draining
         // one message at a time so the source queue stays observably populated.
         long initialMoved = 0;
-        if (moveOneMessage(srcQueueInitial, srcKey, destUrl, region)) {
+        final String destUrlFinal = destUrl;
+        if (cancelled.unlessRequested(() -> moveOneMessage(srcQueueInitial, srcKey, destUrlFinal, region))) {
             initialMoved = 1;
             updateMoveTaskCounter(taskHandle, initialMoved);
         }
 
-        final String destUrlFinal = destUrl;
         final long initialMovedFinal = initialMoved;
-        moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcKey,
+        moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcQueueInitial, srcKey,
                 destUrlFinal, maxNumberOfMessagesPerSecond, region, sourceArn,
                 destinationArn, cancelled, initialMovedFinal));
 
@@ -2146,7 +2232,7 @@ public class SqsService implements Resettable, ResourceProvider {
      *  has a window to stop the work before it finishes, and the source queue
      *  stays observably populated for the duration of the move (rather than
      *  being drained into worker memory all at once). */
-    private void runMoveTask(String taskHandle, String srcKey, String destUrl,
+    private void runMoveTask(String taskHandle, GuardedMessageQueue srcQueue, String srcKey, String destUrl,
                              int maxRate, String region, String sourceArn,
                              String destinationArn,
                              MoveTaskCancellation cancelled,
@@ -2154,7 +2240,6 @@ public class SqsService implements Resettable, ResourceProvider {
         long intervalMillis = maxRate > 0 ? Math.max(1L, 1000L / maxRate) : 0L;
         long moved = initialMoved;
         try {
-            GuardedMessageQueue srcQueue = getOrCreateQueue(srcKey);
             while (!cancelled.isRequested()) {
                 if (intervalMillis > 0) {
                     try {
@@ -2167,7 +2252,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     }
                 }
                 removeExpiredMessages(srcKey);
-                if (!moveOneMessage(srcQueue, srcKey, destUrl, region)) {
+                if (!cancelled.unlessRequested(() -> moveOneMessage(srcQueue, srcKey, destUrl, region))) {
                     break;
                 }
                 moved++;

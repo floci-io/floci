@@ -110,6 +110,8 @@ quarkus:
         - iam/service-linked-role-refusals.json
         - cloudformation/*.json
         - cloudformation/*.tsv
+        - mwaa/*.tsv
+        - mwaa/*.py
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
@@ -226,6 +228,7 @@ floci:
   # Shared mock-response config for Textract/Comprehend/Rekognition/Translate. See AiMockConfigLoader.
   ai-mock-config-file: ${AI_MOCK_CONFIG:}
   storage:
+    # region-migration-file: /path/to/region-mappings.json  # FLOCI_STORAGE_REGION_MIGRATION_FILE
     # Supported modes: memory, persistent, hybrid, wal
     mode: memory
     persistent-path: ./data
@@ -550,7 +553,7 @@ floci:
       enabled: true
       vector-index-allocation-seconds: 4   # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS. Resource allocation phase of a vector index added by UpdateTable.
       vector-index-backfill-seconds: 10    # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_BACKFILL_SECONDS. Backfilling phase that follows it.
-      table-creating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS. Milliseconds CreateTable keeps a table CREATING.
+      table-creating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS. Milliseconds CreateTable or a restore keeps a table CREATING.
       table-deleting-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS. Milliseconds DeleteTable keeps a table DELETING.
       table-updating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS. Milliseconds UpdateTable keeps a table UPDATING.
       gsi-allocation-ms: 0                 # FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS. Milliseconds a new index stays in resource allocation.
@@ -884,6 +887,9 @@ floci:
       xks:
         allowed-private-proxy-hosts: []
         credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
+      attestation:
+        trusted-root-certificates-path: ${FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH:}
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -1178,6 +1184,7 @@ floci:
       keep-running-on-shutdown: false
       dag-sync-interval-seconds: 30
       install-requirements: true
+      cloudwatch-metrics-enabled: true     # FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED - publish AmazonMWAA and AWS/MWAA metrics once a minute
     elb:
       enabled: true
       mock: false

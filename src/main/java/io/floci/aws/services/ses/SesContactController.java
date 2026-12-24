@@ -129,16 +129,9 @@ public class SesContactController {
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("UpdateContactList", request);
-            JsonNode topicsNode = request.path("Topics");
-            // Treat absent or explicit-null Topics as "not provided" (keep existing), consistent
-            // with Description; clearing is done via an explicit empty array [].
-            List<Topic> topics = (topicsNode.isMissingNode() || topicsNode.isNull())
-                    ? null : parseTopicsArray(topicsNode);
-            JsonNode descNode = request.path("Description");
-            boolean descriptionPresent = !descNode.isMissingNode() && !descNode.isNull();
-            String description = JsonNodes.asText(descNode, null);
-            contactService.updateContactList(contactListName, description, descriptionPresent,
-                    topics, region);
+            List<Topic> topics = parseTopicsArray(request.path("Topics"));
+            String description = JsonNodes.asText(request.path("Description"), null);
+            contactService.updateContactList(contactListName, description, topics, region);
             LOG.infov("SES V2 UpdateContactList: {0}", contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -157,10 +150,10 @@ public class SesContactController {
     }
 
     private List<Topic> parseTopicsArray(JsonNode topicsNode) {
-        List<Topic> out = new ArrayList<>();
         if (topicsNode == null || topicsNode.isMissingNode() || topicsNode.isNull()) {
-            return out;
+            return null;
         }
+        List<Topic> out = new ArrayList<>();
         for (JsonNode t : topicsNode) {
             out.add(new Topic(
                     JsonNodes.asText(t.path("TopicName"), null),
@@ -174,16 +167,17 @@ public class SesContactController {
     private ObjectNode contactListJson(ContactList cl) {
         ObjectNode result = objectMapper.createObjectNode();
         result.put("ContactListName", cl.getContactListName());
-        if (cl.getDescription() != null) {
-            result.put("Description", cl.getDescription());
-        }
-        ArrayNode topics = result.putArray("Topics");
-        for (Topic t : cl.getTopics()) {
-            ObjectNode to = topics.addObject();
-            to.put("TopicName", t.getTopicName());
-            to.put("DisplayName", t.getDisplayName());
-            to.put("DefaultSubscriptionStatus", t.getDefaultSubscriptionStatus());
-            if (t.getDescription() != null) {
+        result.put("Description", cl.getDescription());
+        List<Topic> topics = cl.getTopics();
+        if (topics == null) {
+            result.putNull("Topics");
+        } else {
+            ArrayNode topicNodes = result.putArray("Topics");
+            for (Topic t : topics) {
+                ObjectNode to = topicNodes.addObject();
+                to.put("TopicName", t.getTopicName());
+                to.put("DisplayName", t.getDisplayName());
+                to.put("DefaultSubscriptionStatus", t.getDefaultSubscriptionStatus());
                 to.put("Description", t.getDescription());
             }
         }

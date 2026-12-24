@@ -265,8 +265,11 @@ service you need already has a `*CfnProvisioner`, add your type there; otherwise
     records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
     directory). A writable property the provisioner never reads goes in
     `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
-    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
-    a ValidationError, which leaves it out of that.
+    resource's stack event. Never add or delete its row by hand: run `make cfn-property-gaps-sync`.
+    It writes a new row as `accepted and ignored` and keeps a reason changed afterwards: when the
+    provisioner refuses the property with a ValidationError, change the reason to one starting with
+    "rejected", which leaves the property out of the stack event. Check that the property of each row
+    it deletes is applied, as the scan counts any mention of the name in a read.
 
 `SqsCfnProvisioner` is the smallest reference implementation; `Ec2LaunchTemplateCfnProvisioner`
 shows update-in-place and replacement handling; `LogsCfnProvisioner` shows a full reconcile-vs-replace

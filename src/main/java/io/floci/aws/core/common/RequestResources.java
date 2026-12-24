@@ -167,6 +167,22 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code arn} is the ARN of a resource {@code arnFormats}, ARN formats of {@code namespace}, are of: one of
+     * them describes it, and no format the table gives as lying within that one ({@code narrowerFormats}) does. S3's
+     * bucket format describes the ARN of an object, which is the object's.
+     */
+    public static boolean describesOwn(String namespace, Collection<String> arnFormats, String arn) {
+        if (arnFormats.stream().noneMatch(format -> describes(format, arn))) {
+            return false;
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of());
+        List<String> types = formats.entrySet().stream()
+                .filter(type -> arnFormats.contains(type.getValue().format())).map(Map.Entry::getKey).toList();
+        return !narrowerFormat(arn, types, formats);
+    }
+
+    /**
      * The ARN formats AWS publishes for the resource types an operation acts on, as
      * {@code <namespace>:<Operation>}, with the variables the published formats carry
      * ({@code arn:${Partition}:ssm:${Region}:${Account}:parameter/${FullName}}), each once and in the order the
@@ -942,7 +958,7 @@ public final class RequestResources {
         Map<String, String> form = readForm(table, operation, request.form());
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
-                : table.operations().get(operation);
+                : routedAt(table.operations().get(operation), null);
         List<String> rows = resources == null || resources.isEmpty() ? List.of()
                 : withKeyed(named(operation, resources, formats(table, operation), form, request.body(), partition,
                         region, accountId, stored), keyed(table, operation,
@@ -1109,6 +1125,24 @@ public final class RequestResources {
     /** Whether the generated operation names targets in request order, one context per target. */
     public static boolean hasIndividualTargets(String operation) {
         return operation != null && RequestResourceMembers.table().targets().containsKey(operation);
+    }
+
+    /**
+     * Those of {@code resources} a caller of {@code operation} needs only one of, each with the value it is of: an
+     * Amazon MWAA login's Airflow roles by their name. Empty for an operation the table gives no such resource.
+     */
+    public static Map<String, String> oneOf(String operation, List<String> resources) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, String> found = new LinkedHashMap<>();
+        for (RequestResourceMembers.Resource row : operation == null
+                ? List.<RequestResourceMembers.Resource>of() : table.operations().getOrDefault(operation, List.of())) {
+            for (String variable : row.oneOf().keySet()) {
+                RequestResourceMembers.ArnFormat format = formats(table, operation).get(row.types().getFirst());
+                resources.stream().filter(resource -> format.pattern().matcher(resource).matches())
+                        .forEach(resource -> found.put(resource, format.variable(resource, variable)));
+            }
+        }
+        return found;
     }
 
     /**
@@ -1352,6 +1386,23 @@ public final class RequestResources {
         }
         List<String> made = created.get().stream().filter(ofType).toList();
         return made.isEmpty() ? checkedOn : made;
+    }
+
+    /**
+     * Each of {@code resources} in {@code region} rather than the Region its ARN names, in the partition that Region
+     * is in, or {@code partition} where no partition holds it, as a companion with {@code regions} is checked on the
+     * operation's resource in the Region the request's value names: a replica identity's parent, in the parent's
+     * Region. What is no ARN is kept as it is.
+     */
+    public static List<String> inRegion(List<String> resources, String region, String partition) {
+        String placed = AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(partition);
+        return resources.stream().map(resource -> {
+            if (!AwsArnUtils.isArn(resource)) {
+                return resource;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            return new AwsArnUtils.Arn(placed, arn.service(), region, arn.accountId(), arn.resource()).toString();
+        }).distinct().toList();
     }
 
     /**
@@ -1772,12 +1823,6 @@ public final class RequestResources {
     }
 
     /**
-     * The resources that apply to a request of the service serving it: one with an {@code endpoint} applies only to
-     * a request the service of that endpoint prefix serves, read from the claim of the service whose handler runs it
-     * and never from the request's members, which a caller could add to a request of the other API. A request no
-     * service is known to serve keeps them all, which can only check it on more.
-     */
-    /**
      * The resources that apply to a request of the operation: those of the service serving it
      * ({@link #served(List, ContainerRequestContext)}), and of them, where the request's API is known and some resource
      * names it, those read for it ({@code apis}), so a request of one API is never read for a member only another
@@ -1862,15 +1907,40 @@ public final class RequestResources {
         return IamConditionContextResolver.formParameters(ctx).get("Version");
     }
 
+    /**
+     * The resources that apply to a request of the service serving it: one with an {@code endpoint} applies only to
+     * a request the service of that endpoint prefix serves, read from the claim of the service whose handler runs it
+     * and never from the request's members, which a caller could add to a request of the other API. A request no
+     * service is known to serve keeps them all, which can only check it on more. Of them, those {@link #routedAt} the
+     * path the router matched the request on.
+     */
     private static List<RequestResourceMembers.Resource> served(List<RequestResourceMembers.Resource> resources,
                                                                 ContainerRequestContext ctx) {
+        if (resources == null) {
+            return null;
+        }
+        List<RequestResourceMembers.Resource> routed = routedAt(resources, IamActionRegistry.matchedPath(ctx));
         String endpoint = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 && claim.service() != null ? claim.service().externalKey() : null;
-        if (resources == null || endpoint == null) {
+        if (endpoint == null) {
+            return routed;
+        }
+        return routed.stream().filter(resource -> resource.endpoint() == null
+                || resource.endpoint().equals(endpoint)).toList();
+    }
+
+    /**
+     * The resources that apply to a request routed at {@code path}: one with a {@code route} applies only to a request
+     * routed at that path, which the router matched it on and no member of its body can change, and so to no call
+     * that is not an HTTP request of its own ({@code path} null), as a state machine's task to its integrated service.
+     */
+    private static List<RequestResourceMembers.Resource> routedAt(List<RequestResourceMembers.Resource> resources,
+                                                                  String path) {
+        if (resources == null || resources.stream().allMatch(resource -> resource.route() == null)) {
             return resources;
         }
-        return resources.stream().filter(resource -> resource.endpoint() == null
-                || resource.endpoint().equals(endpoint)).toList();
+        return resources.stream().filter(resource -> resource.route() == null || resource.route().equals(path))
+                .toList();
     }
 
     /**
@@ -2217,6 +2287,10 @@ public final class RequestResources {
             // its service uses its default then ({@code defaults}, above).
             return;
         }
+        for (Map.Entry<String, List<String>> variable : resource.oneOf().entrySet()) {
+            fillings = fillings.stream().flatMap(filling -> variable.getValue().stream()
+                    .map(value -> filling.with(variable.getKey(), value, null))).toList();
+        }
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
             if (from == null && (account.equals(accountId) || resource.accountOnly())) {
@@ -2477,8 +2551,8 @@ public final class RequestResources {
      * The resources of the types a request names through a member naming another of its service's own, which runs on
      * them, is in them or reaches them ({@code through}), for each value the request gives it: the ARNs
      * {@code stored} gives for the caller's resource of that name, or, where the resource is {@code described}, the
-     * ARN that resource records in that member of its description; none for a value naming no such resource, which
-     * its handler refuses.
+     * ARN of the one that resource records in that member of its description (an SES v2 send naming no configuration
+     * set: its sending identity's default); none for a value naming no such resource, which its handler refuses.
      */
     private static void through(Set<String> arns, RequestResourceMembers.Resource resource,
                                 Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
@@ -2488,8 +2562,8 @@ public final class RequestResources {
         }
         for (String value : values(form, body, resource.through())) {
             List<String> found = resource.described() == null ? stored.through(resource.through().path(), value, region)
-                    : stored.described(resource.through().path(), value, resource.described(), region).stream()
-                            .toList();
+                    : stored.described(resource.through().path(), value, resource.described(), body, region)
+                            .stream().toList();
             found.stream()
                     .filter(arn -> resource.types().stream().map(formats::get)
                             .anyMatch(format -> format.pattern().matcher(arn).matches()))

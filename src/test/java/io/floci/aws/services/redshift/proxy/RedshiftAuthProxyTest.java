@@ -10,6 +10,7 @@ import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ProxyListenerShutdown;
 import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -279,6 +280,23 @@ class RedshiftAuthProxyTest {
             Thread.sleep(25);
         }
         assertEquals(expected, proxy.activeConnections());
+    }
+
+    @Test
+    void stopWaitsForTheAcceptLoopToExitAfterClosingTheListener() throws Exception {
+        ProxyListenerShutdown shutdown = new ProxyListenerShutdown();
+        proxy = new RedshiftAuthProxy("cluster", "localhost", 1, "admin", "password", "dev",
+                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                (user, password) -> PasswordValidator.AuthResult.REJECT,
+                mock(S3Service.class), mock(IamService.class), 5000, 5000, 1) {
+            @Override
+            ServerSocket listenSocket(int port, int backlog) {
+                return shutdown.listener();
+            }
+        };
+
+        proxy.start(0);
+        shutdown.assertStopWaitsForAcceptLoop(proxy::stop);
     }
 
     @Test

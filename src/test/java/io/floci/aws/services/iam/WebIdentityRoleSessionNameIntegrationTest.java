@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -128,6 +129,18 @@ class WebIdentityRoleSessionNameIntegrationTest {
 
         assertEquals("AccessDenied", error.awsErrorDetails().errorCode());
         assertEquals(403, error.statusCode());
+    }
+
+    @Test
+    void aTrustPolicysRefusalIsLoggedWithTheProviderAndSubject() {
+        Role role = role(sessionNameCondition("deploy-42"));
+
+        List<String> logged = LogCapture.formatted(StsQueryHandler.class,
+                () -> assertThrows(StsException.class, () -> assume(role, "deploy-43"))).stream()
+                .filter(line -> line.contains(role.arn())).toList();
+
+        assertEquals(List.of("IAM trust policy DENY: caller=" + providerArn + " subject=" + SUBJECT
+                + " action=sts:AssumeRoleWithWebIdentity role=" + role.arn()), logged);
     }
 
     @Test

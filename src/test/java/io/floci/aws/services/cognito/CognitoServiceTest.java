@@ -2835,7 +2835,8 @@ class CognitoServiceTest {
     void signUpRollsBackUserWhenDispatchFails() {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         CognitoMessageDispatcher messageDispatcher = inlineMock(CognitoMessageDispatcher.class);
-        when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any()))
+        when(verificationCodeService.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION),
+                any(), any()))
                 .thenReturn("123456");
         doThrow(new RuntimeException("SES unavailable")).when(messageDispatcher)
                 .dispatch(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), eq("123456"), any(), any(),
@@ -4484,6 +4485,45 @@ class CognitoServiceTest {
     }
 
     @Test
+    void userAuthEmailOtpConfirmsAnUnconfirmedUser() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("alice@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
+                Map.of("email", "alice@example.com"), Map.of(), Map.of());
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        Map<String, Object> result = serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "alice", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotNull(result.get("AuthenticationResult"));
+        CognitoUser user = serviceWithVerification.adminGetUser(pool.getId(), "alice");
+        assertEquals("CONFIRMED", user.getUserStatus());
+        assertEquals("true", user.getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthOffersAnUnconfirmedUserOnlyOneTimePasswords() {
+        CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
+                Map.of("email", "alice@example.com"), Map.of(), Map.of());
+
+        Map<String, Object> result = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "PASSWORD"));
+
+        assertEquals("SELECT_CHALLENGE", result.get("ChallengeName"));
+        assertEquals(List.of("EMAIL_OTP"), result.get("AvailableChallenges"));
+    }
+
+    @Test
     void userAuthEmailOtpDoesNotVerifyAnAddressChangedAfterTheCodeWasSent() {
         VerificationCodeService codes = inlineMock(VerificationCodeService.class);
         when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
@@ -4658,6 +4698,32 @@ class CognitoServiceTest {
         AwsException replayed = assertThrows(AwsException.class,
                 () -> serviceWithVerification.completeManagedLoginEmailOtp(client, session, "654321"));
         assertEquals("NotAuthorizedException", replayed.getErrorCode(), "a session that signed in is spent");
+    }
+
+    @Test
+    void managedLoginEmailOtpConfirmsAnUnconfirmedUserOnlyWithTheRightCode() {
+        VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
+        when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("654321");
+        when(verificationCodeService.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), eq("654321")))
+                .thenReturn("alice@example.com");
+        doThrow(new VerificationCodeException(VerificationCodeException.Kind.MISMATCH, "nope"))
+                .when(verificationCodeService).consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP),
+                        eq("000000"));
+        CognitoService serviceWithVerification = serviceWithVerification(verificationCodeService);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
+                Map.of("email", "alice@example.com"), Map.of(), Map.of());
+
+        String session = serviceWithVerification.startManagedLoginEmailOtp(client, "alice");
+        assertThrows(AwsException.class,
+                () -> serviceWithVerification.completeManagedLoginEmailOtp(client, session, "000000"));
+        assertEquals("UNCONFIRMED", serviceWithVerification.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        serviceWithVerification.completeManagedLoginEmailOtp(client, session, "654321");
+
+        assertEquals("CONFIRMED", serviceWithVerification.adminGetUser(pool.getId(), "alice").getUserStatus());
     }
 
     /**
@@ -6541,7 +6607,8 @@ class CognitoServiceTest {
         private CognitoService createVerificationEnabledService() {
             VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
             CognitoMessageDispatcher messageDispatcher = inlineMock(CognitoMessageDispatcher.class);
-            when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any()))
+            when(verificationCodeService.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION),
+                    any(), any()))
                     .thenReturn("123456");
             return new CognitoService(
                     new InMemoryStorage<>(),

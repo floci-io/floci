@@ -14,6 +14,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,6 +32,8 @@ class CognitoCustomDomainFilterTest {
 
     private static final String DOMAIN = "auth.example.localhost.floci.io";
     private static final String ACCOUNT = "111122223333";
+    private static final List<String> MANAGED_LOGIN_PATHS = List.of(
+            "/login", "/signup", "/confirm", "/forgotPassword", "/confirmforgotPassword", "/logout");
 
     private final CognitoService cognitoService = mock(CognitoService.class);
     private final CognitoCustomDomainFilter filter = new CognitoCustomDomainFilter(cognitoService);
@@ -61,7 +64,7 @@ class CognitoCustomDomainFilterTest {
     @Test
     void rewritesManagedLoginPathsOnACustomDomainAndPinsThePool() {
         when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
-        for (String path : new String[] {"/login", "/logout"}) {
+        for (String path : MANAGED_LOGIN_PATHS) {
             String query = "?client_id=c&state=a%2525%26b%2F";
             ContainerRequestContext request = request("GET", "https://" + DOMAIN + path + query, DOMAIN);
 
@@ -75,7 +78,7 @@ class CognitoCustomDomainFilterTest {
 
     @Test
     void leavesOtherPathsAlone() {
-        for (String path : new String[] {"/cognito-idp/oauth2/token", "/login/", "/loginx", "/logout/x", "/signup"}) {
+        for (String path : new String[] {"/cognito-idp/oauth2/token", "/login/", "/loginx", "/logout/x", "/signup/", "/confirmx"}) {
             ContainerRequestContext request = request("GET", "http://" + DOMAIN + path, DOMAIN);
 
             filter.filter(request);
@@ -91,7 +94,7 @@ class CognitoCustomDomainFilterTest {
     @Test
     void leavesManagedLoginPathsOfOtherHostsAlone() {
         when(cognitoService.findCustomDomain("localhost")).thenReturn(Optional.empty());
-        for (String path : new String[] {"/login", "/logout"}) {
+        for (String path : MANAGED_LOGIN_PATHS) {
             ContainerRequestContext request = request("GET", "http://localhost:4566" + path, "localhost:4566");
 
             filter.filter(request);
@@ -121,7 +124,10 @@ class CognitoCustomDomainFilterTest {
         when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String route : new String[] {"POST /oauth2/token", "POST /oauth2/revoke", "GET /oauth2/authorize",
                 "GET /oauth2/idpresponse", "GET /oauth2/userInfo", "POST /oauth2/userInfo", "GET /login",
-                "POST /login", "GET /logout", "GET /confirmUser"}) {
+                "POST /login", "GET /signup", "POST /signup", "GET /confirm", "POST /confirm",
+                "GET /forgotPassword", "POST /forgotPassword",
+                "GET /confirmforgotPassword", "POST /confirmforgotPassword",
+                "GET /logout", "GET /confirmUser"}) {
             String[] parts = route.split(" ");
             ContainerRequestContext request = request(parts[0], "https://" + DOMAIN + parts[1], DOMAIN);
 

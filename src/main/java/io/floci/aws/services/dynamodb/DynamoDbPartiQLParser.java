@@ -11,6 +11,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 public class DynamoDbPartiQLParser {
@@ -332,20 +334,21 @@ public class DynamoDbPartiQLParser {
     }
 
     sealed interface Operand permits Operand.Value, Operand.Attribute, Operand.ListAppend,
-            Operand.IfNotExists {
+            Operand.IfNotExists, Operand.Binary {
         record Value(PVal val)      implements Operand {}
         record Attribute(Path path) implements Operand {}
         record ListAppend(Operand first, Operand second) implements Operand {}
         record IfNotExists(Path path, Operand fallback) implements Operand {}
+        record Binary(Operand left, String op, Operand right) implements Operand {}
     }
 
     sealed interface SetClause permits Assign, SetAdd, SetDelete {
         Path path();
     }
 
-    record Assign(Path path, Operand left, String op, Operand right) implements SetClause {}
-    record SetAdd(Path path, PVal bag)                               implements SetClause {}
-    record SetDelete(Path path, PVal bag)                            implements SetClause {}
+    record Assign(Path path, Operand value) implements SetClause {}
+    record SetAdd(Path path, PVal bag)      implements SetClause {}
+    record SetDelete(Path path, PVal bag)   implements SetClause {}
 
     // --- Tokenizer ---
 
@@ -397,7 +400,7 @@ public class DynamoDbPartiQLParser {
             }
             if (c == '?') { tokens.add(new Token(TType.QUESTION, "?", i)); i++; continue; }
             if (c == '*') { tokens.add(new Token(TType.IDENT, "*", i)); i++; continue; }
-            if (c == '=') { tokens.add(new Token(TType.EQ, "=")); i++; continue; }
+            if (c == '=') { tokens.add(new Token(TType.EQ, "=", i)); i++; continue; }
             if (c == '!' && i + 1 < n && input.charAt(i + 1) == '=') { tokens.add(new Token(TType.NE, "!=")); i += 2; continue; }
             if (c == '<' && i + 1 < n && input.charAt(i + 1) == '<') { tokens.add(new Token(TType.LBAG, "<<", i)); i += 2; continue; }
             if (c == '>' && i + 1 < n && input.charAt(i + 1) == '>') { tokens.add(new Token(TType.RBAG, ">>")); i += 2; continue; }
@@ -566,6 +569,9 @@ public class DynamoDbPartiQLParser {
     // How many calls, collections and nested statements enclose the term being read.
     private int termDepth;
     private final List<NestedStatement> nestedStatements = new ArrayList<>();
+    private int setOperators;
+    // Built when the first error names a position.
+    private LineIndex lineIndex;
 
     // shallow: inside one call or collection only.
     private record NestedStatement(Token keyword, boolean shallow) {}
@@ -631,7 +637,7 @@ public class DynamoDbPartiQLParser {
         return stmt;
     }
 
-    private static final int MAX_IN_OPERANDS = 100;
+    static final int MAX_IN_OPERANDS = 100;
 
     static Stream<Cond.Leaf> leaves(Cond cond) {
         return switch (cond) {
@@ -1060,6 +1066,9 @@ public class DynamoDbPartiQLParser {
                 while (peek().type() == TType.COMMA) { advance(); removes.add(parseSimplePath()); }
             }
         }
+        if (setOperators > MAX_SET_OPERATORS) {
+            deferExpression("The expression contains too many operators; operator count: " + (MAX_SET_OPERATORS + 1));
+        }
         return new Edits(sets, removes);
     }
 
@@ -1343,8 +1352,7 @@ public class DynamoDbPartiQLParser {
 
     private void requireDistinct(String operator, Path first, Path other) {
         if (first != null && first.equals(other)) {
-            deferExpression("The first operand must be distinct from the remaining operands for this "
-                    + "operator or function; operator: " + operator + ", first operand: " + first.display());
+            deferExpression(firstOperandRepeated(operator, first.display()));
         }
     }
 
@@ -1413,6 +1421,11 @@ public class DynamoDbPartiQLParser {
                 + lower + ", upper bound operand: " + upper;
     }
 
+    static String firstOperandRepeated(String operator, String operand) {
+        return "The first operand must be distinct from the remaining operands for this operator or function; "
+                + "operator: " + operator + ", first operand: " + operand;
+    }
+
     static String betweenReversed(String lower, String upper) {
         return "The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
                 + "lower bound operand: " + lower + ", upper bound operand: " + upper;
@@ -1426,6 +1439,15 @@ public class DynamoDbPartiQLParser {
     static String incorrectOperandCount(String function, int count) {
         return "Incorrect number of operands for operator or function; operator or function: "
                 + function + ", number of operands: " + count;
+    }
+
+    static String tooManyInOperands(int count) {
+        return "The IN operator is provided with too many operands; number of operands: " + count;
+    }
+
+    static String invalidAttributeTypeName(String name) {
+        return "Invalid attribute type name found; type: " + name
+                + ", valid types: {" + String.join(",", ATTRIBUTE_TYPE_NAMES) + "}";
     }
 
     static String invalidFunctionName(String function) {
@@ -1487,8 +1509,7 @@ public class DynamoDbPartiQLParser {
             consume(TType.RBRACKET);
             values.forEach(value -> requireDistinct("IN", path, value));
             if (MAX_IN_OPERANDS < values.size()) {
-                deferExpression("The IN operator is provided with too many operands; number of operands: "
-                        + values.size());
+                deferExpression(tooManyInOperands(values.size()));
             }
             return new Cond.In(path, List.copyOf(values));
         }
@@ -1543,13 +1564,18 @@ public class DynamoDbPartiQLParser {
 
     private static final int UPDATE_FUNCTION_OPERANDS = 2;
 
-    private static final Set<String> TYPES_WITHOUT_SIZE = Set.of("N", "BOOL", "NULL");
+    static final Set<String> TYPES_WITHOUT_SIZE = Set.of("N", "BOOL", "NULL");
 
     private static final Set<String> BEGINS_WITH_TYPES = Set.of("S", "B");
 
     private static final Set<String> LIST_TYPE = Set.of("L");
 
-    private static final Set<String> NUMBER_TYPE = Set.of("N");
+    // How DynamoDB writes the type of a sum. The order of the names changes from call to call.
+    private static final String SUM_TYPE = "{DECIMAL,FLOAT,INT,N,HD,DOUBLE}";
+
+    private static final Set<String> NUMBER_TYPE = Set.of("N", SUM_TYPE);
+
+    private static final int MAX_SET_OPERATORS = 300;
 
     // Stands in for a term of a statement DynamoDB refuses, so the statement can be read to its end.
     private static final Path PATH_STAND_IN = new Path(List.of(new Seg.Name("call")));
@@ -1643,6 +1669,7 @@ public class DynamoDbPartiQLParser {
             defer("Unrecognized function: " + function + " at " + position(name));
         } else {
             checkOperands(function, arguments);
+            setOperators += update ? 1 : 0;
         }
         return arguments;
     }
@@ -1740,6 +1767,10 @@ public class DynamoDbPartiQLParser {
     }
 
     private Argument parseCallArgument(boolean update) {
+        return update ? parseSetValue(OR_LEVEL) : parseTerm(false);
+    }
+
+    private Argument parseTerm(boolean update) {
         Token start = peek();
         if (peekCall()) {
             List<Argument> arguments = parseCall(advance(), update);
@@ -2033,7 +2064,7 @@ public class DynamoDbPartiQLParser {
 
     private static final Set<String> SET_TYPES = Set.of("SS", "NS", "BS");
 
-    private static final List<String> ATTRIBUTE_TYPE_NAMES =
+    static final List<String> ATTRIBUTE_TYPE_NAMES =
             List.of("N", "BS", "L", "B", "NULL", "M", "S", "SS", "NS", "BOOL");
 
     private void requireAttributeTypeName(Argument operand) {
@@ -2043,8 +2074,7 @@ public class DynamoDbPartiQLParser {
         if (!(operand.value() instanceof PVal.Str name)) {
             deferExpression(incorrectOperandType("attribute_type", operand.type()));
         } else if (!ATTRIBUTE_TYPE_NAMES.contains(name.v())) {
-            deferExpression("Invalid attribute type name found; type: " + name.v()
-                    + ", valid types: {" + String.join(",", ATTRIBUTE_TYPE_NAMES) + "}");
+            deferExpression(invalidAttributeTypeName(name.v()));
         }
     }
 
@@ -2061,36 +2091,203 @@ public class DynamoDbPartiQLParser {
     private SetClause parseAssign() {
         Path path = parseSimplePath();
         consume(TType.EQ);
-        if (peekFunction("set_add") || peekFunction("set_delete")) {
+        if (peekSetMutation()) {
             return parseSetMutation(path);
         }
-        Argument left = parseCallArgument(true);
-        return peekArithmetic() ? parseArithmetic(path, left) : new Assign(path, left.operand(), null, null);
+        return new Assign(path, parseSetValue(OR_LEVEL).operand());
     }
 
-    private boolean peekArithmetic() {
-        return peek().type() == TType.PLUS || peek().type() == TType.MINUS;
+    private static final int OR_LEVEL = 1;
+    private static final int AND_LEVEL = 2;
+    private static final int NOT_LEVEL = 3;
+    private static final int COMPARISON_LEVEL = 4;
+    private static final int SUM_LEVEL = 5;
+    private static final int PRODUCT_LEVEL = 6;
+    private static final int IS_LEVEL = 7;
+
+    /** How tightly an infix operator binds, or 0 for any other token. */
+    private int operatorLevel(Token token) {
+        return switch (token.type()) {
+            case OR -> OR_LEVEL;
+            case AND -> AND_LEVEL;
+            case EQ, NE, LT, LE, GT, GE, IN, BETWEEN, NOT -> COMPARISON_LEVEL;
+            case PLUS, MINUS -> SUM_LEVEL;
+            case IS -> IS_LEVEL;
+            default -> {
+                if (isStar(token)) {
+                    yield PRODUCT_LEVEL;
+                }
+                yield isWord(token, "LIKE") ? COMPARISON_LEVEL : 0;
+            }
+        };
     }
 
-    private SetClause parseArithmetic(Path path, Argument left) {
-        String op = advance().value();
+    /** Reads the value of a SET, in which DynamoDB runs only {@code +}, {@code -} and {@code =}. */
+    private Argument parseSetValue(int lowestLevel) {
+        String errorBefore = deferredError;
+        requireTermStart();
+        Argument value = switch (peek().type()) {
+            case NOT -> {
+                Token not = advance();
+                parseSetValue(NOT_LEVEL);
+                yield refusedOperator(not, errorBefore, unsupportedOperator("not"));
+            }
+            case PLUS, MINUS -> parseSigned();
+            default -> parseSetTerm();
+        };
+        for (int level = operatorLevel(peek()); lowestLevel <= level && level > 0; level = operatorLevel(peek())) {
+            value = parseOperation(value, level, errorBefore);
+        }
+        return value;
+    }
+
+    private Argument parseOperation(Argument left, int level, String errorBefore) {
+        Token operator = advance();
         requireRightHandSide();
-        Argument right = parseCallArgument(true);
-        requireOperandType(op, NUMBER_TYPE, left);
-        requireOperandType(op, NUMBER_TYPE, right);
-        return new Assign(path, left.operand(), op, right.operand());
+        return switch (operator.type()) {
+            case PLUS, MINUS, EQ -> {
+                String symbol = operator.value();
+                Argument right = parseSetValue(level + 1);
+                boolean equality = operator.type() == TType.EQ;
+                if (equality) {
+                    requireDistinct(symbol, left.path(), right.path());
+                } else {
+                    requireOperandType(symbol, NUMBER_TYPE, left);
+                    requireOperandType(symbol, NUMBER_TYPE, right);
+                }
+                setOperators++;
+                yield new Argument(operator, new Operand.Binary(left.operand(), symbol, right.operand()),
+                        equality ? "BOOL" : SUM_TYPE);
+            }
+            case IS -> {
+                boolean negated = peek().type() == TType.NOT;
+                if (negated) {
+                    advance();
+                }
+                parseTypeName(negated);
+                yield refusedOperator(operator, errorBefore, negated ? unsupportedOperator("not")
+                        : "IS operator is not supported in update expressions");
+            }
+            default -> {
+                String name = operator.type() == TType.NE ? "<>" : operator.value().toLowerCase(Locale.ROOT);
+                readRightHandSide(operator.type() == TType.NOT ? advance() : operator, level);
+                yield refusedOperator(operator, errorBefore, unsupportedOperator(name));
+            }
+        };
+    }
+
+    private void readRightHandSide(Token operator, int level) {
+        if (operator.type() == TType.IN && peek().type() == TType.LPAREN) {
+            parseCallArguments(operator, true);
+            return;
+        }
+        parseSetValue(level + 1);
+        if (operator.type() == TType.BETWEEN) {
+            consume(TType.AND);
+            parseSetValue(level + 1);
+        }
+    }
+
+    private static String unsupportedOperator(String operator) {
+        return "Unsupported operator in Update Expression. Operator: " + operator;
+    }
+
+    // DynamoDB names the outermost operator it refuses, ahead of any fault in its operands.
+    private Argument refusedOperator(Token operator, String errorBefore, String message) {
+        deferredError = errorBefore;
+        defer(message);
+        return new Argument(operator, null, null);
+    }
+
+    private Argument parseSigned() {
+        int next = pos;
+        while (tokens.get(next).type() == TType.PLUS || tokens.get(next).type() == TType.MINUS) {
+            next++;
+        }
+        if (tokens.get(next).type() == TType.NUMBER) {
+            return parseTerm(true);
+        }
+        Token sign = advance();
+        boolean signed = peek().type() == TType.PLUS || peek().type() == TType.MINUS;
+        Argument operand = signed ? parseSigned() : parseSetTerm();
+        if (operand.value() instanceof PVal.Num number && operand.start().type() != TType.QUESTION) {
+            PVal.Num value = sign.type() == TType.PLUS ? number : negated(number);
+            return new Argument(sign, new Operand.Value(value), "N");
+        }
+        deferExpression(incorrectOperandCount(sign.value(), 1));
+        return new Argument(sign, null, null);
+    }
+
+    private Argument parseSetTerm() {
+        if (peek().type() != TType.LPAREN || peekNestedStatement()) {
+            return parseTerm(true);
+        }
+        String errorBefore = deferredError;
+        advance();
+        termDepth++;
+        Argument inner = parseSetValue(OR_LEVEL);
+        if (peek().type() != TType.RPAREN) {
+            throw validationEx(NOT_WELL_FORMED + "Expected RIGHT_PAREN");
+        }
+        advance();
+        termDepth--;
+        List<Seg> segments = new ArrayList<>(inner.path() == null ? List.of() : inner.path().segments());
+        if (!addPathSteps(segments)) {
+            return inner;
+        }
+        if (inner.path() == null) {
+            deferredError = errorBefore;
+            defer("Unexpected path component at " + position(inner.start()));
+            return new Argument(inner.start(), null, null);
+        }
+        return new Argument(inner.start(), new Operand.Attribute(new Path(List.copyOf(segments))), null);
+    }
+
+    /** Whether the whole value is a set_add or set_delete call, alone or in parentheses. */
+    private boolean peekSetMutation() {
+        int call = pos;
+        while (tokens.get(call).type() == TType.LPAREN) {
+            call++;
+        }
+        String name = tokens.get(call).value();
+        if (!isCall(call) || !"set_add".equalsIgnoreCase(name) && !"set_delete".equalsIgnoreCase(name)) {
+            return false;
+        }
+        int next = call + 1;
+        int open = call - pos;
+        do {
+            switch (tokens.get(next).type()) {
+                case LPAREN -> open++;
+                case RPAREN -> open--;
+                case EOF -> {
+                    return true;
+                }
+                default -> { }
+            }
+            next++;
+        } while (open > 0);
+        return operatorLevel(tokens.get(next)) == 0;
     }
 
     private SetClause parseSetMutation(Path target) {
+        int parentheses = 0;
+        while (peek().type() == TType.LPAREN) {
+            advance();
+            parentheses++;
+        }
+        SetClause mutation = parseSetMutationCall(target);
+        for (int i = 0; i < parentheses; i++) {
+            consume(TType.RPAREN);
+        }
+        return mutation;
+    }
+
+    private SetClause parseSetMutationCall(Path target) {
         Token function = advance();
         String name = function.value().toUpperCase(Locale.ROOT);
         String errorBeforeCall = deferredError;
         List<Argument> arguments = parseCallArguments(function, true);
         String shapeError = callShapeError(function, addPathSteps(new ArrayList<>()));
-        if (shapeError == null && peekArithmetic()) {
-            defer("Unrecognized function: " + name.toLowerCase(Locale.ROOT) + " at " + position(function));
-            return parseArithmetic(target, new Argument(function, null, null));
-        }
         if (shapeError == null && arguments.size() != 2) {
             shapeError = name + " must have exactly two arguments at " + position(function);
         }
@@ -2120,9 +2317,30 @@ public class DynamoDbPartiQLParser {
     }
 
     private String position(int start, int length) {
-        int lineStart = statement.lastIndexOf('\n', start - 1) + 1;
-        long line = statement.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
-        return line + ":" + (start - lineStart + 1) + ":" + length;
+        if (lineIndex == null) {
+            lineIndex = new LineIndex(statement);
+        }
+        return lineIndex.position(start, length);
+    }
+
+    /**
+     * The line breaks of a statement, found in one pass over it, so that naming a position takes a binary search
+     * instead of a scan from the start of the statement for every one named.
+     */
+    static final class LineIndex {
+        private final int[] lineBreaks;
+
+        LineIndex(String text) {
+            lineBreaks = IntStream.range(0, text.length()).filter(i -> text.charAt(i) == '\n').toArray();
+        }
+
+        /** {@code line:column:length} for a term at {@code start}, counting from 1. */
+        String position(int start, int length) {
+            int found = Arrays.binarySearch(lineBreaks, start);
+            int breaksBefore = found >= 0 ? found : -found - 1;
+            int lineStart = breaksBefore == 0 ? 0 : lineBreaks[breaksBefore - 1] + 1;
+            return (breaksBefore + 1) + ":" + (start - lineStart + 1) + ":" + length;
+        }
     }
 
     private static Operand listAppend(List<Argument> arguments) {
@@ -2515,6 +2733,10 @@ public class DynamoDbPartiQLParser {
         if (sign.type() == TType.PLUS) {
             return number;
         }
+        return negated(number);
+    }
+
+    private static PVal.Num negated(PVal.Num number) {
         return new PVal.Num(number.v().startsWith("-") ? number.v().substring(1) : "-" + number.v());
     }
 

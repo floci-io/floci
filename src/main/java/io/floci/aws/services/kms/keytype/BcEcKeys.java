@@ -16,6 +16,7 @@ import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x9.X962Parameters;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
+import org.bouncycastle.crypto.agreement.ECDHBasicAgreement;
 import org.bouncycastle.crypto.generators.ECKeyPairGenerator;
 import org.bouncycastle.crypto.params.ECDomainParameters;
 import org.bouncycastle.crypto.params.ECKeyGenerationParameters;
@@ -32,6 +33,7 @@ import org.bouncycastle.math.ec.custom.sec.SecP521R1Curve;
 import org.bouncycastle.math.ec.endo.GLVTypeBEndomorphism;
 import org.bouncycastle.math.ec.endo.GLVTypeBParameters;
 import org.bouncycastle.math.ec.endo.ScalarSplitParameters;
+import org.bouncycastle.util.BigIntegers;
 import org.bouncycastle.util.encoders.Hex;
 
 import java.io.IOException;
@@ -100,10 +102,35 @@ final class BcEcKeys {
     }
 
     static ECPublicKeyParameters publicKeyParameters(KmsKey key, String curveName) {
-        byte[] decoded = Base64.getDecoder().decode(key.getPublicKeyEncoded());
-        ECDomainParameters domain = curve(curveName).domain();
-        byte[] point = SubjectPublicKeyInfo.getInstance(decoded).getPublicKeyData().getOctets();
-        return new ECPublicKeyParameters(domain.getCurve().decodePoint(point), domain);
+        return publicKeyParameters(SubjectPublicKeyInfo.getInstance(
+                Base64.getDecoder().decode(key.getPublicKeyEncoded())), curve(curveName).domain());
+    }
+
+    private static ECPublicKeyParameters publicKeyParameters(SubjectPublicKeyInfo key, ECDomainParameters domain) {
+        return new ECPublicKeyParameters(domain.getCurve().decodePoint(key.getPublicKeyData().getOctets()), domain);
+    }
+
+    /** The secret {@code key} and the holder of {@code peerPublicKey}, a DER-encoded key on its curve, share. */
+    static byte[] deriveSharedSecret(KmsKey key, byte[] peerPublicKey, String curveName)
+            throws GeneralSecurityException {
+        NamedCurve curve = curve(curveName);
+        ECPublicKeyParameters peer;
+        try {
+            SubjectPublicKeyInfo info = SubjectPublicKeyInfo.getInstance(peerPublicKey);
+            if (!curve.algorithm().equals(info.getAlgorithm())) {
+                throw new InvalidKeySpecException("the public key is not on the " + curveName + " curve");
+            }
+            peer = publicKeyParameters(info, curve.domain());
+        } catch (IllegalArgumentException e) {
+            throw new InvalidKeySpecException("the material is not an EC public key", e);
+        }
+        ECDHBasicAgreement agreement = new ECDHBasicAgreement();
+        try {
+            agreement.init(privateKeyParameters(key, curveName));
+        } catch (IOException e) {
+            throw new GeneralSecurityException("Could not read the " + curveName + " private key", e);
+        }
+        return BigIntegers.asUnsignedByteArray(agreement.getFieldSize(), agreement.calculateAgreement(peer));
     }
 
     /**

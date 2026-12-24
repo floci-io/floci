@@ -347,6 +347,15 @@ public final class CfnRollback {
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
 
     /**
+     * Holds what an update that kept an IAM managed policy changed on it: the document of the
+     * default version it replaced, the principals it attached and detached with their IDs, and the
+     * targets the stack recorded before, so a failed stack update can put them back. Written by
+     * {@code IamManagedPolicyCfnProvisioner} once its update is applied and spent by its
+     * {@code rollbackUpdate}, retained across a failed put back.
+     */
+    public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
+
+    /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
      * create or update that completed, or a Cloud Control create that succeeded. A delete after
      * that is a delete, not the rollback of the create.
@@ -500,6 +509,13 @@ public final class CfnRollback {
      * nested stack, whose other attributes are outputs.
      */
     public static final String USES_ATTR_PREFIX = "__FlociUses";
+
+    /**
+     * Holds what an update did to the inline policies of an {@code AWS::IAM::Policy}: the documents each
+     * touched principal had before and after it, or none, and the attributes the resource had before, so a failed stack update can put them back. Written by {@code IamPolicyCfnProvisioner} after its
+     * last IAM call, or when its own undo did not complete, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String INLINE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociInlinePolicyUpdateSnapshot";
 
     /**
      * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an

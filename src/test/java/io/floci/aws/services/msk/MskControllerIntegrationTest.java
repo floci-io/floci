@@ -1457,4 +1457,71 @@ class MskControllerIntegrationTest {
         .then()
             .statusCode(400);
     }
+
+    @Test
+    void aClusterPolicyIsPutReadReplacedAndDeleted() {
+        String clusterArn = given()
+            .contentType("application/json")
+            .body("""
+                {"clusterName": "policy-wire"}
+                """)
+        .when()
+            .post("/v1/clusters")
+        .then()
+            .statusCode(200)
+            .extract().path("clusterArn");
+        String policy = """
+            {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+              "Principal": {"AWS": "arn:aws:iam::000000000000:role/reader"},
+              "Action": "kafka:DescribeClusterV2", "Resource": "*"}]}""";
+
+        given()
+        .when()
+            .get("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(404)
+            .body("message", containsString(clusterArn));
+        String version = given()
+            .contentType("application/json")
+            .body(Map.of("policy", policy))
+        .when()
+            .put("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(200)
+            .extract().path("currentVersion");
+        given()
+        .when()
+            .get("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(200)
+            .body("currentVersion", equalTo(version))
+            .body("policy", equalTo(policy));
+        given()
+            .contentType("application/json")
+            .body(Map.of("policy", policy))
+        .when()
+            .put("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(400)
+            .body("invalidParameter", equalTo("currentVersion"));
+        given()
+            .contentType("application/json")
+            .body(Map.of("policy", policy, "currentVersion", version))
+        .when()
+            .put("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(200)
+            .body("currentVersion", not(equalTo(version)));
+
+        given()
+        .when()
+            .delete("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(200);
+        given()
+        .when()
+            .get("/v1/clusters/{clusterArn}/policy", clusterArn)
+        .then()
+            .statusCode(404);
+    }
 }

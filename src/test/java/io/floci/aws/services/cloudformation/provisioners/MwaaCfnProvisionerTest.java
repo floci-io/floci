@@ -8,10 +8,13 @@ import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
+import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.model.UpdateTeamsInput;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -150,6 +153,53 @@ class MwaaCfnProvisionerTest {
         verify(mwaa, times(3)).getEnvironment("etl");
     }
 
+    /** As AWS's handler does, so the endpoints the environment waits for can be in the same template. */
+    @Test
+    void aCreateIsThroughOnceTheEnvironmentWaitsForItsEndpoints() {
+        Environment pending = environment(EnvironmentStatus.PENDING);
+        pending.setDatabaseVpcEndpointService("com.amazonaws.vpce.us-east-1.vpce-svc-1");
+        when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(pending);
+        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(pending);
+        StackResource r = resource();
+        ObjectNode template = template();
+        template.put("EndpointManagement", "CUSTOMER");
+
+        provisioner.provision(r, template, ctx(null, null));
+
+        ArgumentCaptor<CreateEnvironmentRequest> sent = ArgumentCaptor.forClass(CreateEnvironmentRequest.class);
+        verify(mwaa).createEnvironment(eq("etl"), sent.capture());
+        assertEquals("CUSTOMER", sent.getValue().getEndpointManagement());
+        assertEquals("com.amazonaws.vpce.us-east-1.vpce-svc-1", r.getAttributes().get("DatabaseVpcEndpointService"));
+        assertFalse(r.getAttributes().containsKey("WebserverVpcEndpointService"));
+        assertEquals("localhost:8081", r.getAttributes().get("WebserverUrl"));
+    }
+
+    @Test
+    void anUpdateOfAnEnvironmentThatWaitsForItsEndpointsIsThrough() {
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.PENDING));
+        StackResource r = provisioned();
+
+        provisioner.provision(r, template(), ctx("etl", template()));
+
+        verify(mwaa).updateEnvironment(eq("etl"), any());
+        assertEquals("etl", r.getPhysicalId());
+    }
+
+    /** A replacement starts from the attributes of the environment it replaces. */
+    @Test
+    void anEnvironmentWithoutEndpointServicesKeepsNoneOfAnEarlierOne() {
+        when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(environment(EnvironmentStatus.CREATING));
+        StackResource r = resource();
+        r.getAttributes().put("DatabaseVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-1");
+        r.getAttributes().put("WebserverVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-2");
+
+        provisioner.provision(r, template(), ctx(null, null));
+
+        assertFalse(r.getAttributes().containsKey("DatabaseVpcEndpointService"));
+        assertFalse(r.getAttributes().containsKey("WebserverVpcEndpointService"));
+    }
+
     @Test
     void aCreateThatFailsRemovesTheEnvironment() {
         when(mwaa.getEnvironment("etl")).thenThrow(notFound())
@@ -224,6 +274,94 @@ class MwaaCfnProvisionerTest {
         provisioner.provision(provisioned(), changed, ctx("etl", template()));
 
         assertEquals(Map.of("core.parallelism", "32"), updateSent().getAirflowConfigurationOptions());
+    }
+
+    @Test
+    void identityCenterReachesUpdateEnvironment() {
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        ObjectNode changed = template();
+        changed.putObject("IdentityCenterConfiguration").put("StartUrl", "https://example.awsapps.com/start")
+                .put("IdentityStoreId", "d-1234567890");
+
+        provisioner.provision(provisioned(), changed, ctx("etl", template()));
+
+        assertEquals(new IdentityCenterConfiguration("https://example.awsapps.com/start", "d-1234567890"),
+                updateSent().getIdentityCenterConfiguration());
+    }
+
+    @Test
+    void theTemplatesTeamsReachUpdateEnvironmentAsAChange() {
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::teams", "analytics/");
+        Environment live = environment(EnvironmentStatus.AVAILABLE);
+        live.setTeams(Map.of("analytics", folder, "finance", folder));
+        when(mwaa.getEnvironment("etl")).thenReturn(live);
+        ObjectNode changed = template();
+        changed.putObject("Teams").putObject("ml-ops").put("SourceBucketArn", "arn:aws:s3:::teams")
+                .put("DagS3Path", "ml-ops/");
+        changed.withObject("Teams").putObject("analytics").put("SourceBucketArn", folder.sourceBucketArn())
+                .put("DagS3Path", folder.dagS3Path());
+
+        provisioner.provision(provisioned(), changed, ctx("etl", template()));
+
+        assertEquals(new UpdateTeamsInput(Map.of("analytics", folder, "ml-ops",
+                new TeamConfig("arn:aws:s3:::teams", "ml-ops/")), List.of("finance")), updateSent().getTeams());
+    }
+
+    @Test
+    void anEmptyMapOfTeamsRemovesThemAndNoneAtAllLeavesThem() {
+        Environment live = environment(EnvironmentStatus.AVAILABLE);
+        live.setTeams(Map.of("analytics", new TeamConfig("arn:aws:s3:::teams", "analytics/")));
+        when(mwaa.getEnvironment("etl")).thenReturn(live);
+        ObjectNode withoutTeams = template();
+        withoutTeams.putObject("Teams");
+
+        provisioner.provision(provisioned(), withoutTeams, ctx("etl", template()));
+        provisioner.provision(provisioned(), template().put("MaxWorkers", 8), ctx("etl", template()));
+
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals(new UpdateTeamsInput(null, List.of("analytics")), sent.getAllValues().getFirst().getTeams());
+        assertNull(sent.getValue().getTeams());
+    }
+
+    @Test
+    void anUpdateThatFailsTakesTheFirstTeamsItAddedOffAgain() {
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::teams", "ml-ops/");
+        Environment after = environment(EnvironmentStatus.UPDATE_FAILED);
+        after.setTeams(Map.of("ml-ops", folder));
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE), after, after,
+                environment(EnvironmentStatus.AVAILABLE));
+        ObjectNode changed = template();
+        changed.putObject("Teams").putObject("ml-ops").put("SourceBucketArn", folder.sourceBucketArn())
+                .put("DagS3Path", folder.dagS3Path());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(provisioned(), changed, ctx("etl", template())));
+
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals(new UpdateTeamsInput(null, List.of("ml-ops")), sent.getValue().getTeams());
+    }
+
+    @Test
+    void anUpdateThatFailsPutsItsTeamsBack() {
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::teams", "analytics/");
+        Environment before = environment(EnvironmentStatus.AVAILABLE);
+        before.setTeams(Map.of("analytics", folder));
+        Environment after = environment(EnvironmentStatus.UPDATE_FAILED);
+        after.setTeams(Map.of("ml-ops", folder));
+        Environment restored = environment(EnvironmentStatus.AVAILABLE);
+        restored.setTeams(before.getTeams());
+        when(mwaa.getEnvironment("etl")).thenReturn(before, after, after, restored);
+        ObjectNode changed = template();
+        changed.putObject("Teams").putObject("ml-ops").put("SourceBucketArn", folder.sourceBucketArn())
+                .put("DagS3Path", folder.dagS3Path());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(provisioned(), changed, ctx("etl", template())));
+
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals(new UpdateTeamsInput(Map.of("analytics", folder), List.of("ml-ops")),
+                sent.getValue().getTeams());
     }
 
     @Test

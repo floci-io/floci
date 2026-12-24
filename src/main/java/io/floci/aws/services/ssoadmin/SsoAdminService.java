@@ -293,7 +293,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     /** The account whose IAM Identity Center instance holds the identity store; empty for a store no instance holds. */
     public Optional<String> identityStoreOwner(String identityStoreId) {
-        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId).map(SsoInstance::ownerAccountId);
+        return instanceOfIdentityStore(identityStoreId).map(SsoInstance::ownerAccountId);
+    }
+
+    /** The IAM Identity Center instance that holds the identity store, whichever account it is in. */
+    public Optional<SsoInstance> instanceOfIdentityStore(String identityStoreId) {
+        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId);
     }
 
     /**
@@ -2765,7 +2770,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {
-        return new AwsArnUtils.Arn(AwsRegions.partitionFor(region), service, "", accountId, resource).toString();
+        return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), service, accountId, resource).toString();
     }
 
     private static String shortId() { return UUID.randomUUID().toString().replace("-", "").substring(0, 16); }

@@ -490,6 +490,14 @@ class DynamoDbConditionKeysTest {
     }
 
     @Test
+    void aLoneSurrogateKeyIsAuthorizedAsTheKeyItIsReadAs() {
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract("dynamodb:GetItem",
+                json("{\"Key\":{\"PK\":{\"S\":\"\\ud800\"}}}"), table);
+
+        assertEquals(List.of("?"), result.leadingKeys());
+    }
+
+    @Test
     void partiQLStatementReadsTheTextOfOneStatementRequest() {
         assertEquals("DELETE FROM b WHERE PK = ?", DynamoDbConditionKeys.partiQLStatement(
                 json("{\"Statement\":\"DELETE FROM b WHERE PK = ?\",\"Parameters\":[{\"S\":\"k\"}]}")));

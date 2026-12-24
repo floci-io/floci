@@ -23,6 +23,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -724,17 +725,13 @@ public class StsQueryHandler {
             for (Map<String, List<String>> context : trustContexts) {
                 if (!trustPolicyEvaluator.allowsCompanion(action, role.getAssumeRolePolicyDocument(), caller,
                         callerAccount, context)) {
-                    return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                            + " is not authorized to perform: " + action + " on resource: " + roleArn,
-                            AwsNamespaces.STS, 403);
+                    return trustRefusal(callerArn, action, roleArn);
                 }
             }
         }
         for (Map<String, List<String>> context : trustContexts) {
             if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
-                return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                        + " is not authorized to perform: sts:AssumeRole on resource: " + roleArn,
-                        AwsNamespaces.STS, 403);
+                return trustRefusal(callerArn, "sts:AssumeRole", roleArn);
             }
         }
         // A session the request tags needs the trust policy's permission to carry them: "for roles
@@ -750,13 +747,53 @@ public class StsQueryHandler {
             for (Map<String, List<String>> context : trustContexts) {
                 if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
                         callerAccount, context)) {
-                    return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                            + " is not authorized to perform: " + tagging + " on resource: " + roleArn,
-                            AwsNamespaces.STS, 403);
+                    return trustRefusal(callerArn, tagging, roleArn);
                 }
             }
         }
         return null;
+    }
+
+    /** AssumeRole's refusal of {@code callerArn} by the role's trust policy, for {@code action}, logged. */
+    private static Response trustRefusal(String callerArn, String action, String roleArn) {
+        logTrustRefusal(callerArn, null, action, roleArn);
+        return AwsQueryResponse.error("AccessDenied", AccessDeniedMessages.notAuthorized(callerArn, action, roleArn,
+                null), AwsNamespaces.STS, 403);
+    }
+
+    /**
+     * AssumeRoleWithWebIdentity's refusal of the subject of the OIDC provider {@code providerArn} by the role's trust
+     * policy, for {@code action}, logged.
+     */
+    private static Response webIdentityTrustRefusal(String providerArn, String subject, String action,
+                                                    String roleArn) {
+        logTrustRefusal(providerArn, subject, action, roleArn);
+        return accessDenied(action, roleArn);
+    }
+
+    /**
+     * AssumeRoleWithSAML's refusal of the subject of the SAML provider {@code providerArn} by the role's trust policy,
+     * for {@code action}, logged.
+     */
+    private static AwsException samlTrustRefusal(String providerArn, String subject, String action, String roleArn) {
+        logTrustRefusal(providerArn, subject, action, roleArn);
+        return new AwsException("AccessDenied", federatedRefusal(action, roleArn), 403);
+    }
+
+    /**
+     * Logs a trust policy's refusal of {@code caller}, an identity provider's {@code subject} when it is not null, at
+     * the level the enforcement filter logs a policy's refusal. A web identity or SAML trust policy is read with IAM
+     * enforcement off too, so the line does not say enforcement refused it.
+     */
+    private static void logTrustRefusal(String caller, String subject, String action, String roleArn) {
+        String loggedCaller = SigV4RequestValidator.sanitizeForLog(caller);
+        String loggedRole = SigV4RequestValidator.sanitizeForLog(roleArn);
+        if (subject == null) {
+            LOG.infov("IAM trust policy DENY: caller={0} action={1} role={2}", loggedCaller, action, loggedRole);
+        } else {
+            LOG.infov("IAM trust policy DENY: caller={0} subject={1} action={2} role={3}", loggedCaller,
+                    SigV4RequestValidator.sanitizeForLog(subject), action, loggedRole);
+        }
     }
 
     private String canonicalRoleArn(IamRole role, String accountId, String roleName) {
@@ -1161,23 +1198,20 @@ public class StsQueryHandler {
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                 sessionName, roleTags)) {
-            LOG.debugv("Trust policy on role {0} does not permit setting the source identity of subject {1}",
-                    roleArn, claims.subject());
-            return WebIdentityOutcome.deny(accessDenied(sourceIdentityKey.action(), roleArn));
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+                    sourceIdentityKey.action(), roleArn));
         }
         if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
                 oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, roleTags)) {
-            LOG.debugv("Trust policy on role {0} denies web identity subject {1}",
-                    roleArn, claims.subject());
-            return WebIdentityOutcome.deny(accessDenied("sts:AssumeRoleWithWebIdentity", roleArn));
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+                    "sts:AssumeRoleWithWebIdentity", roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
                         role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                         sessionName, roleTags)) {
-            LOG.debugv("Trust policy on role {0} does not permit tagging the session of subject {1}",
-                    roleArn, claims.subject());
-            return WebIdentityOutcome.deny(accessDenied(taggingKey.action(), roleArn));
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+                    taggingKey.action(), roleArn));
         }
 
         return WebIdentityOutcome.allow(
@@ -1339,15 +1373,18 @@ public class StsQueryHandler {
                 "sts", accountId, "assumed-role/" + roleName + "/" + sessionName).toString();
     }
 
-    private Response accessDenied(String roleArn) {
+    private static Response accessDenied(String roleArn) {
         return accessDenied("sts:AssumeRoleWithWebIdentity", roleArn);
     }
 
     /** The refusal this operation answers, for the assume itself or for the tagging it also needs. */
-    private Response accessDenied(String action, String roleArn) {
-        return AwsQueryResponse.error("AccessDenied",
-                "Not authorized to perform " + action + " on resource: " + roleArn,
-                AwsNamespaces.STS, 403);
+    private static Response accessDenied(String action, String roleArn) {
+        return AwsQueryResponse.error("AccessDenied", federatedRefusal(action, roleArn), AwsNamespaces.STS, 403);
+    }
+
+    /** The message a federated assume is refused {@code action} on {@code roleArn} with, naming no caller. */
+    private static String federatedRefusal(String action, String roleArn) {
+        return "Not authorized to perform " + action + " on resource: " + roleArn;
     }
 
     /**
@@ -1391,7 +1428,7 @@ public class StsQueryHandler {
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
         String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : "UnknownRole";
         IamRole role = iamService.findRole(accountId, roleName).orElseThrow(() ->
-                new AwsException("AccessDenied", "Not authorized to perform sts:AssumeRoleWithSAML on resource: " + roleArn, 403));
+                new AwsException("AccessDenied", federatedRefusal("sts:AssumeRoleWithSAML", roleArn), 403));
         Map<String, List<String>> assertionClaims = Map.of(
                 "aud", List.of(verified.recipient()),
                 "iss", List.of(verified.issuer()),
@@ -1419,18 +1456,16 @@ public class StsQueryHandler {
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
                 roleTags)) {
-            throw new AwsException("AccessDenied", "Not authorized to perform " + sourceIdentityKey.action()
-                    + " on resource: " + roleArn, 403);
+            throw samlTrustRefusal(principalArn, verified.subject(), sourceIdentityKey.action(), roleArn);
         }
         if (!samlTrustEvaluator.allows(role.getAssumeRolePolicyDocument(), principalArn, assertionClaims,
                 verified.roleSessionName(), roleTags)) {
-            throw new AwsException("AccessDenied", "Not authorized to perform sts:AssumeRoleWithSAML on resource: " + roleArn, 403);
+            throw samlTrustRefusal(principalArn, verified.subject(), "sts:AssumeRoleWithSAML", roleArn);
         }
         if (!verified.principalTags().isEmpty() && taggingKey != null
                 && !samlTrustEvaluator.allowsCompanion(taggingKey.action(), role.getAssumeRolePolicyDocument(),
                         principalArn, assertionClaims, verified.roleSessionName(), roleTags)) {
-            throw new AwsException("AccessDenied", "Not authorized to perform " + taggingKey.action()
-                    + " on resource: " + roleArn, 403);
+            throw samlTrustRefusal(principalArn, verified.subject(), taggingKey.action(), roleArn);
         }
 
         Response roleDurationError = validateMaxSessionDuration(durationSeconds, role);

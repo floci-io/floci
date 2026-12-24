@@ -23,6 +23,7 @@ floci:
     allow-unknown-regions: false
   ai-mock-config-file: ${AI_MOCK_CONFIG:src/test/resources/fixtures/ai-mock-config.json}
   storage:
+    # region-migration-file: /path/to/region-mappings.json  # FLOCI_STORAGE_REGION_MIGRATION_FILE
     mode: memory
     persistent-path: ./target/test-data
     prune-volumes-on-delete: true
@@ -328,6 +329,9 @@ floci:
       enabled: true
       xks:
         allowed-private-proxy-hosts: []
+      attestation:
+        trusted-root-certificates-path: ""
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com

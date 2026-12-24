@@ -9,6 +9,7 @@ import io.floci.aws.services.msk.model.ConfigurationRevisionDetail;
 import io.floci.aws.services.msk.model.CreateClusterRequest;
 import io.floci.aws.services.msk.model.CreateClusterV2Request;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.msk.model.MskClusterPolicy;
 import io.floci.aws.services.msk.model.MskConfiguration;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -159,6 +160,31 @@ public class MskController {
         List<Map<String, String>> unprocessedScramSecrets =
                 mskScramSecretsService.batchDisassociateScramSecret(clusterArn, secretArns);
         return Response.ok(Map.of("clusterArn", clusterArn, "unprocessedScramSecrets", unprocessedScramSecrets)).build();
+    }
+
+    // ── Cluster policies ─────────────────────────────────────────────────────
+
+    @PUT
+    @Path("/v1/clusters/{clusterArn}/policy")
+    public Response putClusterPolicy(@PathParam("clusterArn") String clusterArn, Map<String, Object> request) {
+        String policy = request == null ? null : asString(request.get("policy"), "policy");
+        String currentVersion = request == null ? null : asString(request.get("currentVersion"), "currentVersion");
+        return Response.ok(Map.of("currentVersion", mskService.putClusterPolicy(clusterArn, currentVersion, policy)))
+                .build();
+    }
+
+    @GET
+    @Path("/v1/clusters/{clusterArn}/policy")
+    public Response getClusterPolicy(@PathParam("clusterArn") String clusterArn) {
+        MskClusterPolicy policy = mskService.getClusterPolicy(clusterArn);
+        return Response.ok(Map.of("currentVersion", policy.getCurrentVersion(), "policy", policy.getPolicy())).build();
+    }
+
+    @DELETE
+    @Path("/v1/clusters/{clusterArn}/policy")
+    public Response deleteClusterPolicy(@PathParam("clusterArn") String clusterArn) {
+        mskService.deleteClusterPolicy(clusterArn);
+        return Response.ok(Map.of()).build();
     }
 
     // ── Configurations ───────────────────────────────────────────────────────

@@ -892,6 +892,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
     monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
+    monkeypatch.setattr(r, "DEFAULT_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1089,6 +1090,95 @@ def test_a_resource_a_source_names_by_a_keys_value_stands_unless_an_arn_member_n
     for unless in ({"member": "ThingArn", "covers": "Source"}, "SourceArn", {"member": "SourceArn"}):
         document["keyResources"] = {"svc:SendThing": [{**spec, "unless": [unless]}]}
         assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), unless
+
+
+def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_alone(isolated, tmp_path):
+    # SES's v2 sends are checked on the identity of their FromEmailAddress, read in the sesv2 model; a source's entry
+    # of another client's requests, as the v1 SendBounce's BounceSender, is not the one it names the resource by.
+    formats = {"thing": FORMATS["thing"]}
+    api = model({"SendThing": {"Source": "String", "SourceArn": "String", "ReturnPathArn": "String"}},
+                protocol="query")
+    covers = "<p>It is the ARN of the identity that is associated with the sending authorization policy that {0}</p>"
+    members = api["shapes"]["SendThingIn"]["members"]
+    members["SourceArn"]["documentation"] = covers.format(
+        "permits you to send for the email address specified in the <code>Source</code> parameter.")
+    members["ReturnPathArn"]["documentation"] = covers.format(
+        "permits you to use the email address specified in the <code>ReturnPath</code> parameter.")
+    write_models(tmp_path, {"svc": api})
+    vendored = tmp_path / "keys.json"
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "client": "other",
+         "request": {"SendThing": {"paths": ["ReturnPath"]}}},
+        {"key": "svc:FromAddress", "form": "addrSpec", "client": "svc",
+         "request": {"SendThing": {"paths": ["Source"]}}}]}))
+    source = SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (source,))
+    document = r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+    assert document["keyResources"] == {"svc:SendThing": [
+        {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress", "apis": ["query/2020-01-01"],
+         "unless": [{"member": "SourceArn", "covers": "Source"}]}]}
+    # A source reading the key for no request of its own client's names nothing by it.
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "client": "other",
+         "request": {"SendThing": {"paths": ["Source"]}}}]}))
+    with pytest.raises(ValueError, match="names a resource by svc:FromAddress, which it reads from no request"):
+        r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+
+
+def defaulting(tmp_path, defaults: list[dict]) -> SimpleNamespace:
+    """A source saying SendThing uses what the thing its FromAddress names records by default, with the model of a
+    send naming a set by its SetName and a GetThing answering the thing's SetName."""
+    api = model({"SendThing": {"FromAddress": "String", "SetName": "String"}, "GetThing": {"ThingName": "String"}})
+    api["shapes"]["GetThingOut"] = {"type": "structure", "members": {"SetName": {"shape": "String"}}}
+    api["operations"]["GetThing"]["output"] = {"shape": "GetThingOut"}
+    write_models(tmp_path, {"svc": api})
+    vendored = tmp_path / "keys.json"
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {"SendThing": {"paths": ["FromAddress"]}}}],
+        "defaults": defaults}))
+    return SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
+
+
+DEFAULT = {"operation": "SendThing", "member": "SetName", "type": "set", "action": "svc:SendThing", "client": "svc"}
+SET_FORMATS = {"thing": FORMATS["thing"], "set": "arn:${Partition}:svc:${Region}:${Account}:set/${SetName}"}
+
+
+def test_a_send_leaving_a_member_out_reads_what_its_identity_records_by_default(isolated, tmp_path):
+    # SES's transactional email page: a v2 SendEmail omitting ConfigurationSetName uses the sending identity's default
+    # configuration set, which SES checks permission for; the identity is the one its FromEmailAddress names, whose
+    # default GetEmailIdentity answers as its ConfigurationSetName.
+    isolated.setattr(r, "DEFAULT_SOURCES", (defaulting(tmp_path, [DEFAULT]),))
+    document = r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)],
+                       "test", tmp_path, "botocore test")
+    resources = document["operations"]["svc:SendThing"]["resources"]
+    assert resources[-1] == {"types": ["set"], "through": "FromAddress", "described": "SetName",
+                             "when": {"SetName": [None]}, "apis": ["json/2020-01-01"]}
+    assert {"type": "set", "fill": {"SetName": "SetName"}, "apis": ["json/2020-01-01"]} in resources
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+    document["operations"]["svc:SendThing"]["resources"].pop()
+    assert any(problem.startswith("svc:SendThing: the file has") for problem in r.derive(document, tmp_path))
+
+
+@pytest.mark.parametrize("default", [{**DEFAULT, "member": "TagName"}, {**DEFAULT, "type": "pool"},
+                                     {**DEFAULT, "client": "other"}, {**DEFAULT, "operation": "SendOther"}])
+def test_a_default_read_through_no_member_naming_the_identity_or_of_no_type_acted_on_is_refused(isolated, tmp_path,
+                                                                                                 default):
+    isolated.setattr(r, "DEFAULT_SOURCES", (defaulting(tmp_path, [default]),))
+    with pytest.raises(ValueError, match="uses its identity's default"):
+        r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)], "test",
+                tmp_path, "botocore test")
+
+
+def test_a_default_no_operation_answers_is_refused(isolated, tmp_path):
+    source = defaulting(tmp_path, [DEFAULT])
+    unanswered = json.loads((tmp_path / "svc/2020-01-01/service-2.json").read_text(encoding="utf-8"))
+    del unanswered["operations"]["GetThing"]["output"]
+    (tmp_path / "svc/2020-01-01/service-2.json").write_text(json.dumps(unanswered), encoding="utf-8")
+    isolated.setattr(r, "DEFAULT_SOURCES", (source,))
+    with pytest.raises(ValueError, match="a member botocore answers with"):
+        r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)], "test",
+                tmp_path, "botocore test")
 
 
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
@@ -3281,6 +3371,63 @@ def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one
     # A type its source names no key for has no record to find.
     document["Resources"][0]["ConditionKeys"] = ["aws:ResourceTag/${TagKey}"]
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
+
+
+def test_a_record_several_answers_hold_is_the_one_with_every_member_its_source_names(monkeypatch, tmp_path):
+    source = tmp_path / "keys.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:Categories", "member": "CategoryEnum"},
+        {"key": "svc:Type", "member": "Type", "partitions": ["aws", "aws-cn"]}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
+    shapes = {
+        "DescribeResult": {"type": "structure", "members": {"Document": {"shape": "Description"}}},
+        "Description": {"type": "structure", "members": {"Type": {"shape": "String"},
+                                                         "CategoryEnum": {"shape": "Strings"}}},
+        "ListResult": {"type": "structure", "members": {"Entries": {"shape": "Entries"}}},
+        "Entries": {"type": "list", "member": {"shape": "Entry"}},
+        "Entry": {"type": "structure", "members": {"Type": {"shape": "String"}}},
+        "String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}}}
+    operations = {"Describe": {"output": {"shape": "DescribeResult"}}, "List": {"output": {"shape": "ListResult"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:svc:${{Region}}:${{Account}}:{kind}/${{Name}}"],
+         "ConditionKeys": keys} for kind, keys in (("definition", ["svc:Type"]),
+                                                   ("document", ["svc:Categories", "svc:Type"]))]}
+    limited = {"member": "Type", "partitions": ["aws", "aws-cn"]}
+    # An answer holding the record is not it, and a listing's entry holding the type alone is not the record of either.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {
+        "definition": {"svc:Type": limited},
+        "document": {"svc:Categories": {"member": "CategoryEnum"}, "svc:Type": limited}}}
+
+
+def test_a_key_naming_a_tag_the_service_supplies_gives_its_type_the_prefix(monkeypatch, tmp_path):
+    source = tmp_path / "tags.json"
+    source.write_text(json.dumps({"session": {"tags": [
+        {"key": "svc:resourceTag/aws:svc:by", "tag": "aws:svc:by"}]}}), encoding="utf-8")
+    monkeypatch.setattr(r, "SUPPLIED_TAG_SOURCES", {"svc": (source, ("session", "tags"))})
+    documents = [{"Name": "svc", "Resources": [
+        {"Name": "session", "ConditionKeys": ["svc:resourceTag/aws:svc:by"]},
+        {"Name": "other", "ConditionKeys": ["svc:resourceTag/aws:svc:unknown"]}]}]
+    formats = {"svc": {kind: f"arn:${{Partition}}:svc:${{Region}}:${{Account}}:{kind}/${{Id}}"
+                       for kind in ("session", "other")}}
+    assert r.resource_tag_keys(documents, formats) == {"svc": {"session": ["svc:resourceTag/"]}}
+    monkeypatch.setattr(r, "SUPPLIED_TAG_SOURCES", {})
+    assert r.resource_tag_keys(documents, formats) == {}
+
+
+@pytest.mark.parametrize("partitions, valid", [
+    (["aws", "aws-us-gov"], True), ([], False), ("aws", False), (["aws", "aws"], False), (["AWS"], False)])
+def test_a_keys_partitions_are_partition_names_each_once(partitions, valid):
+    assert r._valid_partitions(partitions) is valid
+
+
+def test_the_vendored_table_reads_a_documents_type_and_a_sessions_tags():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    kind = {"member": "DocumentType", "partitions": ["aws", "aws-cn", "aws-us-gov"]}
+    assert table["resourceKeys"]["ssm"] == {
+        "automation-definition": {"ssm:DocumentType": kind},
+        "document": {"ssm:DocumentCategories": {"member": "CategoryEnum"}, "ssm:DocumentType": kind}}
+    assert table["resourceTagKeys"]["ssm"]["session"] == ["ssm:resourceTag/"]
 
 
 def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation_answers_for_it(monkeypatch,
@@ -6382,12 +6529,16 @@ def test_a_task_its_handle_names_is_read_from_the_description_its_service_answer
         {"svc:CancelMessageMoveTask": ["queue"], "svc:ReceiveMessage": ["queue"]})
 
 
-def test_a_resource_read_from_a_description_names_a_member_holding_an_arn():
+def test_a_resource_read_from_a_description_names_a_member_of_it():
+    # A member holding the resource's ARN (an SQS move task's SourceArn) or naming it (an SES identity's default
+    # ConfigurationSetName): its service answers the ARN either way.
     formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
     resource = {"types": ["queue"], "through": "TaskHandle", "described": "SourceArn"}
-    assert r._resource_problems("svc:CancelMessageMoveTask", resource, {"queue"}, formats) == []
-    for described in ("Source", "Source Arn", 7):
-        assert any("which is no member holding an ARN" in problem for problem in r._resource_problems(
+    for described in ("SourceArn", "QueueName"):
+        assert r._resource_problems("svc:CancelMessageMoveTask", {**resource, "described": described}, {"queue"},
+                                    formats) == [], described
+    for described in ("Source Arn", 7, ""):
+        assert any("which is no member" in problem for problem in r._resource_problems(
             "svc:CancelMessageMoveTask", {**resource, "described": described}, {"queue"}, formats)), described
 
 
@@ -8067,3 +8218,136 @@ def test_the_operations_the_lambda_guide_restricts_to_a_version_or_alias_are_che
                          "lambda:GetFunctionUrlConfig", "lambda:Invoke", "lambda:InvokeWithResponseStream",
                          "lambda:ListDurableExecutionsByFunction", "lambda:RemovePermission",
                          "lambda:StopDurableExecutionsByFunction", "lambda:UpdateFunctionUrlConfig"]
+
+
+DATASET_FORMATS = {"cloudwatch": {"dataset": "arn:${Partition}:cloudwatch:${Region}:${Account}:dataset/${DatasetId}",
+                                  "alarm": "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:${AlarmName}"}}
+DATASET_ACTED = {"cloudwatch:PutMetricData": ["dataset"], "cloudwatch:GetMetricData": ["dataset"],
+                 "cloudwatch:ListMetrics": ["dataset"]}
+# The operations botocore models.
+DATASET_MODELED = {"cloudwatch:PutMetricData", "cloudwatch:GetMetricData"}
+# The PromQL operations, by the action the authorized-actions file checks each as.
+DATASET_CHECKED = {"cloudwatch:QueryMetrics": "cloudwatch:GetMetricData",
+                   "cloudwatch:GetSeries": "cloudwatch:ListMetrics"}
+# The file fetch_cloudwatch_dataset_events.py vendors, as far as the reader reads it.
+DATASET_SOURCE = {
+    "events": [{"event": "GetMetricData", "resourceType": "AWS::CloudWatch::Metric"},
+               {"event": "PutMetricData", "resourceType": "AWS::CloudWatch::Metric"},
+               {"event": "PutMetricData", "sent": "metrics", "through": "OTLP endpoint",
+                "resourceType": "AWS::CloudWatch::Dataset"},
+               {"event": "QueryMetrics", "resourceType": "AWS::CloudWatch::Dataset"},
+               {"event": "GetSeries", "resourceType": "AWS::CloudWatch::Dataset"},
+               {"event": "PutOtelProfiles", "sent": "profile data", "through": "OTLP endpoint",
+                "resourceType": "AWS::CloudWatch::Dataset"}],
+    "example": {"resources": [{"type": "AWS::CloudWatch::Dataset",
+                               "ARN": "arn:aws:cloudwatch:us-east-1:111122223333:dataset/default"}]},
+    "dataset": {"id": "default", "arnFormat": "arn:{partition}:cloudwatch:{region}:{account-id}:dataset/default"},
+    "endpoint": {"path": "/v1/metrics", "sent": "metrics", "action": "cloudwatch:PutMetricData"},
+}
+DEFAULT_DATASET = {"type": "dataset", "fill": {}, "fixed": {"DatasetId": "default"}}
+
+
+def dataset_operations(source: dict = DATASET_SOURCE, formats: dict = DATASET_FORMATS) -> dict:
+    return r.dataset_operations(formats, DATASET_ACTED, DATASET_MODELED, DATASET_CHECKED, source)
+
+
+def test_an_event_the_guide_logs_on_a_dataset_is_checked_on_the_one_dataset_and_one_sent_to_the_otlp_endpoint_there():
+    assert dataset_operations() == {
+        # Read only for a request of the OTLP endpoint's path: the classic PutMetricData, logged on a Metric, is not.
+        "cloudwatch:PutMetricData": {"action": "cloudwatch:PutMetricData", "types": ["dataset"],
+                                     "resources": [{**DEFAULT_DATASET, "route": "/v1/metrics"}]},
+        "cloudwatch:QueryMetrics": {"action": "cloudwatch:GetMetricData", "types": ["dataset"],
+                                    "resources": [DEFAULT_DATASET]},
+        "cloudwatch:GetSeries": {"action": "cloudwatch:ListMetrics", "types": ["dataset"],
+                                 "resources": [DEFAULT_DATASET]}}
+    # Read after the rows botocore gives the operation, where it models it.
+    classic = {"action": "cloudwatch:PutMetricData", "types": ["dataset"], "resources": [{"type": "dataset",
+                                                                                          "fill": {"DatasetId": "Id"}}]}
+    assert r.with_routed(classic, dataset_operations()["cloudwatch:PutMetricData"])["resources"] == [
+        {"type": "dataset", "fill": {"DatasetId": "Id"}}, {**DEFAULT_DATASET, "route": "/v1/metrics"}]
+    # The classic GetMetricData, logged on a Metric, and the profile ingestion, which no table serves, are left.
+    assert r.dataset_event_operations(DATASET_SOURCE) == {"cloudwatch:PutMetricData", "cloudwatch:QueryMetrics",
+                                                          "cloudwatch:GetSeries", "cloudwatch:PutOtelProfiles"}
+
+
+def test_a_dataset_the_guide_does_not_give_one_way_fails_the_generation():
+    with pytest.raises(ValueError, match="not one variable of its own"):
+        dataset_operations(formats={"cloudwatch": {"dataset": "arn:${Partition}:cloudwatch:${Region}:${Account}:"
+                                                              "dataset/${Owner}/${DatasetId}"}})
+    with pytest.raises(ValueError, match="do not agree"):
+        dataset_operations({**DATASET_SOURCE, "example": {"resources": [
+            {"type": "AWS::CloudWatch::Dataset", "ARN": "arn:aws:cloudwatch:us-east-1:111122223333:dataset/main"}]}})
+    with pytest.raises(ValueError, match="do not agree"):
+        dataset_operations({**DATASET_SOURCE, "dataset": {
+            "id": "main", "arnFormat": "arn:{partition}:cloudwatch:{region}:{account-id}:dataset/main"}})
+    with pytest.raises(ValueError, match="which is not the endpoint it gives sending metrics"):
+        dataset_operations({**DATASET_SOURCE, "events": [{"event": "QueryMetrics", "sent": "queries",
+                                                          "through": "OTLP endpoint",
+                                                          "resourceType": "AWS::CloudWatch::Dataset"}]})
+
+
+def test_verify_reads_the_operations_the_guide_logs_on_a_dataset_as_the_reference_gives_their_actions_now():
+    listed = {"cloudwatch:PutMetricData": {"action": "cloudwatch:PutMetricData", "types": ["dataset"],
+                                           "clients": ["cloudwatch"]}}
+    upstream = r.with_dataset_operations(listed, dataset_operations())
+    # QueryMetrics and GetSeries, which the reference lists under no name of their own, as the actions they are checked
+    # as; PutMetricData, which it lists, as it lists it.
+    assert upstream == {**listed,
+                        "cloudwatch:QueryMetrics": {"action": "cloudwatch:GetMetricData", "types": ["dataset"],
+                                                    "clients": []},
+                        "cloudwatch:GetSeries": {"action": "cloudwatch:ListMetrics", "types": ["dataset"],
+                                                 "clients": []}}
+    vendored = {"namespaces": {"cloudwatch": ["cloudwatch"]}, "arnFormats": {},
+                "operations": {operation: {"action": entry["action"], "types": entry["types"]}
+                               for operation, entry in upstream.items()}}
+    assert r.verify_against(vendored, upstream, {}) == ([], [])
+    # An action the reference no longer gives a Dataset leaves its operation out, which the verify reports.
+    dropped = r.dataset_operations(DATASET_FORMATS, {**DATASET_ACTED, "cloudwatch:ListMetrics": []}, DATASET_MODELED,
+                                   DATASET_CHECKED, DATASET_SOURCE)
+    assert r.verify_against(vendored, r.with_dataset_operations(listed, dropped), {})[0] == [
+        "AWS no longer lists cloudwatch:GetSeries"]
+
+
+def test_a_row_read_for_a_route_is_a_path_beside_a_fixed_resource():
+    types, formats = {"dataset"}, DATASET_FORMATS["cloudwatch"]
+    assert r._resource_problems("cloudwatch:PutMetricData", {**DEFAULT_DATASET, "route": "/v1/metrics"}, types,
+                                formats) == []
+    for bad in ({**DEFAULT_DATASET, "route": "v1/metrics"}, {**DEFAULT_DATASET, "route": ["/v1/metrics"]},
+                {"type": "dataset", "fill": {"DatasetId": "Name"}, "route": "/v1/metrics"},
+                {"type": "dataset", "fill": {}, "route": "/v1/metrics"}):
+        assert r._resource_problems("cloudwatch:PutMetricData", bad, types, formats), bad
+
+
+def test_a_variable_no_member_names_takes_each_value_the_guide_gives_beside_a_policy_on_its_arn(monkeypatch, tmp_path):
+    source = tmp_path / "roles.json"
+    formats = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${EnvironmentName}",
+               "rbac-role": "arn:${Partition}:svc:${Region}:${Account}:role/${EnvironmentName}/${RoleName}"}
+    entry = {"placeholder": "{role}", "values": ["Admin", "Viewer"], "actions": ["svc:Login"],
+             "resource": "arn:aws:svc:us-east-1:111122223333:role/{your-environment}/{role}"}
+    document = {"entries": [entry], "oneOrMore": "Amazon MWAA manages access to your environment by mapping your IAM "
+                                                 "principals to one or more of Apache Airflow's default roles."}
+    monkeypatch.setattr(r, "VALUE_SOURCES", {"svc": source})
+    monkeypatch.setattr(r, "VALUE_FETCHERS", {"svc": r.fetch_mwaa_airflow_roles})
+    monkeypatch.setattr(r, "read_resources", lambda operation, types, *_: [
+        {"type": "environment", "fill": {"EnvironmentName": "Name"}}] if types == ["environment"] else [])
+
+    def given(changed=None, action="svc:Login", operation="svc:Login"):
+        source.write_text(json.dumps({**document, **(changed or {})}), encoding="utf-8")
+        return r.with_one_of(operation, action, [], ["rbac-role"], formats, {})
+
+    row = {"type": "rbac-role", "fill": {"EnvironmentName": "Name"}, "oneOf": {"RoleName": ["Admin", "Viewer"]}}
+    assert given() == [row]
+    # Two pages saying the same give one resource; another action, or a namespace with no source, none.
+    assert given({"entries": [entry, dict(entry)]}) == [row]
+    assert given(action="svc:Other") == []
+    assert given(operation="other:Login") == []
+    for changed, refusal in (({"oneOrMore": "A principal has a role."}, "no longer gives a caller one or more"),
+                             ({"entries": [entry, {**entry, "values": ["Admin"]}]}, "not one resource"),
+                             ({"entries": [{**entry, "resource": "arn:aws:svc:us-east-1:111122223333:other/{role}"}]},
+                              "not one resource")):
+        with pytest.raises(ValueError, match=refusal):
+            given(changed)
+    assert r._resource_problems("svc:Login", row, {"rbac-role"}, formats) == []
+    for wrong in ({"RoleName": []}, {"RoleName": ["Admin", "Admin"]}, {"EnvironmentName": ["a"]}, {}):
+        assert any("takes one of" in problem for problem in
+                   r._resource_problems("svc:Login", {**row, "oneOf": wrong}, {"rbac-role"}, formats)), wrong

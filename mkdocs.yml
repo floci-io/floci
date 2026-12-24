@@ -89,6 +89,7 @@ nav:
     - Ports Reference: configuration/ports.md
     - Control-Plane Endpoints: configuration/endpoints.md
     - Multi-Account Isolation: configuration/multi-account.md
+    - Regions and Isolation: configuration/regions.md
     - AWS Partitions: configuration/partitions.md
     - Storage Modes: configuration/storage.md
     - TLS / HTTPS: configuration/tls.md

@@ -1,0 +1,73 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/global-endpoints.html",
+      "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"
+    ],
+    "fetcher": "tools/aws/fetch_ses_endpoint_conditions.py",
+    "retrieved": "2026-12-23",
+    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row saying what a value used when sending email is, the sentence of the guide's page on global endpoints naming the parameter of the row's APIs that takes that value, with the example it gives, and the member of each API's request, as the API reference gives it, whose name botocore spells as that parameter, with what the reference says of it, each copied as it stands."
+  },
+  "rows": [
+    {
+      "key": "ses:Recipients",
+      "description": "Restricts the recipient addresses, which include the To:, \"CC\", and \"BCC\" addresses.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail"
+      ]
+    },
+    {
+      "key": "ses:FromAddress",
+      "description": "Restricts the \"From\" address.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail",
+        "SendBounce"
+      ]
+    },
+    {
+      "key": "ses:FromDisplayName",
+      "description": "Restricts the \"From\" address that is used as the display name.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail"
+      ]
+    },
+    {
+      "key": "ses:FeedbackAddress",
+      "description": "Restricts the \"Return-Path\" address, which is the address where bounces and complaints can be sent to you by email feedback forwarding. For information about email feedback forwarding, see Receiving Amazon SES notifications through email.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail"
+      ]
+    },
+    {
+      "key": "ses:MultiRegionEndpointId",
+      "description": "Allows you to control what endpoint ID is used when sending email",
+      "apis": [
+        "SendEmail",
+        "SendBulkEmail"
+      ]
+    }
+  ],
+  "keys": [
+    {
+      "key": "ses:MultiRegionEndpointId",
+      "words": "endpoint ID",
+      "operations": [
+        "SendBulkEmail",
+        "SendEmail"
+      ],
+      "member": "EndpointId",
+      "parameter": "endpoint-id",
+      "sentence": "Once you've obtained the Endpoint ID of your Global endpoint, you can update your SendEmail or SendBulkEmail API calls to include the Endpoint ID value for the endpoint-id parameter.",
+      "example": "abcdef12.g3h",
+      "memberSentences": {
+        "SendBulkEmail": "The ID of the multi-region endpoint (global-endpoint).",
+        "SendEmail": "The ID of the multi-region endpoint (global-endpoint)."
+      }
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ImportJob;
 import io.floci.aws.services.ses.model.Topic;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -39,6 +42,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -56,6 +62,9 @@ class SesImportJobServiceTest {
     private static final String LIST = "newsletter";
 
     private S3Service s3Service;
+    // What SES opens with every read allowed: the object as S3 holds it.
+    private final SesImportJobService.SourceReader readable = (bucket, key, account) -> s3Service.openObject(bucket,
+            key, null);
     private SesSuppressionService suppressionService;
     private SesContactService contactService;
     private InMemoryStorage<String, ImportJob> jobStore;
@@ -77,15 +86,18 @@ class SesImportJobServiceTest {
     }
 
     private SesImportJobService newService(Executor workers) {
-        return new SesImportJobService(jobStore, s3Service, suppressionService, contactService,
+        return new SesImportJobService(jobStore, suppressionService, contactService,
                 JacksonConfig.jsonMapperBuilder()
                         .findAndAddModules()
-                        .build(), Clock.systemUTC(), workers);
+                        .build(), Clock.systemUTC(), workers, readable);
     }
 
     private void stubObject(String key, String content) {
-        when(s3Service.openObjectStream(BUCKET, key, null)).thenAnswer(
-                invocation -> new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)));
+        when(s3Service.openObject(BUCKET, key, null)).thenAnswer(invocation -> read(new S3Object(), content));
+    }
+
+    private static S3Service.ObjectRead read(S3Object object, String content) {
+        return new S3Service.ObjectRead(object, new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String url(String key) {
@@ -246,7 +258,7 @@ class SesImportJobServiceTest {
 
     @Test
     void missingObject_failsTheJobWithTheS3Message() {
-        when(s3Service.openObjectStream(eq(BUCKET), anyString(), eq(null))).thenThrow(
+        when(s3Service.openObject(eq(BUCKET), anyString(), eq(null))).thenThrow(
                 new AwsException("NoSuchKey", "The specified key does not exist.", 404));
 
         ImportJob job = service.createSuppressionListImportJob(REGION, ACCOUNT, url("missing.csv"), "CSV", "PUT");
@@ -255,6 +267,140 @@ class SesImportJobServiceTest {
         assertEquals(ImportJob.STATUS_FAILED, stored.getJobStatus());
         assertEquals("The specified key does not exist.", stored.getErrorMessage());
         assertEquals(0, stored.getProcessedRecordsCount());
+    }
+
+    /**
+     * A source SES may not read, as the bucket's or the key's policy refuses it, fails the job with the AccessDenied
+     * S3 answers; the read is asked for the job's own bucket, key and account.
+     */
+    @Test
+    void sourceSesMayNotRead_failsTheJobWithS3sAccessDenied() {
+        List<List<String>> asked = new ArrayList<>();
+        SesImportJobService refusing = new SesImportJobService(jobStore, suppressionService,
+                contactService, JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build(), Clock.systemUTC(), Runnable::run, (bucket, key, account) -> {
+                    asked.add(List.of(bucket, key, account));
+                    throw S3Service.accessDeniedException(bucket, key);
+                });
+
+        ImportJob job = refusing.createSuppressionListImportJob(REGION, ACCOUNT, url("dir/add.csv"), "CSV", "PUT");
+
+        ImportJob stored = refusing.getImportJob(REGION, job.getJobId());
+        assertEquals(ImportJob.STATUS_FAILED, stored.getJobStatus());
+        assertEquals("Access Denied", stored.getErrorMessage());
+        assertEquals(List.of(List.of(BUCKET, "dir/add.csv", ACCOUNT)), asked);
+    }
+
+    /** A body whose closing {@code closed} records. */
+    private static InputStream closing(AtomicBoolean closed) {
+        return new ByteArrayInputStream(new byte[0]) {
+            @Override
+            public void close() {
+                closed.set(true);
+            }
+        };
+    }
+
+    /** The bucket's policy decides on the version SES opened, in the bucket's partition; a refused body is closed. */
+    @Test
+    void sesReadsNoVersionItsBucketsPolicyRefuses() {
+        SesServiceAccess access = mock(SesServiceAccess.class);
+        when(s3Service.bucketPartition(BUCKET)).thenReturn("aws-cn");
+        S3Object opened = new S3Object();
+        AtomicBoolean closed = new AtomicBoolean();
+        when(s3Service.openObject(BUCKET, "add.csv", null)).thenReturn(new S3Service.ObjectRead(opened,
+                closing(closed)));
+        SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
+
+        AwsException refused = assertThrows(AwsException.class, () -> reader.open(BUCKET, "add.csv", ACCOUNT));
+
+        assertEquals("Access Denied", refused.getMessage());
+        assertTrue(closed.get());
+        verify(access).mayReadForImport("arn:aws-cn:s3:::imports/add.csv", opened, ACCOUNT);
+        verify(access, never()).mayDecryptForImport(any(), any());
+    }
+
+    /**
+     * A missing object is Access Denied to SES where the bucket's policy refuses it the read, or what tells a missing
+     * object apart, as S3 answers any caller; S3's own error where it allows both.
+     */
+    @Test
+    void aMissingObjectIsAccessDeniedUnlessTheBucketsPolicyLetsSesReadAndTellIt() {
+        SesServiceAccess access = mock(SesServiceAccess.class);
+        when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
+        when(s3Service.openObject(BUCKET, "missing.csv", null)).thenThrow(
+                new AwsException("NoSuchKey", "The specified key does not exist.", 404));
+        when(s3Service.currentObjectMissing(BUCKET, "missing.csv")).thenReturn(true);
+        SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
+
+        assertEquals("Access Denied", assertThrows(AwsException.class,
+                () -> reader.open(BUCKET, "missing.csv", ACCOUNT)).getMessage());
+
+        when(access.mayReadForImport("arn:aws:s3:::imports/missing.csv", null, ACCOUNT)).thenReturn(true);
+        assertEquals("Access Denied", assertThrows(AwsException.class,
+                () -> reader.open(BUCKET, "missing.csv", ACCOUNT)).getMessage());
+
+        when(access.mayTellMissingForImport("arn:aws:s3:::imports", ACCOUNT)).thenReturn(true);
+        assertEquals("The specified key does not exist.", assertThrows(AwsException.class,
+                () -> reader.open(BUCKET, "missing.csv", ACCOUNT)).getMessage());
+    }
+
+    /** A missing bucket is S3's NoSuchBucket to SES, told before any policy is read. */
+    @Test
+    void aMissingBucketIsS3sNoSuchBucketWhateverSesMayRead() {
+        SesServiceAccess access = mock(SesServiceAccess.class);
+        AwsException noSuchBucket = new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
+        when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
+        when(s3Service.openObject(BUCKET, "data.csv", null)).thenThrow(noSuchBucket);
+        when(s3Service.currentObjectMissing(BUCKET, "data.csv")).thenThrow(noSuchBucket);
+
+        assertEquals("NoSuchBucket", assertThrows(AwsException.class,
+                () -> SesImportJobService.readAsSes(s3Service, access).open(BUCKET, "data.csv", ACCOUNT))
+                .getErrorCode());
+        verifyNoInteractions(access);
+    }
+
+    /**
+     * The key decided is the one the version SES opens recorded, so an object replaced after the read was asked for
+     * is never read under its predecessor's key; a refused one's body is closed.
+     */
+    @Test
+    void sesDecidesTheKeyOfTheVersionItOpens() throws Exception {
+        SesServiceAccess access = mock(SesServiceAccess.class);
+        when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
+        S3Object opened = new S3Object();
+        when(access.mayReadForImport("arn:aws:s3:::imports/add.csv", opened, ACCOUNT)).thenReturn(true);
+        S3Service.NamedKmsKey key = new S3Service.NamedKmsKey("alias/imports", ACCOUNT, REGION, BUCKET, "add.csv",
+                false, Map.of());
+        AtomicBoolean closed = new AtomicBoolean();
+        when(s3Service.openObject(BUCKET, "add.csv", null)).thenReturn(new S3Service.ObjectRead(opened,
+                closing(closed)));
+        when(s3Service.objectKmsKey(opened)).thenReturn(key);
+        SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
+
+        AwsException refused = assertThrows(AwsException.class, () -> reader.open(BUCKET, "add.csv", ACCOUNT));
+        assertEquals("Access Denied", refused.getMessage());
+        assertTrue(closed.get());
+
+        when(access.mayDecryptForImport(key, ACCOUNT)).thenReturn(true);
+        assertEquals(opened, reader.open(BUCKET, "add.csv", ACCOUNT).object());
+        verify(s3Service, never()).objectKmsKey(anyString(), anyString(), any());
+    }
+
+    /** An object under no KMS key needs only its bucket's policy. */
+    @Test
+    void sesReadsAnObjectUnderNoKeyAsItsBucketsPolicyAllows() throws Exception {
+        SesServiceAccess access = mock(SesServiceAccess.class);
+        when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
+        when(access.mayReadForImport(eq("arn:aws:s3:::imports/add.csv"), any(), eq(ACCOUNT))).thenReturn(true);
+        stubObject("add.csv", "alice@example.com,BOUNCE\n");
+
+        try (S3Service.ObjectRead read = SesImportJobService.readAsSes(s3Service, access)
+                .open(BUCKET, "add.csv", ACCOUNT)) {
+            assertEquals("alice@example.com,BOUNCE\n", new String(read.body().readAllBytes(), StandardCharsets.UTF_8));
+        }
+        verify(access, never()).mayDecryptForImport(any(), any());
     }
 
     @Test
@@ -339,10 +485,10 @@ class SesImportJobServiceTest {
     void listImportJobs_oldestFirst_andPagesOnThatOrder() {
         stubObject("a.csv", "alice@example.com,BOUNCE\n");
         // A ticking clock separates the creation stamps, so creation order can beat job-id order.
-        SesImportJobService ticking = new SesImportJobService(jobStore, s3Service, suppressionService,
+        SesImportJobService ticking = new SesImportJobService(jobStore, suppressionService,
                 contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
-                .build(), new MutableClock(), Runnable::run);
+                .build(), new MutableClock(), Runnable::run, readable);
         List<String> created = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
             created.add(ticking.createSuppressionListImportJob(REGION, ACCOUNT, url("a.csv"), "CSV", "PUT").getJobId());
@@ -445,10 +591,10 @@ class SesImportJobServiceTest {
     void beforeReset_waitsForARunningWorkerAndBlocksCreatesUntilAfterReset() throws Exception {
         CountDownLatch s3Blocked = new CountDownLatch(1);
         CountDownLatch releaseS3 = new CountDownLatch(1);
-        when(s3Service.openObjectStream(BUCKET, "slow.csv", null)).thenAnswer(invocation -> {
+        when(s3Service.openObject(BUCKET, "slow.csv", null)).thenAnswer(invocation -> {
             s3Blocked.countDown();
             releaseS3.await();
-            return new ByteArrayInputStream("alice@example.com,BOUNCE\n".getBytes(StandardCharsets.UTF_8));
+            return read(new S3Object(), "alice@example.com,BOUNCE\n");
         });
         stubObject("a.csv", "bob@example.com,BOUNCE\n");
         SesImportJobService threaded = newService(task -> new Thread(task).start());
@@ -488,16 +634,16 @@ class SesImportJobServiceTest {
     void beforeReset_givesUpOnAWedgedWorkerInsteadOfHangingTheReset() throws Exception {
         CountDownLatch blocked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(s3Service.openObjectStream(BUCKET, "wedged.csv", null)).thenAnswer(invocation -> {
+        when(s3Service.openObject(BUCKET, "wedged.csv", null)).thenAnswer(invocation -> {
             blocked.countDown();
             release.await();
-            return new ByteArrayInputStream("alice@example.com,BOUNCE\n".getBytes(StandardCharsets.UTF_8));
+            return read(new S3Object(), "alice@example.com,BOUNCE\n");
         });
-        SesImportJobService threaded = new SesImportJobService(jobStore, s3Service, suppressionService,
+        SesImportJobService threaded = new SesImportJobService(jobStore, suppressionService,
                 contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
                 .build(), Clock.systemUTC(),
-                task -> new Thread(task).start(), 200);
+                task -> new Thread(task).start(), readable, 200);
         threaded.createSuppressionListImportJob(REGION, ACCOUNT, url("wedged.csv"), "CSV", "PUT");
         assertTrue(blocked.await(5, TimeUnit.SECONDS));
 
@@ -516,10 +662,10 @@ class SesImportJobServiceTest {
     void storedJobIsASnapshot_soAnEarlierPollIsNeverMutatedUnderTheReader() throws Exception {
         CountDownLatch blocked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(s3Service.openObjectStream(BUCKET, "slow.csv", null)).thenAnswer(invocation -> {
+        when(s3Service.openObject(BUCKET, "slow.csv", null)).thenAnswer(invocation -> {
             blocked.countDown();
             release.await();
-            return new ByteArrayInputStream("alice@example.com,BOUNCE\n".getBytes(StandardCharsets.UTF_8));
+            return read(new S3Object(), "alice@example.com,BOUNCE\n");
         });
         SesImportJobService threaded = newService(task -> new Thread(task).start());
         ImportJob job = threaded.createSuppressionListImportJob(REGION, ACCOUNT, url("slow.csv"), "CSV", "PUT");
@@ -567,10 +713,10 @@ class SesImportJobServiceTest {
                 super.put(key, value);
             }
         };
-        SesImportJobService service = new SesImportJobService(recording, s3Service, suppressionService,
+        SesImportJobService service = new SesImportJobService(recording, suppressionService,
                 contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run);
+                .build(), Clock.systemUTC(), Runnable::run, readable);
 
         ImportJob job = service.createSuppressionListImportJob(REGION, ACCOUNT, url("bulk.csv"), "CSV", "PUT");
 
@@ -615,10 +761,10 @@ class SesImportJobServiceTest {
                             .thenThrow(new AwsException("NotFoundException", "List " + LIST + " not found.", 404));
                     throw new AwsException("NotFoundException", "List " + LIST + " not found.", 404);
                 });
-        SesImportJobService racing = new SesImportJobService(jobStore, s3Service, suppressionService,
+        SesImportJobService racing = new SesImportJobService(jobStore, suppressionService,
                 deletingService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run);
+                .build(), Clock.systemUTC(), Runnable::run, readable);
 
         ImportJob job = racing.createContactListImportJob(REGION, ACCOUNT, url("contacts.csv"), "CSV", LIST, "PUT");
 
@@ -670,10 +816,10 @@ class SesImportJobServiceTest {
         done.setCreatedTimestamp(Instant.now());
         persisted.putForAccount(ACCOUNT, SesImportJobService.key(REGION, "done"), done);
 
-        SesImportJobService restarted = new SesImportJobService(persisted, s3Service, suppressionService,
+        SesImportJobService restarted = new SesImportJobService(persisted, suppressionService,
                 contactService, JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run);
+                .build(), Clock.systemUTC(), Runnable::run, readable);
 
         ImportJob recovered = restarted.getImportJob(REGION, "stuck");
         assertEquals(ImportJob.STATUS_FAILED, recovered.getJobStatus());

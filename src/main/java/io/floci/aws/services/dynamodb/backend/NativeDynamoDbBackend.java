@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbLoneSurrogates;
 import io.floci.aws.services.dynamodb.DynamoDbMapOrder;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
@@ -118,19 +119,25 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
         return new Reply(response.getStatus(), body, response.getStringHeaders());
     }
 
+    /** A Java consumer's value as a request's would be read, its lone surrogates replaced. */
+    private static JsonNode stored(JsonNode node) {
+        return DynamoDbLoneSurrogates.replace(node);
+    }
+
     @Override
     public void putItem(Scope scope, String tableName, JsonNode item, String conditionExpression,
                         JsonNode expressionAttributeNames, JsonNode expressionAttributeValues) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
         RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.putItem(tableName,
-                DynamoDbMapOrder.sortedItem(item), conditionExpression,
-                expressionAttributeNames, expressionAttributeValues, scope.region(), "NONE"));
+                DynamoDbMapOrder.sortedItem(stored(item)), conditionExpression,
+                stored(expressionAttributeNames), stored(expressionAttributeValues), scope.region(), "NONE"));
     }
 
     @Override
     public JsonNode getItem(Scope scope, String tableName, JsonNode key) {
-        return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.getItem(tableName, key, scope.region()));
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.getItem(tableName, stored(key), scope.region()));
     }
 
     @Override
@@ -138,8 +145,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                            JsonNode expressionAttributeNames, JsonNode expressionAttributeValues) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
-        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.deleteItem(tableName, key, conditionExpression,
-                expressionAttributeNames, expressionAttributeValues, scope.region(), "NONE"));
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.deleteItem(tableName, stored(key),
+                conditionExpression, stored(expressionAttributeNames), stored(expressionAttributeValues),
+                scope.region(), "NONE"));
     }
 
     @Override
@@ -148,10 +156,13 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                                JsonNode expressionAttributeValues, String returnValues, String conditionExpression) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
+        dynamoDbService.validateUpdateExpression(updateExpression, expressionAttributeNames,
+                expressionAttributeValues);
         DynamoDbService.UpdateResult result = RequestScopes.callAs(scope.accountId(), () ->
-                dynamoDbService.updateItem(tableName, key,
-                        DynamoDbMapOrder.sortedAttributeUpdates(attributeUpdates), updateExpression,
-                        expressionAttributeNames, DynamoDbMapOrder.sortedItem(expressionAttributeValues),
+                dynamoDbService.updateItem(tableName, stored(key),
+                        DynamoDbMapOrder.sortedAttributeUpdates(stored(attributeUpdates)), updateExpression,
+                        stored(expressionAttributeNames),
+                        DynamoDbMapOrder.sortedItem(stored(expressionAttributeValues)),
                         returnValues, conditionExpression, scope.region(), "NONE"));
         if ("ALL_NEW".equals(returnValues)) {
             return result.newItem();
@@ -168,8 +179,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                          JsonNode exclusiveStartKey) {
         dynamoDbService.validateFilterExpression(filterExpression, expressionAttributeNames, expressionAttributeValues);
         DynamoDbService.ScanResult result = RequestScopes.callAs(scope.accountId(), () ->
-                dynamoDbService.scan(tableName, filterExpression, expressionAttributeNames,
-                        expressionAttributeValues, scanFilter, limit, exclusiveStartKey, scope.region()));
+                dynamoDbService.scan(tableName, filterExpression, stored(expressionAttributeNames),
+                        stored(expressionAttributeValues), stored(scanFilter), limit, stored(exclusiveStartKey),
+                        scope.region()));
         return new ScanPage(result.items(), result.scannedCount(), result.lastEvaluatedKey());
     }
 

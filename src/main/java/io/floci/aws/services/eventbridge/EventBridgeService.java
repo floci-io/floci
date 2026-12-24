@@ -43,7 +43,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -72,6 +71,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
@@ -1334,7 +1334,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!isValidDetailJson(entry)) {
                 Map<String, String> errorEntry = new HashMap<>();
                 errorEntry.put("ErrorCode", "MalformedDetail");
-                errorEntry.put("ErrorMessage", "The JSON provided is not valid.");
+                errorEntry.put("ErrorMessage", "Detail is malformed.");
                 resultEntries.add(errorEntry);
                 failed++;
 
@@ -1393,9 +1393,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     String ruleKey = ruleKey(region, effectiveBus, rule.getName());
                     List<Target> targets = getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     String eventJson = buildEventEnvelope(entry, eventId, region, accountId);
+                    Supplier<List<Target>> currentTargets =
+                            () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     for (Target target : targets) {
-                        dispatcher.dispatch(rule.getArn(), target, eventJson, region,
-                                () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of()));
+                        if (rule.getManagedBy() != null) {
+                            dispatcher.dispatchManaged(rule.getArn(), target, eventJson, region, currentTargets);
+                        } else {
+                            dispatcher.dispatch(rule.getArn(), target, eventJson, region, currentTargets);
+                        }
                     }
                 }
             }
@@ -1416,13 +1421,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
 
-        try (JsonParser parser = objectMapper.createParser(jsonString)) {
-            JsonNode node = objectMapper.readTree(parser);
-            if (node == null || !node.isObject()) {
-                return false; // empty input or "123" or "[1,2]"
-            }
-            // check if there is more
-            return parser.nextToken() == null;
+        try {
+            // AWS ignores any text after the first JSON object, even malformed text.
+            return objectMapper.readTree(jsonString).isObject();
         } catch (JacksonException e) {
             return false;
         }

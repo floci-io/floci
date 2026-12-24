@@ -53,10 +53,10 @@ public class BackupService {
 
     private static final Logger LOG = Logger.getLogger(BackupService.class);
 
-    private static final List<String> SUPPORTED_RESOURCE_TYPES = List.of(
-            "S3", "RDS", "DynamoDB", "EFS", "EC2", "EBS",
-            "Aurora", "DocumentDB", "Neptune", "FSx", "VirtualMachine"
-    );
+    /** What AWS answers GetSupportedResourceTypes with, and the types DescribeRegionSettings turns on by default. */
+    static final List<String> SUPPORTED_RESOURCE_TYPES = List.of("Aurora", "CloudFormation", "DSQL", "DocumentDB",
+            "DynamoDB", "EBS", "EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift", "Redshift Serverless", "S3",
+            "SAP HANA on Amazon EC2", "Storage Gateway", "Timestream", "VirtualMachine");
 
     private final StorageBackend<String, BackupVault>     vaultStore;
     private final StorageBackend<String, BackupPlan>      planStore;
