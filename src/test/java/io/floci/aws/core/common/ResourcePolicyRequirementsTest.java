@@ -80,6 +80,19 @@ class ResourcePolicyRequirementsTest {
         assertTrue(ResourcePolicyRequirements.effectiveIn("organizations:DescribeHandshake", handshake));
     }
 
+    /**
+     * Aurora DSQL's guide: "Resource-based policies don't restrict access for the root user". Every other service's
+     * policy restricts the owner's root as any other principal.
+     */
+    @Test
+    void theVendoredFileLeavesTheOwnersRootUnrestrictedByADsqlClusterPolicyAlone() {
+        assertFalse(ResourcePolicyRequirements.restrictsOwnerRoot("arn:aws:dsql:us-east-1:111122223333:cluster/abc"));
+        assertTrue(ResourcePolicyRequirements.restrictsOwnerRoot("arn:aws:s3:::bucket"));
+        assertTrue(ResourcePolicyRequirements.restrictsOwnerRoot("arn:aws:s3:::bucket/key"));
+        assertTrue(ResourcePolicyRequirements.restrictsOwnerRoot(KEY));
+        assertTrue(ResourcePolicyRequirements.restrictsOwnerRoot("*"));
+    }
+
     @Test
     void aServiceTheRequestResourcesTableGivesNoArnFormatOfIsRefused() throws IOException {
         String format = "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}";
@@ -90,14 +103,18 @@ class ResourcePolicyRequirementsTest {
         assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
                 required + "\"unsupported\":[{\"namespace\":\"ssm\"}]}"), formats));
         assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"rootUnrestricted\":[{\"namespace\":\"dsql\"}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
                 required + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[]}]}"), formats));
         assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
                 required + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"s3:GetObject\"]}]}"), formats));
         ResourcePolicyRequirements.Table table = ResourcePolicyRequirements.parse(json(
                 required + "\"unsupported\":[{\"namespace\":\"kms\"}],"
-                        + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"kms:Decrypt\"]}]}"), formats);
+                        + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"kms:Decrypt\"]}],"
+                        + "\"rootUnrestricted\":[{\"namespace\":\"kms\"}]}"), formats);
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy(table, "kms:Decrypt", KEY));
         assertFalse(ResourcePolicyRequirements.givenByNoPolicy(table, "kms:Decrypt", "*"));
+        assertFalse(ResourcePolicyRequirements.restrictsOwnerRoot(table, KEY));
     }
 
     @Test

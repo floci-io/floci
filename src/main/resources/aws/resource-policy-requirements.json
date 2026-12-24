@@ -10,11 +10,12 @@
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/security_iam_service-with-iam.html",
       "https://docs.aws.amazon.com/organizations/latest/userguide/orgs-policy-delegate.html",
       "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html",
+      "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html"
     ],
     "fetcher": "tools/aws/fetch_resource_policy_requirements.py",
-    "retrieved": "2026-12-22",
-    "note": "By the Service Reference's namespace and type, with the paragraph of the AWS page saying so, copied as it stands: each resource type whose own policy must allow a request, which identity policies cannot grant without it within the account either (requirements); each whose grants allow their grantees what policies do not (grants); each permission a type's policy does not give (notEffective); by the Service Reference's namespace, each service whose resources take no resource-based policy, with its page's sentence or its row of the IAM User Guide's table (unsupported); and each service whose resource-based policy gives only the actions its page lists (givenOnly)."
+    "retrieved": "2026-12-24",
+    "note": "By the Service Reference's namespace and type, with the paragraph of the AWS page saying so, copied as it stands: each resource type whose own policy must allow a request, which identity policies cannot grant without it within the account either (requirements); each whose grants allow their grantees what policies do not (grants); each permission a type's policy does not give (notEffective); by the Service Reference's namespace, each service whose resources take no resource-based policy, with its page's sentence or its row of the IAM User Guide's table (unsupported); each service whose resource-based policy gives only the actions its page lists (givenOnly); and each service whose resource-based policies do not restrict the root of the account owning the resource (rootUnrestricted)."
   },
   "requirements": [
     {
@@ -163,6 +164,17 @@
         "aps:PutAlertManagerSilences",
         "aps:QueryMetrics",
         "aps:RemoteWrite"
+      ]
+    }
+  ],
+  "rootUnrestricted": [
+    {
+      "namespace": "dsql",
+      "page": "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html",
+      "paragraph": "The AWS account root user of the account that owns the cluster always retains full access to its own resources, regardless of resource-based policy conditions, including VPC source restrictions. Resource-based policies don't restrict access for the root user. To limit root user access to your clusters, use IAM identity-based policies or avoid using root credentials for database connections. For more information, see Root user best practices for your AWS account.",
+      "says": [
+        "The AWS account root user of the account that owns the cluster always retains full access to its own resources, regardless of resource-based policy conditions, including VPC source restrictions.",
+        "Resource-based policies don't restrict access for the root user."
       ]
     }
   ]
