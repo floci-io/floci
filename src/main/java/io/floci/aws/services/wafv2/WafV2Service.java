@@ -103,7 +103,7 @@ public class WafV2Service {
 
     public synchronized WebAcl createWebAcl(WebAcl acl, String scope, String name, String region) {
         validateScope(scope);
-        requireName(name);
+        requireName("CreateWebACL", name);
         if (findByName(webAclStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException",
                     "AWS WAF couldn't perform the operation because some resource "
@@ -188,7 +188,7 @@ public class WafV2Service {
 
     public IpSet createIpSet(IpSet ipSet, String scope, String name, String region) {
         validateScope(scope);
-        requireName(name);
+        requireName("CreateIPSet", name);
         if (findByName(ipSetStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException", "Duplicate IPSet name: " + name, 400);
         }
@@ -234,7 +234,7 @@ public class WafV2Service {
 
     public RegexPatternSet createRegexPatternSet(RegexPatternSet set, String scope, String name, String region) {
         validateScope(scope);
-        requireName(name);
+        requireName("CreateRegexPatternSet", name);
         if (findByName(regexStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException", "Duplicate RegexPatternSet name: " + name, 400);
         }
@@ -278,7 +278,7 @@ public class WafV2Service {
 
     public synchronized RuleGroup createRuleGroup(RuleGroup group, String scope, String name, String region) {
         validateScope(scope);
-        requireName(name);
+        requireName("CreateRuleGroup", name);
         if (findByName(ruleGroupStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException", "Duplicate RuleGroup name: " + name, 400);
         }
@@ -678,10 +678,11 @@ public class WafV2Service {
         }
     }
 
-    private void requireName(String name) {
+    private void requireName(String operation, String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("WAFInvalidParameterException", "Name is required.", 400);
         }
+        WafV2RequestShapes.checkName(operation, name);
     }
 
     /**
@@ -787,7 +788,7 @@ public class WafV2Service {
      * carried as structured extendedData, matching the real WAFV2 {@code ParameterExceptionField}
      * enum (e.g. {@code IP_ADDRESS}, {@code IP_ADDRESS_VERSION}) rather than a free-text message.
      */
-    private static AwsException invalidParameter(String field, String parameter, String reason) {
+    static AwsException invalidParameter(String field, String parameter, String reason) {
         Map<String, Object> extendedData = new LinkedHashMap<>();
         extendedData.put("Field", field);
         extendedData.put("Parameter", parameter);

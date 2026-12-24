@@ -98,6 +98,8 @@
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
+# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol service is written
+# from, is generated from the botocore model of each such service in the catalog by tools/aws/regen_sdk_models.py.
 # src/main/resources/aws/rest-routes.json, the REST routes IamActionRegistry checks a request no rule
 # maps by, and IamRestRouteCoverageTest checks the rules against, is generated from botocore's models
 # by tools/aws/regen_rest_routes.py. A model it adds also needs make iam-authorized-actions-sync, whose
@@ -137,6 +139,9 @@
 # src/main/resources/aws/aps-eks-access-entry.json, the authentication modes an EKS cluster needs for AMP to make a
 # scraper's access entry and the access entry policy AMP generates, is copied from the AMP user guide's managed
 # collector page by tools/aws/regen_aps_eks_access_entry.py (make aps-eks-access-entry-sync).
+# src/main/resources/aws/eks-access-policy-permissions.json, the Kubernetes permissions each EKS access policy gives,
+# is read from the EKS user guide's page reviewing them, its tables' rows keyed as the AMP guide prints an access
+# entry policy's rules, by tools/aws/regen_eks_access_policy_permissions.py (make eks-access-policy-permissions-sync).
 # src/main/resources/aws/public-access-trusted-keys.json, the condition keys S3, Lambda and Aurora DSQL
 # trust to keep a resource policy that allows everyone from being public, is generated from each
 # service's block public access page and the data type AWS gives each key, which
@@ -236,6 +241,7 @@ PREFIX ?= $(HOME)/.local
         aps-default-scraper-configuration-sync aps-default-scraper-configuration-check \
         aps-default-scraper-configuration-verify \
         aps-eks-access-entry-sync aps-eks-access-entry-check aps-eks-access-entry-verify \
+        eks-access-policy-permissions-sync eks-access-policy-permissions-check eks-access-policy-permissions-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         lambda-permission-conditions-sync lambda-permission-conditions-check lambda-permission-conditions-verify \
@@ -494,10 +500,12 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_redshift_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_resource_groups_shapes.py
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
+	$(PYTHON) tools/aws/regen_wafv2_shapes.py
 	$(PYTHON) tools/aws/regen_ecr_shapes.py
 	$(PYTHON) tools/aws/regen_kms_shapes.py
 	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
 	$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py
+	$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_amp_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
@@ -539,6 +547,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_rpcv2_cbor_shapes.py
 	$(PYTHON) tools/aws/regen_query_services.py
 	$(PYTHON) tools/aws/regen_eventbridgev2_universal_targets.py
+	$(PYTHON) tools/aws/regen_sdk_models.py
 	$(PYTHON) tools/aws/regen_rest_routes.py
 	$(PYTHON) tools/aws/regen_iam_paginators.py
 	$(PYTHON) tools/aws/regen_iam_no_auth_operations.py
@@ -619,6 +628,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Resource Groups request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_wafv2_shapes.py --check || { \
+		echo "error: WAFv2 request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_logs_delivery_shapes.py --check || { \
 		echo "error: Logs delivery request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -643,6 +656,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py --check || { \
 		echo "error: MicroVM image request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py --check || { \
+		echo "error: Lambda event source mapping request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_athena_shapes.py --check || { \
@@ -839,6 +856,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_sdk_models.py --check || { \
+		echo ""; \
+		echo "error: src/main/aws-sdk-models is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_rest_routes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/rest-routes.json is out of date."; \
@@ -885,6 +908,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory aps-quotas-check
 	@$(MAKE) --no-print-directory aps-default-scraper-configuration-check
 	@$(MAKE) --no-print-directory aps-eks-access-entry-check
+	@$(MAKE) --no-print-directory eks-access-policy-permissions-check
 	@$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sts-cloudtrail-shapes.json is out of date."; \
@@ -965,8 +989,11 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 # tools/aws/import_closure.py reads the imports from their source, so a list need not name a module
 # its scripts import.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
+# The Service Reference documents every one of those generators reads come through fetch_references, which gives a
+# namespace listing no operation those its vendored pages pair its actions with (S3 Express One Zone's).
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
+	tools/aws/sources/s3express-permissions.json
 # The namespaces the passed-roles, tag-on-create and request-resources tables read are those Floci's service catalog
 # serves, each as the authorized-actions table's scopeNamespaces gives it.
 SERVED_NAMESPACES_PATHS := tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
@@ -987,6 +1014,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_api_permissions.py \
 	tools/aws/sources/s3tables-required-permissions.json tools/aws/fetch_s3tables_required_permissions.py \
 	tools/aws/test_fetch_s3tables_required_permissions.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \
+	tools/aws/test_fetch_s3express_permissions.py \
 	tools/aws/sources/dynamodb-required-permissions.json tools/aws/fetch_dynamodb_required_permissions.py \
 	tools/aws/test_fetch_dynamodb_required_permissions.py tools/aws/fetch_dynamodb_permissions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
@@ -1014,6 +1043,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_ssm_kms_permissions.py \
 	tools/aws/sources/aps-kms-permissions.json tools/aws/fetch_aps_kms_permissions.py \
 	tools/aws/test_fetch_aps_kms_permissions.py \
+	tools/aws/sources/aps-kafka-exporter-access.json tools/aws/fetch_aps_kafka_exporter_access.py \
+	tools/aws/test_fetch_aps_kafka_exporter_access.py \
 	tools/aws/sources/mwaa-kms-permissions.json tools/aws/fetch_mwaa_kms_permissions.py \
 	tools/aws/test_fetch_mwaa_kms_permissions.py src/main/resources/aws/cfn-handler-permissions.json \
 	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \
@@ -1114,6 +1145,10 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py \
 	tools/aws/sources/s3-object-tag-keys.json tools/aws/fetch_s3_object_tag_keys.py \
 	tools/aws/test_fetch_s3_object_tag_keys.py tools/aws/vendored_sources.py \
+	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
+	tools/aws/test_fetch_s3_access_points.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \
+	tools/aws/test_fetch_s3express_permissions.py \
 	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
@@ -1168,10 +1203,16 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
 	tools/aws/test_fetch_kms_attestation.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
+	tools/aws/sources/bedrock-agentcore-condition-keys.json tools/aws/fetch_bedrock_agentcore_conditions.py \
+	tools/aws/test_fetch_bedrock_agentcore_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
+	tools/aws/sources/s3express-condition-keys.json tools/aws/fetch_s3express_conditions.py \
+	tools/aws/test_fetch_s3express_conditions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
@@ -1226,6 +1267,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ec2_conditions.py \
 	tools/aws/sources/ssm-session-permissions.json tools/aws/fetch_ssm_session_permissions.py \
 	tools/aws/test_fetch_ssm_session_permissions.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
 	tools/aws/test_fetch_ssm_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
@@ -1250,6 +1293,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
 	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
 	tools/aws/test_fetch_ses_address_conditions.py \
+	tools/aws/sources/ses-override-permissions.json tools/aws/fetch_ses_override_permissions.py \
+	tools/aws/test_fetch_ses_override_permissions.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
@@ -1263,6 +1308,10 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_apigateway_tag_inheritance.py \
 	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
 	tools/aws/test_fetch_s3_tag_inheritance.py \
+	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
+	tools/aws/test_fetch_s3_access_points.py \
+	tools/aws/sources/s3express-access-points.json tools/aws/fetch_s3express_access_points.py \
+	tools/aws/test_fetch_s3express_access_points.py \
 	tools/aws/sources/s3-typed-tag-keys.json tools/aws/fetch_s3_typed_tag_keys.py \
 	tools/aws/test_fetch_s3_typed_tag_keys.py \
 	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \
@@ -1302,6 +1351,14 @@ APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS := src/main/resources/aws/aps-default-sc
 APS_EKS_ACCESS_ENTRY_PATHS := src/main/resources/aws/aps-eks-access-entry.json tools/aws/regen_aps_eks_access_entry.py \
 	tools/aws/test_regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py tools/aws/request_shapes.py \
 	tools/aws/regen_partitions.py tools/aws/requirements.txt
+# The rules are keyed as the AMP guide prints its access entry policy's, so that file is a source too, the access
+# scopes are named as botocore's EKS model names them, and the page and botocore helpers are the access entry
+# generator's, which it imports.
+EKS_ACCESS_POLICY_PERMISSIONS_PATHS := src/main/resources/aws/eks-access-policy-permissions.json \
+	tools/aws/regen_eks_access_policy_permissions.py tools/aws/test_regen_eks_access_policy_permissions.py \
+	tools/aws/regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py \
+	src/main/resources/aws/aps-eks-access-entry.json tools/aws/request_shapes.py tools/aws/regen_partitions.py \
+	tools/aws/requirements.txt
 SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
 	tools/aws/sources/sns-source-keys.json tools/aws/fetch_sns_source_keys.py \
 	tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
@@ -1392,7 +1449,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1465,6 +1522,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(APS_EKS_ACCESS_ENTRY_PATHS)" "the access entry AMP makes for a scraper"; then \
 		$(MAKE) --no-print-directory aps-eks-access-entry-verify || apseksaccess=$$?; \
 	fi; \
+	if covers "$(EKS_ACCESS_POLICY_PERMISSIONS_PATHS)" "the Kubernetes permissions EKS access policies give"; then \
+		$(MAKE) --no-print-directory eks-access-policy-permissions-verify || eksaccesspolicies=$$?; \
+	fi; \
 	if covers "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; then \
 		$(MAKE) --no-print-directory public-access-trusted-keys-verify || publicaccess=$$?; \
 	fi; \
@@ -1530,6 +1590,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
 			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] || [ $$apseksaccess -ne 0 ] \
+			|| [ $$eksaccesspolicies -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
@@ -1572,6 +1633,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$apsquotas -ne 0 ]; then echo "       the quotas AMP gives a workspace, see its message above"; fi; \
 		if [ $$apsscraperconfig -ne 0 ]; then echo "       the default scraper configuration AMP gives, see its message above"; fi; \
 		if [ $$apseksaccess -ne 0 ]; then echo "       the access entry AMP makes for a scraper, see its message above"; fi; \
+		if [ $$eksaccesspolicies -ne 0 ]; then echo "       the Kubernetes permissions EKS access policies give, see its message above"; fi; \
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
@@ -2127,3 +2189,17 @@ aps-eks-access-entry-check: ## CI gate (offline): the vendored access entry AMP 
 
 aps-eks-access-entry-verify: ## CI gate (online): the vendored access entry AMP makes for a scraper must still be what the AMP user guide says
 	$(PYTHON) tools/aws/regen_aps_eks_access_entry.py --verify
+
+eks-access-policy-permissions-sync: ## Regenerate src/main/resources/aws/eks-access-policy-permissions.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py
+
+eks-access-policy-permissions-check: ## CI gate (offline): the vendored permissions of the EKS access policies must be well formed
+	@$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/eks-access-policy-permissions.json is malformed."; \
+		echo "       Run 'make eks-access-policy-permissions-sync' and commit the result."; \
+		exit 1; \
+	}
+
+eks-access-policy-permissions-verify: ## CI gate (online): the vendored permissions of the EKS access policies must still be what the EKS user guide says
+	$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py --verify

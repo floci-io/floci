@@ -81,6 +81,7 @@ def test_each_sentence_row_requirement_and_key_list_is_copied_with_what_it_names
                   'Permission for the ses:ApplyTrackingConfigurationOverrides action. This action has no SES resource '
                   'of its own, so you must grant it on "Resource": "*".'],
         "own": ["ses:SendEmail", "ses:SendBulkEmail"],
+        "on": ["identity", "configuration-set"],
         "action": "ses:ApplyTrackingConfigurationOverrides"}]
     assert built["conditionKeys"] == [{
         "sentence": "To allow some tracking overrides but not others, use the following condition keys with the "
@@ -111,6 +112,8 @@ def test_every_requirement_and_key_list_of_the_page_is_copied():
     ((PARAMETER, MEMBERS, TABLE, requires(OWN), keys()), "not the send's own permission"),
     ((PARAMETER, MEMBERS, TABLE, requires(OWN, ANYWHERE, ANYWHERE), keys()), "not the send's own permission"),
     ((PARAMETER, MEMBERS, TABLE, requires(OWN, ANYWHERE.replace('"Resource": "*"', "the configuration set")),
+      keys()), "not the send's own permission"),
+    ((PARAMETER, MEMBERS, TABLE, requires(OWN.replace("identity and configuration set", "identity"), ANYWHERE),
       keys()), "not the send's own permission"),
     ((PARAMETER, MEMBERS, TABLE, requires(), keys(KEYS_LIST[0], "<p>Any tracking setting</p>")),
      "not condition keys"),

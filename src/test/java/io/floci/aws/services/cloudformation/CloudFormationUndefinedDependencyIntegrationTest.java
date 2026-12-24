@@ -296,6 +296,44 @@ class CloudFormationUndefinedDependencyIntegrationTest {
         assertValidationError(sub, "Template error: instance of Fn::Sub references invalid resource attribute Missing.Arn");
     }
 
+    /**
+     * An Fn::GetAtt in Outputs must name a resource too. AWS's emulator evaluation suite records it
+     * for ValidateTemplate (validate-template-named-iam-and-dangling-getatt) and for CreateStack
+     * (check_deploy_stream_getatt_undeclared_logical_id_rejected).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"!GetAtt GhostFn.Arn", "{Fn::GetAtt: [GhostFn, Arn]}"})
+    void validateTemplateRejectsAGetAttInOutputsOnAResourceTheTemplateDoesNotDeclare(String read) {
+        String template = """
+                Resources:
+                  Queue: {Type: 'AWS::SQS::Queue'}
+                Outputs:
+                  QueueArn:
+                    Value: %s
+                """.formatted(read);
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> validate(template));
+
+        assertValidationError(error, "Template error: instance of Fn::GetAtt references undefined resource GhostFn");
+        validate(template.replace("GhostFn", "Queue"));
+    }
+
+    @Test
+    void createRejectsAGetAttInOutputsOnAResourceTheTemplateDoesNotDeclare() {
+        String template = """
+                Resources:
+                  Queue: {Type: 'AWS::SQS::Queue'}
+                Outputs:
+                  QueueArn:
+                    Value: {Fn::GetAtt: [GhostFn, Arn]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertValidationError(error, "Template error: instance of Fn::GetAtt references undefined resource GhostFn");
+        CloudFormationException absent = assertThrows(CloudFormationException.class,
+                () -> cfn.describeStacks(request -> request.stackName(name)));
+        assertTrue(absent.awsErrorDetails().errorMessage().contains("does not exist"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", "Transform: ExampleMacro\n"})
     void validateTemplateRejectsADependsOnTargetThatIsNoResource(String transform) {
@@ -323,6 +361,9 @@ class CloudFormationUndefinedDependencyIntegrationTest {
                     Type: AWS::SQS::Queue
                     Properties:
                       QueueName: {Ref: DeclaredByTheMacro}
+                Outputs:
+                  Arn:
+                    Value: {Fn::GetAtt: [DeclaredByTheMacro, Arn]}
                 """);
     }
 

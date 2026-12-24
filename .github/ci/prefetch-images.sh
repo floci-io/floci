@@ -202,21 +202,22 @@ starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/py
 # EmrServerlessCustomImageNightlyIntegrationTest builds its custom image on it,
 # EmrFlociContainerNightlyIntegrationTest runs a cluster's steps in it from Floci in a container,
 # EmrPigStepsNightlyIntegrationTest a cluster's Pig steps, EmrAppUiNightlyIntegrationTest a MapReduce step,
-# EmrClusterShrinkNightlyIntegrationTest a cluster shrink, and EmrTrinoNightlyIntegrationTest a cluster's trino-cli
-# steps.
+# EmrClusterShrinkNightlyIntegrationTest a cluster shrink, EmrTrinoNightlyIntegrationTest a cluster's trino-cli
+# steps, and EmrZeppelinNightlyIntegrationTest a cluster's Zeppelin server and its Spark interpreter.
 starts EmrDockerRunnerNightlyIntegrationTest EmrHiveStepsNightlyIntegrationTest EmrServerlessCustomImageNightlyIntegrationTest \
     EmrFlociContainerNightlyIntegrationTest EmrPigStepsNightlyIntegrationTest EmrNotebookExecutionNightlyIntegrationTest \
     EmrAppUiNightlyIntegrationTest EmrClusterShrinkNightlyIntegrationTest EmrTrinoNightlyIntegrationTest \
+    EmrZeppelinNightlyIntegrationTest \
     && ecr public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest
 # EmrServerlessHiveDockerNightlyIntegrationTest runs EMR Serverless Hive job runs, and EmrHiveStepsNightlyIntegrationTest EMR
 # Hive steps, in the emr-7.5.0 Hive image the runner's default Hive template names, 2.7 GB; every EMR cluster runs its
 # HDFS in it, EmrDockerRunnerNightlyIntegrationTest's and the nightly EmrFlociContainerNightlyIntegrationTest's,
-# EmrPigStepsNightlyIntegrationTest's and EmrSessionServerNightlyIntegrationTest's included (an emr-spark-* cluster's
-# Hadoop comes from it too).
+# EmrPigStepsNightlyIntegrationTest's, EmrSessionServerNightlyIntegrationTest's and EmrZeppelinNightlyIntegrationTest's
+# included (an emr-spark-* cluster's Hadoop comes from it too).
 starts EmrServerlessHiveDockerNightlyIntegrationTest EmrHiveStepsNightlyIntegrationTest EmrDockerRunnerNightlyIntegrationTest \
     EmrFlociContainerNightlyIntegrationTest EmrPigStepsNightlyIntegrationTest EmrSessionServerNightlyIntegrationTest \
     EmrNotebookExecutionNightlyIntegrationTest EmrAppUiNightlyIntegrationTest EmrClusterShrinkNightlyIntegrationTest \
-    EmrTrinoNightlyIntegrationTest \
+    EmrTrinoNightlyIntegrationTest EmrZeppelinNightlyIntegrationTest \
     && ecr public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest
 # EmrTrinoNightlyIntegrationTest runs a cluster's Trino coordinator from the Trino project's image of emr-7.5.0's
 # Trino, 446, about 1 GB, from Docker Hub.
@@ -300,7 +301,7 @@ fi
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
-grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
+grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest|DmsMySqlCdcToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
 grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
@@ -392,6 +393,8 @@ fi
 starts RedshiftFederatedMysqlDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
 # DmsMySqlToRedshiftDockerNightlyIntegrationTest loads a DMS task from RDS MySQL at its default version.
 starts DmsMySqlToRedshiftDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
+# DmsMySqlCdcToRedshiftDockerNightlyIntegrationTest replicates MySQL binlog changes to Redshift.
+starts DmsMySqlCdcToRedshiftDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
 # RdsMysqlIamUserDockerNightlyIntegrationTest logs IAM users in to MySQL at its default version and at 8.4, and to
 # MariaDB at its default.
 if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then

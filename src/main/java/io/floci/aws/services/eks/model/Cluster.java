@@ -179,6 +179,28 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean createdWithAutoModeCompute;
 
+    /**
+     * The ARN of the IAM user or role that created the cluster, whose access entry EKS makes when the cluster has
+     * access entries and {@code bootstrapClusterCreatorAdminPermissions} on: as it is created, or once an update turns
+     * access entries on. Null for a cluster another kind of caller created, or one stored before Floci recorded it.
+     * Internal metadata omitted from AWS API responses.
+     */
+    @JsonProperty("creatorPrincipalArn")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String creatorPrincipalArn;
+
+    /**
+     * The role ID or user ID IAM had for {@link #creatorPrincipalArn} as the cluster was created. EKS stores a
+     * principal's ID with its access entry, so a principal deleted and created again under the same ARN, whose ID
+     * differs, isn't the one the entry is for (the user guide: "Even though you don't see the IAM principal's roleID or
+     * userID for an access entry, Amazon EKS stores it with the access entry"); the creator's entry is made for the
+     * principal with this ID only. Null when IAM had no such principal. Internal metadata omitted from AWS API
+     * responses.
+     */
+    @JsonProperty("creatorPrincipalId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String creatorPrincipalId;
+
     private AccessConfig accessConfig;
 
     @JsonProperty("computeConfig")
@@ -238,6 +260,11 @@ public class Cluster {
     public void setCreatedWithAutoModeCompute(Boolean createdWithAutoModeCompute) {
         this.createdWithAutoModeCompute = createdWithAutoModeCompute;
     }
+
+    public String getCreatorPrincipalArn() { return creatorPrincipalArn; }
+    public void setCreatorPrincipalArn(String creatorPrincipalArn) { this.creatorPrincipalArn = creatorPrincipalArn; }
+    public String getCreatorPrincipalId() { return creatorPrincipalId; }
+    public void setCreatorPrincipalId(String creatorPrincipalId) { this.creatorPrincipalId = creatorPrincipalId; }
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -370,6 +397,8 @@ public class Cluster {
         c.defaultStorageClass = this.defaultStorageClass;
         c.joinedInstanceIds = this.joinedInstanceIds != null ? new ConcurrentHashMap<>(this.joinedInstanceIds) : null;
         c.createdWithAutoModeCompute = this.createdWithAutoModeCompute;
+        c.creatorPrincipalArn = this.creatorPrincipalArn;
+        c.creatorPrincipalId = this.creatorPrincipalId;
         c.accessConfig = this.accessConfig;
         c.computeConfig = this.computeConfig;
         c.storageConfig = this.storageConfig;

@@ -174,10 +174,20 @@ With IAM enforcement on, the policy takes part in deciding a request on the clus
 as other services' resource-based policies do (see [IAM](iam.md#resource-based-policies)): its explicit `Deny` refuses
 a caller of the cluster's own account. MSK's operations still find a cluster only in the caller's account, so a call
 of another account that the policy allows, such as the multi-VPC connectivity calls the MSK Developer Guide grants
-that way, answers `NotFoundException`.
+that way, answers `NotFoundException`. A topic or consumer group of the cluster,
+`topic/<cluster name>/<cluster uuid>/<topic>` or `group/<cluster name>/<cluster uuid>/<group>`, is decided by the
+cluster's policy too, where the Amazon Managed Service for Prometheus user guide has it grant a scraper's role
+`kafka-cluster` actions on them; a transactional ID gets nothing from it.
 
 Floci does not decide Kafka connections with the policy: the brokers take plaintext clients without IAM
-authentication. A serverless cluster accepts a policy with `kafka-cluster` actions, which AWS refuses.
+authentication. What an AMP scraper's managed Kafka exporter reads is decided with it, by Floci, as the
+[Amazon Managed Service for Prometheus](managed-prometheus.md#vpc-source-and-the-managed-kafka-exporter) page
+describes.
+
+A serverless cluster refuses a policy with `kafka-cluster` actions, as that guide says: "Serverless clusters do not
+accept cluster policies with kafka-cluster actions". A statement whose `Action` names or matches one, `*` included and
+whatever the case of its letters, or whose `NotAction` leaves one out, is refused with a 400 naming `policy`, whose
+text is Floci's.
 
 ## Open monitoring
 

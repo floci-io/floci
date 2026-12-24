@@ -83,8 +83,8 @@ class DmsEndpointResolverTest {
                             + "/" + password);
                     return mock(Connection.class);
                 });
-        resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), connector, redshiftTargets,
-                new RoleSecretReader(secretsManager, authorizer, JSON));
+        resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), gate, backendEndpoints, connector,
+                redshiftTargets, new RoleSecretReader(secretsManager, authorizer, JSON));
     }
 
     private static ObjectNode endpoint(String json) {

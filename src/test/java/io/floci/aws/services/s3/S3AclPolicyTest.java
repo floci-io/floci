@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class S3AclPolicyTest {
 
+    private static final String AUTHENTICATED_USERS_GROUP_URI =
+            "http://acs.amazonaws.com/groups/global/AuthenticatedUsers";
+
     @Test
     void parsesGrantFromAccessControlList() {
         S3AclPolicy policy = parse(acl(groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "READ")));
@@ -110,6 +113,79 @@ class S3AclPolicyTest {
         }
     }
 
+    /** S3 answers the ACL it enforces while it ignores public ACLs: the grants to the public groups left out. */
+    @Test
+    void theGrantsToThePublicGroupsAreLeftOutOfTheEnforcedAcl() {
+        String owner = canonicalUserGrant("owner-id", "FULL_CONTROL");
+        String acl = acl(owner, groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "READ"),
+                groupGrant(AUTHENTICATED_USERS_GROUP_URI, "WRITE"));
+
+        S3AclPolicy enforced = parse(S3AclPolicy.withoutPublicGroupGrants(acl));
+
+        assertEquals(1, enforced.grants().size());
+        assertTrue(enforced.grants().getFirst().grantee().isCanonicalUser("owner-id"));
+        assertEquals(acl(owner), S3AclPolicy.withoutPublicGroupGrants(acl(owner)));
+    }
+
+    @Test
+    void aPredefinedGroupTheGuideDoesNotCallPublicKeepsItsGrant() {
+        String logDelivery = groupGrant("http://acs.amazonaws.com/groups/s3/LogDelivery", "WRITE");
+        String acl = acl(logDelivery, groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ"));
+
+        S3AclPolicy enforced = parse(S3AclPolicy.withoutPublicGroupGrants(acl));
+
+        assertEquals(1, enforced.grants().size());
+        assertEquals("http://acs.amazonaws.com/groups/s3/LogDelivery", enforced.grants().getFirst().grantee().uri());
+    }
+
+    @Test
+    void aPublicGroupWrittenWithACharacterReferenceIsLeftOutToo() {
+        String owner = canonicalUserGrant("owner-id", "FULL_CONTROL");
+        String acl = acl(owner, groupGrant("http://acs.amazonaws.com/groups/global/All&#85;sers", "READ"));
+
+        S3AclPolicy enforced = parse(S3AclPolicy.withoutPublicGroupGrants(acl));
+
+        assertEquals(1, enforced.grants().size());
+        assertTrue(enforced.grants().getFirst().grantee().isCanonicalUser("owner-id"));
+    }
+
+    @Test
+    void theEnforcedAclKeepsItsNamespaceOwnerAndTheOtherGrants() {
+        String acl = """
+                <s3:AccessControlPolicy xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/">
+                  <s3:Owner><s3:ID>owner-id</s3:ID><s3:DisplayName>owner</s3:DisplayName></s3:Owner>
+                  <s3:AccessControlList>
+                    <s3:Grant>
+                      <s3:Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                          xsi:type="AmazonCustomerByEmail">
+                        <s3:EmailAddress>user@example.com</s3:EmailAddress>
+                      </s3:Grantee>
+                      <s3:Permission>READ_ACP</s3:Permission>
+                    </s3:Grant>
+                    <s3:Grant>
+                      <s3:Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group">
+                        <s3:URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</s3:URI>
+                      </s3:Grantee>
+                      <s3:Permission>READ</s3:Permission>
+                    </s3:Grant>
+                  </s3:AccessControlList>
+                </s3:AccessControlPolicy>
+                """;
+
+        assertEquals("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                + "<Owner><ID>owner-id</ID><DisplayName>owner</DisplayName></Owner><AccessControlList><Grant>"
+                + "<Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"AmazonCustomerByEmail\">"
+                + "<EmailAddress>user@example.com</EmailAddress></Grantee><Permission>READ_ACP</Permission></Grant>"
+                + "</AccessControlList></AccessControlPolicy>", S3AclPolicy.withoutPublicGroupGrants(acl));
+    }
+
+    @Test
+    void anAclThatDoesNotParseIsReturnedAsStored() {
+        String unreadable = "<AccessControlPolicy><AccessControlList>";
+
+        assertEquals(unreadable, S3AclPolicy.withoutPublicGroupGrants(unreadable));
+    }
+
     private static String acl(String... grants) {
         return """
                 <AccessControlPolicy>
@@ -118,6 +194,17 @@ class S3AclPolicyTest {
                   </AccessControlList>
                 </AccessControlPolicy>
                 """.formatted(String.join("\n", grants));
+    }
+
+    private static String canonicalUserGrant(String id, String permission) {
+        return """
+                <Grant>
+                  <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser">
+                    <ID>%s</ID>
+                  </Grantee>
+                  <Permission>%s</Permission>
+                </Grant>
+                """.formatted(id, permission);
     }
 
     private static String groupGrant(String groupUri, String permission) {

@@ -295,6 +295,35 @@ SDL field auth: unmarked fields require the API **default** mode. Additional mod
 
 Duplicate `API_KEY` / `AWS_IAM` / `AWS_LAMBDA` (and the same Cognito pool or OIDC issuer) between default and additional providers is rejected on create/update with management 400 `BadRequestException`: `Authentication type {TYPE} for additional authentication provider {N} already specified on the API. It can only be specified once.` (`N` is 1-based in `additionalAuthenticationProviders`).
 
+#### Trust an external Cognito pool
+
+By default, AppSync accepts Cognito tokens only from local pools. To share a sign-in environment,
+set `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE` (`floci.services.appsync.trusted-cognito-pools-file`)
+to a JSON file readable by Floci. For Docker, mount the file read-only and use its container path.
+
+For each external pool, copy the exact issuer and the public signing keys from its trusted
+`/.well-known/jwks.json` document. Replace the example modulus with the actual value.
+
+```json
+[
+  {
+    "awsRegion": "us-east-1",
+    "userPoolId": "us-east-1_example",
+    "issuer": "http://localhost:4567/us-east-1_example",
+    "keys": [
+      {"kid": "example", "kty": "RSA", "use": "sig", "alg": "RS256", "n": "<modulus>", "e": "AQAB"}
+    ]
+  }
+]
+```
+
+Configure the API's `AMAZON_COGNITO_USER_POOLS` provider with the same `awsRegion` and
+`userPoolId`. A local pool with that ID takes precedence. Otherwise the token must match the
+pinned issuer and a listed signing key, and pass the usual subject, expiry and client checks.
+AppSync never fetches keys from the token's issuer. Update the file and restart Floci when
+keys rotate. An unreadable file, a duplicate pool or key ID within a pool, or an invalid
+signing key prevents startup.
+
 ## Resolver execution
 
 A field with an `APPSYNC_JS` resolver is executed, not stubbed: the resolver's own code runs, its
@@ -687,6 +716,7 @@ These AWS AppSync capabilities are not yet implemented and are tracked in future
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_APPSYNC_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE` | unset | [External Cognito issuers and public keys](#trust-an-external-cognito-pool) |
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL resolver template may execute |
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL resolver template may render |
 | `FLOCI_SERVICES_APPSYNC_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL resolver template may spend evaluating |

@@ -40,7 +40,7 @@ public final class LocalOidcIssuer implements AutoCloseable {
     public static LocalOidcIssuer start() throws IOException, GeneralSecurityException {
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, 0), 0);
         LocalOidcIssuer issuer = new LocalOidcIssuer(server, rsaKeys());
-        RSAPublicKey key = (RSAPublicKey) issuer.keys.getPublic();
+        RSAPublicKey key = issuer.publicKey();
         server.createContext("/.well-known/openid-configuration", exchange -> issuer.respond(exchange,
                 "{\"issuer\":\"" + issuer.url() + "\",\"jwks_uri\":\"" + issuer.url() + "/jwks\"}"));
         server.createContext("/jwks", exchange -> issuer.respond(exchange,
@@ -56,6 +56,10 @@ public final class LocalOidcIssuer implements AutoCloseable {
 
     public String keyId() {
         return keyId;
+    }
+
+    public RSAPublicKey publicKey() {
+        return (RSAPublicKey) keys.getPublic();
     }
 
     /** How many requests the issuer answered, for its discovery document and its keys together. */

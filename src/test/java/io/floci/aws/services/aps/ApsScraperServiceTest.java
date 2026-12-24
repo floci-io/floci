@@ -711,6 +711,10 @@ class ApsScraperServiceTest {
         assertEquals(List.of(scraperId, scraperId), collectors.started);
         assertEquals(1, collectors.refreshes);
         assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+        // Catches: a scraper whose entry was stored before its rules were kept with it never given them again, which
+        // leaves its collector allowed nothing once Floci is upgraded.
+        verify(accessEntries, times(2)).grant(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
     }
 
     @Test
@@ -724,6 +728,30 @@ class ApsScraperServiceTest {
         Scraper described = service.describeScraper(REGION, scraperId);
         assertEquals("UPDATE_FAILED", described.getStatus());
         assertEquals("The workspace " + WORKSPACE + " does not exist.", described.getStatusReason());
+        // The restart gives the entry before it starts the collector, as the create did.
+        verify(accessEntries, times(2)).grant(anyString(), anyString(), any());
+    }
+
+    // Catches: a collector restarted without its access entry, which a failed grant once left running with the
+    // scraper ACTIVE and no tick to try again, since a tick restarts only a scraper that runs no collector.
+    @Test
+    void aFailedGrantLeavesTheCollectorDownForTheNextTickToRestartWithItsEntry() {
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        collectors.running.clear();
+        doThrow(new IllegalStateException("storage")).doNothing().when(accessEntries)
+                .grant(anyString(), anyString(), any());
+
+        service.reconcile();
+
+        assertEquals(List.of(scraperId), collectors.started);
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+
+        service.reconcile();
+
+        assertEquals(List.of(scraperId, scraperId), collectors.started);
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+        verify(accessEntries, times(3)).grant(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
     }
 
     @Test

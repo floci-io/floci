@@ -888,11 +888,13 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
     monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
     monkeypatch.setattr(r, "DEFAULT_SOURCES", ())
+    monkeypatch.setattr(r, "ALIKE_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1123,6 +1125,68 @@ def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_a
          "request": {"SendThing": {"paths": ["Source"]}}}]}))
     with pytest.raises(ValueError, match="names a resource by svc:FromAddress, which it reads from no request"):
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+
+
+ALIKE = {"sentence": "Permission to send, such as svc:SendThing or svc:SendMany on the thing that the request uses.",
+         "category": "Tracking", "items": [], "own": ["svc:SendThing", "svc:SendMany"], "on": ["thing"],
+         "action": "svc:ApplyOverrides"}
+COVERS = ("<p>It is the ARN of the identity that is associated with the sending authorization policy that permits you "
+          "to use the email address specified in the <code>FromAddress</code> parameter.</p>")
+
+
+def alike_build(isolated, tmp_path, requirements: list[dict], many: dict[str, str] | None = None,
+                described: str = "<p>The \"From\" address.</p>") -> tuple[dict, Path]:
+    """SendThing checked on the thing its FromAddress names unless its FromArn names one, as a source reads the key,
+    and a source naming sends checked alike on what their request uses (`requirements`), with SendMany's request
+    (`many`, SendThing's where not given), its FromAddress documented as `described`."""
+    api = model({"SendThing": {"FromAddress": "String", "FromArn": "String"},
+                 "SendMany": many or {"FromAddress": "String", "FromArn": "String"}}, protocol="rest-json")
+    for name in ("SendThing", "SendMany"):
+        members = api["shapes"][name + "In"]["members"]
+        if "FromArn" in members:
+            members["FromArn"]["documentation"] = COVERS
+        if "FromAddress" in members:
+            members["FromAddress"]["documentation"] = described if name == "SendMany" else "<p>The \"From\" address. </p>"
+    root = tmp_path / f"alike-{len(list(tmp_path.iterdir()))}"
+    write_models(root, {"svc": api})
+    keys = root / "keys.json"
+    keys.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {"SendThing": {"paths": ["FromAddress"]}}}]}))
+    overrides = root / "overrides.json"
+    overrides.write_text(json.dumps({"requirements": requirements}))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (SimpleNamespace(__name__="fetch_svc", OUTPUT=keys,
+                                                                 MODEL=Path("svc/2020-01-01")),))
+    isolated.setattr(r, "ALIKE_SOURCES", (SimpleNamespace(__name__="fetch_overrides", OUTPUT=overrides),))
+    return r.build([reference("svc", {"SendThing": ["thing"], "SendMany": ["thing"]}, {"thing": FORMATS["thing"]})],
+                   "test", root, "botocore test"), root
+
+
+def test_a_send_a_source_says_is_checked_alike_with_another_reads_its_key_as_that_one_does(isolated, tmp_path):
+    # SES's configuration overrides page: "Permission to send the email, such as ses:SendEmail or ses:SendBulkEmail
+    # on the identity and configuration set that the request uses", so v2's SendBulkEmail is checked on the identity
+    # of its FromEmailAddress as v2's SendEmail is, its own FromEmailAddressIdentityArn covering the address. A
+    # documentation differing in markup and spacing alone is the same.
+    document, root = alike_build(isolated, tmp_path, [ALIKE])
+    spec = {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress",
+            "unless": [{"member": "FromArn", "covers": "FromAddress"}], "apis": ["rest-json/2020-01-01"]}
+    assert document["keyResources"] == {"svc:SendMany": [{**spec, "readAs": "svc:SendThing"}],
+                                        "svc:SendThing": [spec]}
+    assert r.validate(document) == []
+    assert r.derive(document, root) == []
+    for read_as in ("svc:SendMany", "svc:SendNone"):
+        document["keyResources"]["svc:SendMany"][0]["readAs"] = read_as
+        assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), read_as
+    # A type the source names not, or a send it names not, is read alike with none.
+    for requirement in ({**ALIKE, "on": ["set"]}, {**ALIKE, "own": ["svc:SendThing"]}):
+        assert "svc:SendMany" not in alike_build(isolated, tmp_path, [requirement])[0]["keyResources"]
+
+
+@pytest.mark.parametrize("many,described", [({"FromArn": "String"}, "<p>The \"From\" address.</p>"),
+                                            ({"FromAddress": "String", "FromArn": "String"}, "<p>The reply-to.</p>")])
+def test_a_send_named_alike_whose_request_carries_not_the_member_the_key_is_read_from_is_refused(isolated, tmp_path,
+                                                                                                 many, described):
+    with pytest.raises(ValueError, match="its rest-json/2020-01-01 request carries no FromAddress as svc:SendThing's does"):
+        alike_build(isolated, tmp_path, [ALIKE], many, described)
 
 
 def defaulting(tmp_path, defaults: list[dict], applied: list[dict] | None = None) -> SimpleNamespace:
@@ -4941,12 +5005,25 @@ def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type(
     assert r.with_made([database, group], "svc:ModifyDBInstance", formats) == [database, group]
 
 
-def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
-    formats = {"rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}"}}
+def test_a_key_whose_row_gives_it_the_tags_attached_to_a_resource_is_the_tag_of_the_one_type_listing_it():
+    """RDS's rows say `rds:pg-tag/${TagKey}` holds "the tag attached to a DB parameter group", and `rds:req-tag/` the
+    tags "that can be used to tag a resource", which no resource holds."""
+    formats = {"rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}",
+                       "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}"}}
     documents = [{"Name": "rds", "Resources": [{"Name": "pg", "ConditionKeys": [
         "aws:ResourceTag/${TagKey}", "rds:pg-tag/${TagKey}", "rds:pg-tag/tag-key",
-        "rds:req-tag/${TagKey}", "rds:db-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
+        "rds:req-tag/${TagKey}", "rds:new-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
+    documents[0]["Resources"].append({"Name": "db", "ConditionKeys": ["rds:pg-tag/${TagKey}"]})
+    with pytest.raises(ValueError, match="rds:pg-tag/.*on several types"):
+        r.resource_tag_keys(documents, formats)
+
+
+def test_the_vendored_table_reads_a_db_instances_keys_from_its_record():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["rds"]
+    assert list(keys) == ["db"]
+    assert keys["db"]["rds:DatabaseClass"] == {"member": "DBInstanceClass", "requestFirst": True}
+    assert keys["db"]["rds:Piops"] == {"member": "Iops", "unset": "0", "requestFirst": True}
 
 
 def test_a_key_in_the_format_a_vendored_page_gives_is_the_tag_of_the_one_type_listing_it(tmp_path, monkeypatch):
@@ -7428,6 +7505,7 @@ def test_an_s3_object_is_under_the_bucket_its_example_s_object_lies_in(tmp_path,
                "objectExample": {"resource": "arn:aws:s3:::aws-s3-demo/*"}}
     source.write_text(json.dumps(written), encoding="utf-8")
     monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"s3": source})
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
     formats = {"s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
                       "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
                       "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}}
@@ -8407,3 +8485,226 @@ def test_a_variable_no_member_names_takes_each_value_the_guide_gives_beside_a_po
     for wrong in ({"RoleName": []}, {"RoleName": ["Admin", "Admin"]}, {"EnvironmentName": ["a"]}, {}):
         assert any("takes one of" in problem for problem in
                    r._resource_problems("svc:Login", {**row, "oneOf": wrong}, {"rbac-role"}, formats)), wrong
+
+
+ACCESS_POINT_FORMATS = {"bucket": "arn:${Partition}:s3:::${BucketName}",
+                        "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+                        "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+                        "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"
+                                             "/object/${ObjectName}"}
+ACCESS_POINT_OPERATIONS = {"s3:GetObject": {"types": ["accesspointobject", "object"]},
+                           "s3:ListObjects": {"types": ["accesspoint", "bucket"]},
+                           "s3:PutBucketPolicy": {"types": ["bucket"]},
+                           "s3:GetBucketObjectLockConfiguration": {"types": ["bucket"]},
+                           "s3:CreateAccessPoint": {"types": ["accesspoint"]}}
+TAKES_AN_ACCESS_POINT = ("<p>When you use this action with an access point for general purpose buckets, you must provide "
+                         "the alias of the access point in place of the bucket name or specify the access point ARN.</p>")
+
+
+def access_point_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on access points say, as tools/aws/fetch_s3_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3_access_points.py"},
+            "permit": [{"through": "access point", "underlying": ["bucket", "Amazon FSx file system"]}],
+            "formats": [{"things": "Access point ARNs", "format": "arn:aws:s3:{region}:{account-id}:accesspoint/{resource}"},
+                        {"things": "ARNs for objects accessed through an access point",
+                         "format": "arn:aws:s3:{region}:{account-id}:accesspoint/{access-point-name}/object/{resource}"}],
+            "encodes": [{"encoded": ["the access point's AWS Region", "the AWS account ID of the access point's owner"]}],
+            "keys": [{"key": "s3:DataAccessPointArn", "matches": "an access point ARN"},
+                     {"key": "s3:DataAccessPointAccount", "matches": "the account ID of the owner of an access point"},
+                     {"key": "s3:AccessPointNetworkOrigin", "matches": "the network origin, either Internet or VPC"}],
+            "operations": [{"operation": "ListObjects", "column": "Access point attached to an S3 bucket",
+                            "said": "Supported"},
+                           {"operation": "ListObjects", "column": "Access point attached to an FSx for ONTAP or FSx "
+                            "for OpenZFS volume", "said": "Supported"},
+                           {"operation": "PutBucketPolicy", "column": "Access point attached to an S3 bucket",
+                            "said": "Not supported"},
+                           {"operation": "PutBucketPolicy", "column": "Access point attached to an FSx for ONTAP or "
+                            "FSx for OpenZFS volume", "said": "Supported. For supported combinations, see its guide."},
+                           {"operation": "Presign", "column": "Access point attached to an S3 bucket",
+                            "said": "Supported"}],
+            "resourceTags": [{"key": "aws:ResourceTag", "via": "access point ARN", "covers": "access point"}],
+            **changed}
+
+
+def access_point_model() -> dict:
+    """An S3 model whose GetObject documents its Bucket as taking an access point, whose GetAccessPoint answers the
+    network origin botocore documents by whether a VPC configuration is specified, and whose VPC configuration's VpcId
+    confines the connections the access point allows."""
+    shapes = {"String": {"type": "string"},
+              "NetworkOrigin": {"type": "string", "enum": ["Internet", "VPC"]},
+              "VpcConfiguration": {"type": "structure", "members": {"VpcId": {
+                  "shape": "String", "documentation": "<p>If this field is specified, this access point will only "
+                                                      "allow connections from the specified VPC ID.</p>"}}},
+              "GetObjectIn": {"type": "structure", "members": {"Bucket": {"shape": "String",
+                                                                         "documentation": TAKES_AN_ACCESS_POINT},
+                                                              "Key": {"shape": "String"}}},
+              "BucketIn": {"type": "structure", "members": {"Bucket": {"shape": "String"}}},
+              "CreateAccessPointIn": {"type": "structure", "members": {
+                  "Name": {"shape": "String"}, "VpcConfiguration": {"shape": "VpcConfiguration"}}},
+              "GetAccessPointOut": {"type": "structure", "members": {
+                  "NetworkOrigin": {"shape": "NetworkOrigin", "documentation":
+                                    "<p>If <code>VpcConfiguration</code> is specified for this access point, then "
+                                    "<code>NetworkOrigin</code> is <code>VPC</code>, and the access point doesn't "
+                                    "allow access from the public internet. Otherwise, <code>NetworkOrigin</code> is "
+                                    "<code>Internet</code>, and the access point allows access from the public "
+                                    "internet.</p>"},
+                  "VpcConfiguration": {"shape": "VpcConfiguration"}}}}
+    operations = {"GetObject": {"input": {"shape": "GetObjectIn"}},
+                  "ListObjects": {"input": {"shape": "BucketIn"}},
+                  "PutBucketPolicy": {"input": {"shape": "BucketIn"}},
+                  "CreateAccessPoint": {"input": {"shape": "CreateAccessPointIn"}},
+                  "GetAccessPoint": {"input": {"shape": "BucketIn"}, "output": {"shape": "GetAccessPointOut"}}}
+    return {"metadata": {"apiVersion": "2020-01-01", "protocol": "rest-xml"}, "operations": operations,
+            "shapes": shapes}
+
+
+def test_a_vendored_access_point_format_is_the_one_reference_type_it_fills():
+    # The guide's {placeholder}s stand where the reference has a variable, its `aws` where it has ${Partition}.
+    assert r.vendored_format_type("arn:aws:s3:{region}:{account-id}:accesspoint/{resource}",
+                                  ACCESS_POINT_FORMATS) == ("accesspoint", {"region": "Region",
+                                                                            "account-id": "Account",
+                                                                            "resource": "AccessPointName"})
+    with pytest.raises(ValueError, match="is the format of 0 types"):
+        r.vendored_format_type("arn:aws:s3:{region}:{account-id}:job/{resource}", ACCESS_POINT_FORMATS)
+
+
+def test_a_request_through_an_access_point_is_checked_on_each_resource_and_its_access_point_form(tmp_path,
+                                                                                                monkeypatch):
+    source = tmp_path / "s3-access-points.json"
+    source.write_text(json.dumps(access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3": source})
+    write_models(tmp_path, {"s3": access_point_model()})
+    found = r.access_points({"s3": ACCESS_POINT_FORMATS}, ACCESS_POINT_OPERATIONS, tmp_path, {"s3": ["s3"]})
+    # GetObject by its botocore member, ListObjects by its supported row; PutBucketPolicy's row says not supported
+    # for a bucket, and an operation neither names is not served through one. Each thing that may underlie one, and
+    # each column with the operations its cells say are supported (a note after "Supported" too), are kept, served or
+    # not; Presign is no operation.
+    assert found == {"s3": {
+        "type": "accesspoint",
+        "operations": {"s3:GetObject": {"object": "accesspointobject"}, "s3:ListObjects": {"bucket": "accesspoint"}},
+        "underlying": ["Amazon FSx file system", "bucket"],
+        "attached": {"FSx for ONTAP or FSx for OpenZFS volume": ["s3:ListObjects", "s3:PutBucketPolicy"],
+                     "S3 bucket": ["s3:ListObjects"]},
+        "keys": {"s3:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                 "s3:DataAccessPointAccount": {"variable": "Account"},
+                 "s3:DataAccessPointArn": {"arn": "accesspoint"}},
+        "made": {"s3:CreateAccessPoint": {"s3:AccessPointNetworkOrigin": {
+            "specified": "VpcConfiguration", "then": "VPC", "otherwise": "Internet"}}},
+        "confined": ["VpcConfiguration.VpcId"]}}
+
+
+DIRECTORY_ACCESS_POINT_FORMATS = {
+    "bucket": "arn:${Partition}:s3express:${Region}:${Account}:bucket/${BucketName}",
+    "accesspoint": "arn:${Partition}:s3express:${Region}:${Account}:accesspoint/${AccessPointName}"}
+
+
+def directory_access_point_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on access points for directory buckets and the IAM user guide's page on ARNs
+    say, as tools/aws/fetch_s3express_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3express_access_points.py"},
+            "permit": [{"through": "access point", "underlying": ["bucket"]}],
+            "formats": [{"thing": "access point", "format": "arn:aws:s3express:{region}:{account-id}:accesspoint/"
+                                                            "{myaccesspoint}--{zoneID}--xa-s3"}],
+            "defined": [{"placeholder": "region"}, {"placeholder": "account-id"}],
+            "keys": [{"key": "s3express:DataAccessPointArn",
+                      "matches": "the Amazon resource name (ARN) of an access point"},
+                     {"key": "s3express:DataAccessPointAccount",
+                      "matches": "the account ID of the owner of an access point"},
+                     {"key": "s3express:AccessPointNetworkOrigin",
+                      "matches": "the network origin, either Internet or VPC"}],
+            "scoped": [{"key": "s3express:Permissions", "permissions": ["PutObject"]}],
+            "operations": [{"operation": "PutObject"}, {"operation": "CreateSession"}, {"operation": "Presign"}],
+            **changed}
+
+
+def test_a_request_through_a_directory_bucket_access_point_reads_the_pages_listing_its_operations(tmp_path,
+                                                                                                  monkeypatch):
+    # The example ARN's name, `{myaccesspoint}--{zoneID}--xa-s3`, stands where the reference has one variable; the
+    # account a key holds is the ARN's `{account-id}`, which the IAM user guide defines as "The ID of the AWS account
+    # that owns the resource"; and the page lists the operations an access point takes, under no column, so they are
+    # those of one attached to the one type the pages say underlies it.
+    assert r.vendored_format_type(directory_access_point_vendored()["formats"][0]["format"],
+                                  DIRECTORY_ACCESS_POINT_FORMATS) == ("accesspoint",
+                                                                      {"region": "Region", "account-id": "Account"})
+    source = tmp_path / "s3express-access-points.json"
+    source.write_text(json.dumps(directory_access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3express": source})
+    model = access_point_model()
+    model["operations"]["PutObject"] = model["operations"].pop("ListObjects")
+    model["operations"]["CreateSession"] = {"input": {"shape": "BucketIn"}}
+    write_models(tmp_path, {"s3": model})
+    operations = {"s3express:PutObject": {"types": ["accesspoint", "bucket"]},
+                  "s3express:CreateSession": {"types": ["accesspoint", "bucket"]},
+                  "s3express:GetObject": {"types": ["accesspoint", "bucket"]},
+                  "s3express:CreateAccessPoint": {"types": ["accesspoint"]}}
+    found = r.access_points({"s3express": DIRECTORY_ACCESS_POINT_FORMATS}, operations, tmp_path, {"s3express": ["s3"]})
+    assert found == {"s3express": {
+        "type": "accesspoint",
+        "operations": {"s3express:CreateSession": {"bucket": "accesspoint"},
+                       "s3express:GetObject": {"bucket": "accesspoint"},
+                       "s3express:PutObject": {"bucket": "accesspoint"}},
+        "underlying": ["bucket"],
+        "attached": {"bucket": ["s3express:CreateSession", "s3express:PutObject"]},
+        "keys": {"s3express:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                 "s3express:DataAccessPointAccount": {"variable": "Account"},
+                 "s3express:DataAccessPointArn": {"arn": "accesspoint"}},
+        "made": {"s3express:CreateAccessPoint": {"s3express:AccessPointNetworkOrigin": {
+            "specified": "VpcConfiguration", "then": "VPC", "otherwise": "Internet"}}},
+        "confined": ["VpcConfiguration.VpcId"]}}
+    # Without the IAM user guide's definition, nothing says the ARN's account is the owner's: the key is refused.
+    source.write_text(json.dumps(directory_access_point_vendored(defined=[{"placeholder": "region"}])),
+                      encoding="utf-8")
+    with pytest.raises(ValueError, match="s3express:DataAccessPointAccount matches on"):
+        r.access_points({"s3express": DIRECTORY_ACCESS_POINT_FORMATS}, operations, tmp_path, {"s3express": ["s3"]})
+
+
+def test_an_access_point_page_read_two_ways_or_none_is_refused(tmp_path):
+    write_models(tmp_path, {"s3": access_point_model()})
+    models = r.load_models(tmp_path, {"s3"})
+    typed = {"Access point": "accesspoint"}
+    variables = {"region": "Region", "account-id": "Account", "resource": "AccessPointName"}
+    keys = access_point_vendored()["keys"] + [{"key": "s3:Other", "matches": "the bucket's owner"}]
+    with pytest.raises(ValueError, match="s3:Other matches on \"the bucket's owner\""):
+        r.access_point_keys(access_point_vendored(keys=keys), typed, "accesspoint", variables, models, "s3")
+    operations = [{"operation": "ListObjects", "column": "Access point attached to an Amazon FSx file system",
+                   "said": "Supported"}]
+    with pytest.raises(ValueError, match="not one column of an access point attached to a bucket"):
+        r.access_point_operations(models, access_point_vendored(operations=operations), ACCESS_POINT_OPERATIONS, "s3",
+                                  ACCESS_POINT_FORMATS)
+    operations = [{"operation": "ListObjects", "column": "Compatible with a bucket", "said": "Supported"}]
+    with pytest.raises(ValueError, match="not one of an access point attached to a thing"):
+        r.access_point_attached(access_point_vendored(operations=operations), ACCESS_POINT_OPERATIONS, "s3",
+                                ACCESS_POINT_FORMATS)
+    permit = [{"through": "access point", "underlying": ["Amazon FSx file system"]}]
+    with pytest.raises(ValueError, match=r"of which \[\] are types of the namespace, not one"):
+        r.access_point_underlying(access_point_vendored(permit=permit), ACCESS_POINT_FORMATS, "s3")
+
+
+def test_a_resource_through_an_access_point_has_the_access_points_tags(monkeypatch, tmp_path):
+    # "covers the underlying access point tags only": an object through an access point continues its path.
+    source = tmp_path / "s3-access-points.json"
+    source.write_text(json.dumps(access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3": source})
+    assert r.access_point_tag_parents("s3", ACCESS_POINT_FORMATS) == ["accesspoint"]
+    assert r.access_point_tag_parents("s3tables", ACCESS_POINT_FORMATS) == []
+    source.write_text(json.dumps(access_point_vendored(resourceTags=[
+        {"key": "aws:ResourceTag", "via": "access point ARN", "covers": "bucket"}])), encoding="utf-8")
+    with pytest.raises(ValueError, match="covers the tags of 'bucket'"):
+        r.access_point_tag_parents("s3", ACCESS_POINT_FORMATS)
+
+
+def test_the_generated_table_pairs_s3s_object_and_bucket_reads_with_their_access_point_forms():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    points = document["accessPoints"]["s3"]
+    assert points["operations"]["s3:GetObject"] == {"object": "accesspointobject"}
+    assert points["operations"]["s3:ListObjectsV2"] == {"bucket": "accesspoint"}
+    assert points["confined"] == ["VpcConfiguration.VpcId"]
+    assert points["underlying"] == ["Amazon FSx file system", "bucket"]
+    # Every column of the compatibility table, those Floci serves no access point attached to as well.
+    assert set(points["attached"]) == {"S3 bucket", "FSx for ONTAP or FSx for OpenZFS volume",
+                                       "Amazon S3 recovery point in AWS Backup"}
+    assert "s3:CopyObject" in points["attached"]["FSx for ONTAP or FSx for OpenZFS volume"]
+    assert "s3:ListObjectVersions" not in points["attached"]["FSx for ONTAP or FSx for OpenZFS volume"]
+    assert "s3:GetObject" in points["attached"]["Amazon S3 recovery point in AWS Backup"]
+    assert "s3:PutObject" not in points["attached"]["Amazon S3 recovery point in AWS Backup"]
+    assert document["tagParents"]["s3"]["accesspointobject"]["type"] == "accesspoint"

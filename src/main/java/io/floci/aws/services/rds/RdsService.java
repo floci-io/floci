@@ -3759,6 +3759,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /** The DB instance {@code instanceArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DbInstance> storedInstance(String instanceArn) {
+        return readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceId(),
+                DbInstance::getDbInstanceArn);
+    }
+
     /** Finds generated identities by the names supplied in the generated request-resource table. */
     public Optional<String> findStoredArn(String type, List<String> names, String region) {
         if (names.isEmpty() || names.stream().anyMatch(name -> name == null || name.isBlank())) {

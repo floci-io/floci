@@ -1,0 +1,487 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_lambda_event_source_mapping_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateEventSourceMapping": "CreateEventSourceMappingRequest",
+    "UpdateEventSourceMapping": "UpdateEventSourceMappingRequest"
+  },
+  "shapes": {
+    "AmazonManagedKafkaEventSourceConfig": {
+      "type": "structure",
+      "members": {
+        "ConsumerGroupId": "URI",
+        "SchemaRegistryConfig": "KafkaSchemaRegistryConfig"
+      }
+    },
+    "Arn": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\\-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)"
+    },
+    "BatchSize": {
+      "type": "integer",
+      "min": 1,
+      "max": 10000
+    },
+    "BisectBatchOnFunctionError": {
+      "type": "boolean"
+    },
+    "CollectionName": {
+      "type": "string",
+      "min": 1,
+      "max": 57,
+      "pattern": "(^(?!(system\\x2e)))(^[_a-zA-Z0-9])([^$]*)"
+    },
+    "CreateEventSourceMappingRequest": {
+      "type": "structure",
+      "required": [
+        "FunctionName"
+      ],
+      "members": {
+        "EventSourceArn": "Arn",
+        "FunctionName": "NamespacedFunctionName",
+        "Enabled": "Enabled",
+        "BatchSize": "BatchSize",
+        "FilterCriteria": "FilterCriteria",
+        "KMSKeyArn": "KMSKeyArn",
+        "MetricsConfig": "EventSourceMappingMetricsConfig",
+        "LoggingConfig": "EventSourceMappingLoggingConfig",
+        "ScalingConfig": "ScalingConfig",
+        "MaximumBatchingWindowInSeconds": "MaximumBatchingWindowInSeconds",
+        "ParallelizationFactor": "ParallelizationFactor",
+        "StartingPosition": "EventSourcePosition",
+        "StartingPositionTimestamp": "Date",
+        "DestinationConfig": "DestinationConfig",
+        "MaximumRecordAgeInSeconds": "MaximumRecordAgeInSeconds",
+        "BisectBatchOnFunctionError": "BisectBatchOnFunctionError",
+        "MaximumRetryAttempts": "MaximumRetryAttemptsEventSourceMapping",
+        "Tags": "Tags",
+        "TumblingWindowInSeconds": "TumblingWindowInSeconds",
+        "Topics": "Topics",
+        "Queues": "Queues",
+        "SourceAccessConfigurations": "SourceAccessConfigurations",
+        "SelfManagedEventSource": "SelfManagedEventSource",
+        "FunctionResponseTypes": "FunctionResponseTypeList",
+        "AmazonManagedKafkaEventSourceConfig": "AmazonManagedKafkaEventSourceConfig",
+        "SelfManagedKafkaEventSourceConfig": "SelfManagedKafkaEventSourceConfig",
+        "DocumentDBEventSourceConfig": "DocumentDBEventSourceConfig",
+        "ProvisionedPollerConfig": "ProvisionedPollerConfig"
+      }
+    },
+    "DatabaseName": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[^ /\\.$\\x22]*"
+    },
+    "Date": {
+      "type": "timestamp"
+    },
+    "DestinationArn": {
+      "type": "string",
+      "min": 0,
+      "max": 350,
+      "pattern": "$|kafka://([^.]([a-zA-Z0-9\\-_.]{0,248}))|arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\\-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)"
+    },
+    "DestinationConfig": {
+      "type": "structure",
+      "members": {
+        "OnSuccess": "OnSuccess",
+        "OnFailure": "OnFailure"
+      }
+    },
+    "DocumentDBEventSourceConfig": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "DatabaseName",
+        "CollectionName": "CollectionName",
+        "FullDocument": "FullDocument"
+      }
+    },
+    "Enabled": {
+      "type": "boolean"
+    },
+    "EndPointType": {
+      "type": "string",
+      "enum": [
+        "KAFKA_BOOTSTRAP_SERVERS"
+      ]
+    },
+    "Endpoint": {
+      "type": "string",
+      "min": 1,
+      "max": 300,
+      "pattern": "(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\\-]*[A-Za-z0-9]):[0-9]{1,5}"
+    },
+    "EndpointLists": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "Endpoint"
+    },
+    "Endpoints": {
+      "type": "map",
+      "min": 1,
+      "max": 2,
+      "key": "EndPointType",
+      "value": "EndpointLists"
+    },
+    "EventSourceMappingLoggingConfig": {
+      "type": "structure",
+      "members": {
+        "SystemLogLevel": "EventSourceMappingSystemLogLevel"
+      }
+    },
+    "EventSourceMappingMetric": {
+      "type": "string",
+      "enum": [
+        "EventCount",
+        "ErrorCount",
+        "KafkaMetrics"
+      ]
+    },
+    "EventSourceMappingMetricList": {
+      "type": "list",
+      "min": 0,
+      "max": 3,
+      "member": "EventSourceMappingMetric"
+    },
+    "EventSourceMappingMetricsConfig": {
+      "type": "structure",
+      "members": {
+        "Metrics": "EventSourceMappingMetricList"
+      }
+    },
+    "EventSourceMappingSystemLogLevel": {
+      "type": "string",
+      "enum": [
+        "DEBUG",
+        "INFO",
+        "WARN"
+      ]
+    },
+    "EventSourcePosition": {
+      "type": "string",
+      "enum": [
+        "TRIM_HORIZON",
+        "LATEST",
+        "AT_TIMESTAMP"
+      ]
+    },
+    "Filter": {
+      "type": "structure",
+      "members": {
+        "Pattern": "Pattern"
+      }
+    },
+    "FilterCriteria": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList"
+      }
+    },
+    "FilterList": {
+      "type": "list",
+      "member": "Filter"
+    },
+    "FullDocument": {
+      "type": "string",
+      "enum": [
+        "UpdateLookup",
+        "Default"
+      ]
+    },
+    "FunctionResponseType": {
+      "type": "string",
+      "enum": [
+        "ReportBatchItemFailures"
+      ]
+    },
+    "FunctionResponseTypeList": {
+      "type": "list",
+      "min": 0,
+      "max": 1,
+      "member": "FunctionResponseType"
+    },
+    "KMSKeyArn": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()"
+    },
+    "KafkaEventSourceMappingConsumptionMode": {
+      "type": "string",
+      "enum": [
+        "Stream",
+        "Queue"
+      ]
+    },
+    "KafkaSchemaRegistryAccessConfig": {
+      "type": "structure",
+      "members": {
+        "Type": "KafkaSchemaRegistryAuthType",
+        "URI": "Arn"
+      }
+    },
+    "KafkaSchemaRegistryAccessConfigList": {
+      "type": "list",
+      "member": "KafkaSchemaRegistryAccessConfig"
+    },
+    "KafkaSchemaRegistryAuthType": {
+      "type": "string",
+      "enum": [
+        "BASIC_AUTH",
+        "CLIENT_CERTIFICATE_TLS_AUTH",
+        "SERVER_ROOT_CA_CERTIFICATE",
+        "OAUTHBEARER_AUTH"
+      ]
+    },
+    "KafkaSchemaRegistryConfig": {
+      "type": "structure",
+      "members": {
+        "SchemaRegistryURI": "SchemaRegistryUri",
+        "EventRecordFormat": "SchemaRegistryEventRecordFormat",
+        "AccessConfigs": "KafkaSchemaRegistryAccessConfigList",
+        "SchemaValidationConfigs": "KafkaSchemaValidationConfigList"
+      }
+    },
+    "KafkaSchemaValidationAttribute": {
+      "type": "string",
+      "enum": [
+        "KEY",
+        "VALUE"
+      ]
+    },
+    "KafkaSchemaValidationConfig": {
+      "type": "structure",
+      "members": {
+        "Attribute": "KafkaSchemaValidationAttribute"
+      }
+    },
+    "KafkaSchemaValidationConfigList": {
+      "type": "list",
+      "member": "KafkaSchemaValidationConfig"
+    },
+    "MaximumBatchingWindowInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 300
+    },
+    "MaximumConcurrency": {
+      "type": "integer",
+      "min": 2,
+      "max": 1000
+    },
+    "MaximumNumberOfPollers": {
+      "type": "integer",
+      "min": 1,
+      "max": 10000
+    },
+    "MaximumRecordAgeInSeconds": {
+      "type": "integer",
+      "min": -1,
+      "max": 604800
+    },
+    "MaximumRetryAttemptsEventSourceMapping": {
+      "type": "integer",
+      "min": -1,
+      "max": 10000
+    },
+    "MinimumNumberOfPollers": {
+      "type": "integer",
+      "min": 1,
+      "max": 200
+    },
+    "NamespacedFunctionName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:lambda:)?((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?(\\d{12}:)?(function:)?([a-zA-Z0-9-_\\.]+)(:(\\$LATEST(\\.PUBLISHED)?|[a-zA-Z0-9-_]+))?"
+    },
+    "OnFailure": {
+      "type": "structure",
+      "members": {
+        "Destination": "DestinationArn"
+      }
+    },
+    "OnSuccess": {
+      "type": "structure",
+      "members": {
+        "Destination": "DestinationArn"
+      }
+    },
+    "ParallelizationFactor": {
+      "type": "integer",
+      "min": 1,
+      "max": 10
+    },
+    "Pattern": {
+      "type": "string",
+      "min": 0,
+      "max": 4096,
+      "pattern": "[\\s\\S]*"
+    },
+    "ProvisionedPollerConfig": {
+      "type": "structure",
+      "members": {
+        "MinimumPollers": "MinimumNumberOfPollers",
+        "MaximumPollers": "MaximumNumberOfPollers",
+        "PollerGroupName": "ProvisionedPollerGroupName"
+      }
+    },
+    "ProvisionedPollerGroupName": {
+      "type": "string",
+      "min": 0,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9-_]*"
+    },
+    "Queue": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": "[\\s\\S]*"
+    },
+    "Queues": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "Queue"
+    },
+    "ScalingConfig": {
+      "type": "structure",
+      "members": {
+        "MaximumConcurrency": "MaximumConcurrency"
+      }
+    },
+    "SchemaRegistryEventRecordFormat": {
+      "type": "string",
+      "enum": [
+        "JSON",
+        "SOURCE"
+      ]
+    },
+    "SchemaRegistryUri": {
+      "type": "string",
+      "min": 1,
+      "max": 10000,
+      "pattern": "[a-zA-Z0-9-\\/*:_+=.@-]*"
+    },
+    "SelfManagedEventSource": {
+      "type": "structure",
+      "members": {
+        "Endpoints": "Endpoints"
+      }
+    },
+    "SelfManagedKafkaEventSourceConfig": {
+      "type": "structure",
+      "members": {
+        "ConsumerGroupId": "URI",
+        "SchemaRegistryConfig": "KafkaSchemaRegistryConfig",
+        "ConsumptionMode": "KafkaEventSourceMappingConsumptionMode"
+      }
+    },
+    "SourceAccessConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "SourceAccessType",
+        "URI": "URI"
+      }
+    },
+    "SourceAccessConfigurations": {
+      "type": "list",
+      "min": 0,
+      "max": 23,
+      "member": "SourceAccessConfiguration"
+    },
+    "SourceAccessType": {
+      "type": "string",
+      "enum": [
+        "BASIC_AUTH",
+        "VPC_SUBNET",
+        "VPC_SECURITY_GROUP",
+        "SASL_SCRAM_512_AUTH",
+        "SASL_SCRAM_256_AUTH",
+        "VIRTUAL_HOST",
+        "CLIENT_CERTIFICATE_TLS_AUTH",
+        "SERVER_ROOT_CA_CERTIFICATE",
+        "OAUTHBEARER_AUTH",
+        "OAUTHBEARER_SCOPE",
+        "OAUTHBEARER_AUDIENCE",
+        "OAUTHBEARER_LOGICAL_CLUSTER",
+        "OAUTHBEARER_IDENTITY_POOL",
+        "IAM_AUTH",
+        "IAM_OAUTHBEARER_AUTH"
+      ]
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "Tags": {
+      "type": "map",
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "Topic": {
+      "type": "string",
+      "min": 1,
+      "max": 249,
+      "pattern": "[^.]([a-zA-Z0-9\\-_.]+)"
+    },
+    "Topics": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "Topic"
+    },
+    "TumblingWindowInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "URI": {
+      "type": "string",
+      "min": 1,
+      "max": 200,
+      "pattern": "[ a-zA-Z0-9-\\/*:_+=.@-]*"
+    },
+    "UpdateEventSourceMappingRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "FunctionName": "NamespacedFunctionName",
+        "Enabled": "Enabled",
+        "BatchSize": "BatchSize",
+        "FilterCriteria": "FilterCriteria",
+        "KMSKeyArn": "KMSKeyArn",
+        "MetricsConfig": "EventSourceMappingMetricsConfig",
+        "LoggingConfig": "EventSourceMappingLoggingConfig",
+        "ScalingConfig": "ScalingConfig",
+        "MaximumBatchingWindowInSeconds": "MaximumBatchingWindowInSeconds",
+        "ParallelizationFactor": "ParallelizationFactor",
+        "DestinationConfig": "DestinationConfig",
+        "MaximumRecordAgeInSeconds": "MaximumRecordAgeInSeconds",
+        "BisectBatchOnFunctionError": "BisectBatchOnFunctionError",
+        "MaximumRetryAttempts": "MaximumRetryAttemptsEventSourceMapping",
+        "TumblingWindowInSeconds": "TumblingWindowInSeconds",
+        "SourceAccessConfigurations": "SourceAccessConfigurations",
+        "FunctionResponseTypes": "FunctionResponseTypeList",
+        "AmazonManagedKafkaEventSourceConfig": "AmazonManagedKafkaEventSourceConfig",
+        "SelfManagedKafkaEventSourceConfig": "SelfManagedKafkaEventSourceConfig",
+        "DocumentDBEventSourceConfig": "DocumentDBEventSourceConfig",
+        "ProvisionedPollerConfig": "ProvisionedPollerConfig"
+      }
+    }
+  }
+}

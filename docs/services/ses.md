@@ -618,10 +618,15 @@ its place; a raw send's `FromArn` and its `X-SES-FROM-ARN` header cover the `Fro
 `Source` is checked on the `Source`'s identity whatever identity its `FromArn` names. An ARN that names no SES
 identity names none, so such a send is checked on its From address's identity too. A v2 `SendEmail` that names
 no `FromEmailAddressIdentityArn` is checked on the identity of the address its `FromEmailAddress` sends from, as a
-measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`; a v2 raw send
-giving no `FromEmailAddress`, and a v2 `SendBulkEmail` naming no identity ARN, are checked on `*`, as no AWS source
-gives the identity they are checked on. A send naming no `ConfigurationSetName`, a v2 `SendEmail` or any v1 send, is
-also checked on the configuration set the identity it is sent from (the one it is checked on above) uses by default,
+measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`. A v2 raw
+send giving no `FromEmailAddress` is checked on the identity of the first mailbox of its message's first `From` line,
+as a capture on AWS in AWS's evaluation suite has such a send reach the sender check naming that line's address ("a
+From header alone reaches the sender gate naming that address and an explicit FromEmailAddress overrides the header"),
+unless its `FromEmailAddressIdentityArn`, or the X-headers standing in for it, names one. A v2 `SendBulkEmail` naming
+no `FromEmailAddressIdentityArn` is checked on the identity of its `FromEmailAddress`, read as a v2 `SendEmail` reads
+it, as the guide's [configuration overrides page](https://docs.aws.amazon.com/ses/latest/dg/configuration-overrides.html)
+grants a send "ses:SendEmail or ses:SendBulkEmail on the identity and configuration set that the request uses". A
+send naming no `ConfigurationSetName`, a v2 `SendEmail` or `SendBulkEmail` or any v1 send, is also checked on the configuration set the identity it is sent from (the one it is checked on above) uses by default,
 the address's own, else its domain's, the one the send then uses: the developer guide's
 [transactional email page](https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html) grants such a
 send on that set "because SES checks permission for it on every send", its
@@ -629,8 +634,8 @@ send on that set "because SES checks permission for it on every send", its
 "automatically applies its rules to all messages that you send from the email identity", and Mail Manager's
 [Send to internet action](https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html) has its role allowed
 `ses:SendEmail` and `ses:SendRawEmail` for the sending identity and told to "include the configuration-set resource
-when the sending identity uses a default configuration set". A v1 raw send giving no `Source` is checked on the default
-of the identity of its message's `From` line. A send from an identity with no default is checked on no set, and a
+when the sending identity uses a default configuration set". A v1 raw send giving no `Source`, and a v2 raw send giving
+no `FromEmailAddress`, is checked on the default of the identity of its message's `From` line. A send from an identity with no default is checked on no set, and a
 default whose set was deleted is still checked before the send is refused. A
 delegate sender's send, naming another account's identity by its `FromEmailAddressIdentityArn` or its raw message's
 `X-SES-SOURCE-ARN` or `X-SES-FROM-ARN` header (the member winning over the headers), uses no default and is checked
@@ -647,10 +652,8 @@ never falls back to the default. A raw
 send whose message names a set in its `X-SES-CONFIGURATION-SET` header, as the guide's
 [page on sending with a configuration set](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-send-email.html)
 lets it, is not checked on the default, which SES
-["only defaults to ... when no other set is specified at the time of sending"](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html);
-a v2 raw send giving no `FromEmailAddress` is checked on no default either, its identity being the one no AWS source
-gives, and so is a v2 `SendBulkEmail`, the identity it is sent from being one the table does not read (it is checked
-on `*`, above), so it is checked on the set it names alone. A v1 send carries the developer guide's sending condition keys, each read
+["only defaults to ... when no other set is specified at the time of sending"](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html).
+A v1 send carries the developer guide's sending condition keys, each read
 from its request as the AWS emulator reads it: `ses:FromAddress`, the bare address of its `Source`, read as
 the send reads the address it sends from, so an address in a comment after the mailbox is not it;
 `ses:FromDisplayName`, the display name in front of it; `ses:Recipients`, every address its destinations name
@@ -668,11 +671,15 @@ member the SES API v2 reference gives as that address: `ses:FromAddress` and `se
 `FeedbackForwardingEmailAddress`, "the address that you want bounce and complaint notifications to be sent to", where
 the guide's row has "bounces and complaints" sent. The guide's page on sending transactional email grants a v2 send
 under `ses:FromAddress` on the address its code gives as `FromEmailAddress`, and AWS's data perimeter examples name
-`Destination` as the member `ses:Recipients` restricts. A v2 raw send giving no `FromEmailAddress` reads no key from
-its message's headers: no AWS source says how v2 reads them for one. A v1 `SendBounce` carries `ses:FromAddress` from
+`Destination` as the member `ses:Recipients` restricts. A v2 raw send reads them from its message's lines where it
+leaves the members out, as a v1 raw send does: `ses:FromAddress` and `ses:FromDisplayName` from the first `From` line
+where it gives no `FromEmailAddress`, and `ses:Recipients` from every `To`, `Cc` and `Bcc` line where it gives no
+`Destination`, as the capture on AWS has such a send take its sender and recipients from them; no line stands in for
+its `FeedbackForwardingEmailAddress`, the capture showing none. A v1 `SendBounce` carries `ses:FromAddress` from
 its `BounceSender`, "the address to use in the "From" header of the bounce message", as the guide's example allowing
 SendBounce "only if the "From" address is bounce@example.com" does; Floci serves no SendBounce, so it waits in the
-generated table. `SendCustomVerificationEmail` carries none: the guide's keys apply only to the APIs its table names.
+generated table. `SendCustomVerificationEmail` and v2 `SendBulkEmail` carry none: the guide's keys apply only to the
+APIs its table names.
 A request of the SES API v2 holds `ses:ApiVersion` `2`, on every action it is checked as: the developer guide gives
 that value in a policy allowing "the SES actions of API version 2" and names that version by the `aws sesv2`
 commands, and a measurement on AWS, published with the calls it made, has that policy pass a SendEmail through the

@@ -8,6 +8,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.msk.MskDnsRecordSource;
+import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.RedpandaManager;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.opensearch.OpenSearchVersions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
@@ -118,13 +121,22 @@ class ApsScraperDockerNightlyIntegrationTest {
                     regex: default;kubernetes
             """;
 
-    /** The managed Kafka exporter's job, which Floci points at the exporter whatever its own targets. */
+    /**
+     * The managed Kafka exporter's job, which Floci points at the exporter whatever its own targets, and another job
+     * aimed at the exporter, which it refuses.
+     */
     private static final String KAFKA_CONFIGURATION = """
             global:
               scrape_interval: 30s
             scrape_configs:
               - job_name: kafka-exporter
-            """;
+              - job_name: kafka-exporter-again
+                scheme: https
+                tls_config:
+                  insecure_skip_verify: true
+                static_configs:
+                  - targets: ["%s"]
+            """.formatted(ManagedExporter.Kind.KAFKA.target());
 
     /** The managed OpenSearch exporter's job, which has no targets of its own: "you do not specify scrape targets". */
     private static final String OPENSEARCH_CONFIGURATION = """
@@ -138,6 +150,8 @@ class ApsScraperDockerNightlyIntegrationTest {
     URI endpoint;
     @Inject DockerClient docker;
     @Inject MskDnsRecordSource dnsRecordSource;
+    @Inject MskService msk;
+    @Inject RedpandaManager redpanda;
 
     @BeforeEach
     void requireImages() {
@@ -329,6 +343,11 @@ class ApsScraperDockerNightlyIntegrationTest {
                 String consumer = docker.execCreateCmd(broker).withCmd("rpk", "topic", "consume", "orders", "-g",
                         "payments").exec().getId();
                 docker.execStartCmd(consumer).withDetach(true).exec(new ResultCallback.Adapter<>());
+                // What the cluster's policy is decided on under IAM enforcement: the broker's own listing.
+                MskCluster kafka = msk.getClusterForAccount(ACCOUNT, clusterArn).orElseThrow();
+                assertThat(redpanda.listTopics(kafka).orElseThrow(), hasItem("orders"));
+                await("the group listed").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> redpanda.listGroups(kafka).orElse(List.of()).contains("payments"));
 
                 String workspaceId = amp.createWorkspace(r -> r.alias("scraper-kafka-nightly-" + suffix))
                         .workspaceId();
@@ -352,6 +371,11 @@ class ApsScraperDockerNightlyIntegrationTest {
                             .pollInterval(Duration.ofSeconds(5))
                             .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.KAFKA.job()),
                                     hasItem("1")));
+                    // Catches: another job of the configuration reading the exporter, which reads more of the
+                    // broker than the cluster's policy allows and keeps less only for its own job.
+                    await("another job refused by the exporter").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, "kafka-exporter-again"), hasItem("0")));
                     await("the group's live member").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
                             .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
                                     "/workspaces/" + workspaceId,

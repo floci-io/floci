@@ -836,7 +836,7 @@ public class MySqlProtocolHandler {
         return result;
     }
 
-    private static void writeLenencInt(ByteArrayOutputStream out, int value) {
+    public static void writeLenencInt(ByteArrayOutputStream out, int value) {
         if (value < 0xFB) {
             out.write(value);
         } else if (value <= 0xFFFF) {
@@ -876,7 +876,7 @@ public class MySqlProtocolHandler {
 
     // ── Scramble ──────────────────────────────────────────────────────────────
 
-    private static byte[] scramblePassword(String password, byte[] nonce, String authPlugin)
+    public static byte[] scramblePassword(String password, byte[] nonce, String authPlugin)
             throws GeneralSecurityException {
         return switch (authPlugin) {
             case CACHING_SHA2_PASSWORD -> scrambleCachingSha2Password(password, nonce);
@@ -930,9 +930,10 @@ public class MySqlProtocolHandler {
     // ── MySQL packet helpers ──────────────────────────────────────────────────
 
     /**
-     * Reads a MySQL packet and returns the raw bytes including the 4-byte header.
+     * Reads a MySQL packet and returns the raw bytes including the 4-byte header, or {@code null} when the
+     * connection closed before a whole header.
      */
-    private static byte[] readMysqlPacketRaw(InputStream in) throws IOException {
+    public static byte[] readMysqlPacketRaw(InputStream in) throws IOException {
         int b0 = in.read();
         int b1 = in.read();
         int b2 = in.read();
@@ -960,7 +961,8 @@ public class MySqlProtocolHandler {
         return raw;
     }
 
-    private static void writeMysqlPacket(OutputStream out, int seq, byte[] payload) throws IOException {
+    /** Writes {@code payload}, shorter than 16 MiB, as one packet without flushing it. */
+    public static void writeMysqlPacket(OutputStream out, int seq, byte[] payload) throws IOException {
         int len = payload.length;
         out.write(len & 0xFF);
         out.write((len >> 8) & 0xFF);
@@ -1159,7 +1161,11 @@ public class MySqlProtocolHandler {
         } catch (IOException ignored) {}
     }
 
-    static void closeQuietly(Socket s) {
-        try { s.close(); } catch (IOException ignored) {}
+    public static void closeQuietly(Socket s) {
+        try {
+            s.close();
+        } catch (IOException ignored) {
+            // Closing a socket that is already broken has nothing left to report.
+        }
     }
 }

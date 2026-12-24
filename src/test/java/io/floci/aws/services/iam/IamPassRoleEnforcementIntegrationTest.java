@@ -7,6 +7,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -99,6 +100,29 @@ class IamPassRoleEnforcementIntegrationTest {
 
         user.policy(allow("lambda:CreateFunction", "*") + "," + passRole(role, "lambda.amazonaws.com"));
         user.lambda().body(body).post("/2015-03-31/functions").then().statusCode(201);
+        cleanup.register(() -> admin("lambda").contentType("application/json")
+                .delete("/2015-03-31/functions/{name}", name));
+    }
+
+    // Catches: a role of another account passed to a service on the caller's own grant, which the IAM user guide
+    // rules out whatever that grant says: "You can only use the PassRole permission to pass an IAM role to a service
+    // that shares the same AWS account."
+    @Test
+    void anotherAccountsRoleIsNotPassedOnAWildcardPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "fn-exec-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+        String own = role("fn-exec-own");
+        User user = user("passrole-foreign-fn");
+        String name = "passrole-fn-" + suffix();
+        String body = """
+                {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler","Role":"%s"}""";
+        user.policy(allow("lambda:CreateFunction", "*") + "," + allow("iam:PassRole", "*"));
+
+        denied(user.lambda().body(body.formatted(name, foreign)).post("/2015-03-31/functions").then());
+
+        // The same grant passes a role of the caller's own account.
+        user.lambda().body(body.formatted(name, own)).post("/2015-03-31/functions").then().statusCode(201);
         cleanup.register(() -> admin("lambda").contentType("application/json")
                 .delete("/2015-03-31/functions/{name}", name));
     }

@@ -1,0 +1,19 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSPriceListService", "endpointPrefix": "api.pricing", "signingName": "pricing"},
+ "operations": {
+  "describeServices": {"input": "DescribeServicesRequest"},
+  "getAttributeValues": {"input": "GetAttributeValuesRequest"},
+  "getPriceListFileUrl": {"input": "GetPriceListFileUrlRequest"},
+  "getProducts": {"input": "GetProductsRequest"},
+  "listPriceLists": {"input": "ListPriceListsRequest"}
+ },
+ "shapes": {
+  "DescribeServicesRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "FormatVersion": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "Filter": {"type": "structure", "members": {"Type": {"shape": "string"}, "Field": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "Filters": {"type": "list", "member": "Filter"},
+  "GetAttributeValuesRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "AttributeName": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "GetPriceListFileUrlRequest": {"type": "structure", "members": {"PriceListArn": {"shape": "string"}, "FileFormat": {"shape": "string"}}},
+  "GetProductsRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "Filters": {"shape": "Filters"}, "FormatVersion": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "ListPriceListsRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "EffectiveDate": {"shape": "timestamp"}, "RegionCode": {"shape": "string"}, "CurrencyCode": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}}
+ }
+}

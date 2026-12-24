@@ -110,6 +110,18 @@ public interface ResourcePolicyProvider {
     }
 
     /**
+     * As {@link #resolveResourceArn(String, String)}, for a request checked as {@code action}: a provider whose service
+     * reaches a resource another account holds by the name a request gives for some actions alone returns it as that
+     * account's for those (an AMP workspace, which a caller the workspace's policy names reaches by its id for the
+     * actions that policy gives). The default is the two-argument resolution.
+     *
+     * @param action the action being checked, e.g. "aps:QueryMetrics"; null when none is
+     */
+    default String resolveResourceArn(String credentialScope, String action, String resourceArn) {
+        return resolveResourceArn(credentialScope, resourceArn);
+    }
+
+    /**
      * The Region the resource lives in, as this service keeps it, for a resource whose ARN names none (an S3
      * bucket's). The default is null, a service that does not know it.
      *

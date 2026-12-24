@@ -4,11 +4,14 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -28,8 +31,10 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * S3 Control API endpoints used by Terraform AWS provider v6.x and other tools.
@@ -49,14 +54,17 @@ public class S3ControlController {
     private static final String AMZ_ID_2 = "x-amz-id-2";
 
     private final S3Service s3Service;
+    private final S3AccessPointService accessPointService;
     private final Instance<RequestContext> requestContextInstance;
     private final String defaultAccountId;
 
     @Inject
     public S3ControlController(S3Service s3Service,
+                               S3AccessPointService accessPointService,
                                Instance<RequestContext> requestContextInstance,
                                EmulatorConfig config) {
         this.s3Service = s3Service;
+        this.accessPointService = accessPointService;
         this.requestContextInstance = requestContextInstance;
         this.defaultAccountId = config.defaultAccountId();
     }
@@ -75,9 +83,14 @@ public class S3ControlController {
             @HeaderParam("x-amz-account-id") String accountId) {
 
         try {
-            AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
-            Map<String, String> tags = s3Service.getBucketTaggingForAccount(arn.accountId(),
-                    S3ControlArnUtils.bucketName(arn));
+            Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
+            Map<String, String> tags;
+            if (accessPoint.isPresent()) {
+                tags = accessPoint.get().getTags();
+            } else {
+                AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
+                tags = s3Service.getBucketTaggingForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn));
+            }
 
             XmlBuilder xml = new XmlBuilder()
                     .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
@@ -93,17 +106,7 @@ public class S3ControlController {
     }
 
     /**
-     * ListAccessPoints — returns the account's S3 access points.
-     *
-     * <p>The emulator has no access-point store. Per the S3 Control API, the only success
-     * response for ListAccessPoints is HTTP 200 with a {@code <ListAccessPointsResult>}
-     * carrying an {@code <AccessPointList>} — empty when the account has none — and an
-     * optional {@code <NextToken>}. 404 is not a documented outcome for this operation, so
-     * without this route an AWS SDK client cannot map the response to the expected result
-     * or to a known error and the read fails (and, depending on the client's retry config,
-     * may burn its retry budget on the unexpected status first). We therefore return the
-     * documented empty list: an {@code <AccessPointList/>} with no {@code <NextToken>},
-     * which ends pagination immediately.
+     * ListAccessPoints: returns the account's S3 access points in the current Region.
      *
      * GET /v20180820/accesspoint
      * Header: x-amz-account-id
@@ -115,15 +118,296 @@ public class S3ControlController {
             @QueryParam("bucket") String bucket,
             @QueryParam("maxResults") String maxResults,
             @QueryParam("nextToken") String nextToken) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            PaginatedResult<S3AccessPoint> page = accessPointService.list(
+                    accountId, null, bucket, parseMaxResults(maxResults), nextToken);
+            XmlBuilder xml = new XmlBuilder()
+                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                    .start("ListAccessPointsResult", AwsNamespaces.S3_CONTROL)
+                    .start("AccessPointList");
+            for (S3AccessPoint accessPoint : page.items()) {
+                appendListAccessPoint(xml, accessPoint);
+            }
+            xml.end("AccessPointList");
+            if (page.nextToken() != null) {
+                xml.elem("NextToken", page.nextToken());
+            }
+            return Response.ok(xml.end("ListAccessPointsResult").build()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
 
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("ListAccessPointsResult", AwsNamespaces.S3_CONTROL)
-                .start("AccessPointList")
-                .end("AccessPointList")
-                .end("ListAccessPointsResult")
-                .build();
-        return Response.ok(xml).build();
+    /**
+     * CreateAccessPoint: creates an S3 access point associated with a bucket.
+     *
+     * PUT /v20180820/accesspoint/{name}
+     * Header: x-amz-account-id
+     */
+    @PUT
+    @Path("/accesspoint/{name}")
+    @Consumes(MediaType.WILDCARD)
+    public Response createAccessPoint(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId,
+            String body) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            if (!"CreateAccessPointRequest".equals(XmlParser.rootElementName(body))) {
+                throw malformedXml();
+            }
+            String bucket = XmlParser.extractFirst(body, "Bucket", null);
+            String bucketAccountId = XmlParser.extractFirst(body, "BucketAccountId", null);
+            XmlParser.XmlElement vpcConfig = XmlParser.extractElementTree(body, "VpcConfiguration");
+            String vpcId = null;
+            if (vpcConfig != null) {
+                XmlParser.XmlElement vpcIdElement = vpcConfig.child("VpcId");
+                vpcId = vpcIdElement != null ? vpcIdElement.text() : null;
+                if (vpcId == null || vpcId.isBlank()) {
+                    throw new AwsException("InvalidRequest",
+                            "VpcId must be specified when VpcConfiguration is provided.", 400);
+                }
+            }
+            String publicAccessBlockXml = hasPublicAccessBlockElement(body)
+                    ? canonicalPublicAccessBlockXml(body) : null;
+
+            // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
+            Map<String, String> tags = XmlTags.parse(body, "Tag", "Key", "Value");
+            S3AccessPoint accessPoint = accessPointService.create(
+                    name, bucket, accountId, bucketAccountId, vpcId, publicAccessBlockXml, tags);
+            String xml = new XmlBuilder()
+                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                    .start("CreateAccessPointResult", AwsNamespaces.S3_CONTROL)
+                    .elem("AccessPointArn", accessPoint.arn())
+                    .elem("Alias", accessPoint.getAlias())
+                    .end("CreateAccessPointResult")
+                    .build();
+            return Response.ok(xml).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    /**
+     * GetAccessPoint: returns configuration information about the specified access point.
+     *
+     * GET /v20180820/accesspoint/{name}
+     * Header: x-amz-account-id
+     */
+    @GET
+    @Path("/accesspoint/{name}")
+    public Response getAccessPoint(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            S3AccessPoint accessPoint = accessPointService.get(name, accountId, null);
+            S3BlockPublicAccessSettings pab = S3BlockPublicAccessSettings.parse(
+                    accessPoint.getPublicAccessBlockConfiguration());
+            XmlBuilder xml = new XmlBuilder()
+                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                    .start("GetAccessPointResult", AwsNamespaces.S3_CONTROL)
+                    .elem("Name", accessPoint.getName())
+                    .elem("Bucket", accessPoint.getBucket())
+                    .elem("NetworkOrigin", accessPoint.getNetworkOrigin());
+            if (accessPoint.getVpcId() != null) {
+                xml.start("VpcConfiguration")
+                        .elem("VpcId", accessPoint.getVpcId())
+                        .end("VpcConfiguration");
+            }
+            xml.start("PublicAccessBlockConfiguration")
+                    .elem("BlockPublicAcls", Boolean.toString(pab.blockPublicAcls()))
+                    .elem("IgnorePublicAcls", Boolean.toString(pab.ignorePublicAcls()))
+                    .elem("BlockPublicPolicy", Boolean.toString(pab.blockPublicPolicy()))
+                    .elem("RestrictPublicBuckets", Boolean.toString(pab.restrictPublicBuckets()))
+                    .end("PublicAccessBlockConfiguration");
+            if (accessPoint.getCreationDate() != null) {
+                xml.elem("CreationDate", accessPoint.getCreationDate().toString());
+            }
+            xml.elem("Alias", accessPoint.getAlias())
+                    .elem("AccessPointArn", accessPoint.arn());
+            appendAccessPointEndpoints(xml, accessPoint.getRegion());
+            xml.elem("BucketAccountId", accessPoint.getBucketAccountId())
+                    .end("GetAccessPointResult");
+            return Response.ok(xml.build()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e, name);
+        }
+    }
+
+    private static void appendAccessPointEndpoints(XmlBuilder xml, String region) {
+        String dnsSuffix = AwsRegions.dnsSuffixFor(region);
+        xml.start("Endpoints");
+        appendEndpointEntry(xml, "ipv4", "s3-accesspoint." + region + "." + dnsSuffix);
+        appendEndpointEntry(xml, "fips", "s3-accesspoint-fips." + region + "." + dnsSuffix);
+        appendEndpointEntry(xml, "fips_dualstack", "s3-accesspoint-fips.dualstack." + region + "." + dnsSuffix);
+        appendEndpointEntry(xml, "dualstack", "s3-accesspoint.dualstack." + region + "." + dnsSuffix);
+        xml.end("Endpoints");
+    }
+
+    private static void appendEndpointEntry(XmlBuilder xml, String key, String value) {
+        xml.start("entry")
+                .elem("key", key)
+                .elem("value", value)
+                .end("entry");
+    }
+
+    /**
+     * DeleteAccessPoint: deletes the specified access point.
+     *
+     * DELETE /v20180820/accesspoint/{name}
+     * Header: x-amz-account-id
+     */
+    @DELETE
+    @Path("/accesspoint/{name}")
+    public Response deleteAccessPoint(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            accessPointService.delete(name, accountId, null);
+            return Response.ok().build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e, name);
+        }
+    }
+
+    /**
+     * PutAccessPointPolicy: associates an access policy with the specified access point.
+     *
+     * PUT /v20180820/accesspoint/{name}/policy
+     * Header: x-amz-account-id
+     * Body: {@code <PutAccessPointPolicyRequest><Policy>...</Policy></PutAccessPointPolicyRequest>}
+     */
+    @PUT
+    @Path("/accesspoint/{name}/policy")
+    @Consumes(MediaType.WILDCARD)
+    public Response putAccessPointPolicy(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId,
+            String body) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            if (!"PutAccessPointPolicyRequest".equals(XmlParser.rootElementName(body))) {
+                throw malformedXml();
+            }
+            String policy = XmlParser.extractFirst(body, "Policy", null);
+            accessPointService.putPolicy(name, accountId, null, policy);
+            return Response.ok().build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e, name);
+        }
+    }
+
+    /**
+     * GetAccessPointPolicy: returns the access point policy associated with the specified access point.
+     *
+     * GET /v20180820/accesspoint/{name}/policy
+     * Header: x-amz-account-id
+     */
+    @GET
+    @Path("/accesspoint/{name}/policy")
+    public Response getAccessPointPolicy(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            String policy = accessPointService.getPolicy(name, accountId, null);
+            String xml = new XmlBuilder()
+                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                    .start("GetAccessPointPolicyResult", AwsNamespaces.S3_CONTROL)
+                    .elem("Policy", policy)
+                    .end("GetAccessPointPolicyResult")
+                    .build();
+            return Response.ok(xml).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e, name);
+        }
+    }
+
+    /**
+     * DeleteAccessPointPolicy: deletes the access point policy for the specified access point.
+     *
+     * DELETE /v20180820/accesspoint/{name}/policy
+     * Header: x-amz-account-id
+     */
+    @DELETE
+    @Path("/accesspoint/{name}/policy")
+    public Response deleteAccessPointPolicy(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            accessPointService.deletePolicy(name, accountId, null);
+            return Response.ok().build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e, name);
+        }
+    }
+
+    /**
+     * GetAccessPointPolicyStatus: indicates whether the specified access point's policy is public.
+     *
+     * GET /v20180820/accesspoint/{name}/policyStatus
+     * Header: x-amz-account-id
+     */
+    @GET
+    @Path("/accesspoint/{name}/policyStatus")
+    public Response getAccessPointPolicyStatus(
+            @PathParam("name") String name,
+            @HeaderParam("x-amz-account-id") String accountId) {
+        try {
+            requireCallerMayActOnAccount(accountId);
+            boolean isPublic = accessPointService.isPolicyPublic(name, accountId, null);
+            String xml = new XmlBuilder()
+                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                    .start("GetAccessPointPolicyStatusResult", AwsNamespaces.S3_CONTROL)
+                    .start("PolicyStatus")
+                    .elem("IsPublic", Boolean.toString(isPublic))
+                    .end("PolicyStatus")
+                    .end("GetAccessPointPolicyStatusResult")
+                    .build();
+            return Response.ok(xml).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e, name);
+        }
+    }
+
+    private static void appendListAccessPoint(XmlBuilder xml, S3AccessPoint accessPoint) {
+        xml.start("AccessPoint")
+                .elem("Name", accessPoint.getName())
+                .elem("NetworkOrigin", accessPoint.getNetworkOrigin());
+        if (accessPoint.getVpcId() != null) {
+            xml.start("VpcConfiguration")
+                    .elem("VpcId", accessPoint.getVpcId())
+                    .end("VpcConfiguration");
+        }
+        xml.elem("Bucket", accessPoint.getBucket())
+                .elem("AccessPointArn", accessPoint.arn())
+                .elem("Alias", accessPoint.getAlias())
+                .elem("BucketAccountId", accessPoint.getBucketAccountId())
+                .end("AccessPoint");
+    }
+
+    private static Integer parseMaxResults(String maxResults) {
+        if (maxResults == null || maxResults.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(maxResults);
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidArgument", "The maxResults value is invalid.", 400);
+        }
+    }
+
+    private static boolean hasPublicAccessBlockElement(String xml) {
+        return xml != null && XmlParser.extractElementTree(xml, "PublicAccessBlockConfiguration") != null;
+    }
+
+    private static AwsException malformedXml() {
+        return new AwsException("MalformedXML",
+                "The XML you provided was not well-formed or did not validate against our published schema.", 400);
     }
 
     /**
@@ -252,13 +536,17 @@ public class S3ControlController {
      */
     private static String canonicalPublicAccessBlockXml(String requestXml) {
         String xml = requestXml == null ? "" : requestXml;
+        if (!S3BlockPublicAccessSettings.flagsAreBooleans(xml)) {
+            throw malformedXml();
+        }
+        S3BlockPublicAccessSettings settings = S3BlockPublicAccessSettings.parse(xml);
         return new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("PublicAccessBlockConfiguration", AwsNamespaces.S3_CONTROL)
-                .elem("BlockPublicAcls", XmlParser.extractFirst(xml, "BlockPublicAcls", "false"))
-                .elem("IgnorePublicAcls", XmlParser.extractFirst(xml, "IgnorePublicAcls", "false"))
-                .elem("BlockPublicPolicy", XmlParser.extractFirst(xml, "BlockPublicPolicy", "false"))
-                .elem("RestrictPublicBuckets", XmlParser.extractFirst(xml, "RestrictPublicBuckets", "false"))
+                .elem("BlockPublicAcls", Boolean.toString(settings.blockPublicAcls()))
+                .elem("IgnorePublicAcls", Boolean.toString(settings.ignorePublicAcls()))
+                .elem("BlockPublicPolicy", Boolean.toString(settings.blockPublicPolicy()))
+                .elem("RestrictPublicBuckets", Boolean.toString(settings.restrictPublicBuckets()))
                 .end("PublicAccessBlockConfiguration")
                 .build();
     }
@@ -279,10 +567,19 @@ public class S3ControlController {
             byte[] body) {
 
         try {
-            AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
+            Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
             // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
             Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
+            if (accessPoint.isPresent()) {
+                accessPointService.updateTags(accessPoint.get().arn(), existing -> {
+                    Map<String, String> updated = new LinkedHashMap<>(existing);
+                    updated.putAll(tags);
+                    return updated;
+                });
+                return Response.noContent().build();
+            }
+            AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
             s3Service.mergeBucketTaggingForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn), tags);
             return Response.noContent().build();
         } catch (AwsException e) {
@@ -304,12 +601,38 @@ public class S3ControlController {
             @QueryParam("tagKeys") List<String> tagKeys) {
 
         try {
+            Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
+            if (accessPoint.isPresent()) {
+                accessPointService.updateTags(accessPoint.get().arn(), existing -> {
+                    Map<String, String> updated = new LinkedHashMap<>(existing);
+                    tagKeys.forEach(updated::remove);
+                    return updated;
+                });
+                return Response.noContent().build();
+            }
             AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
             s3Service.removeBucketTagsForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn), tagKeys);
             return Response.noContent().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    /**
+     * The access point a tagging route names, its ARN decoded as a bucket's is ({@link S3ControlArnUtils#parse}):
+     * TagResource "is only supported for" resources that include "Access Points for general purpose buckets". Empty
+     * for an ARN of no access point; AccessDenied for one of an account the caller may not act on
+     * ({@link #requireCallerMayActOnAccount}), NoSuchAccessPoint for one naming none.
+     */
+    private Optional<S3AccessPoint> taggedAccessPoint(String resourceArn) {
+        Optional<AwsArnUtils.Arn> arn = S3ControlArnUtils.parse(resourceArn)
+                .filter(parsed -> AwsArnUtils.isArnFor(parsed.toString(), "s3", "accesspoint"));
+        if (arn.isEmpty()) {
+            return Optional.empty();
+        }
+        // The access point's account is the one the request acts on, as the header's is for the routes naming it.
+        requireCallerMayActOnAccount(arn.get().accountId());
+        return Optional.of(accessPointService.getByArn(arn.get().toString()));
     }
 
     /**
@@ -350,24 +673,31 @@ public class S3ControlController {
     }
 
     private Response xmlErrorResponse(AwsException e) {
+        return xmlErrorResponse(e, null);
+    }
+
+    private Response xmlErrorResponse(AwsException e, String accessPointName) {
         String requestId = AwsRequestIds.current();
-        String xml = new XmlBuilder()
+        XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)
                 .start("Error")
                 .elem("Code", e.getErrorCode())
-                .elem("Message", e.getMessage())
-                .elem("RequestId", requestId)
+                .elem("Message", e.getMessage());
+        if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
+                && accessPointName != null && !accessPointName.isBlank()) {
+            xml.elem("AccessPointName", accessPointName);
+        }
+        xml.elem("RequestId", requestId)
                 .end("Error")
                 .elem("RequestId", requestId)
-                .end("ErrorResponse")
-                .build();
+                .end("ErrorResponse");
         return Response.status(e.getHttpStatus())
                 .type(MediaType.APPLICATION_XML)
                 .header(AMZ_REQUEST_ID, requestId)
                 .header(AMZN_REQUEST_ID, requestId)
                 .header(AMZ_ID_2, requestId)
-                .entity(xml)
+                .entity(xml.build())
                 .build();
     }
 }

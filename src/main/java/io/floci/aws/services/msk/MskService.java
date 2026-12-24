@@ -611,18 +611,17 @@ public class MskService implements ResourceProvider, Resettable {
     }
 
     /**
-     * PutClusterPolicy: keeps the cluster's policy ({@link MskClusterPolicies#check}) under a new version, which it
-     * answers. Updating a policy takes the version it replaces, which the MSK developer guide requires ("If you're
-     * updating the policy, the currentVersion field is required"), and one that is no longer the current version is
-     * refused, as the put would otherwise drop a change made since the caller read the policy. So is one given when the
-     * cluster has no policy, which no version is current for: a put naming a policy deleted since it was read would
-     * otherwise bring it back. A version given is at least one character long, the API reference's
+     * PutClusterPolicy: keeps the cluster's policy ({@link MskClusterPolicies#check(String, MskCluster)}) under a new
+     * version, which it answers. Updating a policy takes the version it replaces, which the MSK developer guide
+     * requires ("If you're updating the policy, the currentVersion field is required"), and one that is no longer the
+     * current version is refused, as the put would otherwise drop a change made since the caller read the policy. So is
+     * one given when the cluster has no policy, which no version is current for: a put naming a policy deleted since it
+     * was read would otherwise bring it back. A version given is at least one character long, the API reference's
      * {@code MinLength: 1} on the request's {@code currentVersion}.
      */
     public String putClusterPolicy(String clusterArn, String currentVersion, String policy) {
         synchronized (clusterLocks.lockFor(clusterArn)) {
-            describeCluster(clusterArn);
-            MskClusterPolicies.check(policy);
+            MskClusterPolicies.check(policy, describeCluster(clusterArn));
             if (currentVersion != null && currentVersion.isEmpty()) {
                 throw badRequest("currentVersion", "currentVersion must be at least 1 character long.");
             }

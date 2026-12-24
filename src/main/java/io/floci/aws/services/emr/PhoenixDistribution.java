@@ -27,24 +27,21 @@ public class PhoenixDistribution {
     // What Phoenix runs from: its launchers, the jars they run, its server, client and tool jars, with the links its
     // build has to them, and its licence; its docs and examples stay out.
     static final ApacheDistribution.Layout PHOENIX = new ApacheDistribution.Layout("/usr/lib", "phoenix",
-            Set.of("bin", "lib"), Set.of("LICENSE", "NOTICE"), true, List.of(), Map.of());
+            Set.of("bin", "lib"), Set.of("LICENSE", "NOTICE"), Set.of(".jar"), List.of(), Map.of());
     // What the Query Server runs from, in Phoenix's folder: its launchers, which a step's sqlline-thin.py gets edited
     // for (EmrPhoenix.THIN_CLIENT_EDIT, EmrPhoenix.PYTHON_3_EDIT), its client's jars and its own.
     static final ApacheDistribution.Layout QUERY_SERVER = new ApacheDistribution.Layout(PHOENIX.folder(),
-            PHOENIX.name(), Set.of("bin", "lib"), Set.of(), true, List.of(), Map.of(),
+            PHOENIX.name(), Set.of("bin", "lib"), Set.of(), Set.of(".jar"), List.of(), Map.of(),
             Map.of("bin/sqlline-thin.py", EmrPhoenix.THIN_CLIENT_EDIT,
                     "bin/phoenix_queryserver_utils.py", EmrPhoenix.PYTHON_3_EDIT));
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
-    // A download that sends nothing for this long has stalled, and the next URL is tried.
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
 
     private final ApacheDistribution phoenix;
     private final ApacheDistribution queryServer;
 
     @Inject
     public PhoenixDistribution(EmulatorConfig config) {
-        this(config.services().emr().phoenix(), CONNECT_TIMEOUT, READ_TIMEOUT,
-                Path.of(System.getProperty("java.io.tmpdir")));
+        this(config.services().emr().phoenix(), ApacheDistribution.CONNECT_TIMEOUT,
+                ApacheDistribution.READ_TIMEOUT, ApacheDistribution.downloads());
     }
 
     PhoenixDistribution(EmulatorConfig.EmrPhoenixConfig config, Duration connectTimeout, Duration readTimeout,

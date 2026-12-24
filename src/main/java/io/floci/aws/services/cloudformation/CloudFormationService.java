@@ -2138,9 +2138,9 @@ public class CloudFormationService implements ResourceProvider {
      * that failure surfaces on those paths, and floci must still expose it there.
      */
     public Future<?> executeChangeSetForRequest(String stackName, String changeSetName, String region,
-                                                String clientRequestToken) {
+                                                String clientRequestToken, String callerPrincipalArn) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), true,
-                clientRequestToken);
+                clientRequestToken, callerPrincipalArn);
     }
 
     /**
@@ -2166,9 +2166,9 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
-                                               String clientRequestToken) {
+                                               String clientRequestToken, String callerPrincipalArn) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), false,
-                clientRequestToken);
+                clientRequestToken, callerPrincipalArn);
     }
 
     /**
@@ -2186,7 +2186,7 @@ public class CloudFormationService implements ResourceProvider {
      * refuses one that is already executing or has already executed.
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId) {
-        return claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, null);
+        return claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, null, null);
     }
 
     private record ClaimedExecution(ChangeSet changeSet, boolean isCreate, CompletableFuture<Void> done) {}
@@ -2199,10 +2199,11 @@ public class CloudFormationService implements ResourceProvider {
                                          Map<ChangeSet, ChangeSetState> changeSetStates,
                                          String stackPolicyBody, String originalTemplateBody) {}
 
-    // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win.
+    // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win, and only the
+    // winner names the caller its operation acts for.
     private Future<?> claimAndSubmitExecution(String stackNameOrArn, String changeSetName, String region,
                                               String accountId, boolean requireAvailable,
-                                              String clientRequestToken) {
+                                              String clientRequestToken, String callerPrincipalArn) {
         String canonicalStackName = getStackForChangeSet(stackNameOrArn, changeSetName, region,
                 accountId).getStackName();
 
@@ -2251,6 +2252,7 @@ public class CloudFormationService implements ResourceProvider {
                 existing.setOriginalTemplateBody(cs.getTemplateBody());
             }
             existing.setClientRequestToken(clientRequestToken);
+            existing.setCallerPrincipalArn(callerPrincipalArn);
             existing.setStatus(isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS");
             existing.setLastUpdatedTime(now());
             recordEvent(existing, existing.getStackName(), existing.getStackId(),
@@ -3402,7 +3404,8 @@ public class CloudFormationService implements ResourceProvider {
                                 engine, region, accountId, stack.getStackName(),
                                 priorId, previousResource == null ? Map.of() : previousResource.getAttributes(),
                                 this::report,
-                                priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine);
+                                priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine,
+                                stack.getCallerPrincipalArn());
                     }
 
                     StackResource create() {
@@ -4097,7 +4100,7 @@ public class CloudFormationService implements ResourceProvider {
         return false;
     }
 
-    private void deleteResourcePhysically(StackResource resource, String region, String accountId)
+    private void deleteResourcePhysically(Stack stack, StackResource resource, String region, String accountId)
             throws Exception {
         if (STACK_TYPE.equals(resource.getResourceType())) {
             Stack child = resolveStack(resource.getPhysicalId(), region, accountId);
@@ -4117,7 +4120,7 @@ public class CloudFormationService implements ResourceProvider {
             addEvent(child, child.getStackName(), child.getStackId(),
                     STACK_TYPE, "DELETE_IN_PROGRESS", null);
             deleteStackResources(child, List.of(), region, accountId, createRollback);
-        } else {
+        } else if (!dispatcher.isDeclaredElsewhere(resource, region, stack.resourcesSnapshot().values())) {
             dispatcher.delete(resource, region);
         }
     }
@@ -4426,7 +4429,8 @@ public class CloudFormationService implements ResourceProvider {
                 prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
                         event.getResourceStatus(), event.getResourceStatusReason()),
-                attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine());
+                attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine(),
+                stack.getCallerPrincipalArn());
         if ("CREATE_FAILED".equals(result.getStatus())) {
             throw new IllegalStateException(result.getStatusReason());
         }
@@ -4480,7 +4484,7 @@ public class CloudFormationService implements ResourceProvider {
                         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                                 resource.getResourceType(), "DELETE_IN_PROGRESS",
                                 "Resource creation cancelled during update rollback");
-                        deleteResourcePhysically(resource, region, ownerAccount(stack));
+                        deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
                     }
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "DELETE_COMPLETE",
@@ -4777,7 +4781,8 @@ public class CloudFormationService implements ResourceProvider {
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn),
                 parameterTypes,
                 (id, attribute, value) -> dispatcher.attributeValue(
-                        JsonNodes.asText(resources.path(id).path("Type")), attribute, value));
+                        JsonNodes.asText(resources.path(id).path("Type")), attribute, value),
+                id -> JsonNodes.asText(resources.path(id).path("Type"), null));
     }
 
     /**
@@ -4865,7 +4870,7 @@ public class CloudFormationService implements ResourceProvider {
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_IN_PROGRESS", null);
             try {
-                deleteResourcePhysically(resource, region, ownerAccount(stack));
+                deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
                 completeResourceDeletion(stack, resource);
             } catch (Exception e) {
                 if (isAlreadyDeleted(e)) {
@@ -4953,7 +4958,7 @@ public class CloudFormationService implements ResourceProvider {
     private UpdateCleanupFailure deleteRemovedResource(Stack stack, StackResource resource, String region,
                                                        boolean lastAttempt) {
         try {
-            deleteResourcePhysically(resource, region, ownerAccount(stack));
+            deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_COMPLETE", null);
             stack.getResources().remove(resource.getLogicalId());
@@ -5148,21 +5153,39 @@ public class CloudFormationService implements ResourceProvider {
      * so the dependencies collected from it are what either branch names.
      */
     private static JsonNode everyIfBranch(JsonNode node) {
+        return replacingIfs(node, fnIf -> {
+            ArrayNode branches = JsonNodeFactory.instance.arrayNode();
+            branches.add(everyIfBranch(fnIf.get(1)));
+            branches.add(everyIfBranch(fnIf.get(2)));
+            return branches;
+        });
+    }
+
+    /**
+     * A copy of a template value with each {@code Fn::If} replaced by an empty list, so the
+     * dependencies collected from it are those it names whatever the conditions hold.
+     */
+    private static JsonNode withoutIfBranches(JsonNode node) {
+        return replacingIfs(node, fnIf -> JsonNodeFactory.instance.arrayNode());
+    }
+
+    /**
+     * A copy of a template value with each {@code Fn::If} replaced by what {@code replacement}
+     * makes of its operands: the condition name and the two branches.
+     */
+    private static JsonNode replacingIfs(JsonNode node, Function<JsonNode, JsonNode> replacement) {
         if (node.isObject()) {
             JsonNode fnIf = node.path("Fn::If");
             if (fnIf.isArray() && fnIf.size() == 3) {
-                ArrayNode branches = JsonNodeFactory.instance.arrayNode();
-                branches.add(everyIfBranch(fnIf.get(1)));
-                branches.add(everyIfBranch(fnIf.get(2)));
-                return branches;
+                return replacement.apply(fnIf);
             }
             ObjectNode copy = JsonNodeFactory.instance.objectNode();
-            node.properties().forEach(e -> copy.set(e.getKey(), everyIfBranch(e.getValue())));
+            node.properties().forEach(e -> copy.set(e.getKey(), replacingIfs(e.getValue(), replacement)));
             return copy;
         }
         if (node.isArray()) {
             ArrayNode copy = JsonNodeFactory.instance.arrayNode();
-            node.forEach(item -> copy.add(everyIfBranch(item)));
+            node.forEach(item -> copy.add(replacingIfs(item, replacement)));
             return copy;
         }
         return node;
@@ -5428,7 +5451,7 @@ public class CloudFormationService implements ResourceProvider {
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                         resource.getResourceType(), "DELETE_IN_PROGRESS", null);
                 try {
-                    deleteResourcePhysically(resource, region, accountId);
+                    deleteResourcePhysically(stack, resource, region, accountId);
                     completeResourceDeletion(stack, resource);
                 } catch (Exception e) {
                     if (isAlreadyDeleted(e)) {
@@ -6115,6 +6138,8 @@ public class CloudFormationService implements ResourceProvider {
                 return unappliedNestedUpdate(previousResource, e);
             }
         }
+        // A nested stack's operation is its parent's, acting for the same caller.
+        childStack.setCallerPrincipalArn(parentStack.getCallerPrincipalArn());
         addEvent(childStack, childStack.getStackName(), childStack.getStackId(),
                 STACK_TYPE, childCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
 
@@ -6521,8 +6546,9 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * ValidateTemplate's check of a template: one that is no template, the null values AWS refuses
-     * there, and the logical IDs its resources read or depend on without the template declaring
-     * them, which need no parameter value and so are refused as CreateStack refuses them.
+     * there, the logical IDs it reads or its resources depend on without the template declaring
+     * them, and a dependency cycle no condition opens. None needs a parameter value, so each is
+     * refused as CreateStack refuses it.
      */
     public void validateTemplate(String templateBody, String templateUrl) {
         String resolvedBody = resolveTemplateBody(templateBody, templateUrl);
@@ -6535,6 +6561,7 @@ public class CloudFormationService implements ResourceProvider {
             requireDeclaredReadTargets(template, resources);
             // Reported with the reads above, unless a Transform left those to its macro.
             requireDefinedDependencies(resources);
+            requireNoUnconditionalCycle(resources);
         }
     }
 
@@ -6735,10 +6762,33 @@ public class CloudFormationService implements ResourceProvider {
         // order exists; AWS rejects such a template instead of creating it in an arbitrary order.
         CreationOrder order = creationOrder(resources, conditions);
         if (!order.circular().isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "Circular dependency between resources: [" + String.join(", ", order.circular()) + "]", 400);
+            throw circularDependencyError(order.circular());
         }
         return order;
+    }
+
+    /**
+     * Refuses a template whose resources depend on each other in a cycle no condition opens: one
+     * of resources with no {@code Condition}, closed by {@code DependsOn} targets and by reads
+     * outside every {@code Fn::If}. ValidateTemplate is given no parameter values to resolve the
+     * conditions with, so any other cycle is left to the stack operations, which are given them.
+     */
+    private void requireNoUnconditionalCycle(JsonNode resources) {
+        ObjectNode unconditional = JsonNodeFactory.instance.objectNode();
+        for (Map.Entry<String, JsonNode> entry : resources.properties()) {
+            if (!entry.getValue().has("Condition")) {
+                unconditional.set(entry.getKey(), withoutIfBranches(entry.getValue()));
+            }
+        }
+        Set<String> circular = creationOrder(unconditional, Map.of()).circular();
+        if (!circular.isEmpty()) {
+            throw circularDependencyError(circular);
+        }
+    }
+
+    private static AwsException circularDependencyError(Set<String> circular) {
+        return new AwsException("ValidationError",
+                "Circular dependency between resources: [" + String.join(", ", circular) + "]", 400);
     }
 
     private void requireDefinedDependencies(JsonNode resources) {
@@ -6764,8 +6814,9 @@ public class CloudFormationService implements ResourceProvider {
      * checks the names before it evaluates anything. A {@code Ref} or a plain {@code Fn::Sub}
      * variable may name a resource, a parameter or a pseudo parameter and is reported with the
      * undefined {@code DependsOn} targets; an {@code Fn::GetAtt} and a {@code Fn::Sub} variable
-     * with an attribute must name a resource, and each has its own error. A macro may declare what
-     * the submitted template only reads, so a template with a {@code Transform} is not checked.
+     * with an attribute must name a resource, and each has its own error. Of {@code Outputs} only
+     * the {@code Fn::GetAtt}s are checked, against the same rule. A macro may declare what the
+     * submitted template only reads, so a template with a {@code Transform} is not checked.
      */
     private void requireDeclaredReadTargets(JsonNode template, JsonNode resources) {
         if (template.has("Transform")) {
@@ -6796,6 +6847,13 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 } else if (!CloudFormationTemplateEngine.isPseudoParameter(id) && !referable.contains(id)) {
                     unresolved.add(id);
+                }
+            });
+        }
+        for (JsonNode output : template.path("Outputs")) {
+            visitResourceReads(output, null, true, (id, getAtt, subAttribute) -> {
+                if (getAtt != null && id != null && !id.isBlank() && !resourceIds.contains(id)) {
+                    undefinedGetAtt.add(id);
                 }
             });
         }

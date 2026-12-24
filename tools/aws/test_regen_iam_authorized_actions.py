@@ -2316,6 +2316,162 @@ def test_malformed_destination_role_actions_are_rejected(roles):
 
 
 # --------------------------------------------------------------------------- #
+# exporter_grants, cluster_policy_refusals: what a scraper's Kafka exporter needs from the cluster's policy
+# --------------------------------------------------------------------------- #
+KAFKA_CLUSTER_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"
+KAFKA_GROUP_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:group/${ClusterName}/${ClusterUuid}/${GroupName}"
+
+
+def kafka_cluster_reference() -> dict:
+    document = service("kafka-cluster", {}, ["Connect", "DescribeTopic", "DescribeGroup", "WriteData"])
+    with_resource(document, "Connect", "cluster", KAFKA_CLUSTER_FORMAT)
+    with_resource(document, "DescribeTopic", "topic", KAFKA_TOPIC_FORMAT)
+    with_resource(document, "DescribeGroup", "group", KAFKA_GROUP_FORMAT)
+    return acting_on(document, ["WriteData"], "topic")
+
+
+def exporter_model(topics: str = "selects the Kafka topics to monitor",
+                   groups: str = "selects the Kafka consumer groups to monitor") -> dict:
+    """botocore's AMP model as far as the exporter's configuration goes."""
+    return {"shapes": {
+        "ExporterConfiguration": {"type": "structure", "union": True,
+                                  "members": {"kafkaConfiguration": {"shape": "KafkaExporterConfiguration"}}},
+        "KafkaExporterConfiguration": {"type": "structure", "members": {
+            "clusterArn": {"shape": "MskClusterArn",
+                           "documentation": "<p>The Amazon Resource Name (ARN) of the Amazon MSK cluster.</p>"},
+            "topicFilter": {"shape": "KafkaExporterFilter",
+                            "documentation": f"<p>An anchored RE2 regular expression that {topics}.</p>"},
+            "consumerGroupFilter": {"shape": "KafkaExporterFilter",
+                                    "documentation": f"<p>An anchored RE2 regular expression that {groups}.</p>"}}}}}
+
+
+MSK_MODEL = {"shapes": {"ClusterType": {"type": "string", "enum": ["PROVISIONED", "SERVERLESS"]},
+                        "ClusterState": {"type": "string", "enum": ["ACTIVE", "CREATING"]}}}
+EXPORTER_GRANTS = {"kafkaConfiguration": [
+    {"action": "kafka-cluster:Connect", "type": "cluster", "arnFormat": KAFKA_CLUSTER_FORMAT, "member": "clusterArn"},
+    {"action": "kafka-cluster:DescribeTopic", "type": "topic", "arnFormat": KAFKA_TOPIC_FORMAT,
+     "member": "topicFilter", "name": "TopicName"},
+    {"action": "kafka-cluster:DescribeGroup", "type": "group", "arnFormat": KAFKA_GROUP_FORMAT,
+     "member": "consumerGroupFilter", "name": "GroupName"}]}
+
+
+def exporter_access(**changes) -> dict:
+    """The vendored AMP user guide's page, with `changes` applied to its parts."""
+    source = json.loads(json.dumps(r.load_aps_kafka_exporter_access()))
+    for part, change in changes.items():
+        change(source[part])
+    return source
+
+
+def test_the_exporter_needs_the_guides_actions_each_on_its_type_and_decided_for_its_member():
+    assert r.exporter_grants([kafka_cluster_reference()], r.load_aps_kafka_exporter_access(),
+                             exporter_model()) == EXPORTER_GRANTS
+
+
+def test_a_reference_without_the_actions_namespace_gives_no_exporter_grants():
+    assert r.exporter_grants([], r.load_aps_kafka_exporter_access(), exporter_model()) == {}
+
+
+def drop_describe_group(document: dict) -> dict:
+    document["Actions"] = [each for each in document["Actions"] if each["Name"] != "DescribeGroup"]
+    return document
+
+
+def two_variables(document: dict) -> dict:
+    next(each for each in document["Resources"] if each["Name"] == "group")["ARNFormats"] = [
+        "arn:${Partition}:kafka:${Region}:${Account}:group/${ClusterName}/${ClusterUuid}/${GroupName}/${Member}"]
+    return document
+
+
+def set_resource(action: str, resource: str):
+    def change(policy: list[dict]):
+        next(each for each in policy if each["action"] == action)["resource"] = resource
+    return change
+
+
+@pytest.mark.parametrize(("documents", "source", "model", "message"), [
+    ([drop_describe_group(kafka_cluster_reference())], exporter_access(), exporter_model(),
+     "names kafka-cluster:DescribeGroup, which the reference does not list"),
+    ([kafka_cluster_reference()],
+     exporter_access(policy=set_resource("kafka-cluster:DescribeTopic", "arn:aws:kafka:us-west-2:1:cluster/a/b")),
+     exporter_model(), "fits 0 ARN formats"),
+    ([kafka_cluster_reference()], exporter_access(), exporter_model(groups="selects the Kafka brokers to monitor"),
+     "on its consumer groups, which 0 members"),
+    ([kafka_cluster_reference()], exporter_access(), exporter_model(groups="selects the Kafka topics to monitor"),
+     "on its topics, which 2 members"),
+    ([kafka_cluster_reference()], exporter_access(exporter=lambda e: e.update(member="openSearchConfiguration")),
+     exporter_model(), "which 0 shapes"),
+    ([kafka_cluster_reference()], exporter_access(exporter=lambda e: e.update(clusterMember="domainArn")),
+     exporter_model(), "names the cluster domainArn"),
+    ([two_variables(kafka_cluster_reference())],
+     exporter_access(policy=set_resource("kafka-cluster:DescribeGroup",
+                                         "arn:aws:kafka:us-west-2:1:group/my-cluster/cluster-id/payments/*")),
+     exporter_model(), "adds \\['GroupName', 'Member'\\]"),
+])
+def test_exporter_sources_that_no_longer_say_one_thing_fail_the_generation(documents, source, model, message):
+    with pytest.raises(ValueError, match=message):
+        r.exporter_grants(documents, source, model)
+
+
+def test_the_clusters_refusing_a_policy_are_the_model_value_their_words_spell():
+    assert r.cluster_policy_refusals([kafka_cluster_reference()], r.load_aps_kafka_exporter_access(), MSK_MODEL) == {
+        "kafka": [{"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka-cluster"}]}
+
+
+def test_a_reference_without_either_namespace_gives_no_cluster_policy_refusals():
+    assert r.cluster_policy_refusals([], r.load_aps_kafka_exporter_access(), MSK_MODEL) == {}
+
+
+@pytest.mark.parametrize(("documents", "model", "message"), [
+    ([kafka_cluster_reference()], {"shapes": {"ClusterType": {"type": "string", "enum": ["PROVISIONED"]}}},
+     "which 0 values"),
+    ([kafka_cluster_reference()], {"shapes": {**MSK_MODEL["shapes"],
+                                              "BrokerType": {"type": "string", "enum": ["Serverless"]}}},
+     "which 2 values"),
+    ([service("kafka", {}, [])], MSK_MODEL, "a namespace the reference does not hold"),
+])
+def test_refusal_sources_that_no_longer_say_one_thing_fail_the_generation(documents, model, message):
+    with pytest.raises(ValueError, match=message):
+        r.cluster_policy_refusals(documents, r.load_aps_kafka_exporter_access(), model)
+
+
+def test_the_vendored_table_holds_what_the_sources_give():
+    table = json.loads((r.REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json").read_text())
+    assert table["exporterGrants"] == EXPORTER_GRANTS
+    assert table["clusterPolicyRefusals"] == r.cluster_policy_refusals(
+        [kafka_cluster_reference()], r.load_aps_kafka_exporter_access(), MSK_MODEL)
+
+
+@pytest.mark.parametrize("grants", [
+    None,
+    {"kafkaConfiguration": []},
+    {"kafkaConfiguration": EXPORTER_GRANTS["kafkaConfiguration"][1:]},
+    {"kafkaConfiguration": EXPORTER_GRANTS["kafkaConfiguration"] + EXPORTER_GRANTS["kafkaConfiguration"][1:2]},
+    {"kafkaConfiguration": [EXPORTER_GRANTS["kafkaConfiguration"][0],
+                            {**EXPORTER_GRANTS["kafkaConfiguration"][1], "name": "ClusterName"}]},
+    {"kafkaConfiguration": [EXPORTER_GRANTS["kafkaConfiguration"][0],
+                            {**EXPORTER_GRANTS["kafkaConfiguration"][1], "arnFormat": "topic"}]},
+    {"kafkaConfiguration": [{**EXPORTER_GRANTS["kafkaConfiguration"][0], "filter": "^.*$"}]},
+])
+def test_malformed_exporter_grants_are_rejected(grants):
+    document = anchored()
+    document["exporterGrants"] = grants
+    assert any(problem.startswith("exporterGrants") for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("refusals", [
+    None,
+    {"kafka": []},
+    {"kafka": [{"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka"}]},
+    {"kafka": [{"shape": "ClusterType", "value": "", "namespace": "kafka-cluster"}]},
+    {"kafka": [{"value": "SERVERLESS", "namespace": "kafka-cluster"}]},
+])
+def test_malformed_cluster_policy_refusals_are_rejected(refusals):
+    document = anchored()
+    document["clusterPolicyRefusals"] = refusals
+    assert any(problem.startswith("clusterPolicyRefusals") for problem in r.validate(document, []))
+
+# --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
 def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
@@ -6279,3 +6435,77 @@ def _granting(**members):
 def test_mwaa_pages_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         mwaa_forwarded(**changed)
+
+
+S3EXPRESS_PAGES = {
+    "table": [{"operation": "PutObject", "endpoint": "Zonal", "action": "s3express:CreateSession",
+               "crossAccount": True}],
+    "permissions": [
+        {"operation": "PutObject", "client": "s3", "action": "s3express:CreateSession", "says": "..."},
+        {"operation": "CreateBucket", "client": "s3", "action": "s3express:CreateBucket", "says": "..."},
+        {"operation": "CreateBucket", "client": "s3", "action": "s3express:TagResource", "element": "Tags",
+         "says": "..."},
+        {"operation": "DeleteBucketEncryption", "client": "s3", "action": "s3express:PutEncryptionConfiguration",
+         "says": "..."}],
+    "sameName": "When you use an action in a policy, you usually allow or deny access to the API operation with the "
+                "same name.",
+    "namesakes": {"s3express:CreateAccessPoint": ["s3control"]},
+}
+S3EXPRESS = service("s3express", {}, ["CreateSession", "CreateBucket", "TagResource", "PutEncryptionConfiguration",
+                                      "CreateAccessPoint"])
+
+
+def _vendored(document, pages, tmp_path):
+    written = tmp_path / "s3express-permissions.json"
+    written.write_text(json.dumps(pages), encoding="utf-8")
+    return r.with_vendored_operations([document], {"s3express": written})
+
+
+def test_a_namespace_listing_no_operation_takes_those_its_vendored_pages_pair_its_actions_with(tmp_path):
+    [document] = _vendored(S3EXPRESS, S3EXPRESS_PAGES, tmp_path)
+
+    listed = {operation["Name"]: ([each["Name"] for each in operation["AuthorizedActions"]],
+                                  [sdk["Name"] for sdk in operation["SDK"]]) for operation in document["Operations"]}
+    assert listed == {
+        "CreateAccessPoint": (["CreateAccessPoint"], ["s3control"]),
+        "CreateBucket": (["CreateBucket", "TagResource"], ["s3"]),
+        "DeleteBucketEncryption": (["PutEncryptionConfiguration"], ["s3"]),
+        "PutObject": (["CreateSession"], ["s3"]),
+    }
+    # Read as any namespace's: an operation authorized by one action of another name is that action.
+    assert r.authorized_actions_from([document])["s3express"] == {
+        "DeleteBucketEncryption": "s3express:PutEncryptionConfiguration", "PutObject": "s3express:CreateSession"}
+
+
+@pytest.mark.parametrize("document, pages, message", [
+    ({**S3EXPRESS, "Operations": [{"Name": "PutObject", "AuthorizedActions": []}]}, S3EXPRESS_PAGES,
+     "now lists operations for s3express"),
+    (S3EXPRESS, {**S3EXPRESS_PAGES, "namesakes": {"s3express:CreateAccessPoint": ["s3", "s3control"]}},
+     "the operations pages of \\['s3', 's3control'\\]"),
+    (S3EXPRESS, {**S3EXPRESS_PAGES, "sameName": None}, "no longer say an action is the operation of its name"),
+    (S3EXPRESS, {**S3EXPRESS_PAGES, "table": [{**S3EXPRESS_PAGES["table"][0], "operation": "HeadBucket"}]},
+     "the table gives HeadBucket s3express:CreateSession, which the pages pair with no client"),
+    (service("s3express", {}, ["CreateSession"]), S3EXPRESS_PAGES, "which the namespace does not publish"),
+])
+def test_vendored_operations_the_generator_cannot_pair_fail_rather_than_dropping_a_check(document, pages, message,
+                                                                                       tmp_path):
+    with pytest.raises(ValueError, match=message):
+        _vendored(document, pages, tmp_path)
+
+
+def test_a_copy_whose_vendored_page_names_an_action_on_its_source_reads_it_whatever_version_it_copies(tmp_path):
+    pages = {**S3EXPRESS_PAGES, "permissions": [
+        *S3EXPRESS_PAGES["permissions"],
+        {"operation": "CopyObject", "client": "s3", "action": "s3express:CreateSession", "says": "..."},
+        {"operation": "CopyObject", "client": "s3", "action": "s3express:CreateSession", "copy": "source",
+         "says": "..."},
+        {"operation": "CopyObject", "client": "s3", "action": "s3express:CreateSession", "copy": "target",
+         "says": "..."}]}
+    documents = _vendored(S3EXPRESS, pages, tmp_path)
+
+    assert r.copy_source(documents, None, {"s3express": pages}) == {
+        "s3express": {"CopyObject": {"without": "s3express:CreateSession", "with": "s3express:CreateSession"}}}
+    unlisted = {**pages, "permissions": [entry for entry in pages["permissions"] if "copy" in entry]}
+    with pytest.raises(ValueError, match="not one action of an operation its document lists"):
+        r.copy_source(documents, None, {"s3express": {**unlisted, "permissions": [
+            {**unlisted["permissions"][0], "operation": "UploadPartCopy"}]}})

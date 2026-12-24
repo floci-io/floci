@@ -892,6 +892,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         DlmServiceConfig dlm();
         SignerServiceConfig signer();
         XrayServiceConfig xray();
+        RolesAnywhereServiceConfig rolesanywhere();
         CognitoIdentityServiceConfig cognitoidentity();
         GlobalAcceleratorServiceConfig globalaccelerator();
         DataSyncServiceConfig datasync();
@@ -992,6 +993,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface XrayServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface RolesAnywhereServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -2682,6 +2688,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Apache Livy's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
         EmrLivyConfig livy();
 
+        /** Apache Zeppelin's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
+        EmrZeppelinConfig zeppelin();
+
         /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
         EmrFlinkConfig flink();
 
@@ -2936,6 +2945,37 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f89"
                 + "37b0fea6e8179242a5f1a6ce29ba7b1d4f")
+        String sha512();
+    }
+
+    interface EmrZeppelinConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Zeppelin runs Apache Zeppelin's server,
+         * its Spark interpreter's applications YARN applications on the cluster, downloaded once per cluster image. Off
+         * by default, as the download is about 585 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Zeppelin's binary distribution with the Spark interpreter from, the first that
+         * answers: Apache's archive, which keeps every release, 0.11.1 being the Zeppelin of EMR's 7.x releases.
+         *
+         * Env var: FLOCI_SERVICES_EMR_ZEPPELIN_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails what needs the
+         * cluster's image, its steps and Zeppelin's server, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_ZEPPELIN_SHA512
+         */
+        @WithDefault("b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aac"
+                + "a1918757eb15473a2a99d447fa6c317015b")
         String sha512();
     }
 
@@ -3896,6 +3936,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface AppSyncServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** Local issuer and key pins. Env: FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE */
+        Optional<String> trustedCognitoPoolsFile();
 
         /** Worker threads for async schema creation. Env: FLOCI_SERVICES_APPSYNC_SCHEMA_WORKER_THREADS */
         @WithDefault("4")

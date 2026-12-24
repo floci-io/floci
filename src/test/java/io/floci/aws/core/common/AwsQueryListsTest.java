@@ -55,6 +55,48 @@ class AwsQueryListsTest {
     }
 
     @Test
+    void sentValuesKeepABlankMember() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Subnets.member.4", "last");
+        params.putSingle("Subnets.member.1", "");
+        params.putSingle("Subnets.member.2.SubnetId", "a field");
+
+        assertEquals(List.of("", "last"), AwsQueryLists.sentValues(params, "Subnets", null));
+        assertEquals(List.of("last"),
+                AwsQueryLists.sentValues(params, List.of("Subnets.member.4"), "Subnets", null));
+    }
+
+    @Test
+    void anIndexOfZeroOrPastTheLastAListCanHaveIsRefused() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Conditions.member.2.Values.member.214748369", "last");
+        AwsQueryLists.requireIndexes(params);
+
+        params.putSingle("Conditions.member.2.Values.member.0", "zero");
+        assertEquals("0 is not a valid index",
+                assertThrows(AwsException.class, () -> AwsQueryLists.requireIndexes(params)).getMessage());
+        params.remove("Conditions.member.2.Values.member.0");
+        params.putSingle("Tags.member.99999999999999999999.Key", "far");
+        assertEquals("MalformedInput",
+                assertThrows(AwsException.class, () -> AwsQueryLists.requireIndexes(params)).getErrorCode());
+    }
+
+    @Test
+    void aRequiredFieldIsNamedForEachMemberWithoutIt() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Tags.member.1.Key", "team");
+        params.putSingle("Tags.member.3.Value", "lost");
+        params.putSingle("Tags.member.4.Key", "owner");
+        params.putSingle("Tags.member.4.Value", "me");
+
+        assertEquals("1 validation error detected: Value null at 'tags.2.member.key' failed to satisfy constraint: "
+                        + "Member must not be null",
+                assertThrows(AwsException.class, () -> AwsQueryLists.requireField(params, "Tags", "Key"))
+                        .getMessage());
+        assertEquals(Map.of("team", "", "owner", "me"), AwsQueryLists.keyValues(params, "Tags"));
+    }
+
+    @Test
     void membersCarryThePrefixTheirFieldsArriveUnderAndTheIndexAsSpelled() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Tags.member.7.Key", "team");

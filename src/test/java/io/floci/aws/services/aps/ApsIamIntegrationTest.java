@@ -1,14 +1,20 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -94,6 +100,12 @@ class ApsIamIntegrationTest {
 
     @Inject
     ApsService aps;
+
+    @Inject
+    MskService msk;
+
+    @Inject
+    RoleResourceAccessAuthorizer roleAccess;
 
     /** No Cortex starts: namespaces are stored as without Docker. */
     @InjectMock
@@ -781,6 +793,144 @@ class ApsIamIntegrationTest {
                 "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/remote_write", "samples",
                 "application/x-protobuf").then().statusCode(200);
         assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+    }
+
+    // Catches: a Prometheus-compatible request of another account, which names the workspace by its id alone,
+    // answered as not found or decided on a workspace of the caller's account, so the owner's policy never grants it;
+    // one the owner's policy allows forwarded as the caller's tenant; the owner's policy granting a caller whose own
+    // policies do not, or the caller's own without the owner's; or the control plane, which the policy cannot give,
+    // reaching another account's workspace.
+    @Test
+    void anotherAccountsWorkspaceIsReachedByItsPrometheusCompatibleApisWhenBothAccountsAllowIt() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of(), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        AtomicReference<String> tenant = new AtomicReference<>();
+        when(prometheus.forward(any(), anyString(), eq("GET"), eq("api/v1/query"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    tenant.set(invocation.getArgument(1));
+                    return reply("{\"status\":\"success\",\"data\":[]}");
+                });
+        String query = "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/query?query=up";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow("[\"aps:QueryMetrics\",\"aps:DescribeWorkspace\"]", "*"));
+             SignedIamUsers.User policyless = SignedIamUsers.createUser(endpoint, "aps-iam-")) {
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + quoted("arn:aws:iam::000000000000:user/" + user.name()) + ","
+                    + quoted("arn:aws:iam::000000000000:user/" + policyless.name()) + "]},"
+                    + "\"Action\":[\"aps:QueryMetrics\",\"aps:DescribeWorkspace\"],\"Resource\":"
+                    + quoted(workspace.getArn()) + "}]}";
+            RequestScopes.runAs(other, () -> aps.putResourcePolicy("us-east-1", workspace.getWorkspaceId(), policy,
+                    null, null));
+
+            send(user, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+            assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+            denied(send(policyless, "GET", query, null), "aps:QueryMetrics");
+            // DescribeWorkspace names the workspace in the caller's account, which holds none of that id.
+            send(user, "GET", "/workspaces/" + workspace.getWorkspaceId(), null).then().statusCode(404);
+        }
+    }
+
+    // Catches: another account's workspace decided on none of its tags, so an Allow on its owner's tag fails for the
+    // caller and a Deny on that tag is skipped.
+    @Test
+    void anotherAccountsWorkspaceIsDecidedOnItsOwnTags() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of("team", "metrics"), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        when(prometheus.forward(any(), anyString(), eq("GET"), eq("api/v1/query"), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        String query = "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/query?query=up";
+        String refusedOnTeamMetrics = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\"},{\"Effect\":\"Deny\","
+                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/team\":\"metrics\"}}}]}";
+        try (SignedIamUsers.User tagged = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                onTeamMetrics("aps:QueryMetrics"));
+             SignedIamUsers.User refused = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                     refusedOnTeamMetrics)) {
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + quoted("arn:aws:iam::000000000000:user/" + tagged.name()) + ","
+                    + quoted("arn:aws:iam::000000000000:user/" + refused.name()) + "]},"
+                    + "\"Action\":\"aps:QueryMetrics\",\"Resource\":" + quoted(workspace.getArn()) + "}]}";
+            RequestScopes.runAs(other, () -> aps.putResourcePolicy("us-east-1", workspace.getWorkspaceId(), policy,
+                    null, null));
+
+            send(tagged, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+            denied(send(refused, "GET", query, null), "aps:QueryMetrics");
+        }
+    }
+
+    // Catches: the AMP user guide's every-scraper cluster policy not letting a scraper's service-linked role read the
+    // cluster, its topics and its groups, which its principal keys decide; a policy narrowed to some topics granting
+    // the others, or the collector keeping their metrics; or a role the policy grants nothing reading the cluster.
+    @Test
+    void theGuidesClusterPolicyLetsAScrapersServiceLinkedRoleReadOnlyWhatItGrants() {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 15);
+        IamRole scraperRole = RequestScopes.callAs("000000000000",
+                () -> iam.ensureServiceLinkedRole(ApsScraperService.SCRAPER_SERVICE, suffix, null));
+        cleanup.register(() -> RequestScopes.runAs("000000000000",
+                () -> iam.deleteServiceLinkedRoleIfPresent(scraperRole.getRoleName(), scraperRole.getRoleId())));
+        MskCluster cluster = RequestScopes.callAs("000000000000", () -> msk.createCluster("aps-policy-" + suffix));
+        String clusterArn = cluster.getClusterArn();
+        cleanup.register(() -> RequestScopes.runAs("000000000000", () -> msk.deleteCluster(clusterArn)));
+        String region = AwsArnUtils.parse(clusterArn).region();
+        String topics = clusterArn.replace(":cluster/", ":topic/") + "/";
+        String groups = clusterArn.replace(":cluster/", ":group/") + "/";
+        String other = role("aps-not-a-scraper-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """);
+        String version = RequestScopes.callAs("000000000000", () -> msk.putClusterPolicy(clusterArn, null,
+                everyScraper(clusterArn, topics + "*", groups + "*")));
+        List<IamAuthorizedActions.ExporterGrant> grants = IamAuthorizedActions.exporterGrants("kafkaConfiguration");
+
+        KafkaExporter.Access all = KafkaExporter.access(grants, clusterArn, JacksonConfig.jsonMapper().readTree(
+                        "{\"clusterArn\": " + quoted(clusterArn) + "}"), member -> Optional.of(
+                        member.equals("topicFilter") ? List.of("orders-eu", "payments") : List.of("payments-g1")),
+                (action, arn) -> roleAccess.resourceRefusal(scraperRole.getArn(), action, arn, region).isEmpty())
+                .orElseThrow();
+        assertEquals(Map.of("topicFilter", KafkaExporter.ALL, "consumerGroupFilter", KafkaExporter.ALL),
+                all.filters());
+        assertEquals(Map.of("topic", List.of("orders-eu", "payments"), "consumergroup", List.of("payments-g1")),
+                all.keptByLabel());
+        assertTrue(roleAccess.resourceRefusal(other, "kafka-cluster:Connect", clusterArn, region).isPresent());
+
+        RequestScopes.runAs("000000000000", () -> msk.putClusterPolicy(clusterArn, version,
+                everyScraper(clusterArn, topics + "orders-*", groups + "*")));
+        KafkaExporter.Access narrowed = KafkaExporter.access(grants, clusterArn, JacksonConfig.jsonMapper().readTree(
+                        "{\"clusterArn\": " + quoted(clusterArn) + "}"), member -> Optional.of(
+                        member.equals("topicFilter") ? List.of("orders-eu", "payments") : List.of("payments-g1")),
+                (action, arn) -> roleAccess.resourceRefusal(scraperRole.getArn(), action, arn, region).isEmpty())
+                .orElseThrow();
+        assertEquals(Map.of("topic", List.of("orders-eu"), "consumergroup", List.of("payments-g1")),
+                narrowed.keptByLabel());
+    }
+
+    /**
+     * The user guide's cluster policy granting every scraper of the account, its principal keys naming the scrapers'
+     * service-linked roles, on {@code clusterArn} and the topics and groups {@code topics} and {@code groups} match.
+     */
+    private static String everyScraper(String clusterArn, String topics, String groups) {
+        String condition = """
+                {"StringEquals": {"aws:PrincipalAccount": "000000000000"},
+                 "ArnLike": {"aws:PrincipalArn": "arn:aws:iam::000000000000:role/aws-service-role/\
+                scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_*"}}""";
+        return """
+                {"Version": "2012-10-17", "Statement": [
+                 {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kafka-cluster:Connect",
+                  "Resource": %s, "Condition": %s},
+                 {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kafka-cluster:DescribeTopic",
+                  "Resource": %s, "Condition": %s},
+                 {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kafka-cluster:DescribeGroup",
+                  "Resource": %s, "Condition": %s}]}""".formatted(quoted(clusterArn), condition, quoted(topics),
+                condition, quoted(groups), condition);
     }
 
     /** A role of the default account with the trust {@code trust}, named from {@code prefix}, deleted after the test. */

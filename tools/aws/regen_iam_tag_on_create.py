@@ -152,7 +152,9 @@ from pathlib import Path
 
 import fetch_query_member_names
 import fetch_rds_tag_actions
+import fetch_s3_access_points
 import fetch_s3_object_tag_keys
+import fetch_s3express_permissions
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
@@ -215,6 +217,15 @@ KEY_FAMILY_RE = re.compile(r"/(?:<\w+>|\$\{\w+}|tag-key)$")
 # object requests"; tools/aws/fetch_s3_object_tag_keys.py vendors that page and `typed_request_tag_pairs` reads it. The
 # file is written by its script from the page, unchanged, and nothing about an operation is stated here.
 TYPED_REQUEST_TAG_FETCHERS = (fetch_s3_object_tag_keys,)
+# The vendored user guide pages saying which actions a policy must include to allow tagging during an operation, each
+# for the namespace its pages are about. Granted for S3: the page on tagging access points says "To allow tagging during
+# the CreateAccessPoint API operation, you must create a policy that includes both the s3:TagResource and
+# s3:CreateAccessPoint actions", while neither the reference nor the operation's API reference names a tagging action;
+# tools/aws/fetch_s3_access_points.py vendors that page and `guide_stated` reads it. Granted for S3 Express One Zone:
+# the pages on tagging directory buckets and their access points say the same of CreateBucket and CreateAccessPoint
+# with s3express:TagResource; tools/aws/fetch_s3express_permissions.py vendors them. Each file is written by its script
+# from the pages, unchanged, and nothing about an operation is stated here.
+GUIDE_TAGGING_FETCHERS = {"s3": fetch_s3_access_points, "s3express": fetch_s3express_permissions}
 # The words a model's documentation of a request's header member says it holds a tag set encoded as a query string in,
 # which have it read as one in every namespace: S3's PutObject, CopyObject and CreateMultipartUpload send the object's
 # tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must be encoded as URL Query parameters.
@@ -1073,14 +1084,34 @@ def vendored_stated(operation: str) -> list[str]:
                    for action in entry.get("needs", []) if namespace_of(action) == namespace_of(operation)})
 
 
+def guide_rows(operation: str) -> list[dict]:
+    """The rows of the vendored user guide pages of the operation's namespace (`GUIDE_TAGGING_FETCHERS`) saying which
+    actions a policy must include to allow tagging during it."""
+    fetcher = GUIDE_TAGGING_FETCHERS.get(namespace_of(operation))
+    if fetcher is None:
+        return []
+    vendored = json.loads(fetcher.OUTPUT.read_text(encoding="utf-8"))
+    return [row for row in vendored.get("tagOnCreate", [])
+            if f"{namespace_of(operation)}:{row['operation']}" == operation]
+
+
+def guide_stated(operation: str, actions: dict[str, dict]) -> list[str]:
+    """The actions of the operation's own namespace that only tag (`_tagging_only`) among those the vendored user guide
+    page says a policy must include to allow tagging during it (`guide_rows`), sorted: of CreateAccessPoint's
+    "s3:TagResource and s3:CreateAccessPoint", s3:TagResource."""
+    return sorted({action for row in guide_rows(operation) for action in row["actions"]
+                   if namespace_of(action) == namespace_of(operation) and _tagging_only(actions.get(action))})
+
+
 def with_stated_tagging(upstream: dict[str, dict], documents: list[dict]) -> dict[str, dict]:
     """`upstream` with, for each operation the reference lists no tagging action for, the ones its API reference says
-    the tags it carries need (`vendored_stated`), taking their namespace's CreateAction key as the reference gives
-    it."""
+    the tags it carries need (`vendored_stated`), or else the ones its namespace's user guide page says a policy must
+    include to allow tagging during it (`guide_stated`), taking their namespace's CreateAction key as the reference
+    gives it."""
     actions = _actions(documents)
     found = dict(upstream)
     for operation, value in upstream.items():
-        stated = vendored_stated(operation)
+        stated = vendored_stated(operation) or guide_stated(operation, actions)
         if stated and not value["tagging"]:
             found[operation] = {**value, "tagging": stated, "createAction": any(
                 f"{namespace_of(action)}:{CREATE_ACTION}" in (actions.get(action) or {}).get("ActionConditionKeys", [])
@@ -1140,6 +1171,16 @@ def stated_tagging_problems(documents: list[dict], upstream: dict[str, dict]) ->
         problems += [f"{TAG_MEMBER_DESCRIPTIONS.name} gives {operation} {action}, which the reference does not list as "
                      f"an action that only tags" for action in vendored_stated(operation)
                      if not _tagging_only(actions.get(action))]
+    referenced = {document.get("Name") for document in documents}
+    for namespace, fetcher in sorted(GUIDE_TAGGING_FETCHERS.items()):
+        if namespace not in referenced:
+            continue
+        vendored = json.loads(fetcher.OUTPUT.read_text(encoding="utf-8"))
+        for row in vendored.get("tagOnCreate", []):
+            operation = f"{namespace}:{row['operation']}"
+            if operation not in upstream or not guide_stated(operation, actions):
+                problems.append(f"{fetcher.OUTPUT.name} says {row['sentence']!r}, while the reference lists no "
+                                f"{operation} needing a tagging action, or no action it names as one that only tags")
     return problems
 
 
@@ -1847,7 +1888,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sources = (verify_tag_action_sources()
                        + verify_vendored_sources(REQUEST_TAG_KEY_SOURCES, REQUEST_TAG_KEY_FETCHERS)
-                       + [problem for fetcher in TYPED_REQUEST_TAG_FETCHERS
+                       + [problem for fetcher in TYPED_REQUEST_TAG_FETCHERS + tuple(GUIDE_TAGGING_FETCHERS.values())
                           for problem in fetcher.problems(fetcher.read_pages())]
                        + verify_vendored_inputs()
                        + request_tag_key_problems(documents, upstream)

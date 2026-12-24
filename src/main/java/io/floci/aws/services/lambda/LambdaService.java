@@ -2077,7 +2077,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // The model documents a per-source default: 10 for SQS, 100 for every other source type.
         int defaultBatchSize = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
-        int batchSize = toInt(request.get("BatchSize"), defaultBatchSize);
+        Integer requestedBatchSize = parseBatchSize("CreateEventSourceMapping", request);
+        int batchSize = requestedBatchSize != null ? requestedBatchSize : defaultBatchSize;
         Integer maximumBatchingWindowInSeconds = parseMaximumBatchingWindow(request);
         boolean enabled = !Boolean.FALSE.equals(request.get("Enabled"));
 
@@ -2540,6 +2541,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return boundedInteger(request.get("MaximumBatchingWindowInSeconds"), "MaximumBatchingWindowInSeconds", 0, 300);
     }
 
+    private Integer parseBatchSize(String operation, Map<String, Object> request) {
+        Object raw = request.get("BatchSize");
+        if (raw == null) {
+            return null;
+        }
+        JsonNode batchSize = objectMapper.valueToTree(raw);
+        LambdaEventSourceMappingRequestShapes.checkBatchSize(operation, batchSize);
+        return batchSize.intValue();
+    }
+
     private Integer parseMaximumRetryAttempts(Map<String, Object> request) {
         return boundedInteger(request.get("MaximumRetryAttempts"), "MaximumRetryAttempts", -1, 10000);
     }
@@ -2702,7 +2713,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<Consumer<EventSourceMapping>> changes = new ArrayList<>();
 
         if (request.containsKey("BatchSize")) {
-            int batchSize = toInt(request.get("BatchSize"), esm.getBatchSize());
+            Integer requestedBatchSize = parseBatchSize("UpdateEventSourceMapping", request);
+            int batchSize = requestedBatchSize != null ? requestedBatchSize : esm.getBatchSize();
             changes.add(m -> m.setBatchSize(batchSize));
         }
         if (request.containsKey("MaximumBatchingWindowInSeconds")) {

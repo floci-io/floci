@@ -9,10 +9,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -1042,5 +1045,24 @@ class CloudFormationTemplateEngineTest {
     void resolveNodeWithNoResolverLeavesDynamicReferenceSyntaxVerbatim() {
         assertEquals("{{resolve:ssm:/demo/url}}",
                 engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
+    }
+
+    /** A custom resource can return a security group's id, and an attribute of any name, as its own. */
+    @Test
+    void attributesOfReadsOnlyAResourceOfTheAskedType() {
+        Map<String, String> types = Map.of("Lookup", "Custom::Lookup", "Group", "AWS::EC2::SecurityGroup");
+        Map<String, String> ids = new LinkedHashMap<>();
+        ids.put("Lookup", "sg-1");
+        Map<String, Map<String, String>> attributes = Map.of(
+                "Lookup", Map.of("GroupId", "sg-1"), "Group", Map.of("GroupId", "sg-1", "VpcId", "vpc-1"));
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of(), ids, attributes, Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
+                (logicalId, attribute, value) -> StringNode.valueOf(value), types::get);
+
+        assertEquals(Optional.empty(), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
+        assertTrue(e.hasPhysicalId("sg-1"));
+
+        ids.put("Group", "sg-1");
+        assertEquals(Optional.of(attributes.get("Group")), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
     }
 }

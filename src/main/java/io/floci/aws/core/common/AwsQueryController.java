@@ -272,6 +272,11 @@ public class AwsQueryController {
     /** The API version an ELBv2 (ALB/NLB) request declares. */
     private static final String ELB_V2_API_VERSION = "2015-12-01";
 
+    /** The version of the Elastic Load Balancing API a request runs in, which IAM reads its members by too. */
+    static String elbApiVersion(String action, MultivaluedMap<String, String> formParams) {
+        return isElbClassicRequest(action, formParams) ? ELB_CLASSIC_API_VERSION : ELB_V2_API_VERSION;
+    }
+
     /**
      * Whether an {@code elasticloadbalancing} request is for the Classic (2012-06-01) API.
      *
@@ -305,7 +310,7 @@ public class AwsQueryController {
             return false;
         }
         return formParams.getFirst("LoadBalancerName") != null
-                || formParams.getFirst("LoadBalancerNames.member.1") != null;
+                || !AwsQueryLists.members(formParams, "LoadBalancerNames", null).isEmpty();
     }
 
     /**

@@ -15,8 +15,8 @@ result shape and the element it is wrapped in with `results=True`, the shapes th
 `record_check` builds for any service's CloudTrail shapes; `regen_sts_cloudtrail_shapes.py` keeps the
 same for STS but its errors.
 A generator that names its operations instead switches `main()` to `build_constraints()`, as
-`regen_iam_shapes.py`, `regen_sts_shapes.py`, `regen_ecr_shapes.py`, `regen_resource_groups_shapes.py` and
-`regen_logs_delivery_shapes.py` do, and so does one passing `constraints=True` for every operation with an input.
+`regen_iam_shapes.py`, `regen_sts_shapes.py`, `regen_ecr_shapes.py`, `regen_resource_groups_shapes.py`,
+`regen_logs_delivery_shapes.py` and `regen_wafv2_shapes.py` do, and so does one passing `constraints=True` for every operation with an input.
 A generator adds a reading of its own model beside the shapes with `extend`, as `regen_kms_shapes.py` adds the key
 members KMS refuses an alias in.
 
@@ -292,6 +292,19 @@ def generator_name(script: str) -> str:
     its file name when it runs from outside the repository."""
     path = Path(script).resolve()
     return path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else path.name
+
+
+def body_members(operations: tuple[str, ...]) -> Callable[[dict], dict]:
+    """A `prepare` for `main` that keeps only the JSON body members of `operations`' inputs: URI, query
+    and header members are transport inputs, outside the body a handler checks."""
+    def prepare(model: dict) -> dict:
+        for operation in operations:
+            shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
+            shape["members"] = {name: member for name, member in shape["members"].items()
+                                if "location" not in member}
+            shape["required"] = [name for name in shape.get("required", []) if name in shape["members"]]
+        return model
+    return prepare
 
 
 def main(argv: list[str] | None, *, script: str, model: Path, output: Path,

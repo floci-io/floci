@@ -117,6 +117,11 @@ final class IamUpdateUndo {
      * wrote nor what it replaced was changed by someone else since, and is not overwritten.
      */
     boolean needsRestore(String what, String before, String written, String live) {
+        return needsRestore(kind, principal, what, before, written, live);
+    }
+
+    static boolean needsRestore(String kind, String principal, String what, String before, String written,
+                                String live) {
         if (Objects.equals(live, before)) {
             return false;
         }

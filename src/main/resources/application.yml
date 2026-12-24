@@ -840,6 +840,10 @@ floci:
         enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
         # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
         # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
+      zeppelin:
+        enabled: false                      # true = run Apache Zeppelin's server on a docker cluster that installs Zeppelin
+        # urls: https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz
+        # sha512: b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aaca1918757eb15473a2a99d447fa6c317015b
       flink:
         enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
         # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
@@ -1303,6 +1307,7 @@ floci:
       allowed-private-origin-hosts: []
     appsync:
       enabled: true
+      # trusted-cognito-pools-file: /etc/floci/appsync-pools.json
       schema-worker-threads: 4
       schema-worker-shutdown-timeout-seconds: 30
       vtl-max-loops: 10000                 # Maximum #foreach iterations a VTL resolver template may execute (truncates the loop, does not fail the template)
@@ -1410,6 +1415,8 @@ floci:
     dlm:
       enabled: true
     signer:
+      enabled: true
+    rolesanywhere:
       enabled: true
     xray:
       enabled: true

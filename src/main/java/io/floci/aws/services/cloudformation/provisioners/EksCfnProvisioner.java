@@ -142,7 +142,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setAccessConfig(createSetting(props, "AccessConfig", ctx, new TypeReference<>() { }));
         request.setLogging(logging(props, ctx));
         request.setUpgradePolicy(createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { }));
-        Cluster created = eksService.createCluster(request);
+        // CloudFormation creates the cluster for the stack operation's caller, its creator.
+        Cluster created = eksService.createClusterFor(request, ctx.callerPrincipalArn());
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);

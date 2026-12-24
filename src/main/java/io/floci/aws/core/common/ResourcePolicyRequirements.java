@@ -17,7 +17,8 @@ import java.util.regex.Pattern;
 /**
  * The resource types whose own policy must allow a request, which identity policies cannot grant without it within
  * the account either, the types whose grants allow their grantees, the permissions a type's policy does not give, the
- * services whose resources take no resource-based policy and the actions a service's policy alone gives:
+ * services whose resources take no resource-based policy, the actions a service's policy alone gives and the services
+ * whose policies do not restrict the root of the account owning the resource:
  * {@code aws/resource-policy-requirements.json}, which {@code tools/aws/fetch_resource_policy_requirements.py} vendors
  * from the AWS pages saying so ("Unless the key policy explicitly allows it, you cannot use IAM policies to allow
  * access to a KMS key", "Systems Manager doesn't support resource-based policies") and nothing else writes. Each names
@@ -44,10 +45,11 @@ public final class ResourcePolicyRequirements {
     /**
      * What the vendored file says, by section: {@code unsupported} the namespaces whose resources take no
      * resource-based policy, {@code givenOnly} each namespace whose resource-based policy gives only the actions it
-     * maps to, lowercased.
+     * maps to, lowercased, {@code rootUnrestricted} the namespaces whose resource-based policies do not restrict the
+     * root of the account owning the resource.
      */
     record Table(List<Type> required, List<Type> granted, List<NotEffective> notEffective, Set<String> unsupported,
-                 Map<String, Set<String>> givenOnly) {
+                 Map<String, Set<String>> givenOnly, Set<String> rootUnrestricted) {
     }
 
     private static final class Holder {
@@ -118,6 +120,21 @@ public final class ResourcePolicyRequirements {
                 || outsideWhatItsPolicyGives(table, action.toLowerCase(Locale.ROOT), resourceArn);
     }
 
+    /**
+     * Whether the policy of the resource {@code resourceArn} names restricts the root of the account owning it, as it
+     * restricts any other principal ("you can specify the root user as the principal in a resource-based policy or an
+     * ACL", IAM User Guide). Not where the resource's service's guide says its policies do not, as Aurora DSQL's says
+     * of a cluster's ("Resource-based policies don't restrict access for the root user").
+     */
+    public static boolean restrictsOwnerRoot(String resourceArn) {
+        return restrictsOwnerRoot(Holder.TABLE, resourceArn);
+    }
+
+    static boolean restrictsOwnerRoot(Table table, String resourceArn) {
+        String namespace = namespaceOf(resourceArn);
+        return namespace == null || !table.rootUnrestricted().contains(namespace);
+    }
+
     private static boolean outsideWhatItsPolicyGives(Table table, String loweredAction, String resourceArn) {
         String namespace = namespaceOf(resourceArn);
         Set<String> given = namespace == null ? null : table.givenOnly().get(namespace);
@@ -171,8 +188,14 @@ public final class ResourcePolicyRequirements {
             }
             givenOnly.put(namespace, Set.copyOf(actions));
         }
+        Set<String> rootUnrestricted = new HashSet<>();
+        for (JsonNode service : root.path("rootUnrestricted")) {
+            rootUnrestricted.add(namespace(service, formats, "says the owner's root is not restricted by the policies "
+                    + "of"));
+        }
         return new Table(required, types(root.path("grants"), formats, "lets the grants allow on"),
-                List.copyOf(notEffective), Set.copyOf(unsupported), Map.copyOf(givenOnly));
+                List.copyOf(notEffective), Set.copyOf(unsupported), Map.copyOf(givenOnly),
+                Set.copyOf(rootUnrestricted));
     }
 
     private static String namespace(JsonNode entry, Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats,

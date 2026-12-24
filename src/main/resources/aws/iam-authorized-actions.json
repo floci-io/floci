@@ -422,6 +422,40 @@
       "UploadPart": "s3:PutObject",
       "UploadPartCopy": "s3:PutObject"
     },
+    "s3express": {
+      "AbortMultipartUpload": "s3express:CreateSession",
+      "CompleteMultipartUpload": "s3express:CreateSession",
+      "CopyObject": "s3express:CreateSession",
+      "CreateMultipartUpload": "s3express:CreateSession",
+      "DeleteBucketEncryption": "s3express:PutEncryptionConfiguration",
+      "DeleteBucketInventoryConfiguration": "s3express:PutInventoryConfiguration",
+      "DeleteBucketLifecycle": "s3express:PutLifecycleConfiguration",
+      "DeleteBucketMetricsConfiguration": "s3express:PutMetricsConfiguration",
+      "DeleteObject": "s3express:CreateSession",
+      "DeleteObjects": "s3express:CreateSession",
+      "GetBucketEncryption": "s3express:GetEncryptionConfiguration",
+      "GetBucketInventoryConfiguration": "s3express:GetInventoryConfiguration",
+      "GetBucketLifecycleConfiguration": "s3express:GetLifecycleConfiguration",
+      "GetBucketMetricsConfiguration": "s3express:GetMetricsConfiguration",
+      "GetObject": "s3express:CreateSession",
+      "GetObjectAttributes": "s3express:CreateSession",
+      "HeadBucket": "s3express:CreateSession",
+      "HeadObject": "s3express:CreateSession",
+      "ListBucketInventoryConfigurations": "s3express:GetInventoryConfiguration",
+      "ListBucketMetricsConfigurations": "s3express:GetMetricsConfiguration",
+      "ListDirectoryBuckets": "s3express:ListAllMyDirectoryBuckets",
+      "ListMultipartUploads": "s3express:CreateSession",
+      "ListObjectsV2": "s3express:CreateSession",
+      "ListParts": "s3express:CreateSession",
+      "PutBucketEncryption": "s3express:PutEncryptionConfiguration",
+      "PutBucketInventoryConfiguration": "s3express:PutInventoryConfiguration",
+      "PutBucketLifecycleConfiguration": "s3express:PutLifecycleConfiguration",
+      "PutBucketMetricsConfiguration": "s3express:PutMetricsConfiguration",
+      "PutObject": "s3express:CreateSession",
+      "RenameObject": "s3express:CreateSession",
+      "UploadPart": "s3express:CreateSession",
+      "UploadPartCopy": "s3express:CreateSession"
+    },
     "sagemaker": {
       "UpdateRecord": "sagemaker:PutRecord"
     },
@@ -1813,6 +1847,16 @@
       "ListResourceTypes",
       "SearchResources",
       "UpdateAccountSettings"
+    ],
+    "rolesanywhere": [
+      "CreateProfile",
+      "CreateTrustAnchor",
+      "ImportCrl",
+      "ListCrls",
+      "ListProfiles",
+      "ListSubjects",
+      "ListTagsForResource",
+      "ListTrustAnchors"
     ],
     "route53": [
       "CreateCidrCollection",
@@ -4264,6 +4308,16 @@
         "without": "s3:GetObject",
         "with": "s3:GetObjectVersion"
       }
+    },
+    "s3express": {
+      "CopyObject": {
+        "without": "s3express:CreateSession",
+        "with": "s3express:CreateSession"
+      },
+      "UploadPartCopy": {
+        "without": "s3express:CreateSession",
+        "with": "s3express:CreateSession"
+      }
     }
   },
   "ownerAccount": {
@@ -6557,6 +6611,39 @@
       }
     ]
   },
+  "exporterGrants": {
+    "kafkaConfiguration": [
+      {
+        "action": "kafka-cluster:Connect",
+        "type": "cluster",
+        "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}",
+        "member": "clusterArn"
+      },
+      {
+        "action": "kafka-cluster:DescribeTopic",
+        "type": "topic",
+        "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}",
+        "member": "topicFilter",
+        "name": "TopicName"
+      },
+      {
+        "action": "kafka-cluster:DescribeGroup",
+        "type": "group",
+        "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:group/${ClusterName}/${ClusterUuid}/${GroupName}",
+        "member": "consumerGroupFilter",
+        "name": "GroupName"
+      }
+    ]
+  },
+  "clusterPolicyRefusals": {
+    "kafka": [
+      {
+        "shape": "ClusterType",
+        "value": "SERVERLESS",
+        "namespace": "kafka-cluster"
+      }
+    ]
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",
@@ -6827,8 +6914,6 @@
     "runtime-v2-lex": "lex",
     "runtime.lex": "lex",
     "runtime.sagemaker": "sagemaker",
-    "s3-control": "s3",
-    "s3control": "s3",
     "s3outposts": "s3-outposts",
     "sagemaker-a2i-runtime": "sagemaker",
     "sagemaker-edge": "sagemaker",

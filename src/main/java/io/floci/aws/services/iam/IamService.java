@@ -7844,6 +7844,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, keys);
         }
 
+        /**
+         * The ARN of the IAM user or role this caller is, a role's for one of its sessions: a principal an access entry
+         * can name. Null for another caller, an account's root say.
+         */
+        public String userOrRoleArn() {
+            return TYPE_USER.equals(principalType) || TYPE_ASSUMED_ROLE.equals(principalType) ? principalArn : null;
+        }
+
         /** A caller without stored principal tags, including account-root and federated identities. */
         public CallerArns(String callerArn, String principalArn, String principalType, String userId,
                           String userName, boolean permissionsBoundary) {

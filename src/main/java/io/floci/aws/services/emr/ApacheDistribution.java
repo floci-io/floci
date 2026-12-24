@@ -34,26 +34,34 @@ import java.util.zip.GZIPInputStream;
 /**
  * An Apache project's binary distribution, for the image of a cluster that installs an application no AWS image
  * carries: downloaded from the first of its URLs that gives it whole with its checksum, and written as the archive of
- * the folder the cluster's image keeps it in, as its {@link Layout} says. Pig's is one ({@link PigDistribution}).
+ * the folder the cluster's image keeps it in, as its {@link Layout} says. An application of one distribution has the
+ * bean of its own extend this, Pig's for one ({@link PigDistribution}); one of two, HBase's and ZooKeeper's for one
+ * ({@link HbaseDistribution}), holds the two.
  */
-final class ApacheDistribution {
+class ApacheDistribution {
 
+    /** How long a download has to connect, before the next URL is tried. */
+    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
+    // A download that sends nothing for this long has stalled, and the next URL is tried.
+    static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
     private static final int BUFFER_BYTES = 64 * 1024;
 
     /**
      * Where an application's distribution goes in a cluster's image, and what of it: under {@code name} in
      * {@code folder}, in place of the distribution's own top folder, its {@code folders}, but the paths under them that
-     * start with one of {@code leftOut}, and of its top level the {@code files} named so and, where {@code topJars},
-     * its jars; then {@code written}, files of Floci's own by their path under {@code name}, each readable by everyone.
-     * Each file of the distribution {@code edited} names by its path under {@code name} goes in with that edit made.
+     * start with one of {@code leftOut}, and of its top level the {@code files} named so and those whose names end
+     * with one of {@code topSuffixes}, its jars for one; then {@code written}, files of Floci's own by their path under
+     * {@code name}, each readable by everyone. Each file of the distribution {@code edited} names by its path under
+     * {@code name} goes in with that edit made. No AppleDouble file goes in, the {@code ._} file an archive made on a
+     * Mac holds beside each of its files, Zeppelin's among them.
      */
-    record Layout(String folder, String name, Set<String> folders, Set<String> files, boolean topJars,
+    record Layout(String folder, String name, Set<String> folders, Set<String> files, Set<String> topSuffixes,
                   List<String> leftOut, Map<String, String> written, Map<String, Edit> edited) {
 
         /** A layout that edits none of the distribution's files. */
-        Layout(String folder, String name, Set<String> folders, Set<String> files, boolean topJars,
+        Layout(String folder, String name, Set<String> folders, Set<String> files, Set<String> topSuffixes,
                List<String> leftOut, Map<String, String> written) {
-            this(folder, name, folders, files, topJars, leftOut, written, Map.of());
+            this(folder, name, folders, files, topSuffixes, leftOut, written, Map.of());
         }
 
         /** The folder the application runs from. */
@@ -75,7 +83,7 @@ final class ApacheDistribution {
             }
             String rest = path.substring(slash + 1);
             for (String segment : rest.split("/")) {
-                if (segment.equals("..")) {
+                if (segment.equals("..") || segment.startsWith("._")) {
                     return null;
                 }
             }
@@ -84,7 +92,7 @@ final class ApacheDistribution {
             }
             int folderEnd = rest.indexOf('/');
             boolean kept = folderEnd < 0
-                    ? files.contains(rest) || topJars && rest.endsWith(".jar")
+                    ? files.contains(rest) || topSuffixes.stream().anyMatch(rest::endsWith)
                     : folders.contains(rest.substring(0, folderEnd)) && leftOut.stream().noneMatch(rest::startsWith);
             return kept ? name + "/" + rest : null;
         }
@@ -129,6 +137,16 @@ final class ApacheDistribution {
         this.connectTimeout = connectTimeout;
         this.readTimeout = readTimeout;
         this.downloads = downloads;
+    }
+
+    // Quarkus builds the client proxy of an @ApplicationScoped subclass through this; the proxy never uses it.
+    protected ApacheDistribution() {
+        this(null, null, List.of(), null, "", null, null, null, null);
+    }
+
+    /** Where downloads go unless a caller names another folder: the JVM's temporary folder. */
+    static Path downloads() {
+        return Path.of(System.getProperty("java.io.tmpdir"));
     }
 
     /**
@@ -247,7 +265,8 @@ final class ApacheDistribution {
     }
 
     // Puts an entry of the distribution, its content read from in, into tar as layout keeps it: under its name in place
-    // of the distribution's own folder, owned by root, with its edit made; nothing of one the layout does not keep.
+    // of the distribution's own folder, owned by root, without the extended attributes of the machine that made it, as
+    // a Mac's com.apple.provenance in Zeppelin's, with its edit made; nothing of one the layout does not keep.
     private static void put(Layout layout, TarArchiveEntry entry, InputStream in, TarArchiveOutputStream tar)
             throws IOException {
         String path = layout.kept(entry.getName());
@@ -260,6 +279,7 @@ final class ApacheDistribution {
         }
         entry.setIds(0, 0);
         entry.setNames("root", "root");
+        entry.clearExtraPaxHeaders();
         Edit edit = entry.isFile() ? layout.edited().get(path.substring(layout.name().length() + 1)) : null;
         if (edit == null) {
             tar.putArchiveEntry(entry);

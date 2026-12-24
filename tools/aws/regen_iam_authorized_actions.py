@@ -296,7 +296,10 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
   `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
   its namespace; and `eventSourceMappingRoleActions` and `onFailureDestinationRoleActions` give
-  each namespace its own actions, each once, the latter's with their ARN formats; and `authTokens` gives
+  each namespace its own actions, each once, the latter's with their ARN formats; and `exporterGrants` gives each
+  exporter's request member its actions, each once with a resource type, its ARN format and the member it is decided
+  for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster policy with actions of another namespace;
+  and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -308,7 +311,9 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
   guide, the reference and botocore's function URL give, `executeApiInvocation` what the API Gateway developer guide
   and the reference give, `eventSourceMappingRoleActions` what the Lambda developer guide, the managed policy catalog
-  and the reference give, `onFailureDestinationRoleActions` what the Lambda developer guide and the reference give, `authTokens` what the ElastiCache, MemoryDB, RDS and
+  and the reference give, `onFailureDestinationRoleActions` what the Lambda developer guide and the reference give,
+  `exporterGrants` and `clusterPolicyRefusals` what the AMP user guide, the reference and botocore's AMP and MSK models
+  give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
@@ -359,6 +364,10 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# Namespaces whose Service Reference document lists no operation, each with the vendored pages that pair its actions
+# with operations (`with_vendored_operations`): S3 Express One Zone's, as tools/aws/fetch_s3express_permissions.py
+# copies the user guide's table of directory bucket operations and each operation's API reference page.
+VENDORED_OPERATION_SOURCES = {"s3express": REPO_ROOT / "tools/aws/sources/s3express-permissions.json"}
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -415,6 +424,11 @@ SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
 APS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/aps-kms-permissions.json"
+# The Amazon Managed Service for Prometheus user guide's member naming the Amazon MSK cluster a scraper's managed Kafka
+# exporter reads, the actions the cluster's policy must allow the scraper's service-linked role with what each is on,
+# the resource its policy example gives each, and the clusters refusing a cluster policy with actions of a namespace, as
+# tools/aws/fetch_aps_kafka_exporter_access.py copies them.
+APS_KAFKA_EXPORTER_ACCESS = REPO_ROOT / "tools/aws/sources/aps-kafka-exporter-access.json"
 # What the principal creating an MWAA environment with a customer managed key needs, the grants MWAA attaches to the key
 # and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
@@ -644,11 +658,12 @@ def _get_json(url: str):
 
 
 def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
-    """Every service's reference document and a provenance label for where they came from."""
+    """Every service's reference document and a provenance label for where they came from, a document listing no
+    operation given those its vendored pages pair its actions with (`with_vendored_operations`)."""
     if source_dir is not None:
         documents = [json.loads(path.read_text(encoding="utf-8"))
                      for path in sorted(source_dir.glob("*.json")) if not path.name.startswith("_")]
-        return documents, f"--source-dir {source_dir}"
+        return with_vendored_operations(documents), f"--source-dir {source_dir}"
     index = _get_json(INDEX_URL)
     if not isinstance(index, list) or not index:
         raise ValueError("the Service Reference index must be a non-empty list")
@@ -659,7 +674,66 @@ def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
         urls.append(entry["url"])
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         documents = list(pool.map(_get_json, urls))
-    return documents, INDEX_URL
+    return with_vendored_operations(documents), INDEX_URL
+
+
+def vendored_operations(namespace: str, source: dict, published: set[str]) -> list[dict]:
+    """The operations `source`, a namespace's vendored pages (`VENDORED_OPERATION_SOURCES`), pairs its actions with, as
+    the Service Reference lists another namespace's: each with the actions authorizing it and the SDK client whose
+    operations page links to it. An operation is authorized by the action its page says it is, beside the one a request
+    element it sets needs (CreateBucket's tags, `s3express:TagResource`), and by the one the table of operations gives
+    it, its client the one whose page pairs it; an action neither pairs with an operation is the operation of its own
+    name, when one client's operations page links to one and the pages say an action is the operation of its name
+    (`sameName`: "you usually allow or deny access to the API operation with the same name"), as the access point
+    operations, which the S3 user guide says "operate on the accesspoint resource type". A row whose operation no page
+    pairs with a client, an action paired by name without that sentence or whose name the operations pages of several
+    clients link to, and an action the namespace does not publish are refused."""
+    found: dict[tuple[str, str], set[str]] = {}
+    clients: dict[str, set[str]] = {}
+    for entry in source["permissions"]:
+        if entry["action"] not in published:
+            raise ValueError(f"{namespace}: the vendored pages name {entry['action']}, which the namespace does not "
+                             f"publish")
+        found.setdefault((entry["client"], entry["operation"]), set()).add(entry["action"])
+        clients.setdefault(entry["operation"], set()).add(entry["client"])
+    for row in source["table"]:
+        paired = clients.get(row["operation"], set())
+        if len(paired) != 1 or row["action"] not in published:
+            raise ValueError(f"{namespace}: the table gives {row['operation']} {row['action']}, which the pages pair "
+                             f"with {sorted(paired) or 'no client'}")
+        found[(next(iter(paired)), row["operation"])].add(row["action"])
+    for action, named in source["namesakes"].items():
+        if not source.get("sameName"):
+            raise ValueError(f"{namespace}: {action} pairs with no operation, and the pages no longer say an action is "
+                             f"the operation of its name")
+        if len(named) != 1 or action not in published:
+            raise ValueError(f"{namespace}: {action} pairs with no operation, and the operations pages of "
+                             f"{named or 'no client'} link to one of its name")
+        found.setdefault((named[0], action.split(":", 1)[1]), set()).add(action)
+    return [{"Name": operation,
+             "AuthorizedActions": [{"Name": action.split(":", 1)[1], "Service": namespace}
+                                   for action in sorted(actions)],
+             "SDK": [{"Name": client, "Package": "Boto3"}]}
+            for (client, operation), actions in sorted(found.items(), key=lambda item: (item[0][1], item[0][0]))]
+
+
+def with_vendored_operations(documents: list[dict],
+                             sources: dict[str, Path] = VENDORED_OPERATION_SOURCES) -> list[dict]:
+    """`documents`, each of a namespace `sources` gives vendored pages for given the operations they pair its actions
+    with (`vendored_operations`). A namespace whose document lists operations of its own is refused: the Service
+    Reference then pairs them, and the pages would be a second answer."""
+    found = []
+    for document in documents:
+        path = sources.get(document.get("Name"))
+        if path is not None:
+            if document.get("Operations"):
+                raise ValueError(f"the Service Reference now lists operations for {document['Name']}: read them "
+                                 f"instead of {path.name}")
+            published = {f"{document['Name']}:{action['Name']}" for action in document.get("Actions") or []}
+            document = {**document, "Operations": vendored_operations(
+                document["Name"], json.loads(path.read_text(encoding="utf-8")), published)}
+        found.append(document)
+    return found
 
 
 def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
@@ -1627,6 +1701,14 @@ def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_aps_kafka_exporter_access(source: Path = APS_KAFKA_EXPORTER_ACCESS) -> dict:
+    """The vendored AMP user guide's member naming the Amazon MSK cluster a managed Kafka exporter reads, the actions
+    the cluster's policy must allow the scraper's service-linked role, the resource its example gives each, and the
+    clusters refusing a cluster policy with actions of a namespace. The file is required: without it the exporter would
+    read the cluster with no policy deciding what it may."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_aps_kms_permissions(source: Path = APS_KMS_PERMISSIONS) -> dict:
     """The vendored AMP user guide's member naming a workspace's customer managed key, its key policy statement for AMP
     and the AWS CloudTrail events of the requests AMP sends to AWS KMS. The file is required: without it a workspace
@@ -2071,6 +2153,113 @@ def on_failure_destination_role_actions(documents: list[dict], source: dict | No
                              f"destination, which the reference puts on no resource")
         found[namespace] = [{"action": action, "arnFormats": formats[namespace][action]} for action in actions]
     return {namespace: actions for namespace, actions in sorted(found.items()) if actions}
+
+
+def exporter_grants(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
+    """What a scraper's managed exporter needs the resource's policy to allow the scraper's service-linked role, by the
+    request member naming the exporter, from the AMP user guide (`source`, `load_aps_kafka_exporter_access`): "Add an
+    Amazon MSK cluster policy that allows the scraper's service-linked role the following actions", each "on the
+    cluster", "on its topics" or "on its consumer groups". Each action, in the page's order, carries the one resource
+    type, among those the reference gives it, whose ARN format the resource of its statement in the page's policy
+    example fits, that format, and the member of the exporter's configuration in botocore's AMP model (`model`, unless
+    given) it is decided for: the member the page names the cluster by ("provide a kafkaConfiguration with the
+    clusterArn of the cluster") for the action on the cluster, and for the action on "its topics" the one member whose
+    documentation says it "selects the Kafka topics to monitor". An action decided for such a selecting member also
+    carries the one variable its format adds to the cluster's, which names what that member selects.
+
+    An action the reference does not list, an example resource fitting no format of the action's types or several, a
+    resource the page names that no member of the configuration selects or that several do, a configuration member the
+    model does not have, or a format adding no variable to the cluster's or several, fails the generation: the sources
+    no longer say one thing. None where the reference holds the namespace of none of the actions."""
+    by_name = {document.get("Name"): document for document in documents}
+    if not {grant["action"].split(":", 1)[0] for grant in source["access"]["grants"]} & by_name.keys():
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "amp"))
+    shapes = model["shapes"]
+    exporter = source["exporter"]
+    configurations = {spec["members"][exporter["member"]]["shape"] for spec in shapes.values()
+                      if exporter["member"] in (spec.get("members") or {})}
+    if len(configurations) != 1:
+        raise ValueError(f"the AMP user guide names the exporter {exporter['member']}, which {len(configurations)} "
+                         f"shapes of botocore's model hold, not one")
+    members = shapes[next(iter(configurations))].get("members") or {}
+    if exporter["clusterMember"] not in members:
+        raise ValueError(f"the AMP user guide names the cluster {exporter['clusterMember']}, which botocore's "
+                         f"{exporter['member']} does not have")
+    resources = {statement["action"]: statement["resource"] for statement in source["policy"]}
+    grants = []
+    for grant in source["access"]["grants"]:
+        namespace, name = grant["action"].split(":", 1)
+        document = by_name.get(namespace)
+        if document is None:
+            raise ValueError(f"the AMP user guide lists {grant['action']}, whose service the reference does not hold")
+        listed = _listed_action(document, namespace, grant["action"], "the AMP user guide's Kafka exporter page")
+        on_types = {each["Name"] for each in listed.get("Resources") or []}
+        fitting = [(resource.get("Name"), arn_format) for resource in document.get("Resources") or []
+                   if resource.get("Name") in on_types for arn_format in resource.get("ARNFormats") or []
+                   if _fits(resources[grant["action"]], arn_format)]
+        if len(fitting) != 1:
+            raise ValueError(f"the AMP user guide's policy gives {grant['action']} the resource "
+                             f"{resources[grant['action']]}, which fits {len(fitting)} ARN formats of the types the "
+                             f"reference gives it, not one")
+        if grant["on"] == exporter["cluster"]:
+            member = exporter["clusterMember"]
+        else:
+            selected = grant["on"].removeprefix("its ")
+            selecting = re.compile(r"\bselects the (?:[A-Z]\w* )?" + re.escape(selected) + r" to monitor\b")
+            named = [each for each, spec in members.items()
+                     if selecting.search(_plain(spec.get("documentation") or ""))]
+            if grant["on"] == selected or len(named) != 1:
+                raise ValueError(f"the AMP user guide gives {grant['action']} on {grant['on']}, which "
+                                 f"{len(named)} members of botocore's {exporter['member']} select, not one")
+            member = named[0]
+        grants.append({"action": f"{namespace}:{listed['Name']}", "type": fitting[0][0],
+                       "arnFormat": fitting[0][1], "member": member})
+    clusters = [each["arnFormat"] for each in grants if each["member"] == exporter["clusterMember"]]
+    if len(clusters) != 1:
+        raise ValueError(f"the AMP user guide gives {len(clusters)} actions on the cluster, not one")
+    held = set(re.findall(r"\$\{(\w+)}", clusters[0]))
+    for grant in grants:
+        if grant["member"] == exporter["clusterMember"]:
+            continue
+        added = [variable for variable in re.findall(r"\$\{(\w+)}", grant["arnFormat"]) if variable not in held]
+        if len(added) != 1 or not held <= set(re.findall(r"\$\{(\w+)}", grant["arnFormat"])):
+            raise ValueError(f"the reference's format {grant['arnFormat']} for {grant['action']} adds {added} to the "
+                             f"cluster's {clusters[0]}, not one variable")
+        grant["name"] = added[0]
+    return {exporter["member"]: grants}
+
+
+def cluster_policy_refusals(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
+    """The clusters whose policy may not allow actions of a namespace, by the namespace of the cluster's ARN, from the
+    AMP user guide (`source`, `load_aps_kafka_exporter_access`): "Serverless clusters do not accept cluster policies
+    with kafka-cluster actions". The clusters are the one value of an enumeration of botocore's model of the service
+    the page's cluster ARN names (`model`, unless given) that their words spell, letter case aside, with the
+    enumeration's name; the namespace is one the reference holds. A namespace the reference does not hold, or words
+    spelling no value of the model's enumerations or one of several, fails the generation. None where the reference
+    holds neither the namespace nor that of the cluster's ARN."""
+    by_name = {document.get("Name"): document for document in documents}
+    refused = source["refused"]
+    clusters = [statement["resource"] for statement in source["policy"]
+                if statement["action"] in {grant["action"] for grant in source["access"]["grants"]
+                                           if grant["on"] == source["exporter"]["cluster"]}]
+    if len(clusters) != 1:
+        raise ValueError(f"the AMP user guide's policy gives {len(clusters)} cluster ARNs, not one")
+    namespace = clusters[0].split(":")[2]
+    if refused["namespace"] not in by_name and namespace not in by_name:
+        return {}
+    if refused["namespace"] not in by_name:
+        raise ValueError(f"the AMP user guide refuses cluster policies with {refused['namespace']} actions, a "
+                         f"namespace the reference does not hold")
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], namespace))
+    spelled = [(name, value) for name, spec in model["shapes"].items() if spec.get("type") == "string"
+               for value in spec.get("enum") or [] if value.lower() == refused["clusters"].lower()]
+    if len(spelled) != 1:
+        raise ValueError(f"the AMP user guide refuses cluster policies on {refused['clusters']} clusters, which "
+                         f"{len(spelled)} values of botocore's {namespace} enumerations spell, not one")
+    return {namespace: [{"shape": spelled[0][0], "value": spelled[0][1], "namespace": refused["namespace"]}]}
 
 
 def web_socket_connections(document: dict, used: str, websocket: dict) -> dict:
@@ -3929,17 +4118,19 @@ def missing_object(documents: list[dict], permissions: dict | None,
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
-def copy_source(documents: list[dict], page: dict | None) -> dict[str, dict[str, dict[str, str]]]:
+def copy_source(documents: list[dict], page: dict | None,
+                vendored: dict[str, dict] | None = None) -> dict[str, dict[str, dict[str, str]]]:
     """The read each S3 operation that copies an object needs on its source, from the S3 user guide's Either row
     (`page`, `load_s3_required`) whose sentences say the copy reads "from the source bucket": "Required if you want to
     copy an object from the source bucket without specifying versionId in the request" for `without`, the action of a
     copy of the source's current version, and "... a specific version of an object from the source bucket by specifying
     versionId in the request" for `with`, that of a copy naming one. A row naming the source in one sentence and not the
     other, or giving no such choice, or an action or operation the Service Reference does not list, fails the
-    generation. Without the S3 reference document there is none."""
+    generation. Without the S3 reference document there is none. Each namespace's vendored pages
+    (`load_vendored_operation_sources`) give theirs too (`vendored_copy_sources`)."""
     reference = next((document for document in documents if document.get("Name") == "s3"), None)
     if reference is None:
-        return {}
+        return vendored_copy_sources(documents, vendored or {})
     listed = {action.get("Name") for action in reference.get("Actions") or []}
     operations = {operation.get("Name") for operation in reference.get("Operations") or []}
     found: dict[str, dict[str, str]] = {}
@@ -3959,7 +4150,39 @@ def copy_source(documents: list[dict], page: dict | None) -> dict[str, dict[str,
             raise ValueError(f"the S3 user guide gives s3:{head.group(1)} the source reads {choice}, but the Service "
                              f"Reference does not list {unlisted or 'the operation'}")
         found[head.group(1)] = {"without": choice["without"], "with": choice["with"]}
-    return {"s3": dict(sorted(found.items()))} if found else {}
+    return {**({"s3": dict(sorted(found.items()))} if found else {}),
+            **vendored_copy_sources(documents, vendored or {})}
+
+
+def vendored_copy_sources(documents: list[dict], vendored: dict[str, dict]) -> dict[str, dict[str, dict[str, str]]]:
+    """The read each operation copying an object needs on its source, as a namespace's vendored pages
+    (`VENDORED_OPERATION_SOURCES`) say it: an operation whose page says the copy needs an action on its source ("If the
+    source object that you want to copy is in a directory bucket, you must have the s3express:CreateSession permission
+    in the Action element of a policy to read the object"). The page names the one action whatever version the copy
+    names, so it is both `without` and `with`. Without the namespace's document there is none; an operation the document
+    does not list, or whose page names several actions on its source, is refused."""
+    listed = {document.get("Name"): {operation.get("Name") for operation in document.get("Operations") or []}
+              for document in documents}
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for namespace, source in sorted(vendored.items()):
+        if namespace not in listed:
+            continue
+        reads: dict[str, set[str]] = {}
+        for entry in source.get("permissions") or []:
+            if entry.get("copy") == "source":
+                reads.setdefault(entry["operation"], set()).add(entry["action"])
+        for operation, actions in sorted(reads.items()):
+            if len(actions) != 1 or operation not in listed[namespace]:
+                raise ValueError(f"{namespace}'s vendored pages give {operation} the source reads {sorted(actions)}, "
+                                 f"which is not one action of an operation its document lists")
+            action = next(iter(actions))
+            found.setdefault(namespace, {})[operation] = {"without": action, "with": action}
+    return found
+
+
+def load_vendored_operation_sources(sources: dict[str, Path] = VENDORED_OPERATION_SOURCES) -> dict[str, dict]:
+    """Each namespace's vendored pages (`VENDORED_OPERATION_SOURCES`), as `with_vendored_operations` reads them."""
+    return {namespace: json.loads(path.read_text(encoding="utf-8")) for namespace, path in sources.items()}
 
 
 def governance_bypass(documents: list[dict], page: dict | None, permissions: dict | None,
@@ -6094,7 +6317,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "conditionallyRequired": conditionally_required(documents, page),
         "governanceBypass": governance_bypass(documents, page, load_s3_api_permissions()),
         "missingObject": missing_object(documents, load_s3_api_permissions()),
-        "copySource": copy_source(documents, page),
+        "copySource": copy_source(documents, page, load_vendored_operation_sources()),
         "ownerAccount": owner_account(documents),
         "anonymousRefused": anonymous_refused(documents),
         "defaultKmsKey": default_kms_key(),
@@ -6135,6 +6358,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             documents, load_sqs_mapping_permissions(), load_managed_policy_documents()),
         "onFailureDestinationRoleActions": on_failure_destination_role_actions(
             documents, load_sqs_mapping_permissions()),
+        "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
+        "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -6635,6 +6860,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
                         "to the actions of its own the function's execution role needs, each once with its ARN "
                         "formats")
+    if not _exporter_grants_hold(document.get("exporterGrants")):
+        problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
+                        "once on a resource type with its ARN format and the member it is decided for, one on the "
+                        "resource the exporter names and each other with the one variable its format adds to that "
+                        "one's")
+    if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
+        problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
+                        "whose policy may not allow actions of another namespace, with that namespace")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -6780,6 +7013,47 @@ def _destination_role_actions_hold(roles: object) -> bool:
             for entry in entries)
         for entries in roles.values()) and _event_source_mapping_role_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
+
+
+def _exporter_grants_hold(grants: object) -> bool:
+    """Whether the exporter section gives each exporter's request member its actions, each once on a resource type with
+    one ARN format and the member it is decided for: one action on the resource the exporter's configuration names, and
+    each other on a format holding that one's variables and naming one more, the variable it carries."""
+    def variables(arn_format: str) -> set[str]:
+        return set(re.findall(r"\$\{(\w+)}", arn_format))
+
+    if not isinstance(grants, dict):
+        return False
+    for member, entries in grants.items():
+        if not NAME_RE.match(str(member)) or not isinstance(entries, list) or not entries \
+                or not all(isinstance(entry, dict) and {"action", "type", "arnFormat", "member"} <= set(entry)
+                           and set(entry) <= {"action", "type", "arnFormat", "member", "name"}
+                           and ACTION_RE.match(str(entry["action"])) and isinstance(entry["type"], str)
+                           and str(entry["arnFormat"]).startswith("arn:${Partition}:")
+                           and NAME_RE.match(str(entry["member"])) for entry in entries):
+            return False
+        actions = [entry["action"] for entry in entries]
+        named = [entry for entry in entries if "name" not in entry]
+        if len(set(actions)) != len(actions) or len(named) != 1:
+            return False
+        held = variables(named[0]["arnFormat"])
+        if not all(variables(entry["arnFormat"]) == held | {entry["name"]} and entry["name"] not in held
+                   for entry in entries if "name" in entry):
+            return False
+    return True
+
+
+def _cluster_policy_refusals_hold(refusals: object) -> bool:
+    """Whether the cluster policy section gives a namespace the enumeration values of its clusters whose policy may not
+    allow actions of another namespace, each an enumeration's name, its value and that namespace."""
+    return isinstance(refusals, dict) and all(
+        re.fullmatch(r"[a-z][a-z0-9-]*", str(namespace)) and isinstance(entries, list) and entries
+        and all(isinstance(entry, dict) and set(entry) == {"shape", "value", "namespace"}
+                and re.fullmatch(r"[A-Z]\w*", str(entry["shape"])) and isinstance(entry["value"], str)
+                and entry["value"]
+                and re.fullmatch(r"[a-z][a-z0-9-]*", str(entry["namespace"])) and entry["namespace"] != namespace
+                for entry in entries)
+        for namespace, entries in refusals.items())
 
 
 def _web_identity_session_holds(session: object) -> bool:
@@ -7207,6 +7481,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3_post_object_permissions
+                import fetch_s3express_permissions
                 import fetch_s3tables_required_permissions
                 import fetch_service_principal_grants
                 import fetch_stepfunctions_version_permissions
@@ -7220,6 +7495,9 @@ def main(argv: list[str] | None = None) -> int:
                     (S3TABLES_REQUIRED_PERMISSIONS, s3tables_required_permissions,
                      fetch_s3tables_required_permissions, lambda: (fetch_s3tables_required_permissions.fetch_all(),),
                      "S3 Tables API reference"),
+                    (VENDORED_OPERATION_SOURCES["s3express"], load_vendored_operation_sources()["s3express"],
+                     fetch_s3express_permissions, fetch_s3express_permissions.fetch_all,
+                     "S3 user guide and API reference"),
                     (DYNAMODB_REQUIRED_PERMISSIONS, dynamodb_required_permissions, fetch_dynamodb_required_permissions,
                      lambda: (fetch_dynamodb_required_permissions.fetch_all(),), "Amazon DynamoDB API reference"),
                     (STEPFUNCTIONS_VERSION_PERMISSIONS, stepfunctions_version_permissions,
@@ -7278,6 +7556,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {APS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
                           f"{fetch_aps_kms_permissions.PAGE} does (run tools/aws/fetch_aps_kms_permissions.py)",
                           file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_aps_kafka_exporter_access
+                if fetch_aps_kafka_exporter_access.stale(
+                        load_aps_kafka_exporter_access(),
+                        fetch_aps_kafka_exporter_access.fetch_url(fetch_aps_kafka_exporter_access.PAGE)):
+                    print(f"error: {APS_KAFKA_EXPORTER_ACCESS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_aps_kafka_exporter_access.PAGE} does (run "
+                          f"tools/aws/fetch_aps_kafka_exporter_access.py)", file=sys.stderr)
                     return 1
             ssm_permissions = load_ssm_kms_permissions()
             if args.source_dir is None and ssm_permissions is not None:
@@ -7517,7 +7804,7 @@ def main(argv: list[str] | None = None) -> int:
                     "conditionallyRequired": conditionally_required(documents, page),
                     "governanceBypass": governance_bypass(documents, page, s3_api_permissions),
                     "missingObject": missing_object(documents, s3_api_permissions),
-                    "copySource": copy_source(documents, page),
+                    "copySource": copy_source(documents, page, load_vendored_operation_sources()),
                     "ownerAccount": owner_account(documents),
                     "anonymousRefused": anonymous_refused(documents),
                     "defaultKmsKey": default_kms_key(encryption_context),
@@ -7559,6 +7846,8 @@ def main(argv: list[str] | None = None) -> int:
                         documents, sqs_mapping_permissions, load_managed_policy_documents()),
                     "onFailureDestinationRoleActions": on_failure_destination_role_actions(
                         documents, sqs_mapping_permissions),
+                    "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
+                    "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

@@ -2,29 +2,41 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
+import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.services.cloudfront.CloudFrontDistributionFilter;
 import io.floci.aws.services.cognito.CognitoCustomDomainFilter;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.docker.ContainerDetector;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -42,7 +54,9 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     private final String baseHostname;
     private final Instance<S3Service> s3ServiceInstance;
+    private final Instance<S3AccessPointService> accessPointServiceInstance;
     private final RequestContext requestState;
+    private final CurrentVertxRequest currentVertxRequest;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -81,14 +95,19 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     @Inject
     public S3VirtualHostFilter(EmulatorConfig config, ContainerDetector containerDetector,
-                               Instance<S3Service> s3ServiceInstance, RequestContext requestState) {
+                               Instance<S3Service> s3ServiceInstance,
+                               Instance<S3AccessPointService> accessPointServiceInstance,
+                               RequestContext requestState,
+                               CurrentVertxRequest currentVertxRequest) {
         this.baseHostname = config.hostname()
                 .orElseGet(() -> containerDetector.isRunningInContainer()
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
                         : extractHostnameFromUrl(config.baseUrl()));
         this.serviceHostSuffixes = buildServiceHostSuffixes(config.hostname(), LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
         this.s3ServiceInstance = s3ServiceInstance;
+        this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     S3VirtualHostFilter() {
@@ -99,14 +118,29 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.baseHostname = hostname.orElse("localhost");
         this.serviceHostSuffixes = buildServiceHostSuffixes(hostname, extraSuffixes);
         this.s3ServiceInstance = null;
+        this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
+        this.currentVertxRequest = null;
     }
 
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
         this.s3ServiceInstance = s3ServiceInstance;
+        this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
+        this.currentVertxRequest = null;
+    }
+
+    S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance,
+                        Instance<S3AccessPointService> accessPointServiceInstance,
+                        RequestContext requestState) {
+        this.baseHostname = "localhost";
+        this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
+        this.s3ServiceInstance = s3ServiceInstance;
+        this.accessPointServiceInstance = accessPointServiceInstance;
+        this.requestState = requestState;
+        this.currentVertxRequest = null;
     }
 
     /**
@@ -162,49 +196,303 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         if (isEndpointRoot(host)) {
+            routePathStyleAccessPoint(requestContext, host);
             return;
         }
+
+        // Standard S3 Access Point virtual host:
+        // <name>-<accountId>.s3-accesspoint[.<dualstack>].<region>.<endpoint>
+        // or <alias>.s3-accesspoint[.<dualstack>].<region>.<endpoint>
+        AccessPointHost accessPointHost = extractAccessPointHost(host, baseHostname, serviceHostSuffixes);
+        if (accessPointHost != null) {
+            routeVirtualHostAccessPoint(requestContext, accessPointHost);
+            return;
+        }
+
         String bucket = extractBucket(host, baseHostname, serviceHostSuffixes);
         if (bucket == null && signedForS3 && s3ServiceInstance != null && s3ServiceInstance.isResolvable()) {
             bucket = extractBucketFromExisting(host, s3ServiceInstance.get());
         }
-        if (bucket == null) return;
+        if (bucket == null) {
+            routePathStyleAccessPoint(requestContext, host);
+            return;
+        }
 
         URI uri = requestContext.getUriInfo().getRequestUri();
         String path = uri.getRawPath();
 
+        if (isExcludedFromS3Routing(requestContext, path)) {
+            return;
+        }
+
+        // Access point alias used in bucket-style virtual host:
+        // <alias>.s3.<region>.<endpoint> or <alias>.<endpoint>
+        S3AccessPoint routedAccessPoint = null;
+        String requestedName = null;
+        if (bucket.endsWith("-s3alias")) {
+            S3AccessPointService apService = S3AccessPointLookup.resolveService(accessPointServiceInstance);
+            if (apService != null) {
+                Optional<S3AccessPoint> ap = apService.findByAlias(bucket);
+                // Served at its own Region's endpoint, as on its s3-accesspoint host; a host naming no Region is not
+                // regional.
+                String hostRegion = hostRegion(host);
+                if (ap.isEmpty() || hostRegion != null && !hostRegion.equals(ap.get().getRegion())) {
+                    abortNoSuchAccessPoint(requestContext, bucket);
+                    return;
+                }
+                routedAccessPoint = ap.get();
+                requestedName = bucket;
+                bucket = routedAccessPoint.getBucket();
+            }
+        }
+
+        // Rewrite path from /key to /bucket/key
+        rewrite(requestContext, uri, "/" + bucket + (path.startsWith("/") ? "" : "/") + path, bucket,
+                routedAccessPoint, requestedName);
+    }
+
+    /**
+     * Rewrites the request's path to {@code newPath}, keeping the URI it arrived with: as a virtual-hosted request to
+     * {@code virtualHostBucket} where one is given, and as one made through {@code accessPoint} where one is given,
+     * which the request named {@code requestedName} in place of a bucket.
+     */
+    private void rewrite(ContainerRequestContext requestContext, URI uri, String newPath, String virtualHostBucket,
+                         S3AccessPoint accessPoint, String requestedName) {
+        URI newUri = UriBuilder.fromUri(uri).replacePath(newPath).build();
+        requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
+        if (virtualHostBucket != null) {
+            requestState.setS3VirtualHostBucket(virtualHostBucket);
+        }
+        if (accessPoint != null) {
+            requestState.setS3AccessPointRoute(accessPoint.arn(), accessPoint.getBucket(),
+                    accessPoint.getBucketAccountId());
+            requestState.setS3AccessPointRequestedName(requestedName);
+        }
+        RequestUriRewrite.apply(requestContext, newUri);
+    }
+
+    private boolean isExcludedFromS3Routing(ContainerRequestContext requestContext, String path) {
         // Do not rewrite S3 Control API paths — the account ID appears as a host label
         // in the S3ControlClient but the path belongs to the S3 Control service, not S3.
         if (path.startsWith("/v20180820/")) {
-            return;
+            return true;
         }
 
         // The Floci control plane is matched before any service routing, so a health probe sent with a
         // bucket-style Host still reaches it. The cost is that a virtual-hosted request cannot address
         // an object key under _floci/ or _localstack/; a path-style request still can.
         if (ControlPlaneNotFoundFilter.isControlPlanePath(path)) {
-            return;
+            return true;
         }
 
         // A higher-priority Host filter (API Gateway custom domain, CloudFront, Cognito custom
         // domain) may have already routed this request. Use its server-side marker rather than
         // trusting a user-controlled path prefix.
-        if (Boolean.TRUE.equals(requestContext.getProperty(ApiGatewayCustomDomainFilter.ROUTED_PROPERTY))
+        return Boolean.TRUE.equals(requestContext.getProperty(ApiGatewayCustomDomainFilter.ROUTED_PROPERTY))
                 || Boolean.TRUE.equals(requestContext.getProperty(CloudFrontDistributionFilter.ROUTED_PROPERTY))
-                || requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null) {
+                || requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null;
+    }
+
+    private void routeVirtualHostAccessPoint(ContainerRequestContext requestContext, AccessPointHost apHost) {
+        URI uri = requestContext.getUriInfo().getRequestUri();
+        String path = uri.getRawPath();
+        if (isExcludedFromS3Routing(requestContext, path)) {
+            return;
+        }
+        S3AccessPointService apService = S3AccessPointLookup.resolveService(accessPointServiceInstance);
+        if (apService == null) {
+            return;
+        }
+        // An access point is served at its own Region's endpoint, whichever of its names the host gives.
+        Optional<S3AccessPoint> found = apHost.alias() != null
+                ? apService.findByAlias(apHost.alias()).filter(ap -> apHost.region().equals(ap.getRegion()))
+                : apService.findByName(apHost.accountId(), apHost.region(), apHost.name());
+        if (found.isEmpty()) {
+            abortNoSuchAccessPoint(requestContext, apHost.alias() != null ? apHost.alias() : apHost.name());
+            return;
+        }
+        S3AccessPoint ap = found.get();
+        rewrite(requestContext, uri, "/" + ap.getBucket() + (path.startsWith("/") ? "" : "/") + path, ap.getBucket(),
+                ap, apHost.alias() != null ? apHost.alias() : ap.arn());
+    }
+
+    /**
+     * Routes a path-style request naming an access point by ARN or alias, which is served only at its access point's
+     * Region's endpoint where {@code host} names one, as the virtual-hosted forms are.
+     */
+    private void routePathStyleAccessPoint(ContainerRequestContext requestContext, String host) {
+        S3AccessPointService apService = S3AccessPointLookup.resolveService(accessPointServiceInstance);
+        if (apService == null) {
+            return;
+        }
+        URI uri = requestContext.getUriInfo().getRequestUri();
+        String rawPath = uri.getRawPath();
+        if (rawPath == null || rawPath.length() <= 1 || isExcludedFromS3Routing(requestContext, rawPath)) {
+            return;
+        }
+        String withoutLeadingSlash = rawPath.substring(1);
+        int firstSlash = withoutLeadingSlash.indexOf('/');
+        String firstSegmentRaw = firstSlash < 0 ? withoutLeadingSlash : withoutLeadingSlash.substring(0, firstSlash);
+        String afterFirst = firstSlash < 0 ? "" : withoutLeadingSlash.substring(firstSlash);
+        String firstSegmentDecoded = urlDecodeSegment(firstSegmentRaw);
+
+        // Path-style ARN (either percent-encoded in segment 1, or unencoded across segments 1 and 2)
+        if (AwsArnUtils.looksLikeArn(firstSegmentDecoded)) {
+            String candidateArn;
+            String remainder;
+            if (firstSegmentDecoded.contains("/")) {
+                candidateArn = firstSegmentDecoded;
+                remainder = afterFirst;
+            } else if (afterFirst.length() > 1) {
+                String rest = afterFirst.substring(1);
+                int secondSlash = rest.indexOf('/');
+                String apName = secondSlash < 0 ? rest : rest.substring(0, secondSlash);
+                candidateArn = firstSegmentDecoded + "/" + urlDecodeSegment(apName);
+                remainder = secondSlash < 0 ? "" : rest.substring(secondSlash);
+            } else {
+                return;
+            }
+            if (!AwsArnUtils.isArnFor(candidateArn, "s3", "accesspoint")) {
+                return;
+            }
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(candidateArn);
+            Optional<S3AccessPoint> found = apService.findByArn(candidateArn).filter(ap -> servedAt(host, ap));
+            if (found.isEmpty()) {
+                abortNoSuchAccessPoint(requestContext, parsed.resourceId());
+                return;
+            }
+            rewritePathStyleAccessPoint(requestContext, uri, found.get(), remainder, candidateArn);
             return;
         }
 
-        // Rewrite path from /key to /bucket/key
-        String newPath = "/" + bucket + (path.startsWith("/") ? "" : "/") + path;
+        // Path-style access point alias: /<alias>[/<key>]
+        if (firstSegmentDecoded.endsWith("-s3alias")) {
+            Optional<S3AccessPoint> found = apService.findByAlias(firstSegmentDecoded).filter(ap -> servedAt(host, ap));
+            if (found.isEmpty()) {
+                abortNoSuchAccessPoint(requestContext, firstSegmentDecoded);
+                return;
+            }
+            rewritePathStyleAccessPoint(requestContext, uri, found.get(), afterFirst, firstSegmentDecoded);
+        }
+    }
 
-        URI newUri = UriBuilder.fromUri(uri)
-                .replacePath(newPath)
+    private void rewritePathStyleAccessPoint(ContainerRequestContext requestContext, URI uri,
+                                             S3AccessPoint ap, String remainder, String requestedName) {
+        String slashOnlyKey = (remainder.isEmpty() || "/".equals(remainder))
+                ? slashOnlyPathStyleAccessPointKey() : null;
+        String newPath = slashOnlyKey != null
+                ? "/" + ap.getBucket() + "/" + "%2F".repeat(slashOnlyKey.length())
+                : "/" + ap.getBucket() + (remainder.isEmpty() ? "/" : remainder);
+        rewrite(requestContext, uri, newPath, null, ap, requestedName);
+    }
+
+    private String slashOnlyPathStyleAccessPointKey() {
+        String sentPath = currentSentPath();
+        if (sentPath == null || !sentPath.startsWith("/") || !sentPath.endsWith("//")) {
+            return null;
+        }
+        String rawKey = S3ObjectKeys.extractAccessPointRawKey(sentPath);
+        if (rawKey == null || rawKey.isEmpty() || !rawKey.chars().allMatch(c -> c == '/')) {
+            return null;
+        }
+        return rawKey;
+    }
+
+    private String currentSentPath() {
+        if (currentVertxRequest == null) {
+            return null;
+        }
+        RoutingContext routingContext = currentVertxRequest.getCurrent();
+        return routingContext == null || routingContext.request() == null
+                ? null : routingContext.request().path();
+    }
+
+    private static void abortNoSuchAccessPoint(ContainerRequestContext requestContext, String accessPointName) {
+        AwsException missing = S3AccessPointService.noSuchAccessPoint();
+        String xml = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("Error")
+                .elem("Code", missing.getErrorCode())
+                .elem("Message", missing.getMessage())
+                .elem("AccessPointName", accessPointName != null ? accessPointName : "")
+                .elem("RequestId", AwsRequestIds.current())
+                .end("Error")
                 .build();
+        requestContext.abortWith(Response.status(missing.getHttpStatus())
+                .type(MediaType.APPLICATION_XML)
+                .entity(xml)
+                .build());
+    }
 
-        requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
-        requestState.setS3VirtualHostBucket(bucket);
-        RequestUriRewrite.apply(requestContext, newUri);
+    private static String urlDecodeSegment(String segment) {
+        if (segment.indexOf('%') < 0) {
+            return segment;
+        }
+        try {
+            return URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ignored) {
+            // Malformed percent-encoding in an unrelated request path; leave it as-is for downstream handling.
+            return segment;
+        }
+    }
+
+    record AccessPointHost(String name, String accountId, String region, String alias) {}
+
+    /**
+     * Extracts an S3 Access Point target from a virtual-hosted {@code Host} header of the form:
+     * {@code <name>-<12-digit-account>.s3-accesspoint[.<dualstack>].<region>.<endpoint>} or
+     * {@code <alias>.s3-accesspoint[.<dualstack>].<region>.<endpoint>}.
+     */
+    static AccessPointHost extractAccessPointHost(String host, String baseHostname, Set<String> serviceHostSuffixes) {
+        if (host == null) {
+            return null;
+        }
+        String hostname = stripPort(host);
+        if (isEndpointRoot(hostname, baseHostname, serviceHostSuffixes) || isIpv4Address(hostname)) {
+            return null;
+        }
+        String prefix = longestEndpointPrefix(hostname, baseHostname, serviceHostSuffixes);
+        if (prefix == null) {
+            prefix = AwsPartitions.stripKnownDnsSuffix(hostname)
+                    .map(AwsPartitions.DnsSuffixMatch::prefix)
+                    .orElse(null);
+        }
+        if (prefix == null) {
+            return null;
+        }
+        String[] labels = prefix.split("\\.", -1);
+        if (labels.length < 3) {
+            return null;
+        }
+        String serviceLabel = DomainNames.asciiLowerCase(labels[1]);
+        if (!"s3-accesspoint".equals(serviceLabel) && !"s3-accesspoint-fips".equals(serviceLabel)) {
+            return null;
+        }
+        int regionIdx = 2;
+        if (regionIdx < labels.length && DUALSTACK.equals(DomainNames.asciiLowerCase(labels[regionIdx]))) {
+            regionIdx++;
+        }
+        if (regionIdx != labels.length - 1) {
+            return null;
+        }
+        String region = DomainNames.asciiLowerCase(labels[regionIdx]);
+        if (!AwsRegions.isRegionId(region)) {
+            return null;
+        }
+        String firstLabel = DomainNames.asciiLowerCase(labels[0]);
+        if (firstLabel.endsWith("-s3alias")) {
+            return new AccessPointHost(null, null, region, firstLabel);
+        }
+        int lastDash = firstLabel.lastIndexOf('-');
+        if (lastDash <= 0 || lastDash >= firstLabel.length() - 1) {
+            return null;
+        }
+        String accountId = firstLabel.substring(lastDash + 1);
+        if (!AccountResolver.isAccountId(accountId)) {
+            return null;
+        }
+        String name = firstLabel.substring(0, lastDash);
+        return new AccessPointHost(name, accountId, region, null);
     }
 
     /**
@@ -729,6 +1017,42 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * The Region a bucket-style S3 host names after its first label: {@code <alias>.s3.<region>.<endpoint>},
+     * {@code <alias>.s3.dualstack.<region>.<endpoint>} or {@code <alias>.s3-<region>.<endpoint>}; null for one naming
+     * none, as {@code <alias>.<endpoint>} and {@code <alias>.s3.amazonaws.com}.
+     */
+    static String hostRegion(String host) {
+        return regionFrom(host, 1);
+    }
+
+    /**
+     * The Region a path-style S3 host names: {@code s3.<region>.<endpoint>}, {@code s3.dualstack.<region>.<endpoint>}
+     * or {@code s3-<region>.<endpoint>}; null for one naming none, as an endpoint root.
+     */
+    static String pathStyleHostRegion(String host) {
+        return regionFrom(host, 0);
+    }
+
+    /** Whether {@code accessPoint} is served at the path-style {@code host}: one naming no Region, or its own. */
+    private static boolean servedAt(String host, S3AccessPoint accessPoint) {
+        String region = pathStyleHostRegion(host);
+        return region == null || region.equals(accessPoint.getRegion());
+    }
+
+    /** The first Region a label of {@code host} from index {@code first} on names, as {@code s3-<region>} or itself. */
+    private static String regionFrom(String host, int first) {
+        String[] labels = stripPort(host).split("\\.");
+        for (int i = first; i < labels.length; i++) {
+            String label = DomainNames.asciiLowerCase(labels[i]);
+            String region = label.startsWith("s3-") ? label.substring("s3-".length()) : label;
+            if (AwsRegions.isRegionId(region)) {
+                return region;
+            }
+        }
+        return null;
     }
 
     private static String stripPort(String host) {

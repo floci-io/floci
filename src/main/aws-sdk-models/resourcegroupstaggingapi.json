@@ -1,0 +1,37 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "ResourceGroupsTaggingAPI_20170126", "endpointPrefix": "tagging"},
+ "operations": {
+  "describeReportCreation": {"input": "DescribeReportCreationInput"},
+  "getComplianceSummary": {"input": "GetComplianceSummaryInput"},
+  "getResources": {"input": "GetResourcesInput"},
+  "getTagKeys": {"input": "GetTagKeysInput"},
+  "getTagValues": {"input": "GetTagValuesInput"},
+  "listRequiredTags": {"input": "ListRequiredTagsInput"},
+  "startReportCreation": {"input": "StartReportCreationInput"},
+  "tagResources": {"input": "TagResourcesInput"},
+  "untagResources": {"input": "UntagResourcesInput"}
+ },
+ "shapes": {
+  "DescribeReportCreationInput": {"type": "structure", "members": {}},
+  "GetComplianceSummaryInput": {"type": "structure", "members": {"TargetIdFilters": {"shape": "TargetIdFilterList"}, "RegionFilters": {"shape": "RegionFilterList"}, "ResourceTypeFilters": {"shape": "ResourceTypeFilterList"}, "TagKeyFilters": {"shape": "TagKeyFilterList"}, "GroupBy": {"shape": "GroupBy"}, "MaxResults": {"shape": "integer"}, "PaginationToken": {"shape": "string"}}},
+  "GetResourcesInput": {"type": "structure", "members": {"PaginationToken": {"shape": "string"}, "TagFilters": {"shape": "TagFilterList"}, "ResourcesPerPage": {"shape": "integer"}, "TagsPerPage": {"shape": "integer"}, "ResourceTypeFilters": {"shape": "ResourceTypeFilterList"}, "IncludeComplianceDetails": {"shape": "boolean"}, "ExcludeCompliantResources": {"shape": "boolean"}, "ResourceARNList": {"shape": "ResourceARNListForGet"}}},
+  "GetTagKeysInput": {"type": "structure", "members": {"PaginationToken": {"shape": "string"}}},
+  "GetTagValuesInput": {"type": "structure", "members": {"PaginationToken": {"shape": "string"}, "Key": {"shape": "string"}}},
+  "GroupBy": {"type": "list", "member": "string"},
+  "ListRequiredTagsInput": {"type": "structure", "members": {"NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "RegionFilterList": {"type": "list", "member": "string"},
+  "ResourceARNListForGet": {"type": "list", "member": "string"},
+  "ResourceARNListForTagUntag": {"type": "list", "member": "string"},
+  "ResourceTypeFilterList": {"type": "list", "member": "string"},
+  "StartReportCreationInput": {"type": "structure", "members": {"S3Bucket": {"shape": "string"}}},
+  "TagFilter": {"type": "structure", "members": {"Key": {"shape": "string"}, "Values": {"shape": "TagValueList"}}},
+  "TagFilterList": {"type": "list", "member": "TagFilter"},
+  "TagKeyFilterList": {"type": "list", "member": "string"},
+  "TagKeyListForUntag": {"type": "list", "member": "string"},
+  "TagMap": {"type": "map", "value": "string"},
+  "TagResourcesInput": {"type": "structure", "members": {"ResourceARNList": {"shape": "ResourceARNListForTagUntag"}, "Tags": {"shape": "TagMap"}}},
+  "TagValueList": {"type": "list", "member": "string"},
+  "TargetIdFilterList": {"type": "list", "member": "string"},
+  "UntagResourcesInput": {"type": "structure", "members": {"ResourceARNList": {"shape": "ResourceARNListForTagUntag"}, "TagKeys": {"shape": "TagKeyListForUntag"}}}
+ }
+}

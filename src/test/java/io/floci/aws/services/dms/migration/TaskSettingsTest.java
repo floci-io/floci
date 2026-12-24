@@ -1,8 +1,12 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.services.dms.migration.TaskSettings.RecoverableErrors;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -56,6 +60,47 @@ class TaskSettingsTest {
         assertEquals(102_400, TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":102400}}").lobMaxSizeKb());
         assertThrows(IllegalArgumentException.class,
                 () -> TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":102401}}"));
+    }
+
+    @Test
+    void recoverableErrorsTakeTheDocumentedDefaults() {
+        RecoverableErrors defaults = new RecoverableErrors(-1, 5, true, 1800, true);
+
+        assertEquals(defaults, TaskSettings.parse(null).recoverableErrors());
+        assertEquals(defaults, TaskSettings.parse("{\"ErrorBehavior\":{}}").recoverableErrors());
+        assertEquals(List.of(5L, 10L, 20L, 40L, 80L, 160L, 320L, 640L, 1280L), pauses(defaults));
+    }
+
+    @Test
+    void readsTheRecoverableErrorMembers() {
+        assertEquals(new RecoverableErrors(3, 7, false, 60, false), TaskSettings.parse("{\"ErrorBehavior\":{"
+                + "\"RecoverableErrorCount\":3,\"RecoverableErrorInterval\":7,\"RecoverableErrorThrottling\":false,"
+                + "\"RecoverableErrorThrottlingMax\":60,\"RecoverableErrorStopRetryAfterThrottlingMax\":false}}")
+                .recoverableErrors());
+        assertEquals(-1, TaskSettings.parse("{\"ErrorBehavior\":{\"RecoverableErrorCount\":\"-1\"}}")
+                .recoverableErrors().count());
+        assertThrows(IllegalArgumentException.class,
+                () -> TaskSettings.parse("{\"ErrorBehavior\":{\"RecoverableErrorCount\":-2}}"));
+        assertThrows(IllegalArgumentException.class,
+                () -> TaskSettings.parse("{\"ErrorBehavior\":{\"RecoverableErrorThrottling\":1}}"));
+    }
+
+    @Test
+    void recoverableErrorPausesFollowCountThrottlingAndItsMaximum() {
+        assertEquals(List.of(), pauses(new RecoverableErrors(0, 5, true, 1800, true)));
+        assertEquals(List.of(7L, 7L, 7L), pauses(new RecoverableErrors(3, 7, false, 1, true)));
+        assertEquals(List.of(5L, 10L, 12L, 12L, 12L), pauses(new RecoverableErrors(5, 5, true, 12, false)));
+        assertEquals(List.of(5L, 10L, 12L), pauses(new RecoverableErrors(5, 5, true, 12, true)));
+    }
+
+    private static List<Long> pauses(RecoverableErrors errors) {
+        List<Long> pauses = new ArrayList<>();
+        Optional<Duration> pause = errors.pauseBefore(1);
+        while (pause.isPresent()) {
+            pauses.add(pause.get().toSeconds());
+            pause = errors.pauseBefore(pauses.size() + 1);
+        }
+        return pauses;
     }
 
     @Test

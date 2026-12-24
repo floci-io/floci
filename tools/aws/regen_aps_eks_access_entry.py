@@ -105,11 +105,17 @@ def policy_problems(policy: object) -> list[str]:
             if not isinstance(rule, dict) or not rule]
 
 
-def eks_authentication_modes(botocore_data: Path | None = None) -> tuple[set[str], str]:
-    """The values botocore's current EKS model gives `AuthenticationMode`, and where they were read."""
+def eks_enum(shape: str, botocore_data: Path | None = None) -> tuple[list[str], str]:
+    """The values botocore's current EKS model gives the enum `shape`, in its order, and where they were read."""
     data, provenance = resolve_botocore_data(botocore_data)
     model = load_model(data, version_dirs(data / "eks")[-1])
-    return set(model["shapes"]["AuthenticationMode"]["enum"]), provenance
+    return list(model["shapes"][shape]["enum"]), provenance
+
+
+def eks_authentication_modes(botocore_data: Path | None = None) -> tuple[set[str], str]:
+    """The values botocore's current EKS model gives `AuthenticationMode`, and where they were read."""
+    modes, provenance = eks_enum("AuthenticationMode", botocore_data)
+    return set(modes), provenance
 
 
 def build(page: str, known: set[str], provenance: str) -> dict:

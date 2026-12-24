@@ -89,15 +89,24 @@ final class GuardrailTextMatcher {
         for (JsonNode entity : sensitivePolicy == null ? JSON.arrayNode() : sensitivePolicy.path("piiEntities")) {
             String type = entity.path("type").stringValue(null);
             if (type == null || !entity.path(prefix + "Enabled").asBoolean(true)
-                    || anonymizedOnlyByAction(entity, prefix)) {
+                    || onlyByAction(entity, prefix, "ANONYMIZE")) {
                 continue;
             }
             piiApplies = true;
             GuardrailPiiDetectors.Detector detector = GuardrailPiiDetectors.of(type);
             if (detector != null) {
-                piiEntities.add(new Rule(type, null, detector.pattern(), action(entity, prefix), detector.accepted()));
+                piiEntities.add(new Rule(type, null, detector.pattern(), entityAction(entity, prefix),
+                        detector.accepted()));
             }
         }
+    }
+
+    /**
+     * An entity's action; one set to {@code NONE} only through {@code action} still blocks INPUT,
+     * as recorded for EMAIL.
+     */
+    private static String entityAction(JsonNode entity, String prefix) {
+        return onlyByAction(entity, prefix, "NONE") ? "BLOCKED" : action(entity, prefix);
     }
 
     /** The assessment's action for a regex or PII entity, from its action for the source or else its {@code action}. */
@@ -110,12 +119,12 @@ final class GuardrailTextMatcher {
     }
 
     /**
-     * An entity anonymized only through {@code action} is not evaluated on INPUT: recorded for EMAIL
-     * (apply-guardrail-pii-anonymize-masks-output), and Floci applies it to every type.
+     * Whether, on INPUT, the entity sets no {@code inputAction} and its {@code action} is {@code value}: then
+     * ANONYMIZE is not evaluated (apply-guardrail-pii-anonymize-masks-output) and NONE blocks, both recorded for EMAIL.
      */
-    private static boolean anonymizedOnlyByAction(JsonNode entity, String prefix) {
+    private static boolean onlyByAction(JsonNode entity, String prefix, String value) {
         return "input".equals(prefix) && entity.path("inputAction").stringValue(null) == null
-                && "ANONYMIZE".equals(entity.path("action").stringValue(null));
+                && value.equals(entity.path("action").stringValue(null));
     }
 
     /** Matches one text block and answers it with each anonymized match replaced by its name or type. */

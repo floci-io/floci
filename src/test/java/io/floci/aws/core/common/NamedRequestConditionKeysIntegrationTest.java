@@ -46,6 +46,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -233,6 +234,67 @@ class NamedRequestConditionKeysIntegrationTest {
             reached(() -> caller.applySecurityGroupsToLoadBalancer(r -> r.loadBalancerName(classic)
                     .securityGroups("sg-allowed")));
         }
+    }
+
+    /**
+     * ELBv2 takes a load balancer's subnets as {@code Subnets} or as {@code SubnetMappings}, "either subnets or subnet
+     * mappings", so {@code elasticloadbalancing:Subnet} holds the {@code SubnetId} of each mapping, past a gap in their
+     * numbers and in a request declaring no {@code Version} too. The Classic API's CreateLoadBalancer has no such
+     * member, so one added to its request gives the key nothing.
+     */
+    @Test
+    void aLoadBalancersSubnetMappingsAreReadFromEachOfThem() {
+        String balancer = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/net/missing-"
+                + suffix() + "/0123456789abcdef";
+        String onSubnet = "{\"ForAnyValue:StringEquals\":{\"elasticloadbalancing:Subnet\":\"subnet-denied\"}}";
+        UserCredentials setting = deniedWhen("elasticloadbalancing:SetSubnets", onSubnet);
+        try (ElasticLoadBalancingV2Client caller = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                setting.accessKeyId(), setting.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.setSubnets(r -> r.loadBalancerArn(balancer).subnetMappings(
+                    m -> m.subnetId("subnet-allowed"), m -> m.subnetId("subnet-denied"))));
+            reached(() -> caller.setSubnets(r -> r.loadBalancerArn(balancer).subnetMappings(
+                    m -> m.subnetId("subnet-allowed"))));
+        }
+
+        String creating = deniedWhen("elasticloadbalancing:CreateLoadBalancer", onSubnet).accessKeyId();
+        Map<String, String> gapped = Map.of("Action", "CreateLoadBalancer", "Name", "gap-" + suffix(),
+                "SubnetMappings.member.1.SubnetId", "subnet-allowed",
+                "SubnetMappings.member.3.SubnetId", "subnet-denied");
+        elb(creating, "2015-12-01", gapped).statusCode(403).body(containsString("AccessDenied"));
+        elb(creating, null, gapped).statusCode(403).body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", Map.of("Action", "CreateLoadBalancer", "Name", "gap-" + suffix(),
+                "Subnets.member.1", "subnet-allowed", "Subnets.member.3", "subnet-denied"))
+                .statusCode(403).body(containsString("AccessDenied"));
+
+        Map<String, String> classic = Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
+                "Subnets.member.1", "subnet-allowed", "SubnetMappings.member.1.SubnetId", "subnet-denied");
+        elb(creating, "2012-06-01", classic).body(not(containsString("AccessDenied")));
+        // With no Version the LoadBalancerName sends it to the Classic API, so its mapping counts for nothing there
+        // either: it is no way to meet an allow the subnet it attaches does not.
+        elb(creating, null, classic).body(not(containsString("AccessDenied")));
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "only-" + suffix();
+        UserCredentials onlyDenied = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"elasticloadbalancing:CreateLoadBalancer","Resource":"*","Condition":%s}]}"""
+                .formatted(onSubnet));
+        for (String version : new String[]{"2012-06-01", null, "2011-01-01"}) {
+            elb(onlyDenied.accessKeyId(), version, classic).statusCode(403).body(containsString("AccessDenied"));
+        }
+        elb(creating, "2012-06-01", Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
+                "Subnets.member.1", "subnet-allowed", "Subnets.member.3", "subnet-denied"))
+                .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    private ValidatableResponse elb(String accessKeyId, String version, Map<String, String> parameters) {
+        RequestSpecification request = given().port(endpoint.getPort())
+                .header("Authorization", auth(accessKeyId, "elasticloadbalancing"))
+                .contentType("application/x-www-form-urlencoded").formParams(parameters);
+        if (version != null) {
+            request.formParam("Version", version);
+        }
+        return request.post("/").then();
     }
 
     /**
@@ -462,6 +524,56 @@ class NamedRequestConditionKeysIntegrationTest {
     private RequestSpecification rest(String accessKeyId, String service) {
         return given().port(endpoint.getPort()).contentType("application/json")
                 .header("Authorization", auth(accessKeyId, service));
+    }
+
+    /**
+     * AgentCore's memory event reads carry their actor and session in the path, decoded as the handler decodes them,
+     * and none by a member a caller adds to the query or the body; an event stored gives them in its body, with each
+     * custom namespace variable under its name.
+     */
+    @Test
+    void anAgentCoreEventsActorSessionAndNamespaceVariablesAreRead() {
+        String memory = "/memories/missing-0123456789";
+        String denied = "/actor/team%2Falice/sessions/";
+        String byActor = deniedWhen("bedrock-agentcore:*",
+                "{\"StringEquals\":{\"bedrock-agentcore:actorId\":\"team/alice\"}}").accessKeyId();
+        for (String actor : new String[]{denied, "/actor/bob/sessions/"}) {
+            boolean refused = actor.equals(denied);
+            String event = memory + actor + "s1/events/0000001#0a";
+            agentCore(byActor, refused, "GET", event, "");
+            agentCore(byActor, refused, "DELETE", event, "");
+            agentCore(byActor, refused, "POST", memory + actor + "s1?actorId=bob", "{\"actorId\":\"team/alice\"}");
+        }
+        String bySession = deniedWhen("bedrock-agentcore:*",
+                "{\"StringEquals\":{\"bedrock-agentcore:sessionId\":\"s1\"}}").accessKeyId();
+        agentCore(bySession, true, "POST", memory + "/actor/bob/sessions/s1", "{}");
+        agentCore(bySession, false, "POST", memory + "/actor/bob/sessions/s2", "{}");
+        String written = "{\"actorId\":\"%s\",\"sessionId\":\"%s\",\"eventTimestamp\":1700000000,\"payload\":[]}";
+        agentCore(byActor, true, "POST", memory + "/events", written.formatted("team/alice", "s1"));
+        agentCore(byActor, false, "POST", memory + "/events", written.formatted("bob", "s1"));
+        agentCore(bySession, true, "POST", memory + "/events", written.formatted("bob", "s1"));
+        agentCore(bySession, false, "POST", memory + "/events", written.formatted("bob", "s2"));
+
+        String byTenant = deniedWhen("bedrock-agentcore:CreateEvent",
+                "{\"StringNotEquals\":{\"bedrock-agentcore:namespaceVariable/orgname\":\"acme\"}}").accessKeyId();
+        String stored = "{\"actorId\":\"bob\",\"eventTimestamp\":1700000000,\"payload\":[],"
+                + "\"extractionConfig\":{\"namespaceVariables\":{%s}}}";
+        agentCore(byTenant, false, "POST", memory + "/events", stored.formatted("\"orgname\":\"acme\""));
+        agentCore(byTenant, true, "POST", memory + "/events",
+                stored.formatted("\"orgname\":\"globex\",\"teamname\":\"acme\""));
+        agentCore(byTenant, true, "POST", memory + "/events", stored.formatted(""));
+    }
+
+    /** Sends an AgentCore request and checks whether IAM refuses it; the memory it names does not exist. */
+    private void agentCore(String accessKeyId, boolean refused, String method, String path, String body) {
+        RequestSpecification request = rest(accessKeyId, "bedrock-agentcore").urlEncodingEnabled(false);
+        String sent = path.replace("#", "%23");
+        ValidatableResponse answered = (body.isEmpty() ? request : request.body(body)).request(method, sent).then();
+        if (refused) {
+            answered.statusCode(403).body(containsString("not authorized to perform"));
+        } else {
+            answered.statusCode(not(equalTo(403))).body(not(containsString("not authorized to perform")));
+        }
     }
 
     /**

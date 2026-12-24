@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
-import io.floci.aws.core.common.AppUiRoutes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -16,9 +14,7 @@ import java.time.Clock;
  * to take connections ({@link EmrPhoenix#queryServerReady}).
  */
 @ApplicationScoped
-public class EmrPhoenixRoutes implements AppUiRoutes {
-
-    private final EmrClusterHostRoutes routes;
+public class EmrPhoenixRoutes extends EmrClusterHostRoutes {
 
     @Inject
     public EmrPhoenixRoutes(EmrService clusters) {
@@ -26,22 +22,7 @@ public class EmrPhoenixRoutes implements AppUiRoutes {
     }
 
     EmrPhoenixRoutes(EmrService clusters, Clock clock) {
-        this.routes = new EmrClusterHostRoutes(EmrPhoenix.HOST_LABEL, EmrPhoenix.APPLICATION,
+        super(EmrPhoenix.HOST_LABEL, EmrPhoenix.APPLICATION,
                 clusters::phoenixCluster, clusters::webInterface, clusters::startPrimaryNode, clock);
-    }
-
-    @Override
-    public String hostLabel() {
-        return routes.hostLabel();
-    }
-
-    @Override
-    public String service() {
-        return routes.service();
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        return routes.route(hostHeader, scheme);
     }
 }

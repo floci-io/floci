@@ -2,10 +2,12 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
@@ -33,7 +35,8 @@ class EksAccessPolicyCatalogTest {
 
     @Test
     void aTokenFromOnePartitionIsRefusedInAnother() {
-        EksAccessEntryService service = new EksAccessEntryService(new InMemoryStorage<>(), mock(IamService.class));
+        EksAccessEntryService service = new EksAccessEntryService(new InMemoryStorage<>(), mock(IamService.class),
+                Clock.systemUTC(), mock(RequestCallerResolver.class));
         EksAccessEntryService.AvailablePolicyPage first = service.listAvailableAccessPolicies("aws", 1, null);
         assertNotNull(first.nextToken());
 
@@ -44,7 +47,8 @@ class EksAccessPolicyCatalogTest {
 
     @Test
     void aTokenItDidNotIssueIsRefusedEvenWhenItLooksLikeOne() {
-        EksAccessEntryService service = new EksAccessEntryService(new InMemoryStorage<>(), mock(IamService.class));
+        EksAccessEntryService service = new EksAccessEntryService(new InMemoryStorage<>(), mock(IamService.class),
+                Clock.systemUTC(), mock(RequestCallerResolver.class));
         String forged = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("access-policies:aws\n:ZZZ".getBytes(StandardCharsets.UTF_8));
 

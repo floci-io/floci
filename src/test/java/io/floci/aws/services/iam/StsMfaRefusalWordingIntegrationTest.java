@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Totp;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testing.VirtualMfaFixtures;
 import io.floci.aws.testing.VirtualMfaFixtures.Device;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.StsRequests.Credentials;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -19,6 +20,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testutil.StsRequests.request;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The two sentences a failed MFA claim earns on STS, which AWS words by the half of the claim that
@@ -117,6 +119,66 @@ class StsMfaRefusalWordingIntegrationTest {
                 .then().statusCode(403)
                 .body(CODE, equalTo("AccessDenied"))
                 .body(MESSAGE, equalTo(CODE_FAILED));
+    }
+
+    /** A serial that fails is logged with the caller and the device the request named. */
+    @Test
+    void aSerialThatFailsIsLoggedWithTheDeviceItNames() throws Exception {
+        Credentials user = createUser();
+        String serial = "arn:aws:iam::" + ACCOUNT + ":mfa/no-such-device-" + UUID.randomUUID();
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, serial,
+                () -> request(user, "sts", "GetSessionToken", Map.of("SerialNumber", serial, "TokenCode", "123456"))
+                        .then().statusCode(403));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
+                + " action=sts:GetSessionToken, MFA device " + serial + " is not the caller's"), logged);
+    }
+
+    /** A code that fails in AssumeRole is logged for the assume and the role it named, and not the code. */
+    @Test
+    void aCodeThatFailsIsLoggedForTheAssumeAndItsRole() throws Exception {
+        Credentials user = createUser();
+        Device device = enableDevice(user);
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/mfa-wording-role";
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, device.serialNumber(),
+                () -> request(user, "sts", "AssumeRole", Map.of("RoleArn", role, "RoleSessionName", "mfa-wording",
+                        "SerialNumber", device.serialNumber(), "TokenCode",
+                        VirtualMfaFixtures.codeTheDeviceCannotProduce(device.seed(), TOKEN_DRIFT_STEPS)))
+                        .then().statusCode(403));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
+                + " action=sts:AssumeRole role=" + role + ", MFA device " + device.serialNumber()
+                + " refused the code"), logged);
+    }
+
+    /** A serial sent without a code is logged as the code it lacks, which IAM refuses as the code half. */
+    @Test
+    void aSerialWithoutACodeIsLoggedAsTheCodeItLacks() throws Exception {
+        Credentials user = createUser();
+        Device device = enableDevice(user);
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, device.serialNumber(),
+                () -> request(user, "sts", "GetSessionToken", Map.of("SerialNumber", device.serialNumber()))
+                        .then().statusCode(403).body(MESSAGE, equalTo(CODE_FAILED)));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
+                + " action=sts:GetSessionToken, no MFA code for device " + device.serialNumber()), logged);
+    }
+
+    /** A code sent without a serial is logged as naming no device, which IAM refuses as the serial half. */
+    @Test
+    void aCodeWithoutASerialIsLoggedAsNamingNoDevice() throws Exception {
+        Credentials user = createUser();
+        String userArn = "arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user);
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, userArn,
+                () -> request(user, "sts", "GetSessionToken", Map.of("TokenCode", "123456"))
+                        .then().statusCode(403).body(MESSAGE, equalTo(SERIAL_FAILED)));
+
+        assertEquals(List.of("STS DENY: caller=" + userArn + " action=sts:GetSessionToken, an MFA code naming no"
+                + " device"), logged);
     }
 
     /** The control: the device's own code still mints a session. */

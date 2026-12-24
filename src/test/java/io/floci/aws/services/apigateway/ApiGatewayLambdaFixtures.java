@@ -1,9 +1,17 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.SignedSession;
+import io.floci.aws.testing.PartitionCleanup;
+import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -24,6 +32,11 @@ final class ApiGatewayLambdaFixtures {
 
     static String createLambdaRestApi(String resourcePath, String httpMethod, String type, String functionArn,
                                       String credentials) {
+        return createLambdaRestApi(resourcePath, httpMethod, "NONE", type, functionArn, credentials);
+    }
+
+    static String createLambdaRestApi(String resourcePath, String httpMethod, String authorizationType, String type,
+                                      String functionArn, String credentials) {
         String apiId = apiGateway()
                 .body("{\"name\":\"lambda-integration-" + UUID.randomUUID().toString().substring(0, 8) + "\"}")
                 .post("/restapis").then().statusCode(201).extract().path("id");
@@ -35,7 +48,7 @@ final class ApiGatewayLambdaFixtures {
                     .then().statusCode(201).extract().path("id");
         }
         String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod;
-        apiGateway().body("{\"authorizationType\":\"NONE\"}").put(methodPath).then().statusCode(201);
+        apiGateway().body(Map.of("authorizationType", authorizationType)).put(methodPath).then().statusCode(201);
 
         Map<String, Object> integration = new LinkedHashMap<>();
         integration.put("type", type);
@@ -58,6 +71,30 @@ final class ApiGatewayLambdaFixtures {
         return apiId;
     }
 
+    /**
+     * A session of a role of the API's account that may invoke every API and is allowed {@code statements}, the role
+     * deleted by {@code cleanup}.
+     */
+    static SignedSession caller(PartitionCleanup cleanup, String... statements) {
+        List<String> allowed = new ArrayList<>(List.of(statements));
+        allowed.add(allow("execute-api:Invoke", "*"));
+        String roleArn = EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
+                EnforcementFixtures.uniqueName("caller"), EnforcementFixtures.policyOf(String.join(",", allowed)));
+        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, "session");
+    }
+
+    /** A policy statement that allows {@code action} on {@code resource}. */
+    static String allow(String action, String resource) {
+        return EnforcementFixtures.statement("Allow", action, resource);
+    }
+
+    /** A POST to {@code path} of the API's stage {@code test}, signed by {@code caller}. */
+    static ValidatableResponse executeAs(String apiId, String path, SignedSession caller) throws Exception {
+        return EnforcementFixtures.executeApiPost(RestAssured.port,
+                "/restapis/" + apiId + "/test/_user_request_" + path, "{}".getBytes(StandardCharsets.UTF_8), caller,
+                REGION);
+    }
+
     static RequestSpecification apiGateway() {
         return signed("apigateway").contentType(ContentType.JSON);
     }
@@ -67,6 +104,10 @@ final class ApiGatewayLambdaFixtures {
     }
 
     static RequestSpecification signed(String service, String region) {
-        return given().header("Authorization", auth(ACCOUNT, region, service));
+        return signed(ACCOUNT, service, region);
+    }
+
+    static RequestSpecification signed(String account, String service, String region) {
+        return given().header("Authorization", auth(account, region, service));
     }
 }

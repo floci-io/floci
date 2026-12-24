@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,6 +25,7 @@ public final class AwsQueryLists {
 
     private static final int MAX_SKIPPED = 10;
     private static final long MAX_INDEX = 214_748_369;
+    private static final Pattern INDEX = Pattern.compile("\\d+");
 
     private AwsQueryLists() {
     }
@@ -39,12 +41,23 @@ public final class AwsQueryLists {
 
     /** The non-blank values of the members of {@code list}, as {@link #memberKeys} reads them, in order. */
     public static List<String> values(MultivaluedMap<String, String> params, String list, String member) {
-        Pattern keys = memberKeys(list, member);
-        return params.keySet().stream()
-                .filter(key -> keys.matcher(key).matches())
+        return sentValues(params, list, member).stream().filter(value -> !value.isBlank()).toList();
+    }
+
+    /** As {@link #values}, a blank value included, for a service that refuses one rather than passing over it. */
+    public static List<String> sentValues(MultivaluedMap<String, String> params, String list, String member) {
+        return sentValues(params, params.keySet(), list, member);
+    }
+
+    /** As {@link #sentValues(MultivaluedMap, String, String)}, among {@code keys} rather than a whole request's. */
+    public static List<String> sentValues(MultivaluedMap<String, String> params, Collection<String> keys, String list,
+                                          String member) {
+        Pattern pattern = memberKeys(list, member);
+        return keys.stream()
+                .filter(key -> pattern.matcher(key).matches())
                 .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
                 .map(params::getFirst)
-                .filter(value -> value != null && !value.isBlank())
+                .filter(Objects::nonNull)
                 .toList();
     }
 
@@ -91,14 +104,7 @@ public final class AwsQueryLists {
     public static List<IndexedMember> byPosition(List<IndexedMember> members) {
         List<IndexedMember> positions = new ArrayList<>();
         for (IndexedMember member : members) {
-            String digits = member.index().replaceFirst("^0+", "");
-            if (digits.length() > 18 || !digits.isEmpty() && Long.parseLong(digits) > MAX_INDEX) {
-                throw new AwsException("MalformedInput", "Index " + member.index() + " is illegal", 400);
-            }
-            if (digits.isEmpty()) {
-                throw new AwsException("MalformedInput", "0 is not a valid index", 400);
-            }
-            int position = Integer.parseInt(digits) - 1;
+            int position = number(member.index()) - 1;
             int skipped = position - Math.max(positions.size() - 1, 0);
             if (skipped > MAX_SKIPPED) {
                 throw new AwsException("MalformedInput", String.format(Locale.US,
@@ -110,6 +116,67 @@ public final class AwsQueryLists {
             positions.set(position, member);
         }
         return positions;
+    }
+
+    /** The number an index reads as, refused as AWS refuses it where it is 0 or past the last a list can have. */
+    private static int number(String index) {
+        String digits = index.replaceFirst("^0+", "");
+        if (digits.length() > 18 || !digits.isEmpty() && Long.parseLong(digits) > MAX_INDEX) {
+            throw new AwsException("MalformedInput", "Index " + index + " is illegal", 400);
+        }
+        if (digits.isEmpty()) {
+            throw new AwsException("MalformedInput", "0 is not a valid index", 400);
+        }
+        return Integer.parseInt(digits);
+    }
+
+    /** Refuses a request numbering a member of any list 0, or past the last index a list can have ({@link #number}). */
+    public static void requireIndexes(MultivaluedMap<String, String> params) {
+        for (String key : params.keySet()) {
+            for (String segment : key.split("\\.")) {
+                if (INDEX.matcher(segment).matches()) {
+                    number(segment);
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses a request one of whose members of {@code list}, a list of structures, does not give {@code field}, which
+     * the API requires, naming each such member by its position.
+     */
+    public static void requireField(MultivaluedMap<String, String> params, String list, String field) {
+        List<String> violations = new ArrayList<>();
+        int position = 0;
+        for (IndexedMember member : members(params, list, null)) {
+            position++;
+            if (params.getFirst(member.prefix() + "." + field) == null) {
+                violations.add(SmithyValidationErrors.notNull(
+                        decapitalized(list) + "." + position + ".member." + decapitalized(field)));
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+    }
+
+    private static String decapitalized(String name) {
+        return name.substring(0, 1).toLowerCase(Locale.ROOT) + name.substring(1);
+    }
+
+    /**
+     * The pairs of {@code list}, a list of {@code Key} and {@code Value} structures, in order, a pair giving no value
+     * holding an empty one; one giving no key is none.
+     */
+    public static Map<String, String> keyValues(MultivaluedMap<String, String> params, String list) {
+        Map<String, String> pairs = new LinkedHashMap<>();
+        for (IndexedMember pair : members(params, list, null)) {
+            String key = params.getFirst(pair.prefix() + ".Key");
+            if (key != null) {
+                pairs.put(key, Objects.requireNonNullElse(params.getFirst(pair.prefix() + ".Value"), ""));
+            }
+        }
+        return pairs;
     }
 
     /**
