@@ -1,7 +1,7 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.ZipEntryStreams;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;

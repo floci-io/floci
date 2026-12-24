@@ -1,7 +1,6 @@
 package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
@@ -9,6 +8,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;

@@ -1,10 +1,10 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;

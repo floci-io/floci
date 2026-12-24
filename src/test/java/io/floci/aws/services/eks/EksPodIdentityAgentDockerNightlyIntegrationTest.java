@@ -1,7 +1,6 @@
 package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -11,6 +10,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksPodIdentityProfile;
 import io.floci.aws.testing.EksTestNode;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;

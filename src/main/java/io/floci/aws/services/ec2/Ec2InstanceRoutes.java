@@ -1,10 +1,10 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.util.List;

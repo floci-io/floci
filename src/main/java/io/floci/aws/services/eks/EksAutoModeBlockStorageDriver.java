@@ -1,7 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.Sleeper;
-import io.floci.aws.core.common.docker.DockerRetry;
+import io.floci.core.docker.DockerRetry;
 
 import java.time.Duration;
 import java.util.ArrayList;

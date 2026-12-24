@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.github.dockerjava.transport.DockerHttpClient.Request;
 import com.github.dockerjava.transport.DockerHttpClient.Response;
+import io.floci.core.docker.DockerRetry;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
