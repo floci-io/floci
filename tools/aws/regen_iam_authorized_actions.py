@@ -296,7 +296,10 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
   `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
   its namespace; and `eventSourceMappingRoleActions` and `onFailureDestinationRoleActions` give
-  each namespace its own actions, each once, the latter's with their ARN formats; and `authTokens` gives
+  each namespace its own actions, each once, the latter's with their ARN formats; and `exporterGrants` gives each
+  exporter's request member its actions, each once with a resource type, its ARN format and the member it is decided
+  for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster policy with actions of another namespace;
+  and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -308,7 +311,9 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
   guide, the reference and botocore's function URL give, `executeApiInvocation` what the API Gateway developer guide
   and the reference give, `eventSourceMappingRoleActions` what the Lambda developer guide, the managed policy catalog
-  and the reference give, `onFailureDestinationRoleActions` what the Lambda developer guide and the reference give, `authTokens` what the ElastiCache, MemoryDB, RDS and
+  and the reference give, `onFailureDestinationRoleActions` what the Lambda developer guide and the reference give,
+  `exporterGrants` and `clusterPolicyRefusals` what the AMP user guide, the reference and botocore's AMP and MSK models
+  give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
@@ -415,6 +420,11 @@ SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
 APS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/aps-kms-permissions.json"
+# The Amazon Managed Service for Prometheus user guide's member naming the Amazon MSK cluster a scraper's managed Kafka
+# exporter reads, the actions the cluster's policy must allow the scraper's service-linked role with what each is on,
+# the resource its policy example gives each, and the clusters refusing a cluster policy with actions of a namespace, as
+# tools/aws/fetch_aps_kafka_exporter_access.py copies them.
+APS_KAFKA_EXPORTER_ACCESS = REPO_ROOT / "tools/aws/sources/aps-kafka-exporter-access.json"
 # What the principal creating an MWAA environment with a customer managed key needs, the grants MWAA attaches to the key
 # and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
@@ -1627,6 +1637,14 @@ def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_aps_kafka_exporter_access(source: Path = APS_KAFKA_EXPORTER_ACCESS) -> dict:
+    """The vendored AMP user guide's member naming the Amazon MSK cluster a managed Kafka exporter reads, the actions
+    the cluster's policy must allow the scraper's service-linked role, the resource its example gives each, and the
+    clusters refusing a cluster policy with actions of a namespace. The file is required: without it the exporter would
+    read the cluster with no policy deciding what it may."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_aps_kms_permissions(source: Path = APS_KMS_PERMISSIONS) -> dict:
     """The vendored AMP user guide's member naming a workspace's customer managed key, its key policy statement for AMP
     and the AWS CloudTrail events of the requests AMP sends to AWS KMS. The file is required: without it a workspace
@@ -2071,6 +2089,113 @@ def on_failure_destination_role_actions(documents: list[dict], source: dict | No
                              f"destination, which the reference puts on no resource")
         found[namespace] = [{"action": action, "arnFormats": formats[namespace][action]} for action in actions]
     return {namespace: actions for namespace, actions in sorted(found.items()) if actions}
+
+
+def exporter_grants(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
+    """What a scraper's managed exporter needs the resource's policy to allow the scraper's service-linked role, by the
+    request member naming the exporter, from the AMP user guide (`source`, `load_aps_kafka_exporter_access`): "Add an
+    Amazon MSK cluster policy that allows the scraper's service-linked role the following actions", each "on the
+    cluster", "on its topics" or "on its consumer groups". Each action, in the page's order, carries the one resource
+    type, among those the reference gives it, whose ARN format the resource of its statement in the page's policy
+    example fits, that format, and the member of the exporter's configuration in botocore's AMP model (`model`, unless
+    given) it is decided for: the member the page names the cluster by ("provide a kafkaConfiguration with the
+    clusterArn of the cluster") for the action on the cluster, and for the action on "its topics" the one member whose
+    documentation says it "selects the Kafka topics to monitor". An action decided for such a selecting member also
+    carries the one variable its format adds to the cluster's, which names what that member selects.
+
+    An action the reference does not list, an example resource fitting no format of the action's types or several, a
+    resource the page names that no member of the configuration selects or that several do, a configuration member the
+    model does not have, or a format adding no variable to the cluster's or several, fails the generation: the sources
+    no longer say one thing. None where the reference holds the namespace of none of the actions."""
+    by_name = {document.get("Name"): document for document in documents}
+    if not {grant["action"].split(":", 1)[0] for grant in source["access"]["grants"]} & by_name.keys():
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "amp"))
+    shapes = model["shapes"]
+    exporter = source["exporter"]
+    configurations = {spec["members"][exporter["member"]]["shape"] for spec in shapes.values()
+                      if exporter["member"] in (spec.get("members") or {})}
+    if len(configurations) != 1:
+        raise ValueError(f"the AMP user guide names the exporter {exporter['member']}, which {len(configurations)} "
+                         f"shapes of botocore's model hold, not one")
+    members = shapes[next(iter(configurations))].get("members") or {}
+    if exporter["clusterMember"] not in members:
+        raise ValueError(f"the AMP user guide names the cluster {exporter['clusterMember']}, which botocore's "
+                         f"{exporter['member']} does not have")
+    resources = {statement["action"]: statement["resource"] for statement in source["policy"]}
+    grants = []
+    for grant in source["access"]["grants"]:
+        namespace, name = grant["action"].split(":", 1)
+        document = by_name.get(namespace)
+        if document is None:
+            raise ValueError(f"the AMP user guide lists {grant['action']}, whose service the reference does not hold")
+        listed = _listed_action(document, namespace, grant["action"], "the AMP user guide's Kafka exporter page")
+        on_types = {each["Name"] for each in listed.get("Resources") or []}
+        fitting = [(resource.get("Name"), arn_format) for resource in document.get("Resources") or []
+                   if resource.get("Name") in on_types for arn_format in resource.get("ARNFormats") or []
+                   if _fits(resources[grant["action"]], arn_format)]
+        if len(fitting) != 1:
+            raise ValueError(f"the AMP user guide's policy gives {grant['action']} the resource "
+                             f"{resources[grant['action']]}, which fits {len(fitting)} ARN formats of the types the "
+                             f"reference gives it, not one")
+        if grant["on"] == exporter["cluster"]:
+            member = exporter["clusterMember"]
+        else:
+            selected = grant["on"].removeprefix("its ")
+            selecting = re.compile(r"\bselects the (?:[A-Z]\w* )?" + re.escape(selected) + r" to monitor\b")
+            named = [each for each, spec in members.items()
+                     if selecting.search(_plain(spec.get("documentation") or ""))]
+            if grant["on"] == selected or len(named) != 1:
+                raise ValueError(f"the AMP user guide gives {grant['action']} on {grant['on']}, which "
+                                 f"{len(named)} members of botocore's {exporter['member']} select, not one")
+            member = named[0]
+        grants.append({"action": f"{namespace}:{listed['Name']}", "type": fitting[0][0],
+                       "arnFormat": fitting[0][1], "member": member})
+    clusters = [each["arnFormat"] for each in grants if each["member"] == exporter["clusterMember"]]
+    if len(clusters) != 1:
+        raise ValueError(f"the AMP user guide gives {len(clusters)} actions on the cluster, not one")
+    held = set(re.findall(r"\$\{(\w+)}", clusters[0]))
+    for grant in grants:
+        if grant["member"] == exporter["clusterMember"]:
+            continue
+        added = [variable for variable in re.findall(r"\$\{(\w+)}", grant["arnFormat"]) if variable not in held]
+        if len(added) != 1 or not held <= set(re.findall(r"\$\{(\w+)}", grant["arnFormat"])):
+            raise ValueError(f"the reference's format {grant['arnFormat']} for {grant['action']} adds {added} to the "
+                             f"cluster's {clusters[0]}, not one variable")
+        grant["name"] = added[0]
+    return {exporter["member"]: grants}
+
+
+def cluster_policy_refusals(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
+    """The clusters whose policy may not allow actions of a namespace, by the namespace of the cluster's ARN, from the
+    AMP user guide (`source`, `load_aps_kafka_exporter_access`): "Serverless clusters do not accept cluster policies
+    with kafka-cluster actions". The clusters are the one value of an enumeration of botocore's model of the service
+    the page's cluster ARN names (`model`, unless given) that their words spell, letter case aside, with the
+    enumeration's name; the namespace is one the reference holds. A namespace the reference does not hold, or words
+    spelling no value of the model's enumerations or one of several, fails the generation. None where the reference
+    holds neither the namespace nor that of the cluster's ARN."""
+    by_name = {document.get("Name"): document for document in documents}
+    refused = source["refused"]
+    clusters = [statement["resource"] for statement in source["policy"]
+                if statement["action"] in {grant["action"] for grant in source["access"]["grants"]
+                                           if grant["on"] == source["exporter"]["cluster"]}]
+    if len(clusters) != 1:
+        raise ValueError(f"the AMP user guide's policy gives {len(clusters)} cluster ARNs, not one")
+    namespace = clusters[0].split(":")[2]
+    if refused["namespace"] not in by_name and namespace not in by_name:
+        return {}
+    if refused["namespace"] not in by_name:
+        raise ValueError(f"the AMP user guide refuses cluster policies with {refused['namespace']} actions, a "
+                         f"namespace the reference does not hold")
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], namespace))
+    spelled = [(name, value) for name, spec in model["shapes"].items() if spec.get("type") == "string"
+               for value in spec.get("enum") or [] if value.lower() == refused["clusters"].lower()]
+    if len(spelled) != 1:
+        raise ValueError(f"the AMP user guide refuses cluster policies on {refused['clusters']} clusters, which "
+                         f"{len(spelled)} values of botocore's {namespace} enumerations spell, not one")
+    return {namespace: [{"shape": spelled[0][0], "value": spelled[0][1], "namespace": refused["namespace"]}]}
 
 
 def web_socket_connections(document: dict, used: str, websocket: dict) -> dict:
@@ -6135,6 +6260,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             documents, load_sqs_mapping_permissions(), load_managed_policy_documents()),
         "onFailureDestinationRoleActions": on_failure_destination_role_actions(
             documents, load_sqs_mapping_permissions()),
+        "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
+        "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -6635,6 +6762,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
                         "to the actions of its own the function's execution role needs, each once with its ARN "
                         "formats")
+    if not _exporter_grants_hold(document.get("exporterGrants")):
+        problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
+                        "once on a resource type with its ARN format and the member it is decided for, one on the "
+                        "resource the exporter names and each other with the one variable its format adds to that "
+                        "one's")
+    if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
+        problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
+                        "whose policy may not allow actions of another namespace, with that namespace")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -6780,6 +6915,47 @@ def _destination_role_actions_hold(roles: object) -> bool:
             for entry in entries)
         for entries in roles.values()) and _event_source_mapping_role_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
+
+
+def _exporter_grants_hold(grants: object) -> bool:
+    """Whether the exporter section gives each exporter's request member its actions, each once on a resource type with
+    one ARN format and the member it is decided for: one action on the resource the exporter's configuration names, and
+    each other on a format holding that one's variables and naming one more, the variable it carries."""
+    def variables(arn_format: str) -> set[str]:
+        return set(re.findall(r"\$\{(\w+)}", arn_format))
+
+    if not isinstance(grants, dict):
+        return False
+    for member, entries in grants.items():
+        if not NAME_RE.match(str(member)) or not isinstance(entries, list) or not entries \
+                or not all(isinstance(entry, dict) and {"action", "type", "arnFormat", "member"} <= set(entry)
+                           and set(entry) <= {"action", "type", "arnFormat", "member", "name"}
+                           and ACTION_RE.match(str(entry["action"])) and isinstance(entry["type"], str)
+                           and str(entry["arnFormat"]).startswith("arn:${Partition}:")
+                           and NAME_RE.match(str(entry["member"])) for entry in entries):
+            return False
+        actions = [entry["action"] for entry in entries]
+        named = [entry for entry in entries if "name" not in entry]
+        if len(set(actions)) != len(actions) or len(named) != 1:
+            return False
+        held = variables(named[0]["arnFormat"])
+        if not all(variables(entry["arnFormat"]) == held | {entry["name"]} and entry["name"] not in held
+                   for entry in entries if "name" in entry):
+            return False
+    return True
+
+
+def _cluster_policy_refusals_hold(refusals: object) -> bool:
+    """Whether the cluster policy section gives a namespace the enumeration values of its clusters whose policy may not
+    allow actions of another namespace, each an enumeration's name, its value and that namespace."""
+    return isinstance(refusals, dict) and all(
+        re.fullmatch(r"[a-z][a-z0-9-]*", str(namespace)) and isinstance(entries, list) and entries
+        and all(isinstance(entry, dict) and set(entry) == {"shape", "value", "namespace"}
+                and re.fullmatch(r"[A-Z]\w*", str(entry["shape"])) and isinstance(entry["value"], str)
+                and entry["value"]
+                and re.fullmatch(r"[a-z][a-z0-9-]*", str(entry["namespace"])) and entry["namespace"] != namespace
+                for entry in entries)
+        for namespace, entries in refusals.items())
 
 
 def _web_identity_session_holds(session: object) -> bool:
@@ -7279,6 +7455,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_aps_kms_permissions.PAGE} does (run tools/aws/fetch_aps_kms_permissions.py)",
                           file=sys.stderr)
                     return 1
+            if args.source_dir is None:
+                import fetch_aps_kafka_exporter_access
+                if fetch_aps_kafka_exporter_access.stale(
+                        load_aps_kafka_exporter_access(),
+                        fetch_aps_kafka_exporter_access.fetch_url(fetch_aps_kafka_exporter_access.PAGE)):
+                    print(f"error: {APS_KAFKA_EXPORTER_ACCESS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_aps_kafka_exporter_access.PAGE} does (run "
+                          f"tools/aws/fetch_aps_kafka_exporter_access.py)", file=sys.stderr)
+                    return 1
             ssm_permissions = load_ssm_kms_permissions()
             if args.source_dir is None and ssm_permissions is not None:
                 import fetch_ssm_kms_permissions
@@ -7559,6 +7744,8 @@ def main(argv: list[str] | None = None) -> int:
                         documents, sqs_mapping_permissions, load_managed_policy_documents()),
                     "onFailureDestinationRoleActions": on_failure_destination_role_actions(
                         documents, sqs_mapping_permissions),
+                    "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
+                    "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

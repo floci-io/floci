@@ -5,7 +5,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PolicyDocument;
+import io.floci.aws.services.msk.model.MskCluster;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -33,6 +36,29 @@ final class MskClusterPolicies {
     private static final List<String> EFFECTS = List.of("Allow", "Deny");
 
     private MskClusterPolicies() {
+    }
+
+    /**
+     * Refuses a policy MSK would not keep for {@code cluster}, naming the member it refused: as {@link #check(String)},
+     * and a statement reaching an action of a namespace the AMP user guide says the cluster's type does not accept in
+     * its policy ("Serverless clusters do not accept cluster policies with kafka-cluster actions",
+     * {@link IamAuthorizedActions#clusterPolicyRefusals}). Its message is Floci's own: no AWS source gives MSK's.
+     */
+    static void check(String policy, MskCluster cluster) {
+        check(policy);
+        List<IamAuthorizedActions.ClusterPolicyRefusal> refusals = IamAuthorizedActions.clusterPolicyRefusals(
+                AwsArnUtils.parse(cluster.getClusterArn()).service());
+        for (IamAuthorizedActions.ClusterPolicyRefusal refusal : refusals) {
+            if (!refusal.value().equals(cluster.getClusterType())) {
+                continue;
+            }
+            for (JsonNode statement : PolicyDocument.statementsOf(JacksonConfig.jsonMapper().readTree(policy))) {
+                if (IamPolicyEvaluator.statementReachesNamespace(statement, refusal.namespace())) {
+                    throw MskService.badRequest("policy", "A " + refusal.value() + " cluster does not accept a "
+                            + "cluster policy with " + refusal.namespace() + " actions.");
+                }
+            }
+        }
     }
 
     /** Refuses a policy MSK would not keep, naming the member it refused. */

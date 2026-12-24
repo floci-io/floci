@@ -1037,22 +1037,35 @@ public class IamPolicyEvaluator {
             return false;
         }
         for (PolicyStatement stmt : parseAll(List.of(policyDocument))) {
-            if (!stmt.isAllow()) {
-                continue;
-            }
-            if (stmt.getActions() != null) {
-                for (String pattern : stmt.getActions()) {
-                    if (actionPatternReaches(pattern, serviceNamespace)) {
-                        return true;
-                    }
-                }
-            } else if (stmt.getNotActions() != null && !excludesEntirely(stmt.getNotActions(), serviceNamespace)) {
-                // Allow + NotAction grants everything the list does not carve out, so the
-                // namespace is still reachable unless the list removes all of it.
+            if (stmt.isAllow() && reachesNamespace(stmt.getActions(), stmt.getNotActions(), serviceNamespace)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a policy statement, an Allow's or a Deny's, reaches an action in {@code serviceNamespace}, its
+     * {@code Action} and {@code NotAction} elements read as the evaluator reads them ({@link #reachesNamespace}).
+     */
+    public static boolean statementReachesNamespace(JsonNode statement, String serviceNamespace) {
+        List<String> actions = lowercaseAll(patternValues(statement.get("Action")));
+        List<String> notActions = lowercaseAll(patternValues(statement.get("NotAction")));
+        return reachesNamespace(actions.isEmpty() ? null : actions, notActions.isEmpty() ? null : notActions,
+                serviceNamespace);
+    }
+
+    /**
+     * Whether a statement's {@code actions}, or its {@code notActions} when it has no {@code Action} element (null),
+     * reach an action in {@code serviceNamespace}: an action pattern whose service part matches the namespace, or a
+     * NotAction list that does not carve out all of it, since a NotAction statement covers everything the list does not
+     * remove.
+     */
+    private static boolean reachesNamespace(List<String> actions, List<String> notActions, String serviceNamespace) {
+        if (actions != null) {
+            return actions.stream().anyMatch(pattern -> actionPatternReaches(pattern, serviceNamespace));
+        }
+        return notActions != null && !excludesEntirely(notActions, serviceNamespace);
     }
 
     /**
@@ -2617,7 +2630,7 @@ public class IamPolicyEvaluator {
      * entries name nothing excludes nothing, and a statement excluding nothing covers every action
      * or every resource there is. Naming no value leaves the statement matching neither instead.
      */
-    private List<String> patternValues(JsonNode node) {
+    private static List<String> patternValues(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node == null) {
             return values;

@@ -1560,13 +1560,25 @@ class IamAuthorizedActionsTest {
                               "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}},
               "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}]}}""";
 
+    /** What a scraper's managed Kafka exporter needs and the clusters refusing its actions, as the file gives them. */
+    private static final String SCRAPER_EXPORTER = """
+            "exporterGrants": {"kafkaConfiguration": [
+              {"action": "kafka-cluster:Connect", "type": "cluster", "member": "clusterArn",
+               "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"},
+              {"action": "kafka-cluster:DescribeTopic", "type": "topic", "member": "topicFilter", "name": "TopicName",
+               "arnFormat": "%s"}]},
+            "clusterPolicyRefusals": {"kafka": [
+                {"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka-cluster"}]}""".formatted(
+            "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}");
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
                 + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
-                + "," + STEP_FUNCTIONS_TASKS;
+                + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1580,7 +1592,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
-                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1598,7 +1611,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
@@ -1680,7 +1694,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         for (String incomplete : List.of(DESTINATION_ROLE, DESTINATION_ROLE + ", \"eventSourceMappingRoleActions\": {}",
                 QUEUE_ROLE, QUEUE_ROLE + ", \"onFailureDestinationRoleActions\": {}")) {
             assertThrows(IllegalStateException.class,
@@ -1690,6 +1705,29 @@ class IamAuthorizedActionsTest {
         assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
                 table.eventSourceMappingRoleActions());
         assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
+    }
+
+    // Catches: a table without what a scraper's managed exporter needs loaded, which would let every exporter read
+    // whatever its filters select, or every serverless cluster keep a policy with kafka-cluster actions.
+    @Test
+    void theVendoredFileMustGiveWhatAScrapersExporterNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS;
+        String grants = SCRAPER_EXPORTER.substring(0, SCRAPER_EXPORTER.indexOf(",\n\"clusterPolicyRefusals\""));
+        String refusals = SCRAPER_EXPORTER.substring(SCRAPER_EXPORTER.indexOf("\"clusterPolicyRefusals\""));
+        for (String incomplete : List.of(grants, refusals, grants + ", \"clusterPolicyRefusals\": {}",
+                refusals + ", \"exporterGrants\": {}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.vendored(json(actions + "," + incomplete + "}")), incomplete);
+        }
+        IamAuthorizedActions.Table table = IamAuthorizedActions.vendored(json(actions + "," + SCRAPER_EXPORTER + "}"));
+        assertEquals(2, table.exporterGrants().get("kafkaConfiguration").size());
+        assertEquals(List.of(new IamAuthorizedActions.ClusterPolicyRefusal("ClusterType", "SERVERLESS",
+                "kafka-cluster")), table.clusterPolicyRefusals().get("kafka"));
     }
 
     @Test
@@ -1754,7 +1792,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1769,7 +1808,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1784,7 +1824,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1805,7 +1846,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + SCRAPER_EXPORTER;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
@@ -1946,8 +1988,8 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
-                + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS + ","
+                + SCRAPER_EXPORTER + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());
         List<String> documents = new ArrayList<>();
@@ -2163,6 +2205,72 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
                 {"authorizedActions": {"sqs": ["SendMessageBatch"]}}
                 """)));
+    }
+
+    // Catches: the managed Kafka exporter's actions, or the clusters refusing kafka-cluster actions in their policy,
+    // missing from the vendored table, or another action than Connect decided on the cluster the configuration names.
+    @Test
+    void theKafkaExportersActionsAreTheGuidesOnItsClusterTopicsAndGroups() {
+        List<IamAuthorizedActions.ExporterGrant> grants = IamAuthorizedActions.exporterGrants("kafkaConfiguration");
+
+        assertEquals(List.of("kafka-cluster:Connect", "kafka-cluster:DescribeTopic", "kafka-cluster:DescribeGroup"),
+                grants.stream().map(IamAuthorizedActions.ExporterGrant::action).toList());
+        assertEquals(List.of("clusterArn", "topicFilter", "consumerGroupFilter"),
+                grants.stream().map(IamAuthorizedActions.ExporterGrant::member).toList());
+        assertEquals(List.of(true, false, false),
+                grants.stream().map(IamAuthorizedActions.ExporterGrant::onNamed).toList());
+        assertEquals(List.of(), IamAuthorizedActions.exporterGrants("openSearchConfiguration"));
+        assertEquals(List.of(new IamAuthorizedActions.ClusterPolicyRefusal("ClusterType", "SERVERLESS",
+                "kafka-cluster")), IamAuthorizedActions.clusterPolicyRefusals("kafka"));
+        assertEquals(List.of(), IamAuthorizedActions.clusterPolicyRefusals("kafka-cluster"));
+    }
+
+    // Catches: a topic or group decided without its cluster's policy, or an ARN of another kind taken for one.
+    @Test
+    void aTopicOrAGroupOfAClusterBelongsToTheCluster() {
+        String cluster = "arn:aws:kafka:us-west-2:111122223333:cluster/my-cluster/abcd-1";
+
+        assertEquals(Optional.of(cluster), IamAuthorizedActions.exporterNamedResource(
+                "arn:aws:kafka:us-west-2:111122223333:topic/my-cluster/abcd-1/orders"));
+        assertEquals(Optional.of(cluster), IamAuthorizedActions.exporterNamedResource(
+                "arn:aws:kafka:us-west-2:111122223333:group/my-cluster/abcd-1/payments-g1"));
+        assertEquals(Optional.of("arn:aws-cn:kafka:cn-north-1:111122223333:cluster/c/1"),
+                IamAuthorizedActions.exporterNamedResource("arn:aws-cn:kafka:cn-north-1:111122223333:topic/c/1/t"));
+        for (String arn : List.of(cluster, "arn:aws:kafka:us-west-2:111122223333:configuration/settings/1",
+                "arn:aws:kafka:us-west-2:111122223333:transactional-id/my-cluster/abcd-1/t1", "not-an-arn")) {
+            assertEquals(Optional.empty(), IamAuthorizedActions.exporterNamedResource(arn), arn);
+        }
+    }
+
+    @Test
+    void aMalformedExporterSectionIsRefused() throws IOException {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "exporterGrants": {"kafkaConfiguration": [
+                """;
+        String connect = "{\"action\": \"kafka-cluster:Connect\", \"type\": \"cluster\", \"arnFormat\": \"c\","
+                + " \"member\": \"clusterArn\"}";
+        String topics = "{\"action\": \"kafka-cluster:DescribeTopic\", \"type\": \"topic\", \"arnFormat\": \"t\","
+                + " \"member\": \"topicFilter\", \"name\": \"TopicName\"}";
+        assertEquals(2, IamAuthorizedActions.parse(json(base + connect + ", " + topics + "]}}"))
+                .exporterGrants().get("kafkaConfiguration").size());
+        for (String grants : List.of(topics, connect + ", " + connect, connect.replace("kafka-cluster:", ""),
+                topics.replace("\"TopicName\"", "\"\""), connect.replace("\"c\"", "\"\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + grants + "]}}")),
+                    grants);
+        }
+    }
+
+    @Test
+    void aMalformedClusterPolicyRefusalIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "clusterPolicyRefusals": {"kafka": """;
+        for (String refusals : List.of("[]", "[{\"shape\": \"ClusterType\", \"value\": \"\", \"namespace\": \"x\"}]",
+                "[{\"shape\": \"ClusterType\", \"value\": \"SERVERLESS\", \"namespace\": \"kafka\"}]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + refusals + "}}")),
+                    refusals);
+        }
     }
 
     private static InputStream json(String text) {

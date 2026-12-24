@@ -16,6 +16,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -84,6 +85,17 @@ final class CloudWatchCollector {
      */
     static Optional<String> configuration(Scraper scraper, String datasetArn, String accountId, String region,
                                           String flociBaseUrl, ManagedExporter exporter) {
+        return configuration(scraper, datasetArn, accountId, region, flociBaseUrl, exporter, Map.of(), null);
+    }
+
+    /**
+     * As {@link #configuration(Scraper, String, String, String, String, ManagedExporter)}, the exporter's job keeping
+     * only the metrics naming what {@code kept} holds and reaching the exporter with {@code tls}, or none
+     * ({@link ManagedExporter#pointJob(MappingNode, Map, ExporterTls)}).
+     */
+    static Optional<String> configuration(Scraper scraper, String datasetArn, String accountId, String region,
+                                          String flociBaseUrl, ManagedExporter exporter, Map<String, String> kept,
+                                          ExporterTls tls) {
         Node root;
         try {
             root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
@@ -103,7 +115,7 @@ final class CloudWatchCollector {
         }
         scrapeConfiguration.setValue(members);
         if (exporter != null) {
-            exporter.pointJob(scrapeConfiguration);
+            exporter.pointJob(scrapeConfiguration, kept, tls);
         }
         escapeValues(scrapeConfiguration, Collections.newSetFromMap(new IdentityHashMap<>()));
 

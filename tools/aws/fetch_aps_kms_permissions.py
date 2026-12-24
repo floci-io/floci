@@ -38,6 +38,7 @@ import sys
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 PAGE = "https://docs.aws.amazon.com/prometheus/latest/userguide/encryption-at-rest-Amazon-Service-Prometheus.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -87,15 +88,16 @@ def body(page: str) -> str:
     return re.sub(r"<(script|style)\b.*?</\1>", "", match.group("body") if match else page, flags=re.S)
 
 
-def section(page: str, anchor: str) -> str:
-    """The section of the page under the heading whose id is `anchor`, up to the next heading with an id."""
+def section(page: str, anchor: str, url: str = PAGE) -> str:
+    """The section of the page at `url` under the heading whose id is `anchor`, up to the next heading with an id. The
+    AMP user guide's other fetchers read their pages with it."""
     content = body(page)
     headings = list(HEADING_RE.finditer(content))
     for index, heading in enumerate(headings):
         if heading.group("id") == anchor:
             end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
             return content[heading.end():end]
-    raise ValueError(f"{PAGE} has no section {anchor}: its layout changed")
+    raise ValueError(f"{url} has no section {anchor}: its layout changed")
 
 
 def sentences(fragment: str) -> list[str]:
@@ -109,11 +111,13 @@ def blocks(fragment: str) -> list[str]:
     return [code(block) for block in re.findall(r"<pre\b[^>]*>(.*?)</pre>", fragment, re.S)]
 
 
-def one(fragment: str, pattern: re.Pattern, what: str) -> tuple[re.Match, str]:
-    """The one sentence of a fragment saying `what`, with what it names."""
-    found = [(match, sentence) for sentence in sentences(fragment) for match in [pattern.search(sentence)] if match]
+def one(fragment: str, pattern: re.Pattern, what: str, url: str = PAGE,
+        split: Callable[[str], list[str]] = sentences) -> tuple[re.Match, str]:
+    """The one sentence of a fragment of the page at `url` saying `what`, with what it names, its sentences as `split`
+    gives them."""
+    found = [(match, sentence) for sentence in split(fragment) for match in [pattern.search(sentence)] if match]
     if len(found) != 1:
-        raise ValueError(f"{PAGE} gives {len(found)} sentences on {what}, not one: its wording changed")
+        raise ValueError(f"{url} gives {len(found)} sentences on {what}, not one: its wording changed")
     return found[0]
 
 

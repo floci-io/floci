@@ -477,13 +477,44 @@ guide's consumer group metrics (`kafka_consumergroup_lag`, `kafka_consumergroup_
 rest) reach the destination under the same names and labels.
 
 - **The `kafka-exporter` job.** The configuration must have a job named exactly `kafka-exporter`,
-  and Floci points it at the exporter: its targets, discovery, scheme and path are replaced, and
-  rules that reset where it scrapes go after its own relabel rules, as "you cannot use relabel rules
-  to change how the collector connects to the exporter". Its other relabel rules and its
-  `metric_relabel_configs` apply as written.
+  and Floci points it at the exporter: its targets, discovery, scheme, path and `tls_config` are
+  replaced, and rules that reset where it scrapes go after its own relabel rules, as "you cannot use
+  relabel rules to change how the collector connects to the exporter". Its other relabel rules and
+  its `metric_relabel_configs` apply as written. The exporter answers this job alone: it listens
+  on the collector's loopback over TLS and asks for a client certificate that Floci mints each
+  time the collector starts and writes into this job's `tls_config` only. Another job of the
+  configuration that targets the exporter is refused (its `up` is 0), as kafka_exporter reads
+  more of the broker than the cluster's policy allows and only this job keeps less (see
+  **Cluster policy** below).
 - **Filters.** `topicFilter` selects the topics the exporter reads topic metrics for, and
   `consumerGroupFilter` the groups; an omitted filter selects all of them. A selected group's
   metrics include the other topics its members consume, as the guide says they can.
+- **Cluster policy.** With IAM enforcement on, the exporter reads only what the cluster's policy
+  lets the scraper's service-linked role read. The guide has the policy allow that role
+  `kafka-cluster:Connect` on the cluster, `kafka-cluster:DescribeTopic` on its topics and
+  `kafka-cluster:DescribeGroup` on its consumer groups, "even if the scraper uses roleConfiguration
+  to send metrics to a workspace in another account"; IAM's generated table holds those actions
+  and their ARN formats, from the guide and the Service Authorization Reference. Each is decided
+  as a request of the role is, by its own policies, any SCP and the cluster's policy (see the MSK
+  page's [Cluster policy](msk.md#cluster-policy)). Without `Connect` the collector runs without
+  the exporter: the scraper stays `ACTIVE`, `up{job="kafka-exporter"}` is 0 and no `kafka_*`
+  metric arrives, as the guide describes. Otherwise each topic and group the broker lists is
+  decided on its ARN. The exporter reads with the filters as written, and before the job's own
+  `metric_relabel_configs` the collector keeps only the metrics whose `topic` and
+  `consumergroup`, as the exporter wrote them, are empty or name a topic or group the policy
+  allows, so "the scraper reports fewer topics and offsets" when it allows less, a selected
+  group's offsets for a topic the filter does not select are decided too, and one created since
+  the broker listed is not kept before it is decided. Where the job's relabel rules give its
+  target a label of that name, Prometheus moves the exporter's to `exported_topic` or
+  `exported_consumergroup`, and that one is decided; a target label the job's relabel rules name
+  `exported_topic` or `exported_consumergroup`, prefixed any number of times, is dropped after
+  them, as it would pass for the exporter's. A metric with no such label of its own is dropped
+  too when the target's names a topic or group the policy does not allow, as nothing in its
+  labels tells it apart. The broker lists with `rpk topic list`
+  and `rpk group list` in its container, as JSON, which `rpk group list` prints from Redpanda
+  v26.2.1 (Floci's default broker image is newer): while the broker cannot list, a scraper
+  starting reads nothing of the cluster yet, one running keeps reading as it did, and Floci logs a
+  warning once until it lists again. Without IAM enforcement the filters apply as written.
 - **Checked on create and update.** As AWS validates the cluster when a scraper is created or
   updated, `CreateScraper` and `UpdateScraper` answer `ValidationException` when a filter does not
   start with `^` and end with `$`, has a control character or is no RE2 regular expression, and
@@ -496,10 +527,14 @@ rest) reach the destination under the same names and labels.
 - **Restarts.** A cluster created while no Docker daemon was reachable has no broker: its scraper
   runs the collector alone, and the next minute's pass restarts it with the exporter once the
   broker runs. A collector whose exporter stopped, or whose cluster's broker stopped or came back at
-  another address, is restarted the same way.
+  another address, is restarted the same way, and so is one whose cluster's policy now allows other
+  topics or groups than it read, as when the policy changes or a topic or group the filter selects
+  is created. A topic or group the policy stops allowing is read until that pass, and so are the
+  offsets a selected group has in a topic the policy refuses that was created since the broker
+  listed.
 - **Not yet.** The exporter reads the broker over its plaintext listener, not the IAM listener on
-  9098, whatever the scraper's subnets and security groups, and with no MSK cluster policy to
-  check. The guide says the collector sets the job's scrape
+  9098, whatever the scraper's subnets and security groups, so the broker decides nothing: Floci
+  decides the cluster's policy for it, as above. The guide says the collector sets the job's scrape
   interval but not to what, so the configured one applies. A group without members reports only
   `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
   sent to the scraper's log group.
@@ -594,6 +629,11 @@ actions from what the guide documents of them.
   `AmazonPrometheusScraperServiceRolePolicy` allows `aps:RemoteWrite` on the workspaces of its own
   account. A scraper writing to another account's workspace writes as the target role its role
   configuration names, which needs `aps:RemoteWrite` on that workspace.
+- A scraper's managed Kafka exporter reads the cluster as the scraper's service-linked role,
+  whichever roles its role configuration names, and only what the cluster's policy allows it, as
+  [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter) describes.
+  The role's AWS managed policy allows no `kafka-cluster` action, so the cluster's policy is what
+  grants them.
 - A scraper takes its roles as AMP does. The role it discovers with, `sourceRoleArn`, has to trust
   AMP's scraper principal `scraper.aps.amazonaws.com` for the scraper, with `aws:SourceArn` the
   scraper's ARN and `aws:SourceAccount` its account, as the trust policies of the guide's

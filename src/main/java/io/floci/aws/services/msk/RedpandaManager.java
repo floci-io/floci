@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -60,6 +61,8 @@ public class RedpandaManager {
     private static final String ADMIN_READY_PATH = "/v1/status/ready";
     private static final String ADMIN_SCRAM_USERS_PATH = "/v1/security/users";
     private static final String ADMIN_SCRAM_USER_PATH_TEMPLATE = "/v1/security/users/%s";
+    /** How long a listing by the broker's rpk may take before the broker is taken as unable to answer. */
+    private static final int RPK_TIMEOUT_SECONDS = 15;
 
     private record StartedBroker(int hostPort, ContainerInfo info) {
     }
@@ -76,6 +79,8 @@ public class RedpandaManager {
     // Container mode only, keyed like logStreams: the host port the host listener is published
     // on (not recoverable from the bootstrap string, which may be the Docker-network address).
     private final Map<String, Integer> hostListenerPorts = new ConcurrentHashMap<>();
+    /** The listings whose last run failed, by cluster ARN and command, each warned of once until it answers again. */
+    private final Set<String> failedListings = ConcurrentHashMap.newKeySet();
     private volatile boolean dockerUnavailableLogged;
 
     @Inject
@@ -350,6 +355,8 @@ public class RedpandaManager {
             lifecycleManager.stopAndRemove(cluster.getNodeExporterContainerId(), null);
             cluster.setNodeExporterContainerId(null);
         }
+        // A broker started again lists anew, and is warned of anew if it cannot.
+        failedListings.removeIf(listing -> listing.startsWith(cluster.getClusterArn() + " "));
         if (cluster.getContainerId() == null) {
             return;
         }
@@ -402,6 +409,81 @@ public class RedpandaManager {
             return Optional.empty();
         }
         return Optional.of(new SiblingBroker(containerName(cluster), KAFKA_PORT, address));
+    }
+
+    /**
+     * The names of the cluster's topics, its internal ones too, as the broker's rpk lists them
+     * ({@code rpk topic list --internal --format json}): those a client's metadata request is told of. Empty while no
+     * broker runs or it cannot answer, as while it starts.
+     */
+    public Optional<List<String>> listTopics(MskCluster cluster) {
+        return rpkNames(cluster, "name", "rpk", "topic", "list", "--internal", "--format", "json");
+    }
+
+    /**
+     * The IDs of the cluster's groups, as the broker's rpk lists them ({@code rpk group list --format json}, which rpk
+     * takes from Redpanda v26.2.1). Empty while no broker runs or it cannot answer, as while it starts.
+     */
+    public Optional<List<String>> listGroups(MskCluster cluster) {
+        return rpkNames(cluster, "group", "rpk", "group", "list", "--format", "json");
+    }
+
+    /**
+     * The {@code field} of each entry the broker's rpk lists as JSON with {@code cmd}; empty when it cannot. A broker
+     * that runs and fails to list is warned of once, with what rpk said, until it lists again: what reads the listing
+     * decides nothing anew meanwhile, and an image whose rpk takes no {@code --format} would never list.
+     */
+    private Optional<List<String>> rpkNames(MskCluster cluster, String field, String... cmd) {
+        if (cluster.getContainerId() == null) {
+            return Optional.empty();
+        }
+        ContainerExec.Result result;
+        try {
+            result = ContainerExec.run(lifecycleManager.getDockerClient(), cluster.getContainerId(), cmd,
+                    RPK_TIMEOUT_SECONDS);
+        } catch (NotFoundException expected) {
+            // Its container was removed, as by a Docker reset: no broker answers until the cluster starts one again.
+            return Optional.empty();
+        }
+        String listing = cluster.getClusterArn() + " " + String.join(" ", cmd);
+        Optional<List<String>> names = result.timedOut() || result.exitCode() != 0 ? Optional.empty()
+                : names(objectMapper, result.stdout(), field);
+        if (names.isPresent()) {
+            failedListings.remove(listing);
+        } else if (failedListings.add(listing)) {
+            LOG.warnv("The broker of MSK cluster {0} did not list with {1}{2}: {3}", cluster.getClusterName(),
+                    String.join(" ", cmd), result.timedOut() ? " in time" : "", result.summary());
+        } else {
+            LOG.debugv("The broker of MSK cluster {0} still does not list with {1}", cluster.getClusterName(),
+                    String.join(" ", cmd));
+        }
+        return names;
+    }
+
+    /**
+     * The {@code field} of each entry of {@code listed}, the JSON list rpk prints with {@code --format json}
+     * ({@code [{"name":"orders","partitions":3,"replicas":1}]}); empty when it is no JSON list or an entry has no
+     * {@code field} text, as a listing missing an entry would leave what it names undecided.
+     */
+    static Optional<List<String>> names(ObjectMapper objectMapper, String listed, String field) {
+        JsonNode entries;
+        try {
+            entries = objectMapper.readTree(listed);
+        } catch (JacksonException expected) {
+            // rpk printed an error, not the list: the caller logs it and reads nothing until the broker answers.
+            return Optional.empty();
+        }
+        if (entries == null || !entries.isArray()) {
+            return Optional.empty();
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            if (!entry.path(field).isString()) {
+                return Optional.empty();
+            }
+            names.add(entry.path(field).stringValue(null));
+        }
+        return Optional.of(List.copyOf(names));
     }
 
     /** A broker's internal listener, {@code name:port}, and the address the name stands for on Floci's network. */

@@ -99,6 +99,32 @@ class CloudWatchCollectorTest {
                 job.get("static_configs"));
     }
 
+    // Catches: the rules keeping only what the cluster's policy allows missing from the receiver's job, or a $ in a
+    // group's name read by the collector as the start of a variable, which leaves the regex matching another name or
+    // refused; or the receiver's job reaching the exporter without the client certificate it answers alone.
+    @Test
+    void aScraperWithAKafkaExporterKeepsWhatThePolicyAllowsThroughTheCollectorsEscaping() {
+        ExporterTls tls = ExporterTls.mint(ManagedExporter.Kind.KAFKA);
+        Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
+                scraper("scrape_configs:\n  - job_name: kafka-exporter\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
+                ManagedExporter.of("[{\"kafkaConfiguration\":{\"clusterArn\":\"c\"}}]"),
+                Map.of("consumergroup", "(?:pay\\$ments)"), tls).orElseThrow());
+
+        Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
+                .getFirst();
+        assertEquals("https", job.get("scheme"));
+        assertEquals(Map.of("ca", tls.authorityPem(), "cert", tls.clientCertificatePem(), "key", tls.clientKeyPem(),
+                "server_name", "localhost"), job.get("tls_config"));
+        assertEquals(List.of(Map.of("source_labels", List.of("exported_consumergroup"), "regex",
+                                "|(?:(?:pay\\$$ments))", "action", "keep"),
+                        Map.of("source_labels", List.of("exported_consumergroup"), "regex", ".+", "target_label",
+                                "__tmp_floci_moved_consumergroup", "replacement", "1", "action", "replace"),
+                        Map.of("source_labels", List.of("__tmp_floci_moved_consumergroup", "consumergroup"),
+                                "separator", ";", "regex", "1;.*|;(?:|(?:(?:pay\\$$ments)))", "action", "keep"),
+                        Map.of("regex", "__tmp_floci_moved_consumergroup", "action", "labeldrop")),
+                job.get("metric_relabel_configs"));
+    }
+
     // Catches: the rename's $1 read by the collector as a variable, which leaves every OpenSearch metric named
     // opensearch_ alone and so all of them one series.
     @Test
