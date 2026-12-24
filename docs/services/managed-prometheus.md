@@ -457,11 +457,31 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
+- **The user guide's scraper limitations apply.** `tools/aws/regen_aps_scraper_limitations.py`
+  fetches the limitations the managed collector page lists, those of a scraper's configuration and
+  those of the scrapers, into `src/main/resources/aws/aps-scraper-limitations.json`
+  (`make aps-scraper-limitations-sync`). `CreateScraper` and `UpdateScraper` refuse, as a
+  `ValidationException` (`FIELD_VALIDATION_FAILED`), a configuration whose scrape interval, global
+  or a job's, is under 30 seconds; whose `static_configs` name a target by a host other than an IP
+  address or `kubernetes.default.svc`; or whose job authorizes other than with Bearer and the
+  service account token file: an `authorization` other than the one the guide prints (its `type`
+  may be left out, as Bearer is the default), a `bearer_token_file` naming another file, or
+  `bearer_token`, `basic_auth` or `oauth2`. A configuration that is no YAML mapping, or a value
+  Prometheus cannot read, is left to the collector, which fails the scraper with Prometheus's
+  reason. A create past an account's 10 scrapers in a Region is a `ServiceQuotaExceededException`
+  (402) with the guide's sentence, as the guide says the limit can be raised; it names no quota
+  code, as neither the guide nor the service quotas page gives one. A cluster or workspace in
+  another Region than the scraper fails the scraper with the guide's Region limitation. Every
+  collector holds a response to 50 MB: the configuration's global `body_size_limit` becomes 50MB
+  unless it is smaller, and so does a job's that is larger, 0 or null. Sizes are read as Prometheus
+  reads them (`1.5GB` and `1GB512MB` included), and a setting a YAML merge key (`<<`) gives is
+  checked and limited as Prometheus reads it.
 - **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
   policy applies in the cluster only under IAM enforcement (without it, a session of the cluster's
   account has `system:masters`, so the collector reads more than the policy gives; see
-  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
-  IP targets, Bearer authorization) are not enforced.
+  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)), and the 30,000 `/metrics`
+  endpoints the user guide lets a scraper scrape are not counted, as Prometheus limits the targets
+  of a job, not of a configuration.
 
 ### VPC source and the managed Kafka exporter
 

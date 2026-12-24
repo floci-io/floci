@@ -168,7 +168,9 @@ public class ApsScraperService {
     /**
      * Creates a scraper from {@code request}, the members of a CreateScraper request that meet the model's constraints,
      * and starts its collector. A retry of a create, by its {@code clientToken}, answers the scraper that create made;
-     * the token with another request is a ConflictException.
+     * the token with another request is a ConflictException. An account with the user guide's most scrapers in the
+     * Region ("Collectors") gets a ServiceQuotaExceededException, as the guide says the limit can be raised: it names
+     * no quota code, nor a resource, which the guide and the quotas page give none of.
      */
     public Scraper createScraper(String region, JsonNode request) {
         String configuration = configurationBlob(request.path("scrapeConfiguration"));
@@ -184,6 +186,7 @@ public class ApsScraperService {
                 }
             }
             requireRunnableExporter(region, jsonOrNull(request.get("exporters")), configuration);
+            requireScraperQuota(region);
             String scraperId = SCRAPER_PREFIX + UUID.randomUUID();
             Instant now = Instant.now();
             Scraper scraper = new Scraper();
@@ -679,7 +682,19 @@ public class ApsScraperService {
         }
     }
 
-    /** The configuration blob, base64 as the request gives it, once it decodes. */
+    /** Refuses a create past the user guide's most scrapers per Region per account. */
+    private void requireScraperQuota(String region) {
+        String prefix = region + "::";
+        if (store.scrapers().scan(key -> key.startsWith(prefix)).size() >= ScraperLimits.maxScrapers()) {
+            throw new AwsException("ServiceQuotaExceededException", ScraperLimits.scrapersLimitation(),
+                    402, Map.of("serviceCode", "aps"));
+        }
+    }
+
+    /**
+     * The configuration blob, base64 as the request gives it, once it decodes and breaks none of the limitations the
+     * user guide gives a scraper's configuration ({@link ScraperLimits}).
+     */
     private static String configurationBlob(JsonNode scrapeConfiguration) {
         String blob = text(scrapeConfiguration, "configurationBlob");
         if (blob == null || blob.isEmpty()) {
@@ -691,6 +706,10 @@ public class ApsScraperService {
         } catch (IllegalArgumentException e) {
             throw ApsRequestShapes.validation("scrapeConfiguration.configurationBlob must be base64-encoded.",
                     "FIELD_VALIDATION_FAILED");
+        }
+        Optional<String> violation = ScraperLimits.violation(blob);
+        if (violation.isPresent()) {
+            throw ApsRequestShapes.validation(violation.get(), "FIELD_VALIDATION_FAILED");
         }
         return blob;
     }

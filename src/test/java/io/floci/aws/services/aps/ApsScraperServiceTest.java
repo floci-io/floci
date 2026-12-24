@@ -336,6 +336,58 @@ class ApsScraperServiceTest {
         assertTrue(service.listScrapers(REGION, Map.of(), null, null).items().isEmpty());
     }
 
+    // Catches: an account's scraper past the user guide's "maximum of 10" per Region made, or refused as anything but
+    // the quota it is; a retry of a create, by its token, refused once the Region is full.
+    @Test
+    void anAccountsScrapersInARegionStopAtTheGuidesMaximum() {
+        long most = ScraperLimits.maxScrapers();
+        String first = service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-0")).getScraperId();
+        for (long made = 1; made < most; made++) {
+            service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-" + made));
+        }
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-past")));
+
+        assertEquals("ServiceQuotaExceededException", refused.getErrorCode());
+        assertEquals(402, refused.getHttpStatus());
+        assertEquals("You can have a maximum of 10 Amazon Managed Service for Prometheus scrapers per region per "
+                + "account.", refused.getMessage());
+        assertEquals(Map.of("serviceCode", "aps"), refused.getExtendedData());
+        assertEquals(most, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        assertEquals(first, service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-0")).getScraperId());
+    }
+
+    // Catches: a configuration the user guide says a scraper's can't be, a scrape interval under its 30 seconds or a
+    // target named by a host, accepted by a create or by an update, or refused as anything but a field's validation.
+    @Test
+    void aConfigurationPastTheGuidesLimitationsIsRefusedByACreateAndAnUpdate() {
+        ObjectNode fast = request(CLUSTER, WORKSPACE, null);
+        fast.putObject("scrapeConfiguration").put("configurationBlob", base64("global:\n  scrape_interval: 15s\n"));
+        AwsException created = assertThrows(AwsException.class, () -> service.createScraper(REGION, fast));
+        Scraper scraper = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null));
+        ObjectNode named = JSON.createObjectNode();
+        named.putObject("scrapeConfiguration").put("configurationBlob", base64(
+                "scrape_configs:\n  - job_name: app\n    static_configs:\n      - targets: [app.internal:8080]\n"));
+        AwsException updated = assertThrows(AwsException.class,
+                () -> service.updateScraper(REGION, scraper.getScraperId(), named));
+
+        assertEquals("ValidationException", created.getErrorCode());
+        assertEquals(Map.of("reason", "FIELD_VALIDATION_FAILED"), created.getExtendedData());
+        assertEquals("The global has scrape_interval 15s: The scraper config can't specify a scrape interval of less "
+                + "than 30 seconds.", created.getMessage());
+        assertEquals("ValidationException", updated.getErrorCode());
+        assertTrue(updated.getMessage().startsWith("The job app has the target app.internal:8080: Targets in the "
+                + "static_config must be specified as IP addresses."), updated.getMessage());
+        assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        assertEquals(CONFIGURATION, store.scrapers().get(ApsScraperStore.key(REGION, scraper.getScraperId()))
+                .orElseThrow().getConfigurationBlob());
+    }
+
+    private static String base64(String configuration) {
+        return Base64.getEncoder().encodeToString(configuration.getBytes(StandardCharsets.UTF_8));
+    }
+
     // Catches: an update of the alias alone accepted while the exporter's cluster is gone, where AWS validates the
     // cluster on every update.
     @Test
