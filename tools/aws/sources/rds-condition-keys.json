@@ -50,7 +50,6 @@
       "operations": [
         "CreateDBCluster",
         "CreateDBInstance",
-        "ModifyDBInstance",
         "RestoreDBClusterFromS3",
         "RestoreDBInstanceFromDBSnapshot",
         "RestoreDBInstanceFromS3",
@@ -314,15 +313,11 @@
   ],
   "everyResource": {
     "operation": "CreateDBInstance",
-    "types": [
-      "db",
-      "og",
-      "pg",
-      "subgrp"
-    ],
     "keys": [
       "rds:DatabaseClass",
-      "rds:DatabaseEngine"
+      "rds:DatabaseEngine",
+      "rds:MultiAz",
+      "rds:Piops"
     ]
   }
 }

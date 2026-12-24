@@ -27,12 +27,13 @@ INSTANCE = {"DBInstanceClass": "The name of the class.", "DBName": "The initial 
             "AllocatedStorage": "The amount of storage in gibibytes (GiB) allocated.", "Port": "The port."}
 REQUESTS = {"CreateDBInstance": [*INSTANCE], "DeleteDBInstance": ["DBInstanceIdentifier"],
             "CreateDBCluster": ["DBClusterInstanceClass", "DatabaseName", "Iops"],
-            "CreateBlueGreenDeployment": ["TargetDBInstanceClass"]}
+            "CreateBlueGreenDeployment": ["TargetDBInstanceClass"], "ModifyDBInstance": ["DBInstanceClass", "Engine"]}
+DOCUMENTED = {"StorageEncrypted": "<p>By default, it isn't encrypted.</p>",
+              "Engine": "<p>The target Oracle DB engine when you convert a non-CDB to a CDB.</p>"}
 MODEL = {
     "operations": {name: {"input": {"shape": name + "Message"}} for name in REQUESTS},
     "shapes": {"DBInstance": {"members": {name: {"documentation": f"<p>{doc}</p>"} for name, doc in INSTANCE.items()}},
-               **{name + "Message": {"members": {member: {"documentation": "<p>By default, it isn't encrypted.</p>"
-                                                          if member == "StorageEncrypted" else ""}
+               **{name + "Message": {"members": {member: {"documentation": DOCUMENTED.get(member, "")}
                                                  for member in members}} for name, members in REQUESTS.items()}}}
 CREATE = {"Statement": [{"Effect": "Allow", "Action": ["rds:CreateDBInstance"], "Resource": [
     "arn:aws:rds:*:123456789012:db:test*", "arn:aws:rds:*:123456789012:subgrp:default"],
@@ -88,8 +89,22 @@ def test_the_tag_keys_are_those_attached_to_a_resource():
     built = f.build(pages(), MODEL)
     assert [(entry["prefix"], entry["resource"]) for entry in built["tagKeys"]] == [
         ("rds:pg-tag/", "DB parameter group")]
-    assert built["everyResource"] == {"operation": "CreateDBInstance", "types": ["db", "subgrp"],
-                                      "keys": ["rds:DatabaseClass"]}
+
+
+def test_the_keys_on_every_resource_are_those_the_guides_policies_need_there():
+    assert f.build(pages(), MODEL)["everyResource"] == {"operation": "CreateDBInstance",
+                                                        "keys": ["rds:DatabaseClass", "rds:MultiAz"]}
+    # A resource without the key meets a negated deny, and not another one.
+    denied = {"Statement": [{"Effect": "Deny", "Action": "rds:CreateDBInstance", "Resource": "*", "Condition": {
+        "NumericNotEquals": {"rds:Piops": "0"}, "StringEquals": {"rds:StorageSize": "1"}}}]}
+    page = f"<code>{json.dumps(denied)}</code>"
+    assert f.every_resource(pages()[f.CREATE_PAGE], page)["keys"] == ["rds:DatabaseClass", "rds:Piops"]
+
+
+def test_the_engine_a_modify_converts_to_is_not_the_instances():
+    members = {"Engine": {"documentation": DOCUMENTED["Engine"]}}
+    assert f.request_member("rds:DatabaseEngine", "Engine", members) is None
+    assert f.request_member("rds:DatabaseEngine", "Engine", {"Engine": {"documentation": "The engine."}}) == "Engine"
 
 
 @pytest.mark.parametrize("key", ["rds:DatabaseClass", "rds:StorageSize", "rds:Vpc"])
@@ -112,9 +127,18 @@ def test_main_writes_the_file_and_verify_refuses_a_page_that_moved(tmp_path, mon
     output = tmp_path / "rds-condition-keys.json"
     monkeypatch.setattr(f, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(f, "OUTPUT", output)
-    monkeypatch.setattr(f, "build", lambda given, model: {"_source": {}, "keys": given["keys"], "storedKeys": [],
+    monkeypatch.setattr(f, "build", lambda given, model: {"_source": {}, "keys": given[f.KEYS_PAGE], "storedKeys": [],
                                                           "tagKeys": []})
-    monkeypatch.setattr(f, "fetch_all", lambda fetch: ({"keys": fetch("")}, MODEL))
+    monkeypatch.setattr(f, "rds_model", lambda: MODEL)
     assert f.main([], lambda url: "a") == 0
     assert f.main(["--verify"], lambda url: "a") == 0
     assert f.main(["--verify"], lambda url: "b") == 1
+
+
+def test_the_pages_are_taken_one_by_one_as_both_generators_give_them(monkeypatch):
+    monkeypatch.setattr(f, "rds_model", lambda: MODEL)
+    given = pages()
+    vendored = f.build(given, MODEL)
+    assert f.fetch_all(given.__getitem__) == tuple(given[page] for page in f.PAGES)
+    assert not f.stale(vendored, *(given[page] for page in f.PAGES))
+    assert f.stale({**vendored, "keys": []}, *(given[page] for page in f.PAGES))

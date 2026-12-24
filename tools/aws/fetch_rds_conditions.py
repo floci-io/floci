@@ -29,9 +29,14 @@ to "create a DB instance that uses a specific DB engine and isn't MultiAZ" allow
 named by no member: the user guide says "Your DB instance is in a virtual private cloud (VPC)", so it is true on every
 operation listing it.
 
+ModifyDBInstance's `Engine` is not read: botocore documents it as "The target Oracle DB engine when you convert a
+non-CDB to a CDB", not as the engine of the instance, which stays the one stored.
+
 The guide's policy to "Allow a user to create DB instances" allows CreateDBInstance on a DB instance, an option group, a
-parameter group and a subnet group in one statement conditioned on `rds:DatabaseEngine` and `rds:DatabaseClass`: the keys
-of what a request asks for are in the context of every resource it is checked on (`everyResource`).
+parameter group and a subnet group in one statement conditioned on `rds:DatabaseEngine` and `rds:DatabaseClass`, another
+allows it on `"*"` where `rds:MultiAz` is false, and a third denies it on `"*"` where `rds:Piops` is not 0, which would
+refuse every create if a resource lacked the key. These keys are in the context of every resource a CreateDBInstance is
+checked on (`everyResource`, `every_resource`); the others are on the resources whose row in the reference lists them.
 
 Nothing in the output is written by hand: a row, a sentence or a policy worded otherwise, and a key matching no member or
 several, are refused.
@@ -80,7 +85,10 @@ SIZE_ROW_RE = re.compile(r"\bstorage volume size \(in GB\)$")
 SIZE_DOC = "The amount of storage in gibibytes (GiB)"
 OFF_DOC_RE = re.compile(r"\bBy default, it isn't [a-z]+\.")
 EXAMPLE_RE = re.compile(r"Grant permission to create a DB instance that uses a specific DB engine and isn't (?P<not>\w+)")
+# What botocore documents a ModifyDBInstance `Engine` as, which is not the engine of the instance it names.
+CONVERSION_DOC_RE = re.compile(r"^The target (?:\w+ )?DB engine when you convert\b")
 CREATE = "CreateDBInstance"
+MODIFY = "ModifyDBInstance"
 
 
 def words(name: str) -> str:
@@ -115,10 +123,12 @@ def instance_member(key: str, row: str, members: Mapping[str, Mapping]) -> str:
 def request_member(key: str, member: str, members: Mapping[str, Mapping]) -> str | None:
     """The request member giving what the DB instance's `member` holds: the one of its name, the one the key is named
     after, a DB cluster's for each of its instances, or a blue/green deployment's for its green environment; None for a
-    request carrying none, and refused where it carries several."""
+    request carrying none, and refused where it carries several. The engine a request converts an instance to is not the
+    instance's."""
     names = {member.lower(), key.split(":", 1)[1].lower(), f"target{member}".lower()}
-    found = [name for name in members if name.lower() in names
-             or "Cluster" in name and name.replace("Cluster", "", 1) == member]
+    found = [name for name, spec in members.items() if (name.lower() in names
+             or "Cluster" in name and name.replace("Cluster", "", 1) == member)
+             and not CONVERSION_DOC_RE.match(documentation(spec))]
     if len(found) > 1:
         raise ValueError(f"a request carries {found}, which all give {key}")
     return found[0] if found else None
@@ -145,20 +155,26 @@ def actions_of(statement: Mapping) -> list[str]:
     return [action] if isinstance(action, str) else action
 
 
-def every_resource(page: str) -> dict:
-    """The guide's one statement allowing CreateDBInstance on resources of several types under conditions on the DB
-    instance it asks for: the types, and the keys."""
-    found = []
-    for statement in policies(page, CREATE_PAGE):
-        resources = statement.get("Resource", [])
-        if actions_of(statement) == [f"rds:{CREATE}"] and isinstance(resources, list) and len(resources) > 1 \
-                and condition_keys(statement):
-            found.append({"operation": CREATE, "types": [arn.split(":")[5] for arn in resources],
-                          "keys": sorted(condition_keys(statement))})
-    if len(found) != 1:
-        raise ValueError(f"{CREATE_PAGE} no longer shows one policy allowing {CREATE} on several types of resource "
-                         f"under conditions: its wording changed")
-    return found[0]
+def every_resource(create_page: str, conditions_page: str) -> dict:
+    """The keys the guide's policies need on every resource a CreateDBInstance is checked on: those a statement allows
+    it under on resources of several types or on all (`"*"`), and those one denies it on all under a negated
+    operator, which a resource without the key meets."""
+    keys: set[str] = set()
+    for url, page in ((CREATE_PAGE, create_page), (CONDITIONS_PAGE, conditions_page)):
+        found = set()
+        for statement in policies(page, url):
+            resources = statement.get("Resource", [])
+            if actions_of(statement) != [f"rds:{CREATE}"] or resources != "*" and (
+                    isinstance(resources, str) or len({arn.split(":")[5] for arn in resources}) < 2):
+                continue
+            for operator, conditioned in statement.get("Condition", {}).items():
+                if statement["Effect"] == "Allow" or "Not" in operator:
+                    found |= set(conditioned)
+        if not found:
+            raise ValueError(f"{url} no longer shows a policy conditioning every resource of a {CREATE}: its wording "
+                             f"changed")
+        keys |= found
+    return {"operation": CREATE, "keys": sorted(keys)}
 
 
 def not_multi_az(page: str, key: str) -> dict:
@@ -202,6 +218,10 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
     reference = json.loads(pages[REFERENCE])
     instance = next(entry for entry in reference["Resources"] if entry["Name"] == "db")["ConditionKeys"]
     shapes = model["shapes"]
+    modify = shapes[model["operations"][MODIFY]["input"]["shape"]]["members"]
+    if not CONVERSION_DOC_RE.match(documentation(modify["Engine"])):
+        raise ValueError(f"botocore no longer documents {MODIFY}'s Engine as the engine to convert an instance to: its "
+                         f"wording changed")
     keys, stored = [], []
     for key in sorted(key for key in instance if KEY_RE.match(key) and "/" not in key):
         row = described.get(key)
@@ -248,20 +268,26 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
         "keys": keys,
         "storedKeys": stored,
         "tagKeys": tag_keys(rows),
-        "everyResource": every_resource(pages[CREATE_PAGE]),
+        "everyResource": every_resource(pages[CREATE_PAGE], pages[CONDITIONS_PAGE]),
     }
 
 
-def fetch_all(fetch: Callable[[str], str] = fetch_url) -> tuple[dict[str, str], dict]:
-    with ThreadPoolExecutor(max_workers=len(PAGES)) as pool:
-        pages = dict(zip(PAGES, pool.map(fetch, PAGES)))
+def rds_model() -> dict:
     data, _ = resolve_botocore_data(None)
-    return pages, load_model(latest_model_dir(data, "rds"))
+    return load_model(latest_model_dir(data, "rds"))
 
 
-def stale(vendored: Mapping, pages: Mapping[str, str], model: Mapping) -> bool:
-    """Whether the pages and botocore now give something other than the vendored file, its date aside."""
-    return any(vendored.get(key) != value for key, value in build(pages, model).items() if key != "_source")
+def fetch_all(fetch: Callable[[str], str] = fetch_url) -> tuple[str, ...]:
+    """The pages in the order of `PAGES`, as `stale` takes them after the vendored file."""
+    with ThreadPoolExecutor(max_workers=len(PAGES)) as pool:
+        return tuple(pool.map(fetch, PAGES))
+
+
+def stale(vendored: Mapping, *pages: str) -> bool:
+    """Whether the pages and botocore now give something other than the vendored file, its date aside: what the
+    `--verify` of both generators reading it asks."""
+    built = build(dict(zip(PAGES, pages, strict=True)), rds_model())
+    return any(vendored.get(key) != value for key, value in built.items() if key != "_source")
 
 
 def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url) -> int:
@@ -269,19 +295,19 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
     parser.add_argument("--verify", action="store_true", help="online: the vendored file matches the pages")
     args = parser.parse_args(argv)
     try:
-        pages, model = fetch_all(fetch)
+        pages = fetch_all(fetch)
     except OSError as e:
         print(f"error: could not read AWS's Amazon RDS pages ({e})", file=sys.stderr)
         return 2
     if args.verify:
-        if stale(json.loads(OUTPUT.read_text(encoding="utf-8")), pages, model):
+        if stale(json.loads(OUTPUT.read_text(encoding="utf-8")), *pages):
             print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what AWS's Amazon RDS pages do: run "
                   f"tools/aws/fetch_rds_conditions.py, then make iam-request-resources-sync and "
                   f"tools/aws/regen_request_condition_keys.py", file=sys.stderr)
             return 1
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches AWS's Amazon RDS pages")
         return 0
-    built = build(pages, model)
+    built = build(dict(zip(PAGES, pages, strict=True)), rds_model())
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['storedKeys'])} stored keys, "
           f"{len(built['tagKeys'])} tag keys)")

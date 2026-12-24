@@ -2142,7 +2142,6 @@
     ],
     "rds:ModifyDBInstance": [
       "rds:DatabaseClass",
-      "rds:DatabaseEngine",
       "rds:ManageMasterUserPassword",
       "rds:MultiAz",
       "rds:Piops",
@@ -5764,6 +5763,42 @@
         "db"
       ]
     },
+    "rds:CreateDBCluster": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBInstance": {
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:StorageEncrypted": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
     "rds:CreateDBSnapshot": {
       "rds:Vpc": [
         "db"
@@ -5829,6 +5864,23 @@
         "db"
       ]
     },
+    "rds:ModifyDBInstance": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
     "rds:ModifyTenantDatabase": {
       "rds:Vpc": [
         "db"
@@ -5840,6 +5892,78 @@
       ]
     },
     "rds:RemoveTagsFromResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:DatabaseEngine": [
+        "db"
+      ],
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:DatabaseEngine": [
+        "db"
+      ],
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageEncrypted": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:DatabaseEngine": [
+        "db"
+      ],
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
       "rds:Vpc": [
         "db"
       ]
@@ -6063,6 +6187,31 @@
       "cluster",
       "db"
     ],
+    "rds:CreateDBCluster": [
+      "cluster",
+      "cluster-pg",
+      "db",
+      "global-cluster",
+      "og",
+      "subgrp"
+    ],
+    "rds:CreateDBInstance": [
+      "cluster",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "secgrp",
+      "subgrp"
+    ],
+    "rds:CreateDBInstanceReadReplica": [
+      "cluster",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "subgrp"
+    ],
     "rds:CreateDBSnapshot": [
       "db",
       "snapshot"
@@ -6147,6 +6296,14 @@
       "target-group",
       "tenant-database"
     ],
+    "rds:ModifyDBInstance": [
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "secgrp",
+      "subgrp"
+    ],
     "rds:ModifyTenantDatabase": [
       "db",
       "tenant-database"
@@ -6186,6 +6343,31 @@
       "subgrp",
       "target-group",
       "tenant-database"
+    ],
+    "rds:RestoreDBInstanceFromDBSnapshot": [
+      "cluster-snapshot",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "snapshot",
+      "subgrp"
+    ],
+    "rds:RestoreDBInstanceFromS3": [
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "secgrp",
+      "subgrp"
+    ],
+    "rds:RestoreDBInstanceToPointInTime": [
+      "auto-backup",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "subgrp"
     ],
     "rds:StartActivityStream": [
       "cluster",
@@ -10426,9 +10608,6 @@
       "rds:DatabaseClass": [
         "DBInstanceClass"
       ],
-      "rds:DatabaseEngine": [
-        "Engine"
-      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
@@ -13800,7 +13979,6 @@
     "rds:ModifyDBInstance": {
       "AllocatedStorage": "IntegerOptional",
       "DBInstanceClass": "String",
-      "Engine": "String",
       "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
       "MultiAZ": "BooleanOptional"
@@ -16392,7 +16570,6 @@
     "rds:ModifyDBInstance": {
       "AllocatedStorage": "integer",
       "DBInstanceClass": "string",
-      "Engine": "string",
       "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
       "MultiAZ": "boolean"

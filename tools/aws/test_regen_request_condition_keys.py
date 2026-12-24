@@ -1265,8 +1265,11 @@ def test_the_vendored_table_reads_the_db_instance_an_rds_request_asks_for():
     assert defaults["rds:CreateDBInstance"] == {"rds:MultiAz": "false", "rds:Piops": "0",
                                                 "rds:StorageEncrypted": "false", "rds:Vpc": "true"}
     assert defaults["rds:ModifyDBInstance"] == defaults["rds:RestoreDBInstanceFromDBSnapshot"] == {"rds:Vpc": "true"}
-    # The guide conditions every resource of a create on them; a key of the DB instance alone is no other resource's.
-    assert "rds:CreateDBInstance" not in document["keyResourceTypes"]
+    # The engine a modify gives is one to convert to, not the instance's.
+    assert "rds:DatabaseEngine" not in members["rds:ModifyDBInstance"]
+    # The guide's policies need four keys on every resource of a create; the others are the DB instance's alone.
+    assert document["keyResourceTypes"]["rds:CreateDBInstance"] == {
+        key: ["db"] for key in ("rds:DatabaseName", "rds:StorageEncrypted", "rds:StorageSize", "rds:Vpc")}
     assert document["keyResourceTypes"]["rds:AddTagsToResource"] == {"rds:Vpc": ["db"]}
 
 

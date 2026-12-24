@@ -2002,13 +2002,14 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
 
 
 @functools.cache
-def every_resource_keys(namespace: str) -> frozenset[str]:
-    """The keys a vendored page's policy conditions resources of several types on in one statement (`everyResource`):
-    RDS's guide allows CreateDBInstance on a DB instance, an option group, a parameter group and a subnet group, the DB
-    engine and class it asks for conditioning each. Empty for a namespace no page shows such a policy of."""
-    return frozenset(key for granted in CONDITION_SOURCES.get(namespace, ())
-                     for key in json.loads(granted["source"].read_text(encoding="utf-8"))
-                     .get("everyResource", {}).get("keys", ()))
+def every_resource_keys(entry: str) -> frozenset[str]:
+    """The keys of the operation `entry` names that a vendored page's policies need on every resource it is checked on
+    (`everyResource`): the DB engine and class RDS's guide conditions a CreateDBInstance on for the DB instance, option
+    group, parameter group and subnet group in one statement. Empty for an operation no page shows such a policy of."""
+    namespace, _, operation = entry.partition(":")
+    given = [json.loads(granted["source"].read_text(encoding="utf-8")).get("everyResource", {})
+             for granted in CONDITION_SOURCES.get(namespace, ())]
+    return frozenset(key for shown in given if shown.get("operation") == operation for key in shown["keys"])
 
 
 def key_resource_types(actions: dict[str, list[str]], references: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
@@ -2020,14 +2021,11 @@ def key_resource_types(actions: dict[str, list[str]], references: dict[str, dict
     context of a security group it names. A row's keys are those it lists, or the resource type's own where it lists
     none (`_condition_keys`); a key with a property's name is listed as the key with its variable
     (`ec2:Attribute/${AttributeName}`), letter case aside. An operation AWS authorizes under another action's name
-    takes the keys of that action's rows. An action whose request gives a key a vendored page's policy conditions
-    every resource on (`every_resource_keys`) keeps its keys on each: CreateDBInstance's subnet group is checked with
-    the engine asked for."""
+    takes the keys of that action's rows. A key a vendored page's policies need on every resource of an operation
+    (`every_resource_keys`) stays on each: CreateDBInstance's subnet group is checked with the engine asked for."""
     named = _authorized_names()
     found: dict[str, dict[str, list[str]]] = {}
     for entry, keys in actions.items():
-        if every_resource_keys(entry.split(":", 1)[0]) & set(keys):
-            continue
         action = entry
         listed = _reference_action(references, entry)
         if listed is None and named.get(entry, "").count(":") == 1:
@@ -2038,8 +2036,9 @@ def key_resource_types(actions: dict[str, list[str]], references: dict[str, dict
         resource_keys = _resource_keys([references[action.split(":", 1)[0]]])
         rows = {resource["Name"]: _condition_keys(action.split(":", 1)[0], {"Resources": [resource]}, resource_keys)
                 for resource in listed.get("Resources") or [] if isinstance(resource, dict)}
+        everywhere = every_resource_keys(entry)
         for key in keys:
-            if _listed_in(key, listed.get("ActionConditionKeys") or []):
+            if key in everywhere or _listed_in(key, listed.get("ActionConditionKeys") or []):
                 continue
             kinds = sorted(kind for kind, row in rows.items() if _listed_in(key, row))
             if kinds and len(kinds) < len(rows):

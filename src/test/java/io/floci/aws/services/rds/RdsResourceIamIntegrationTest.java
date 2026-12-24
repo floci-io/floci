@@ -172,9 +172,12 @@ class RdsResourceIamIntegrationTest {
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
                 RestAssured.port, auth(ACCOUNT, "iam"), user);
         policy(user, """
-                [{"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":["arn:aws:rds:*:%1$s:db:%2$s",
+                [{"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":[
                    "arn:aws:rds:*:%1$s:og:default*","arn:aws:rds:*:%1$s:pg:default*",
                    "arn:aws:rds:*:%1$s:subgrp:default"],
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"postgres","rds:DatabaseClass":"db.t3.micro"},
+                   "Bool":{"rds:MultiAz":false}}},
+                 {"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":"arn:aws:rds:*:%1$s:db:%2$s",
                   "Condition":{"StringEquals":{"rds:DatabaseEngine":"postgres","rds:DatabaseClass":"db.t3.micro",
                     "rds:DatabaseName":"orders"},
                    "Bool":{"rds:MultiAz":false,"rds:StorageEncrypted":true,"rds:Vpc":true},
@@ -226,6 +229,10 @@ class RdsResourceIamIntegrationTest {
                 limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(2));
                 denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name)
                         .dbInstanceClass("db.r5.large")));
+                // The engine a modify gives is one to convert to, so naming another does not change the one stored.
+                policy(user, statements.formatted("mysql", "db.t3.micro"));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).engine("mysql")
+                        .backupRetentionPeriod(3)));
                 policy(user, statements.formatted("postgres", "db.t3.small"));
                 denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(3)));
                 limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).dbInstanceClass("db.t3.small")

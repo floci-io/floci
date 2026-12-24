@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbInstance;
@@ -69,6 +70,9 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     /** What DescribeDBInstances reports of the stored DB instance {@code arn} names, by member; empty for none. */
     private Map<String, String> instanceMembers(String arn) {
         Map<String, String> members = new LinkedHashMap<>();
+        if (!AwsArnUtils.isArnFor(arn, "rds", "db")) {
+            return members;
+        }
         Optional<DocDbInstance> document = documentDb.storedInstance(arn);
         if (document.isPresent()) {
             members.put("DBInstanceClass", document.get().getDbInstanceClass());
