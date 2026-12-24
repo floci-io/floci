@@ -23,7 +23,6 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.NetSocket;
-import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.parsetools.RecordParser;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.junit.jupiter.api.AfterEach;
@@ -174,7 +173,8 @@ class ElbV2DedicatedListenerSocketTest {
         X509Certificate expired = generator.signCertificate(name, keys.getPublic(), name, keys.getPrivate(),
                 List.of("other.example.test"), false, CertificateGenerator.LeafUsage.SERVER, -1);
         assertThrows(CertificateExpiredException.class, expired::checkValidity);
-        NetServerOptions options = tlsTarget(generator.toPem(expired), generator.toPem(keys.getPrivate()));
+        NetServerOptions options = ElbV2TlsTargets.serving(new NetServerOptions(),
+                generator.toPem(expired), generator.toPem(keys.getPrivate()));
         int targetPort = listen(options, socket ->
                 socket.handler(RecordParser.newFixed(4, bytes -> socket.end(Buffer.buffer("echo ").appendBuffer(bytes)))));
 
@@ -398,14 +398,9 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     private static NetServerOptions tlsTarget() {
-        CertificateGenerator.GeneratedCertificate pair = certificate("target.example.test");
-        return tlsTarget(pair.certificatePem(), pair.privateKeyPem());
-    }
-
-    private static NetServerOptions tlsTarget(String certificatePem, String privateKeyPem) {
-        return new NetServerOptions().setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
-                .setCertValue(Buffer.buffer(certificatePem))
-                .setKeyValue(Buffer.buffer(privateKeyPem)));
+        NetServerOptions options = new NetServerOptions();
+        ElbV2TlsTargets.selfSigned(options, "target.example.test");
+        return options;
     }
 
     private int listen(NetServerOptions options, Handler<NetSocket> onConnect) throws Exception {

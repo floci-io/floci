@@ -19,10 +19,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
-import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.parsetools.RecordParser;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
@@ -154,11 +152,7 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
             vpcIds.add(subnet.vpcId());
             NetServerOptions targetOptions = new NetServerOptions();
             if (targetProtocol == ProtocolEnum.TLS) {
-                CertificateGenerator.GeneratedCertificate targetPair = new CertificateGenerator()
-                        .generateSelfSignedCertificate("target.example.test", List.of(), KeyAlgorithm.RSA_2048);
-                targetOptions.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
-                        .setCertValue(Buffer.buffer(targetPair.certificatePem()))
-                        .setKeyValue(Buffer.buffer(targetPair.privateKeyPem())));
+                ElbV2TlsTargets.selfSigned(targetOptions, "target.example.test");
             }
             NetServer target = vertx.createNetServer(targetOptions).connectHandler(socket ->
                     socket.handler(RecordParser.newFixed(4, bytes -> socket.end(bytes)))).listen(0, "127.0.0.1")
