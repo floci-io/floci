@@ -151,6 +151,7 @@ services.redshiftserverless.RedshiftServerlessUsageLimitService	storage only
 services.rekognition.RekognitionCollectionService	storage only
 services.resourcegroups.ResourceGroupsService	to do: list page tokens
 services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
+services.rolesanywhere.RolesAnywhereService	storage only
 services.route53.Route53Service	to do: zone name counts
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
