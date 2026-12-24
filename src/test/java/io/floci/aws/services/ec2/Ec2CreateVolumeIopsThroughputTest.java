@@ -180,6 +180,7 @@ class Ec2CreateVolumeIopsThroughputTest {
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "-", value = {
+            "gp3  | 1  | -    | -   | 3000 | 125",
             "gp3  | 1  | 100  | -   | 3000 | 125",
             "gp3  | 1  | -    | 124 | 3000 | 125",
             "gp3  | 1  | -    | 0   | 3000 | 125",
