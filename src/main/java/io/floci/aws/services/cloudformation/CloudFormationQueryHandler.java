@@ -17,6 +17,7 @@ import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -64,6 +65,15 @@ public class CloudFormationQueryHandler {
      */
     private String delegatedRoleBoundary() {
         return iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId()).orElse(null);
+    }
+
+    /**
+     * The IAM user or role making this request, null for another caller: the stack operation it starts acts for it, and
+     * a resource that records who created it, an EKS cluster, names it.
+     */
+    private String callerPrincipal() {
+        return iamService.resolveCallerArns(requestContext.getAccessKeyId()).map(CallerArns::userOrRoleArn)
+                .orElse(null);
     }
 
     /**
@@ -158,7 +168,7 @@ public class CloudFormationQueryHandler {
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
             cfnService.executeChangeSetWithToken(initial.getStackId(), initial.getChangeSetId(), region,
-                    params.getFirst("ClientRequestToken"));
+                    params.getFirst("ClientRequestToken"), callerPrincipal());
         } catch (AwsException e) {
             if (terminationProtection) {
                 cfnService.clearProtectionAfterRejectedCreate(stackName, initial, region);
@@ -209,7 +219,7 @@ public class CloudFormationQueryHandler {
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
         cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
-                params.getFirst("ClientRequestToken"));
+                params.getFirst("ClientRequestToken"), callerPrincipal());
 
         String xml = new XmlBuilder()
                 .start("UpdateStackResponse", CF_NS)
@@ -432,7 +442,7 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             cfnService.executeChangeSetForRequest(stackName, changeSetName, region,
-                    params.getFirst("ClientRequestToken"));
+                    params.getFirst("ClientRequestToken"), callerPrincipal());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }

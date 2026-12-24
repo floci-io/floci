@@ -989,8 +989,11 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 # tools/aws/import_closure.py reads the imports from their source, so a list need not name a module
 # its scripts import.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
+# The Service Reference documents every one of those generators reads come through fetch_references, which gives a
+# namespace listing no operation those its vendored pages pair its actions with (S3 Express One Zone's).
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
+	tools/aws/sources/s3express-permissions.json
 # The namespaces the passed-roles, tag-on-create and request-resources tables read are those Floci's service catalog
 # serves, each as the authorized-actions table's scopeNamespaces gives it.
 SERVED_NAMESPACES_PATHS := tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
@@ -1011,6 +1014,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_api_permissions.py \
 	tools/aws/sources/s3tables-required-permissions.json tools/aws/fetch_s3tables_required_permissions.py \
 	tools/aws/test_fetch_s3tables_required_permissions.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \
+	tools/aws/test_fetch_s3express_permissions.py \
 	tools/aws/sources/dynamodb-required-permissions.json tools/aws/fetch_dynamodb_required_permissions.py \
 	tools/aws/test_fetch_dynamodb_required_permissions.py tools/aws/fetch_dynamodb_permissions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
@@ -1143,6 +1148,8 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/test_fetch_s3_object_tag_keys.py tools/aws/vendored_sources.py \
 	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
 	tools/aws/test_fetch_s3_access_points.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \
+	tools/aws/test_fetch_s3express_permissions.py \
 	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
@@ -1205,6 +1212,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
+	tools/aws/sources/s3express-condition-keys.json tools/aws/fetch_s3express_conditions.py \
+	tools/aws/test_fetch_s3express_conditions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
@@ -1302,6 +1311,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_s3_tag_inheritance.py \
 	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
 	tools/aws/test_fetch_s3_access_points.py \
+	tools/aws/sources/s3express-access-points.json tools/aws/fetch_s3express_access_points.py \
+	tools/aws/test_fetch_s3express_access_points.py \
 	tools/aws/sources/s3-typed-tag-keys.json tools/aws/fetch_s3_typed_tag_keys.py \
 	tools/aws/test_fetch_s3_typed_tag_keys.py \
 	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \

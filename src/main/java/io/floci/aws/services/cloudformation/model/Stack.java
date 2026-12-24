@@ -82,6 +82,7 @@ public class Stack {
     private boolean enableTerminationProtection = false;
     private String stackPolicyBody;
     private volatile String delegatedRoleBoundaryArn;
+    private volatile String callerPrincipalArn;
     /**
      * Set when an update rollback fails, and kept until a rollback completes or the stack is
      * deleted: the state from before the failed update, and the logical ids whose rollback has not
@@ -256,6 +257,15 @@ public class Stack {
     public void setDelegatedRoleBoundaryArn(String delegatedRoleBoundaryArn) {
         this.delegatedRoleBoundaryArn = delegatedRoleBoundaryArn;
     }
+
+    /**
+     * The IAM user or role whose request started this stack's current or last operation, null for another caller:
+     * CloudFormation acts for it ("By default, CloudFormation uses a temporary session that it generates from your user
+     * credentials for stack operations"), and a resource that records who created it, an EKS cluster, names it. A
+     * nested stack's is its parent's. Provisioning runs after the request, so it travels with the stack.
+     */
+    public String getCallerPrincipalArn() { return callerPrincipalArn; }
+    public void setCallerPrincipalArn(String callerPrincipalArn) { this.callerPrincipalArn = callerPrincipalArn; }
     public StackUpdateSnapshot getUpdateRollbackSnapshot() { return updateRollbackSnapshot; }
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }

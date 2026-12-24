@@ -1868,7 +1868,7 @@ class RdsCfnProvisionerTest {
         });
         return provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(json), engine(), "us-east-1",
                 "000000000000", "my-stack", committed.getPhysicalId(), attributes, event -> { },
-                props(priorJson), null, null, engine());
+                props(priorJson), null, null, engine(), null);
     }
 
     @ParameterizedTest
@@ -2474,7 +2474,7 @@ class RdsCfnProvisionerTest {
     private StackResource updateInstance(Created created, String json, CloudFormationTemplateEngine current) {
         return provisioner.provision("Db", "AWS::RDS::DBInstance", props(json), current, "us-east-1",
                 "000000000000", "my-stack", created.id(), created.resource().getAttributes(), event -> { },
-                props(created.template()), null, null, engine());
+                props(created.template()), null, null, engine(), null);
     }
 
     /**
@@ -2637,7 +2637,7 @@ class RdsCfnProvisionerTest {
                 .thenReturn(reconciled);
         StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
                 "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
-                props(previous), null, null, engine());
+                props(previous), null, null, engine(), null);
         assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
         return r;
     }
@@ -2730,7 +2730,8 @@ class RdsCfnProvisionerTest {
                 props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
                         + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
                 engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
-                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine(),
+                null);
 
         assertEquals("CREATE_FAILED", r.getStatus());
         verify(rdsService).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(), any());
@@ -2752,7 +2753,8 @@ class RdsCfnProvisionerTest {
                 props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
                         + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
                 engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
-                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine(),
+                null);
 
         assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         StackResource previous = new StackResource();

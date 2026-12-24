@@ -128,32 +128,34 @@ public class CfnResourceDispatcher {
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
-                existingPhysicalId, existingAttributes, progress, priorProperties, changes, null, null);
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes, null, null, null);
     }
 
     /**
      * The same with the permissions boundary a delegation registered for whoever created the stack,
-     * which the role provisioner applies to a role it creates, and {@code priorEngine}, which
-     * resolves {@code priorProperties} with the previous deployment's parameters; see
-     * {@link ProvisionContext}.
+     * which the role provisioner applies to a role it creates, {@code priorEngine}, which
+     * resolves {@code priorProperties} with the previous deployment's parameters, and the IAM user or
+     * role CloudFormation acts for; see {@link ProvisionContext}.
      */
     public StackResource provision(String logicalId, String resourceType, JsonNode properties,
                                    CloudFormationTemplateEngine engine, String region, String accountId,
                                    String stackName, String existingPhysicalId,
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes,
-                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   String callerPrincipalArn) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, true);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, true);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
             String region, String accountId, String stackName, Consumer<StackEvent> progress, JsonNode priorProperties,
-            PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
+            PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+            String callerPrincipalArn) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, false);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, false);
     }
 
     /**
@@ -166,7 +168,7 @@ public class CfnResourceDispatcher {
                                     Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                     JsonNode priorProperties, PropertyChanges changes,
                                     String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                    boolean inStack) {
+                                    String callerPrincipalArn, boolean inStack) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -186,7 +188,7 @@ public class CfnResourceDispatcher {
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
-                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -365,7 +367,7 @@ public class CfnResourceDispatcher {
                 STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
         StackResource resource = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
-                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, false);
+                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, null, false);
         // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the
         // DeleteResource that follows, which must delete rather than undo the create.
         if (resource != null && !"CREATE_FAILED".equals(resource.getStatus())) {
