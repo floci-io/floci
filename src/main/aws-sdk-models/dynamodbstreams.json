@@ -1,0 +1,16 @@
+{
+ "metadata": {"jsonVersion": "1.0", "targetPrefix": "DynamoDBStreams_20120810", "endpointPrefix": "streams.dynamodb", "signingName": "dynamodb"},
+ "operations": {
+  "describeStream": {"input": "DescribeStreamInput"},
+  "getRecords": {"input": "GetRecordsInput"},
+  "getShardIterator": {"input": "GetShardIteratorInput"},
+  "listStreams": {"input": "ListStreamsInput"}
+ },
+ "shapes": {
+  "DescribeStreamInput": {"type": "structure", "members": {"StreamArn": {"shape": "string"}, "Limit": {"shape": "integer"}, "ExclusiveStartShardId": {"shape": "string"}, "ShardFilter": {"shape": "ShardFilter"}}},
+  "GetRecordsInput": {"type": "structure", "members": {"ShardIterator": {"shape": "string"}, "Limit": {"shape": "integer"}}},
+  "GetShardIteratorInput": {"type": "structure", "members": {"StreamArn": {"shape": "string"}, "ShardId": {"shape": "string"}, "ShardIteratorType": {"shape": "string"}, "SequenceNumber": {"shape": "string"}, "Timestamp": {"shape": "timestamp"}}},
+  "ListStreamsInput": {"type": "structure", "members": {"TableName": {"shape": "string"}, "Limit": {"shape": "integer"}, "ExclusiveStartStreamArn": {"shape": "string"}}},
+  "ShardFilter": {"type": "structure", "members": {"Type": {"shape": "string"}, "ShardId": {"shape": "string"}}}
+ }
+}
