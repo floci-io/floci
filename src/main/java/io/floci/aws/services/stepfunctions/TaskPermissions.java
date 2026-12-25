@@ -388,14 +388,15 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /**
      * The DynamoDB condition keys a direct request for {@code action} offers: {@code dynamodb:LeadingKeys} by the
-     * partition key of the table it names, which a table DynamoDB does not have leaves out, {@code dynamodb:Attributes}
-     * and {@code dynamodb:Select}, and those the generated table reads from one member of the request, such as a
-     * single-item write's {@code dynamodb:ReturnValues}.
+     * partition key of the table it acts on ({@link DynamoDbConditionKeys#requestTable}), which a table DynamoDB does
+     * not have leaves out, {@code dynamodb:Attributes} and {@code dynamodb:Select}, and those the generated table reads
+     * from one member of the request, such as a single-item write's {@code dynamodb:ReturnValues}.
      */
     private static List<Map<String, List<String>>> dynamoDbConditionKeys(String action, JsonNode request,
                                                                          String region, RequestLookups lookups) {
+        String table = DynamoDbConditionKeys.requestTable(action, request);
         return List.of(DynamoDbConditionKeys.extract(action, request,
-                dynamoDbTable(request.path("TableName"), region, lookups)).conditionKeys());
+                table == null ? null : dynamoDbTable(StringNode.valueOf(table), region, lookups)).conditionKeys());
     }
 
     /** The table a name or an ARN in {@code region} names; null when it names none DynamoDB has. */
@@ -430,7 +431,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             List<Permission> permissions = new ArrayList<>();
             for (RequestResources.Target target : RequestResources.targetsOfBody(namedAs, input, owner.partition(),
                     owner.region(), owner.accountId(), DynamoDbStoredResourceArns.STATEMENTS)) {
-                Map<String, List<String>> context = target.element() == null ? Map.of()
+                Map<String, List<String>> context = target.element() == null
+                        ? Map.copyOf(dynamoDbConditionKeys(target.action(), input, owner.region(), lookups).getFirst())
                         : Map.copyOf(DynamoDbConditionKeys.partConditionKeys(target.action(), operation,
                                 target.element(), lookups::table, owner.region()));
                 target.resources().stream()

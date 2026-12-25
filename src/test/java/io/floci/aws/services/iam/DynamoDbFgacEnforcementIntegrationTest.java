@@ -5,6 +5,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
 
@@ -253,6 +255,46 @@ class DynamoDbFgacEnforcementIntegrationTest {
                 .body(containsString("AccessDeniedException"));
     }
 
+    /**
+     * A PartiQL statement addresses the partition its filter pins or the item it stores, so the session reads and
+     * writes its own partition by statement and is denied another tenant's, and a statement pinning none is denied by
+     * the guard.
+     */
+    @Test
+    void leadingKeysScopedSessionStatementsReachOnlyItsOwnPartition() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tableName = "fgac-partiql-" + suffix;
+        String roleName = "FgacPartiqlRole" + suffix;
+
+        createTable(tableName);
+        try {
+            putItem(tableName, "USER_alice");
+            putItem(tableName, "USER_bob");
+            createRole(roleName);
+            putBroadDynamoDbRolePolicy(roleName);
+            String accessKeyId = assumeRoleWithLeadingKeysSessionPolicy(roleName);
+            String select = "SELECT * FROM \"" + tableName + "\" WHERE PK = ?";
+
+            executeStatement(accessKeyId, select, "[{\"S\":\"USER_alice\"}]")
+                    .statusCode(200)
+                    .body("Items[0].PK.S", equalTo("USER_alice"));
+            executeStatement(accessKeyId, select, "[{\"S\":\"USER_bob\"}]")
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+            executeStatement(accessKeyId, "SELECT * FROM \"" + tableName + "\"", null)
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+            executeStatement(accessKeyId, "INSERT INTO \"" + tableName + "\" VALUE {'PK': 'USER_alice_new'}", null)
+                    .statusCode(200);
+            executeStatement(accessKeyId, "INSERT INTO \"" + tableName + "\" VALUE {'PK': 'USER_bob_new'}", null)
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        } finally {
+            deleteRole(roleName);
+            deleteTable(tableName);
+        }
+    }
+
     @Test
     void requestThatCannotProveItsLeadingKeyIsDenied() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -434,6 +476,22 @@ class DynamoDbFgacEnforcementIntegrationTest {
         }
     }
 
+    /** An {@code ExecuteStatement}, with {@code parameters} where it has placeholders (an empty list is refused). */
+    private static ValidatableResponse executeStatement(String accessKeyId, String statement, String parameters) {
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode().put("Statement", statement);
+        if (parameters != null) {
+            body.set("Parameters", JacksonConfig.jsonMapper().readTree(parameters));
+        }
+        return given()
+                .header("Authorization", auth(accessKeyId, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.ExecuteStatement")
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body(body.toString())
+        .when()
+                .post("/")
+        .then();
+    }
+
     private static String batchEntry(String action, String user) {
         String key = "{\"PK\":{\"S\":\"" + user + "\"}}";
         return action.equals("BatchGetItem") ? "{\"Keys\":[" + key + "]}"
@@ -455,6 +513,34 @@ class DynamoDbFgacEnforcementIntegrationTest {
                 .post("/")
         .then()
                 .statusCode(200);
+    }
+
+    /** Deletes the table, as its owner, whatever state a test left it in. */
+    private static void deleteTable(String tableName) {
+        given()
+                .header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body("{\"TableName\":\"" + tableName + "\"}")
+        .when()
+                .post("/");
+    }
+
+    /** Deletes the role and its inline policy, whichever of them a test got to create. */
+    private static void deleteRole(String roleName) {
+        given()
+                .formParam("Action", "DeleteRolePolicy")
+                .formParam("RoleName", roleName)
+                .formParam("PolicyName", "AllowDynamoDb")
+                .header("Authorization", auth(ROLE_ACCOUNT_ID, "iam"))
+        .when()
+                .post("/");
+        given()
+                .formParam("Action", "DeleteRole")
+                .formParam("RoleName", roleName)
+                .header("Authorization", auth(ROLE_ACCOUNT_ID, "iam"))
+        .when()
+                .post("/");
     }
 
     private static void putItem(String tableName, String partitionKey) {

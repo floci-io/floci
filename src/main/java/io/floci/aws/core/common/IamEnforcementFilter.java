@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
+import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.DocumentedAccessDenied;
 import io.floci.aws.services.iam.IamActionRegistry;
@@ -1791,9 +1792,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     for (Map<String, List<String>> batchContext : batchContexts) {
                         Map<String, List<String>> entryContext = targetContext == null
                                 ? new HashMap<>() : new HashMap<>(targetContext);
-                        entryContext.remove("dynamodb:LeadingKeys");
+                        entryContext.remove(DynamoDbConditionKeys.leadingKeysKey());
                         entryContext.remove("dynamodb:Attributes");
-                        entryContext.remove("dynamodb:Select");
+                        entryContext.remove(DynamoDbConditionKeys.selectKey());
                         entryContext.putAll(batchContext);
                         resourceContexts.add(entryContext);
                     }

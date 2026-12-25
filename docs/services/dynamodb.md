@@ -165,6 +165,30 @@ authorizes one with none. Legacy Query uses `Count` and `AttributesToGet` for th
 attributes returned. An attributes-only condition does not require a projection;
 use a `dynamodb:Select` condition when the policy must require specific attributes.
 
+## IAM leading keys
+
+With IAM enforcement enabled, `dynamodb:LeadingKeys` is the partition key values a request addresses, as
+[AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
+reads them for the actions the Service Authorization Reference gives the key, as the generated DynamoDB condition
+key table records it:
+
+- A `GetItem`, `PutItem`, `UpdateItem` or `DeleteItem` gives the partition attribute of its `Key` or `Item`, each
+  table of a `BatchGetItem` or `BatchWriteItem` that of each key and item it names, and each item of a transaction
+  that of its own key or item, as the request of its own action does.
+- A `Query` gives the value its key condition compares the partition key equal to: the table's, or that of the
+  index it names.
+- A PartiQL `INSERT` gives the partition attribute of the item it stores. A `SELECT`, `UPDATE`, `DELETE` or `EXISTS`
+  gives the value the top-level `AND` of its `WHERE` clause compares the partition key of its table or index equal
+  to, the first where it compares it twice. A clause pinning it by `OR`, `IN` or a range pins none. A statement
+  request is read on the table its statement names, whatever `TableName` it carries.
+- A `Scan`, and a statement pinning no partition, give none. A `ForAllValues` condition holds for a request giving
+  none, so add `"Null": {"dynamodb:LeadingKeys": "false"}` to require one.
+
+A number is given in the canonical form DynamoDB stores it in, so `12345.0` and `12345` address one partition. A
+binary is given as the standard base64 of its bytes. The developer guide supports only `BinaryEquals` on a binary
+partition key; Floci gives that text to every condition operator. A request one of whose partition values has no such
+text, as a `BOOL`, a missing partition attribute or a number outside the range DynamoDB stores, gives none at all.
+
 ## Legacy conditional requests
 
 Legacy `QueryFilter` and `ScanFilter` honor `ConditionalOperator`: `OR` retains an

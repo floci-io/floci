@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -19,6 +20,75 @@ const RETURN_VALUES_CONDITION_KEY: &str = "dynamodb:ReturnValues";
 /// "if ReturnValues is not specified, or if its value is NONE, then nothing is returned"
 pub const RETURN_VALUES_NONE: &str = "NONE";
 const RETURN_CONSUMED_CAPACITY_CONDITION_KEY: &str = "dynamodb:ReturnConsumedCapacity";
+const LEADING_KEYS_CONDITION_KEY: &str = "dynamodb:LeadingKeys";
+
+pub struct AddressedKeys {
+    values: Option<Vec<String>>,
+}
+
+impl AddressedKeys {
+    #[must_use]
+    pub fn whole_table() -> Self {
+        Self {
+            values: Some(Vec::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn unknown() -> Self {
+        Self { values: None }
+    }
+
+    #[must_use]
+    pub fn of_maps<'a, I: IntoIterator<Item = &'a Item>>(table: &Table, maps: I) -> Self {
+        let partition = table.partition_key_name();
+        Self::of_values(maps.into_iter().map(|map| map.get(partition)))
+    }
+
+    #[must_use]
+    pub fn of_values<'a, I: IntoIterator<Item = Option<&'a AttributeValue>>>(values: I) -> Self {
+        let mut addressed = Vec::new();
+        for value in values {
+            match value.and_then(condition_key_text) {
+                Some(text) => addressed.push(text),
+                None => return Self::unknown(),
+            }
+        }
+        Self {
+            values: Some(addressed),
+        }
+    }
+
+    #[must_use]
+    pub fn of_statement(table: &Table, statement: &PartiqlStatement) -> Self {
+        let pinned = |predicate: &Predicate| {
+            Self::of_values([pinned_equalities(predicate).get(table.partition_key_name())])
+        };
+        match statement {
+            PartiqlStatement::Insert(insert) => Self::of_maps(table, [&insert.item]),
+            PartiqlStatement::Select(select) => match &select.filter {
+                Some(filter) => {
+                    let equalities = pinned_equalities(filter);
+                    match equalities.get(table.partition_key_name()) {
+                        Some(value) => Self::of_values([Some(value)]),
+                        None => Self::whole_table(),
+                    }
+                }
+                None => Self::whole_table(),
+            },
+            PartiqlStatement::Update(update) => pinned(&update.filter),
+        }
+    }
+}
+
+pub(crate) fn condition_key_text(value: &AttributeValue) -> Option<String> {
+    match value {
+        AttributeValue::S(text) => Some(text.clone()),
+        AttributeValue::N(text) => canonical_number_text(text).ok(),
+        AttributeValue::B(bytes) => Some(::aws_smithy_types::base64::encode(bytes)),
+        _ => None,
+    }
+}
 
 enum RequestedCapacityReport {
     Named(String),
@@ -72,6 +142,24 @@ impl RequestKeys {
         }
     }
 
+    #[must_use]
+    pub fn of_statement(table: &Table, statement: &PartiqlStatement) -> Self {
+        Self {
+            addressed: AddressedKeys::of_statement(table, statement),
+            select: None,
+            return_values: None,
+        }
+    }
+
+    #[must_use]
+    pub fn control_plane() -> Self {
+        Self {
+            addressed: AddressedKeys::whole_table(),
+            select: None,
+            return_values: None,
+        }
+    }
+
     /// Not one: `pub fn other(mut self, asked_for: Option<&str>) -> Self` in a comment is not read.
     #[must_use]
     pub fn returning(mut self, asked_for: Option<&str>) -> Self {
@@ -96,7 +184,13 @@ impl RequestKeys {
 }
 
 fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String)> {
-    let mut context: Vec<(String, String)> = Vec::new();
+    let mut context: Vec<(String, String)> = keys
+        .addressed
+        .values
+        .iter()
+        .flatten()
+        .map(|value| (LEADING_KEYS_CONDITION_KEY.to_string(), value.clone()))
+        .collect();
     if let Some(select) = keys.select {
         context.push((SELECT_CONDITION_KEY.to_string(), select.to_string()));
     }
@@ -138,13 +232,36 @@ PUT_ITEM = '''pub async fn put_item(input: PutItemInput) -> Result<PutItemOutput
 }
 '''
 
-TRANSACT_WRITE_ITEMS = '''fn deny(requested: &Requested, requested_capacity: Option<&str>) -> Option<Denial> {
+TRANSACT_WRITE_ITEMS = '''enum Requested<'a> {
+    Check(&'a ConditionCheck),
+    Put(&'a Put),
+}
+
+impl<'a> Requested<'a> {
+    fn addressed(&self) -> &'a crate::state::Item {
+        match self {
+            Self::Check(check) => &check.key,
+            Self::Put(put) => &put.item,
+        }
+    }
+
+    fn policy_action(&self) -> &'static str {
+        match self {
+            Self::Check(_) => "dynamodb:ConditionCheckItem",
+            Self::Put(_) => "dynamodb:PutItem",
+        }
+    }
+}
+
+fn deny(requested: &Requested, requested_capacity: Option<&str>) -> Option<Denial> {
+    let addressed =
+        crate::state::authorization::AddressedKeys::of_maps(table, [requested.addressed()]);
     crate::state::authorization::denial_keys(
         &caller,
         table,
-        requested.action(),
+        requested.policy_action(),
         now,
-        &crate::state::authorization::RequestKeys::changing(requested.keys())
+        &crate::state::authorization::RequestKeys::changing(addressed)
             .within(crate::state::authorization::EnclosingOperation::TransactWriteItems)
             .returning(requested.return_values_on_condition_check_failure())
             .reporting_capacity(requested_capacity),
@@ -217,6 +334,7 @@ GET_ITEM = '''pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput
 '''
 
 QUERY = '''pub async fn query(input: QueryInput) -> Result<QueryOutput, Error> {
+    let comparisons = key_comparisons(&input)?;
     let requested = crate::state::requested_projection(
         PROJECTION_EXPRESSION,
         input.projection_expression.as_deref(),
@@ -237,11 +355,77 @@ QUERY = '''pub async fn query(input: QueryInput) -> Result<QueryOutput, Error> {
         table,
         "dynamodb:Query",
         now,
-        &crate::state::authorization::RequestKeys::selected(addressed, &selection),
+        &crate::state::authorization::RequestKeys::selected(
+            crate::state::authorization::AddressedKeys::of_values(
+                comparisons
+                    .iter()
+                    .filter(|comparison| {
+                        comparison.attribute == table.partition_key_name()
+                            && comparison.operator == Operator::Equal
+                    })
+                    .map(|comparison| comparison.operands.first().and_then(Operand::defined)),
+            ),
+            &selection,
+        ),
     ) {
         return Err(denied(denial));
     }
     Ok(output)
+}
+
+fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, RequestError> {
+    let stated = input.key_conditions.as_ref();
+    let legacy = stated.filter(|conditions| !conditions.is_empty());
+    match (input.key_condition_expression.as_deref(), legacy) {
+        (Some(_), Some(_)) => Err(conflict()),
+        (Some(expression), None) => parse_key_condition_expression(
+            expression,
+            input.expression_attribute_names.as_ref(),
+            input.expression_attribute_values.as_ref(),
+            invalid_key_condition_operator,
+        ),
+        (None, Some(conditions)) => conditions
+            .iter()
+            .map(|(attribute, condition)| legacy_comparison(attribute, condition))
+            .collect(),
+        (None, None) => Err(required()),
+    }
+}
+'''
+
+EXECUTE_STATEMENT = '''pub async fn execute_statement(input: ExecuteStatementInput) -> Result<ExecuteStatementOutput, Error> {
+    let parameters = input.parameters.clone().unwrap_or_default();
+    let statement = crate::state::parse_statement(&input.statement, &parameters)?;
+    if let Some(denial) = crate::state::authorization::denial_indexed(
+        &caller,
+        table,
+        statement.index(),
+        statement.action(),
+        now,
+        &crate::state::authorization::RequestKeys::of_statement(table, &statement),
+    ) {
+        return Err(denied(denial));
+    }
+    Ok(output)
+}
+'''
+
+STATE = '''/// A comment naming `pub type Item = HashMap<String, Other>;` is not read.
+pub type Item = HashMap<String, AttributeValue>;
+'''
+
+PARTIQL = '''impl PartiqlStatement {
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Select(_) => "dynamodb:PartiQLSelect",
+            Self::Insert(_) => "dynamodb:PartiQLInsert",
+            Self::Update(_) => "dynamodb:PartiQLUpdate",
+        }
+    }
 }
 '''
 
@@ -254,33 +438,48 @@ MODEL = {"operations": {
     "PutItem": {"input": {"shape": "PutItemInput"}},
     "TransactWriteItems": {"input": {"shape": "TransactWriteItemsInput"}},
     "ExecuteTransaction": {"input": {"shape": "ExecuteTransactionInput"}},
+    "ExecuteStatement": {"input": {"shape": "ExecuteStatementInput"}},
     "ListTables": {"input": {"shape": "ListTablesInput"}},
     "GetItem": {"input": {"shape": "GetItemInput"}},
     "Query": {"input": {"shape": "QueryInput"}},
 }, "shapes": {
-    "GetItemInput": {"members": {name: {"shape": "String"} for name in (
-        "TableName", "Key", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}},
-    "QueryInput": {"members": {name: {"shape": "String"} for name in (
-        "TableName", "IndexName", "Select", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}},
+    "GetItemInput": {"type": "structure", "members": {"Key": {"shape": "Key"}, **{name: {"shape": "String"} for name in (
+        "TableName", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}}},
+    "QueryInput": {"type": "structure", "members": {name: {"shape": "String"} for name in (
+        "TableName", "IndexName", "Select", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames",
+        "KeyConditionExpression", "ExpressionAttributeValues", "KeyConditions")}},
     "String": {"type": "string"},
-    "PutItemInput": {"members": {"TableName": {}, "Item": {}, "ReturnValues": {}, "ReturnConsumedCapacity": {},
-                                 "ReturnValuesOnConditionCheckFailure": {}}},
-    "TransactWriteItemsInput": {"members": {"TransactItems": {}, "ReturnConsumedCapacity": {}}},
-    "ExecuteTransactionInput": {"members": {"TransactStatements": {}}},
-    "ListTablesInput": {"members": {"Limit": {}}},
+    "Key": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "AttributeValue"}},
+    "AttributeValue": {"type": "structure", "members": {"S": {"shape": "String"}, "M": {"shape": "Key"}}},
+    "PutItemInput": {"type": "structure", "members": {"Item": {"shape": "Key"}, **{name: {"shape": "String"} for name in (
+        "TableName", "ReturnValues", "ReturnConsumedCapacity", "ReturnValuesOnConditionCheckFailure")}}},
+    "TransactWriteItemsInput": {"type": "structure", "members": {
+        "TransactItems": {"shape": "TransactWriteItemList"}, "ReturnConsumedCapacity": {"shape": "String"}}},
+    "TransactWriteItemList": {"type": "list", "member": {"shape": "TransactWriteItem"}},
+    "TransactWriteItem": {"type": "structure", "members": {
+        "ConditionCheck": {"shape": "ConditionCheck"}, "Put": {"shape": "Put"}}},
+    "ConditionCheck": {"type": "structure", "members": {"TableName": {"shape": "String"}, "Key": {"shape": "Key"}}},
+    "Put": {"type": "structure", "members": {"TableName": {"shape": "String"}, "Item": {"shape": "Key"}}},
+    "ExecuteTransactionInput": {"type": "structure", "members": {"TransactStatements": {"shape": "String"}}},
+    "ExecuteStatementInput": {"type": "structure", "members": {
+        "Statement": {"shape": "String"}, "Parameters": {"shape": "ParameterList"}}},
+    "ParameterList": {"type": "list", "member": {"shape": "AttributeValue"}},
+    "ListTablesInput": {"type": "structure", "members": {"Limit": {"shape": "String"}}},
 }}
 
 
 def served(**handlers: str):
     files = {"put_item.rs": PUT_ITEM, "transact_write_items.rs": TRANSACT_WRITE_ITEMS,
-             "execute_transaction.rs": EXECUTE_TRANSACTION, "list_tables.rs": LIST_TABLES, "get_item.rs": GET_ITEM,
-             "query.rs": QUERY, "mod.rs": "pub mod x;"}
+             "execute_transaction.rs": EXECUTE_TRANSACTION, "execute_statement.rs": EXECUTE_STATEMENT,
+             "list_tables.rs": LIST_TABLES, "get_item.rs": GET_ITEM, "query.rs": QUERY, "mod.rs": "pub mod x;"}
     files.update({name.replace("__", "."): code for name, code in handlers.items()})
     authorization = files.pop("authorization.rs", AUTHORIZATION)
     indexed_read = files.pop("indexed_read.rs", INDEXED_READ)
+    state = files.pop("state.rs", STATE)
+    partiql = files.pop("partiql.rs", PARTIQL)
     pages = {f.LISTING: json.dumps([{"type": "file", "name": name} for name in files]
                                    + [{"type": "dir", "name": "nested"}]),
-             f.AUTHORIZATION: authorization, f.INDEXED_READ: indexed_read}
+             f.AUTHORIZATION: authorization, f.INDEXED_READ: indexed_read, f.STATE: state, f.PARTIQL: partiql}
     pages.update({f.RAW + "ops/" + name: code for name, code in files.items()})
     return pages.__getitem__
 
@@ -301,7 +500,8 @@ def test_a_call_in_the_keys_of_a_named_action_gives_the_action_and_the_member_as
         {"method": "returning", "argument": "input.return_values.as_deref()", "action": "dynamodb:PutItem",
          "member": "ReturnValues"},
         {"method": "reporting_capacity", "argument": "input.return_consumed_capacity.as_deref()",
-         "action": "dynamodb:PutItem", "member": "ReturnConsumedCapacity"}]}
+         "action": "dynamodb:PutItem", "member": "ReturnConsumedCapacity"}],
+        "addressing": [{"constructor": "of_maps", "action": "dynamodb:PutItem", "maps": ["Item"]}]}
 
 
 def test_a_call_for_an_action_not_named_as_a_literal_keeps_what_it_passes_as_written_and_no_action():
@@ -313,7 +513,7 @@ def test_a_call_for_an_action_not_named_as_a_literal_keeps_what_it_passes_as_wri
 
 def test_a_handler_calling_none_of_the_methods_is_left_out():
     operations = [handler["operation"] for handler in built(served())["handlers"]]
-    assert operations == ["GetItem", "PutItem", "Query", "TransactWriteItems"]
+    assert operations == ["ExecuteStatement", "GetItem", "PutItem", "Query", "TransactWriteItems"]
 
 
 def test_a_call_naming_the_method_of_another_type_is_not_read():
@@ -361,7 +561,7 @@ def test_one_method_no_longer_read_is_refused_rather_than_its_key_dropped(method
 def test_no_handler_passing_a_parameter_is_refused():
     with pytest.raises(ValueError, match="no handler"):
         built(served(put_item__rs=LIST_TABLES, transact_write_items__rs=LIST_TABLES, get_item__rs=LIST_TABLES,
-                     query__rs=LIST_TABLES))
+                     query__rs=LIST_TABLES, execute_statement__rs=LIST_TABLES))
 
 
 def test_a_rust_name_matching_no_member_is_refused():
@@ -475,6 +675,93 @@ def test_a_handler_projecting_twice_is_refused():
         built(served(get_item__rs=changed))
 
 
+def test_the_addressing_gives_the_key_each_constructor_and_what_each_statement_addresses():
+    assert built(served())["addressing"] == {
+        "key": "dynamodb:LeadingKeys", "item": "AttributeValue",
+        "constructors": {"of_maps": {"addresses": "maps", "position": 1},
+                         "of_statement": {"addresses": "statement", "position": 1},
+                         "of_values": {"addresses": "values", "position": 0},
+                         "unknown": {"addresses": "unknown"}, "whole_table": {"addresses": "none"}},
+        "requestKeys": {"control_plane": "whole_table", "of_statement": "of_statement"},
+        "texts": {"B": "aws_smithy_types::base64::encode", "N": "canonical_number_text", "S": "clone"},
+        "statements": {"Insert": {"action": "dynamodb:PartiQLInsert", "map": "item"},
+                       "Select": {"action": "dynamodb:PartiQLSelect", "filter": "filter", "unpinned": "none",
+                                  "unfiltered": "none"},
+                       "Update": {"action": "dynamodb:PartiQLUpdate", "filter": "filter", "unpinned": "unknown"}}}
+
+
+def test_each_handler_gives_the_members_its_partitions_are_read_from_as_botocore_names_them():
+    addressed = {handler["operation"]: handler.get("addressing") for handler in built(served())["handlers"]}
+    assert addressed == {
+        "GetItem": [{"constructor": "of_maps", "action": "dynamodb:GetItem", "maps": ["Key"]}],
+        "PutItem": [{"constructor": "of_maps", "action": "dynamodb:PutItem", "maps": ["Item"]}],
+        "Query": [{"constructor": "of_values", "action": "dynamodb:Query",
+                   "keyCondition": {"expression": "KeyConditionExpression",
+                                    "arguments": ["ExpressionAttributeNames", "ExpressionAttributeValues"],
+                                    "legacy": "KeyConditions"}}],
+        "TransactWriteItems": [{"constructor": "of_maps", "variants": [
+            {"variant": "Check", "action": "dynamodb:ConditionCheckItem", "shape": "ConditionCheck", "field": "key",
+             "maps": ["Key"]},
+            {"variant": "Put", "action": "dynamodb:PutItem", "shape": "Put", "field": "item", "maps": ["Item"]}]}],
+        "ExecuteStatement": [{"constructor": "of_statement", "statement": "Statement", "parameters": "Parameters"}]}
+
+
+def test_an_authorization_passing_no_keys_of_its_own_addresses_nothing():
+    unkeyed = """pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
+    if let Some(denial) = crate::state::authorization::denial(&caller, table, "dynamodb:GetItem", now) {
+        return Err(denied(denial));
+    }
+    Ok(output)
+}
+"""
+    assert "GetItem" not in [handler["operation"] for handler in built(served(get_item__rs=unkeyed))["handlers"]]
+
+
+@pytest.mark.parametrize("file, old, new, refusal", [
+    ("authorization.rs", ".map(|value| (LEADING_KEYS_CONDITION_KEY.to_string(), value.clone()))",
+     ".map(|value| (LEADING_KEYS_CONDITION_KEY.to_string(), value.to_lowercase()))",
+     "condition_context gives the partitions a call addresses otherwise"),
+    ("authorization.rs", "None => return Self::unknown(),", "None => continue,",
+     "AddressedKeys::of_values sets the partitions as"),
+    ("authorization.rs", "Self { values: None }", "Self { values: Some(Vec::new()) }",
+     "two constructors of AddressedKeys set the partitions as none"),
+    ("authorization.rs", "AttributeValue::N(text) => canonical_number_text(text).ok(),",
+     "AttributeValue::N(text) => Some(text.trim().to_string()),", "condition_key_text gives a text as"),
+    ("authorization.rs", "        _ => None,\n    }\n}\n", "    }\n}\n", "gives a text for every type"),
+    ("authorization.rs", "PartiqlStatement::Update(update) => pinned(&update.filter),",
+     "PartiqlStatement::Update(update) => Self::of_values(update.values()),",
+     "of_statement addresses PartiqlStatement::Update"),
+    ("authorization.rs", "                None => Self::whole_table(),\n            },\n            PartiqlStatement::Update",
+     "                None => Self::everything(),\n            },\n            PartiqlStatement::Update",
+     "neither a walk nor none it can read"),
+    ("authorization.rs", "addressed: AddressedKeys::of_statement(table, statement),",
+     "addressed: AddressedKeys::of_statement(statement, table),", "other than its own parameters"),
+    ("partiql.rs", '            Self::Update(_) => "dynamodb:PartiQLUpdate",\n', "",
+     "PartiqlStatement::action gives the actions of Insert, Select, not of the statements"),
+    ("state.rs", "pub type Item = HashMap<String, AttributeValue>;", "pub type Item = BTreeMap<String, Value>;",
+     "no map of attribute values declared as Item"),
+    ("get_item.rs", "AddressedKeys::of_maps(table, [&input.key])", "AddressedKeys::other(table, [&input.key])",
+     "address the partitions by 0 constructors"),
+    ("execute_statement.rs", "        statement.action(),\n", '        "dynamodb:PartiQLSelect",\n',
+     "a statement is authorized for \"dynamodb:PartiQLSelect\""),
+    ("execute_statement.rs", "parse_statement(&input.statement, &parameters)",
+     "parse_statement(&input.statement, &input.parameters)", "parse_statement is passed"),
+    ("transact_write_items.rs", '            Self::Put(_) => "dynamodb:PutItem",\n', "",
+     "Requested's addressed, policy_action and variants are not one set"),
+    ("query.rs", "let comparisons = key_comparisons(&input)?;", "let comparisons = input.comparisons();",
+     "the comparisons are bound otherwise"),
+    ("query.rs", "&& comparison.operator == Operator::Equal", "&& comparison.operator != Operator::Equal",
+     "AddressedKeys::of_values is passed"),
+])
+def test_an_addressing_written_otherwise_than_this_reading_reads_is_refused(file, old, new, refusal):
+    sources = {"authorization.rs": AUTHORIZATION, "partiql.rs": PARTIQL, "state.rs": STATE, "get_item.rs": GET_ITEM,
+               "execute_statement.rs": EXECUTE_STATEMENT, "transact_write_items.rs": TRANSACT_WRITE_ITEMS,
+               "query.rs": QUERY}
+    assert sources[file].count(old) == 1
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+        built(served(**{file.replace(".", "__"): sources[file].replace(old, new)}))
+
+
 def test_a_listing_that_is_no_list_of_files_is_refused():
     with pytest.raises(ValueError):
         f.handler_files(json.dumps({"message": "API rate limit exceeded"}))
@@ -530,3 +817,20 @@ def test_the_vendored_file_gives_the_selection_of_the_key_addressed_reads_and_of
     assert selected == {"dynamodb:GetItem": "projected", "dynamodb:BatchGetItem": "projected",
                         "dynamodb:Query": "selected", "dynamodb:Scan": "selected"}
     assert vendored["selections"]["key"] == "dynamodb:Select"
+
+
+def test_the_vendored_file_gives_how_each_item_operation_addresses_its_partitions():
+    vendored = json.loads(f.OUTPUT.read_text())
+    addressed = {handler["operation"]: [each["constructor"] for each in handler["addressing"]]
+                 for handler in vendored["handlers"] if "addressing" in handler}
+    assert addressed == {
+        "BatchExecuteStatement": ["of_statement"], "BatchGetItem": ["of_maps"], "BatchWriteItem": ["of_maps"],
+        "DeleteItem": ["of_maps"], "ExecuteStatement": ["of_statement"],
+        "ExecuteTransaction": ["of_statement", "of_statement"], "GetItem": ["of_maps"], "PutItem": ["of_maps"],
+        "Query": ["of_values"], "Scan": ["whole_table"], "SearchVectors": ["whole_table"],
+        "TransactGetItems": ["of_maps"], "TransactWriteItems": ["of_maps"], "UpdateItem": ["of_maps"]}
+    maps = {handler["operation"]: each["maps"] for handler in vendored["handlers"]
+            for each in handler.get("addressing", []) if "maps" in each}
+    assert maps["BatchGetItem"] == ["RequestItems.*.Keys.*"]
+    assert maps["BatchWriteItem"] == ["RequestItems.*.*.DeleteRequest.Key", "RequestItems.*.*.PutRequest.Item"]
+    assert vendored["addressing"]["statements"]["Insert"] == {"action": "dynamodb:PartiQLInsert", "map": "item"}
