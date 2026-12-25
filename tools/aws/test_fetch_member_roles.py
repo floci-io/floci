@@ -2,6 +2,7 @@
 """Tests for fetch_member_roles.py, on pages in the AWS API references' and guides' markup."""
 from __future__ import annotations
 
+import io
 import json
 import urllib.error
 import urllib.request
@@ -9,6 +10,7 @@ import urllib.request
 import pytest
 
 import fetch_member_roles as f
+import vendored_sources
 
 API = "https://docs.aws.amazon.com/svc/latest/APIReference/"
 GUIDE = "https://docs.aws.amazon.com/svc/latest/userguide/"
@@ -872,21 +874,26 @@ def test_a_redirect_is_followed_only_within_the_site_asked():
 
 
 def test_a_page_failing_now_and_then_is_asked_for_again(monkeypatch):
-    answers = iter([OSError("HTTP Error 404"), OSError("timed out"), "<html/>"])
+    answers = iter([OSError("HTTP Error 404"), OSError("timed out"), io.BytesIO(b"<html/>")])
     slept: list[int] = []
 
-    def once(url):
-        answer = next(answers)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+    class Answers:
+        def open(self, request, timeout):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
-    monkeypatch.setattr(f, "_fetch_once", once)
-    monkeypatch.setattr(f.time, "sleep", slept.append)
+    monkeypatch.setattr(f, "_OPENER", Answers())
+    monkeypatch.setattr(vendored_sources.time, "sleep", slept.append)
     assert f.fetch_url(INTRO_PAGE) == "<html/>"
     assert slept == [2, 4]
     # A page failing every time fails the script.
-    monkeypatch.setattr(f, "_fetch_once", lambda url: (_ for _ in ()).throw(OSError("HTTP Error 404")))
+    class Refused:
+        def open(self, request, timeout):
+            raise OSError("HTTP Error 404")
+
+    monkeypatch.setattr(f, "_OPENER", Refused())
     with pytest.raises(OSError, match="404"):
         f.fetch_url(INTRO_PAGE)
 

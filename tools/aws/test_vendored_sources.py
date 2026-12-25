@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import email.message
+import io
 import json
+import urllib.error
 
 import pytest
 
@@ -102,3 +105,134 @@ def test_sources_a_function_reads_are_the_pages_one_leads_to(monkeypatch, tmp_pa
     served["index"] = "a"
     assert run(["--verify"], served.__getitem__) == 1
     assert run(["--verify"], unreachable) == 2
+
+
+def _refused(code: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("https://pages.test/page", code, "refused", headers, io.BytesIO(b""))
+
+
+def _answers(*outcomes):
+    """A stand-in for urlopen that gives each outcome in turn: a page's bytes, or an error to raise. Returns it with
+    the URLs it was asked for."""
+    asked, queue = [], list(outcomes)
+
+    def opener(request, timeout):
+        asked.append(request.full_url)
+        outcome = queue.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return io.BytesIO(outcome)
+
+    return opener, asked
+
+
+URL = "https://pages.test/page"
+
+
+def test_a_429_is_asked_again_after_the_seconds_its_retry_after_names():
+    opener, asked = _answers(_refused(429, "3"), b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [3.0]
+    assert asked == [URL, URL]
+
+
+def test_a_503_is_asked_again_after_the_wait_to_the_http_date_its_retry_after_names():
+    opener, _ = _answers(_refused(503, "Tue, 14 Nov 2023 22:13:30 GMT"), b"the page")
+    slept: list[float] = []
+
+    vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append, now=lambda: 1700000000.0)
+
+    assert slept == [10.0]
+
+
+def test_without_a_retry_after_each_wait_is_twice_the_last():
+    opener, asked = _answers(_refused(429), _refused(503), _refused(429), b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0, 4.0, 8.0]
+    assert len(asked) == 4
+
+
+def test_a_page_that_stays_refused_fails_once_its_attempts_are_spent():
+    opener, asked = _answers(*[_refused(429)] * vendored_sources.ATTEMPTS)
+    slept: list[float] = []
+
+    with pytest.raises(urllib.error.HTTPError) as failed:
+        vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
+
+    assert failed.value.code == 429
+    assert len(asked) == vendored_sources.ATTEMPTS
+    assert len(slept) == vendored_sources.ATTEMPTS - 1
+
+
+def test_waits_stop_once_they_would_pass_the_total_bound_without_sleeping_past_it():
+    opener, asked = _answers(_refused(429, "100"), _refused(429, "100"), b"the page")
+    slept: list[float] = []
+
+    with pytest.raises(urllib.error.HTTPError):
+        vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
+
+    assert slept == [100.0]
+    assert len(asked) == 2
+
+
+def test_a_single_wait_past_the_bound_fails_at_once():
+    opener, asked = _answers(_refused(429, str(int(vendored_sources.WAIT_LIMIT_SECONDS) + 1)), b"the page")
+    slept: list[float] = []
+
+    with pytest.raises(urllib.error.HTTPError):
+        vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
+
+    assert slept == []
+    assert len(asked) == 1
+
+
+def test_any_other_failure_is_raised_at_once_and_not_asked_again():
+    opener, asked = _answers(_refused(404), b"the page")
+    slept: list[float] = []
+
+    with pytest.raises(urllib.error.HTTPError) as failed:
+        vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
+
+    assert failed.value.code == 404
+    assert slept == []
+    assert len(asked) == 1
+
+
+def test_a_retry_policy_asks_again_for_any_failure_in_the_given_number_of_tries():
+    opener, asked = _answers(OSError("timed out"), OSError("connection reset"), b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append, attempts=3,
+                                        retry=lambda error: True) == b"the page"
+    assert slept == [2.0, 4.0]
+    assert len(asked) == 3
+
+
+def test_a_retry_after_is_read_only_for_a_429_or_503():
+    opener, _ = _answers(_refused(404, "30"), _refused(429, "30"), b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append,
+                                        retry=lambda error: True) == b"the page"
+    assert slept == [2.0, 30.0]
+
+
+def test_the_request_carries_the_agent_and_the_headers_given():
+    requests = []
+
+    def opener(request, timeout):
+        requests.append(request)
+        return io.BytesIO(b"{}")
+
+    vendored_sources.fetch_bytes(URL, "floci-test", headers={"Accept": "application/json"}, opener=opener,
+                                 timeout=30)
+
+    assert requests[0].get_header("User-agent") == "floci-test"
+    assert requests[0].get_header("Accept") == "application/json"

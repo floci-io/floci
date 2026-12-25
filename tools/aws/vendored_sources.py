@@ -15,10 +15,71 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
+import urllib.error
+import urllib.request
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# A page that answers 429 (too many requests) or 503 (unavailable) is asked for again after the wait its Retry-After
+# header names, or after 2, 4 and 8 seconds when it names none. Three repeats and two minutes of waiting at most for one
+# page: past either bound the page fails, as one that cannot be read does.
+RETRY_STATUSES = (429, 503)
+ATTEMPTS = 4
+WAIT_LIMIT_SECONDS = 120.0
+
+
+def asked_again_when_refused(error: OSError) -> bool:
+    """Whether a failure is one a page is asked for again after: a 429 or 503 answer."""
+    return isinstance(error, urllib.error.HTTPError) and error.code in RETRY_STATUSES
+
+
+def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str] | None = None,
+                attempts: int = ATTEMPTS, retry: Callable[[OSError], bool] = asked_again_when_refused,
+                timeout: float = 60, opener: Callable | None = None, sleep: Callable[[float], None] | None = None,
+                now: Callable[[], float] | None = None) -> bytes:
+    """The page at `url`, asked for again within `attempts` tries and the bounds above, while `retry` says so for its
+    failure. Any other failure is raised at once, and so is the last one once the tries or the bounds are spent. A
+    Retry-After is read for a 429 or 503 only; any other retried failure waits as the backoff says."""
+    opener = opener or urllib.request.urlopen
+    sleep = sleep or time.sleep
+    now = now or time.time
+    waited = 0.0
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(url, headers={"User-Agent": agent, **(headers or {})})
+        try:
+            with opener(request, timeout=timeout) as response:
+                return response.read()
+        except OSError as error:
+            if attempt == attempts or not retry(error):
+                raise
+            wait = _wait_for(error, attempt, now)
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            if waited + wait > WAIT_LIMIT_SECONDS:
+                raise
+            sleep(wait)
+            waited += wait
+    raise AssertionError("unreachable: the last attempt returns or raises")
+
+
+def _wait_for(error: OSError, attempt: int, now: Callable[[], float]) -> float:
+    """The seconds Retry-After names for a 429 or 503, as a number or as an HTTP date, else the backoff for this try."""
+    named = None
+    if isinstance(error, urllib.error.HTTPError) and error.code in RETRY_STATUSES and error.headers is not None:
+        named = error.headers.get("Retry-After")
+    if named:
+        try:
+            return max(0.0, float(named))
+        except ValueError:
+            try:
+                return max(0.0, parsedate_to_datetime(named).timestamp() - now())
+            except (TypeError, ValueError):
+                pass
+    return float(2 ** attempt)
 
 
 def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:

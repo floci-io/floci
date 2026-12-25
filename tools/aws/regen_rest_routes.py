@@ -81,7 +81,6 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
@@ -93,6 +92,7 @@ import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import vendored_sources
 from regen_partitions import resolve_botocore_data, strip_source
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
 
@@ -603,9 +603,7 @@ def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list
 
 
 def fetch_bytes(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    return vendored_sources.fetch_bytes(url, agent="floci-aws-data-generator")
 
 
 def fetch_url(url: str) -> str:
