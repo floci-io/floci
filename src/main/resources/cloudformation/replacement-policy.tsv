@@ -101,7 +101,7 @@ AWS::EC2::PrefixList	engine
 AWS::EC2::Route	engine
 AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
-AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one; a takeover of the default egress rule is recorded instead.
+AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one; a replacement with a rule equal to the default egress is recorded instead.
 AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
 AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet

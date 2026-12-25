@@ -49,6 +49,9 @@ public class ConfigurationSet {
     @JsonProperty("MessageSecurityOptions")
     private MessageSecurityOptions messageSecurityOptions;
 
+    @JsonProperty("ContactListOptions")
+    private ContactListOptions contactListOptions;
+
     public ConfigurationSet() {}
 
     public ConfigurationSet(String name) {
@@ -129,5 +132,10 @@ public class ConfigurationSet {
     public MessageSecurityOptions getMessageSecurityOptions() { return messageSecurityOptions; }
     public void setMessageSecurityOptions(MessageSecurityOptions messageSecurityOptions) {
         this.messageSecurityOptions = messageSecurityOptions;
+    }
+
+    public ContactListOptions getContactListOptions() { return contactListOptions; }
+    public void setContactListOptions(ContactListOptions contactListOptions) {
+        this.contactListOptions = contactListOptions;
     }
 }

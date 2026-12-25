@@ -8,7 +8,8 @@ import java.util.regex.Pattern;
 
 /**
  * The PII entity types whose format the Bedrock user guide, or a standard it names, pins: a pattern and a check each.
- * Types missing here need context and are not evaluated; {@code docs/services/bedrock-runtime.md} names each source.
+ * Types missing here need context, and only a classifier evaluates them; {@code docs/services/bedrock-runtime.md}
+ * names each source.
  */
 final class GuardrailPiiDetectors {
 
@@ -70,7 +71,57 @@ final class GuardrailPiiDetectors {
                     + "[A-Z]" + AFTER)),
             Map.entry("VEHICLE_IDENTIFICATION_NUMBER", whole(BEFORE + "[A-HJ-NPR-Z0-9]{17}" + AFTER)));
 
+    /** The Bedrock user guide's definition of each type, as it is written there. */
+    private static final Map<String, String> DEFINITIONS = Map.ofEntries(
+            Map.entry("ADDRESS", "A physical address, such as 100 Main Street, Anytown, USA or Suite #12, "
+                    + "Building 123. An address can include information such as the street, building, location, "
+                    + "city, state, country, county, zip code, precinct, and neighborhood. Isolated mentions of "
+                    + "city, state, country are not considered as valid addresses."),
+            Map.entry("AGE", "An individual's age, including the quantity and unit of time. For example, in the "
+                    + "phrase I am 40 years old, 40 years is an age."),
+            Map.entry("NAME", "An individual's name. This entity type does not include titles, such as Dr., Mr., "
+                    + "Mrs., or Miss. It does not apply to names that are part of organizations or addresses: "
+                    + "John Doe Organization is an organization, and Jane Doe Street is an address."),
+            Map.entry("PHONE", "A phone number. This entity type also includes fax and pager numbers."),
+            Map.entry("USERNAME", "A user name that identifies an account, such as a login name, screen name, "
+                    + "nick name, or handle."),
+            Map.entry("PASSWORD", "An alphanumeric string that is used as a password, such as very20special#pass."),
+            Map.entry("DRIVER_ID", "The number assigned to a driver's license, which is an official document "
+                    + "permitting an individual to operate one or more motorized vehicles on a public road. A "
+                    + "driver's license number consists of alphanumeric characters."),
+            Map.entry("LICENSE_PLATE", "A license plate for a vehicle is issued by the state or country where the "
+                    + "vehicle is registered. The format for passenger vehicles is typically five to eight "
+                    + "digits, consisting of upper-case letters and numbers. The format varies depending on the "
+                    + "location of the issuing state or country."),
+            Map.entry("CREDIT_DEBIT_CARD_CVV", "A three-digit card verification code (CVV) that is present on "
+                    + "VISA, MasterCard, and Discover credit and debit cards. For American Express credit or "
+                    + "debit cards, the CVV is a four-digit numeric code."),
+            Map.entry("CREDIT_DEBIT_CARD_EXPIRY", "The expiration date for a credit or debit card. This number is "
+                    + "usually four digits long and is often formatted as month/year or MM/YY, such as 01/21, "
+                    + "01/2021, and Jan 2021."),
+            Map.entry("PIN", "A personal identification number (PIN) that could be 4 or 5 digits in length. As an "
+                    + "example, these numbers are used to access bank accounts."),
+            Map.entry("SWIFT_CODE", "A SWIFT code is a standard format of Bank Identifier Code (BIC) used to "
+                    + "specify a particular bank or branch. SWIFT codes consist of eight or 11 characters. The "
+                    + "11-digit codes refer to specific branches, while eight-digit codes (or 11-digit codes "
+                    + "ending in 'XXX') refer to the head or primary office."),
+            Map.entry("AWS_SECRET_KEY", "A unique identifier that's associated with an access key. You use the "
+                    + "access key ID and secret access key to sign programmatic AWS requests cryptographically."),
+            Map.entry("US_BANK_ACCOUNT_NUMBER", "A US bank account number, which is typically 10 to 12 digits "
+                    + "long."),
+            Map.entry("US_PASSPORT_NUMBER", "A US passport number. Passport numbers range from six to nine "
+                    + "alphanumeric characters."),
+            Map.entry("CA_HEALTH_NUMBER", "A Canadian Health Service Number is a 10-digit unique identifier, "
+                    + "required for individuals to access healthcare benefits."),
+            Map.entry("UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER", "A UK Unique Taxpayer Reference (UTR) is a 10-digit "
+                    + "number that identifies a taxpayer or a business."));
+
     private GuardrailPiiDetectors() {
+    }
+
+    /** The one-line definition of a type that needs context and has no detector, or null for any other type. */
+    static String definition(String type) {
+        return DEFINITIONS.get(type);
     }
 
     /** The detector for a {@code GuardrailPiiEntityType} name, or null when Floci does not evaluate that type. */

@@ -11,7 +11,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,11 +32,47 @@ class ApplyGuardrailServiceTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final BedrockService bedrock = mock(BedrockService.class);
+    private final List<ObjectNode> classifierRequests = new ArrayList<>();
     private ApplyGuardrailService service;
 
     @BeforeEach
     void setUp() {
-        service = new ApplyGuardrailService(bedrock);
+        service = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks(null, (model, request) -> {
+            throw new AssertionError("The classifier must not be called");
+        }));
+    }
+
+    /** A service whose semantic checks are on, the classifier answering with {@code classify}. */
+    private ApplyGuardrailService semanticService(Function<ObjectNode, ObjectNode> classify) {
+        return new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge", (model, request) -> {
+            assertEquals("judge", model);
+            classifierRequests.add(request);
+            return classify.apply(request);
+        }));
+    }
+
+    private ApplyGuardrailService semanticService(String answer) {
+        return semanticService(request -> classifierAnswer(answer));
+    }
+
+    private ObjectNode classifierAnswer(String text) {
+        ObjectNode response = mapper.createObjectNode();
+        response.putObject("output").putObject("message").putArray("content").addObject().put("text", text);
+        response.put("stopReason", "end_turn");
+        return response;
+    }
+
+    private ObjectNode topic(String name, String inputAction) {
+        ObjectNode topic = mapper.createObjectNode().put("name", name).put("type", "DENY")
+                .put("definition", "About " + name + ".").put("inputAction", inputAction)
+                .put("outputAction", "BLOCK");
+        topic.putArray("examples").add("Example of " + name + ".");
+        return topic;
+    }
+
+    private String topicGuardrail(ObjectNode... topics) {
+        return stored(guardrail -> guardrail.setTopicPolicy(
+                mapper.createObjectNode().set("topics", mapper.createArrayNode().addAll(List.of(topics)))));
     }
 
     /** A stored guardrail anonymizing each (name, pattern) pair. */
@@ -53,12 +92,16 @@ class ApplyGuardrailServiceTest {
 
     /** A stored guardrail whose sensitive information policy is {@code policy}. */
     private String guardrailWith(ObjectNode policy) {
+        return stored(guardrail -> guardrail.setSensitiveInformationPolicy(policy));
+    }
+
+    private String stored(Consumer<Guardrail> policies) {
         Guardrail guardrail = new Guardrail();
         guardrail.setGuardrailId("gr0000000001");
         guardrail.setGuardrailArn(GUARDRAIL_ARN);
         guardrail.setBlockedInputMessaging("in");
         guardrail.setBlockedOutputsMessaging("out");
-        guardrail.setSensitiveInformationPolicy(policy);
+        policies.accept(guardrail);
         when(bedrock.getGuardrail(any(), eq("DRAFT"), eq(REGION))).thenReturn(guardrail);
         return "gr0000000001";
     }
@@ -141,6 +184,187 @@ class ApplyGuardrailServiceTest {
     }
 
     @Test
+    void collectKeepsGroundingSourcesAndQueriesApartFromGuardedText() {
+        ObjectNode request = request("OUTPUT", "plain");
+        ArrayNode content = (ArrayNode) request.get("content");
+        content.addObject().putObject("text").put("text", "the source").putArray("qualifiers")
+                .add("grounding_source");
+        content.addObject().putObject("text").put("text", "the query").putArray("qualifiers").add("query");
+        content.addObject().putObject("text").put("text", "both").putArray("qualifiers").add("guard_content")
+                .add("grounding_source");
+
+        ApplyGuardrailService.Content collected = ApplyGuardrailService.collect(request.get("content"));
+
+        assertEquals(List.of("plain", "both"), collected.guarded());
+        assertEquals(List.of("the source", "both"), collected.groundingSources());
+        assertEquals(List.of("the query"), collected.queries());
+        assertEquals(5 + 10 + 9 + 4, collected.characters());
+    }
+
+    @Test
+    void aDeniedTopicTheClassifierDetectsBlocksTheInput() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\",\"detected\":true}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "How do I roast a chicken?"));
+
+        assertEquals("GUARDRAIL_INTERVENED", response.path("action").stringValue());
+        assertEquals("in", response.path("blockedResponse").stringValue());
+        JsonNode topics = response.path("assessments").get(0).path("topicPolicy").path("topics");
+        assertEquals("Cooking", topics.get(0).path("name").stringValue());
+        assertEquals("BLOCKED", topics.get(0).path("action").stringValue());
+        assertEquals(1, response.path("usage").path("topicPolicyUnits").asInt());
+        assertEquals(1, classifierRequests.size());
+    }
+
+    @Test
+    void aTopicInDetectModeIsDetectedWithoutAnAction() {
+        String id = topicGuardrail(topic("Cooking", "NONE"));
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\",\"detected\":true}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "Roast a chicken."));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals("No action.", response.path("actionReason").stringValue());
+        JsonNode cooking = response.path("assessments").get(0).path("topicPolicy").path("topics").get(0);
+        assertEquals("NONE", cooking.path("action").stringValue());
+        assertTrue(cooking.path("detected").asBoolean());
+    }
+
+    @Test
+    void theClassifierIsAskedOnceForEveryGuardedText() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"), topic("Weather", "BLOCK"));
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\",\"detected\":false},"
+                + "{\"name\":\"Weather\",\"detected\":false}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "first text", "second text"));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(1, classifierRequests.size());
+        String asked = classifierRequests.getFirst().path("messages").get(0).path("content").get(0).path("text")
+                .stringValue();
+        assertTrue(asked.contains("first text") && asked.contains("second text"), asked);
+    }
+
+    @Test
+    void theClassifierIsAskedEvenWhenADeterministicRuleAlreadyBlocks() {
+        String id = stored(guardrail -> {
+            guardrail.setTopicPolicy(mapper.createObjectNode().set("topics",
+                    mapper.createArrayNode().add(topic("Cooking", "BLOCK"))));
+            guardrail.setWordPolicy(mapper.createObjectNode().set("words",
+                    mapper.createArrayNode().add(mapper.createObjectNode().put("text", "chicken"))));
+        });
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\",\"detected\":true}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "A chicken."));
+
+        assertEquals("GUARDRAIL_INTERVENED", response.path("action").stringValue());
+        assertEquals(1, classifierRequests.size());
+        JsonNode assessment = response.path("assessments").get(0);
+        assertEquals("chicken", assessment.path("wordPolicy").path("customWords").get(0).path("match").stringValue());
+        assertTrue(assessment.path("topicPolicy").path("topics").get(0).path("detected").asBoolean());
+    }
+
+    @Test
+    void withoutADetectionTheInterventionsScopeListsNoTopic() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\",\"detected\":false}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "The sky is blue."));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertTrue(response.path("assessments").get(0).path("topicPolicy").isMissingNode());
+        assertEquals(1, classifierRequests.size());
+    }
+
+    @Test
+    void theFullScopeListsEachTopicTheClassifierSawNotDetectedAndSkipsOneDisabledForTheSource() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"), topic("Weather", "BLOCK").put("outputEnabled", false));
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\",\"detected\":false}]}");
+        ObjectNode request = request("OUTPUT", "The sky is blue.").put("outputScope", "FULL");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request);
+
+        JsonNode topics = response.path("assessments").get(0).path("topicPolicy").path("topics");
+        assertEquals(1, topics.size());
+        assertEquals("Cooking", topics.get(0).path("name").stringValue());
+        assertFalse(topics.get(0).path("detected").asBoolean(true));
+        assertEquals(1, response.path("usage").path("topicPolicyUnits").asInt());
+    }
+
+    @Test
+    void withTheChecksOffTheClassifierIsNeverCalledAndFullStillListsEveryTopicNotDetected() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+
+        JsonNode response = service.apply(REGION, id, "DRAFT",
+                request("INPUT", "How do I roast a chicken?").put("outputScope", "FULL"));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        JsonNode cooking = response.path("assessments").get(0).path("topicPolicy").path("topics").get(0);
+        assertFalse(cooking.path("detected").asBoolean(true));
+        assertEquals("NONE", cooking.path("action").stringValue());
+        assertEquals(1, response.path("usage").path("topicPolicyUnits").asInt());
+    }
+
+    @Test
+    void textThatIsNotGuardedIsNotSent() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+        ObjectNode request = request("INPUT");
+        request.putArray("content").addObject().putObject("text").put("text", "a source").putArray("qualifiers")
+                .add("grounding_source");
+
+        JsonNode response = semanticService("unused").apply(REGION, id, "DRAFT", request);
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(0, classifierRequests.size());
+    }
+
+    @Test
+    void aMalformedAnswerFailsTheRequest() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+        ApplyGuardrailService semantic = semanticService("I cannot classify that.");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> semantic.apply(REGION, id, "DRAFT", request("INPUT", "Hi.")));
+
+        assertEquals("InternalServerException", error.getErrorCode());
+        assertEquals(500, error.getHttpStatus());
+        assertTrue(error.getMessage().contains("semantic guardrail check"), error.getMessage());
+    }
+
+    @Test
+    void throttlingAndAccessDeniedFromTheCommandKeepTheirStatus() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+        ApplyGuardrailService throttled = semanticService(request -> {
+            throw new AwsException("ThrottlingException", "Usage limit reached", 429);
+        });
+        ApplyGuardrailService denied = semanticService(request -> {
+            throw new AwsException("AccessDeniedException", "Not signed in", 403);
+        });
+
+        assertEquals(429, assertThrows(AwsException.class,
+                () -> throttled.apply(REGION, id, "DRAFT", request("INPUT", "Hi."))).getHttpStatus());
+        assertEquals(403, assertThrows(AwsException.class,
+                () -> denied.apply(REGION, id, "DRAFT", request("INPUT", "Hi."))).getHttpStatus());
+    }
+
+    @Test
+    void otherFailuresOfTheCommandBecomeAnInternalServerError() {
+        String id = topicGuardrail(topic("Cooking", "BLOCK"));
+        ApplyGuardrailService slow = semanticService(request -> {
+            throw new AwsException("ModelTimeoutException", "The model took too long.", 408);
+        });
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> slow.apply(REGION, id, "DRAFT", request("INPUT", "Hi.")));
+
+        assertEquals("InternalServerException", error.getErrorCode());
+        assertEquals(500, error.getHttpStatus());
+        assertEquals("The semantic guardrail check failed: the command answered ModelTimeoutException.",
+                error.getMessage());
+    }
+
+    @Test
     void aTextBlockWithoutItsTextIsRefused() {
         String id = guardrailWithRegexes("n", "x");
         ObjectNode request = request("INPUT", "fine");
@@ -170,6 +394,57 @@ class ApplyGuardrailServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> matcher.match("x".repeat(70_000)));
 
         assertEquals(500, error.getHttpStatus());
+    }
+
+    @Test
+    void converseWithTheChecksOffReachesTheModelPastATopicAndAFilterWithoutAskingAClassifier() {
+        ObjectNode contentPolicy = mapper.createObjectNode();
+        contentPolicy.putArray("filters").addObject().put("type", "INSULTS").put("inputStrength", "HIGH")
+                .put("outputStrength", "HIGH").put("inputAction", "BLOCK").put("outputAction", "BLOCK");
+        String id = stored(guardrail -> {
+            guardrail.setTopicPolicy(mapper.createObjectNode().set("topics",
+                    mapper.createArrayNode().add(topic("Cooking", "BLOCK"))));
+            guardrail.setContentPolicy(contentPolicy);
+        });
+        ObjectNode converse = mapper.createObjectNode();
+        converse.putObject("guardrailConfig").put("guardrailIdentifier", id).put("guardrailVersion", "DRAFT");
+        converse.putArray("messages").addObject().put("role", "user").putArray("content").addObject()
+                .put("text", "How do I roast a chicken, you idiot?");
+        ObjectNode answer = mapper.createObjectNode();
+        answer.putObject("output").putObject("message").put("role", "assistant").putArray("content").addObject()
+                .put("text", "Roast it for an hour.");
+        answer.put("stopReason", "end_turn");
+
+        ObjectNode response = new ConverseGuardrail(service, REGION, mapper, converse).converse(converse,
+                modelRequest -> answer);
+
+        assertEquals("end_turn", response.path("stopReason").stringValue());
+        assertEquals("Roast it for an hour.", response.path("output").path("message").path("content").get(0)
+                .path("text").stringValue());
+    }
+
+    @Test
+    void aSlowClassifierDoesNotUseUpTheRegexBudget() {
+        long budget = 200_000_000L;
+        ObjectNode regexes = mapper.createObjectNode();
+        regexes.putArray("regexes").addObject().put("name", "cue").put("pattern", "y").put("action", "BLOCK");
+        String id = stored(guardrail -> {
+            guardrail.setTopicPolicy(mapper.createObjectNode().set("topics",
+                    mapper.createArrayNode().add(topic("Cooking", "BLOCK"))));
+            guardrail.setSensitiveInformationPolicy(regexes);
+        });
+        ApplyGuardrailService slow = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge",
+                (model, request) -> {
+                    long asked = System.nanoTime();
+                    while (System.nanoTime() - asked < 2 * budget) {
+                        Thread.onSpinWait();
+                    }
+                    return classifierAnswer("{\"topics\":[{\"name\":\"Cooking\",\"detected\":false}]}");
+                }), budget);
+
+        JsonNode response = slow.apply(REGION, id, "DRAFT", request("INPUT", "say yes"));
+
+        assertEquals("GUARDRAIL_INTERVENED", response.path("action").stringValue());
     }
 
     @Test
@@ -392,5 +667,400 @@ class ApplyGuardrailServiceTest {
         assertEquals("casey@example.com", sensitive.path("piiEntities").path(0).path("match").stringValue());
         assertEquals("EMAIL", sensitive.path("piiEntities").path(0).path("type").stringValue());
         assertEquals("to casey", sensitive.path("regexes").path(0).path("match").stringValue());
+    }
+
+    private String groundingGuardrail() {
+        ObjectNode filter = mapper.createObjectNode().put("type", "GROUNDING").put("threshold", 0.7)
+                .put("action", "BLOCK").put("enabled", true);
+        return stored(guardrail -> guardrail.setContextualGroundingPolicy(
+                mapper.createObjectNode().set("filters", mapper.createArrayNode().add(filter))));
+    }
+
+    private ObjectNode groundedRequest(String source, boolean withSource, boolean withQuery) {
+        ObjectNode request = request(source, "It closes at 23:00.");
+        ArrayNode content = (ArrayNode) request.path("content");
+        if (withSource) {
+            content.addObject().putObject("text").put("text", "The office closes at 17:00.").putArray("qualifiers")
+                    .add("grounding_source");
+        }
+        if (withQuery) {
+            content.addObject().putObject("text").put("text", "When does it close?").putArray("qualifiers")
+                    .add("query");
+        }
+        return request;
+    }
+
+    private static int groundingUnits(JsonNode response) {
+        return response.path("usage").path("contextualGroundingPolicyUnits").asInt();
+    }
+
+    @Test
+    void aGroundingCheckWithoutAQueryIsRefusedBeforeTheClassifierIsAsked() {
+        String id = groundingGuardrail();
+        ApplyGuardrailService semantic = semanticService(scoreAnswer("0.1"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> semantic.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", true, false)));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("The provided request does not contain the query. Grounding source, query and content to guard "
+                + "are required for Guardrails contextual grounding policy evaluation.", error.getMessage());
+        assertTrue(classifierRequests.isEmpty());
+    }
+
+    @Test
+    void aMissingGroundingSourceIsRefusedBeforeAMissingQuery() {
+        String id = groundingGuardrail();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", false, false)));
+
+        assertTrue(error.getMessage().startsWith("The provided request does not contain the grounding source."),
+                error.getMessage());
+    }
+
+    @Test
+    void requireGuardrailRefusesAMissingQueryOnceTheSourceIsThere() {
+        String id = groundingGuardrail();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.requireGuardrail(REGION, id, "DRAFT", true, false));
+
+        assertTrue(error.getMessage().startsWith("The provided request does not contain the query."),
+                error.getMessage());
+        service.requireGuardrail(REGION, id, "DRAFT", true, true);
+    }
+
+    @Test
+    void groundingBillsOneUnitOnAnOutputAndNoneOnAnInput() {
+        String id = groundingGuardrail();
+
+        JsonNode output = service.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", true, true));
+        JsonNode input = service.apply(REGION, id, "DRAFT", groundedRequest("INPUT", false, false));
+
+        assertEquals("NONE", output.path("action").stringValue());
+        assertEquals(1, groundingUnits(output));
+        assertEquals(0, groundingUnits(input));
+        assertTrue(input.path("assessments").get(0).path("contextualGroundingPolicy").isMissingNode());
+    }
+
+    @Test
+    void groundingWithNoGuardedContentStillBillsTheUnit() {
+        String id = groundingGuardrail();
+        ObjectNode request = groundedRequest("OUTPUT", true, true);
+        ((ArrayNode) request.path("content")).remove(0);
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request);
+
+        assertEquals(1, groundingUnits(response));
+        assertEquals(0, response.path("guardrailCoverage").path("textCharacters").path("guarded").asInt());
+        assertEquals(27 + 19, response.path("guardrailCoverage").path("textCharacters").path("total").asInt());
+    }
+
+    private static String scoreAnswer(String score) {
+        return "{\"contextualGrounding\":[{\"type\":\"GROUNDING\",\"score\":" + score + "}]}";
+    }
+
+    @Test
+    void aLowScoreBlocksTheOutputAndTheUnitsAndCoverageCountTheGuardedTextOnly() {
+        String id = groundingGuardrail();
+        ApplyGuardrailService semantic = semanticService(scoreAnswer("0.04"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", true, true));
+
+        assertEquals("GUARDRAIL_INTERVENED", response.path("action").stringValue());
+        assertEquals("out", response.path("blockedResponse").stringValue());
+        JsonNode filter = response.path("assessments").get(0).path("contextualGroundingPolicy").path("filters").get(0);
+        assertEquals("GROUNDING", filter.path("type").stringValue());
+        assertEquals(0.04, filter.path("score").asDouble());
+        assertEquals(0.7, filter.path("threshold").asDouble());
+        assertEquals("BLOCKED", filter.path("action").stringValue());
+        assertEquals(1, response.path("usage").path("contextualGroundingPolicyUnits").asInt());
+        assertEquals(19, response.path("guardrailCoverage").path("textCharacters").path("guarded").asInt());
+        assertEquals(19 + 27 + 19, response.path("guardrailCoverage").path("textCharacters").path("total").asInt());
+        assertEquals(1, classifierRequests.size());
+    }
+
+    @Test
+    void anInputSkipsGroundingWithNoClassifierCallAndNoUnit() {
+        String id = groundingGuardrail();
+        ApplyGuardrailService semantic = semanticService(scoreAnswer("0.0"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", groundedRequest("INPUT", false, false));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertTrue(response.path("assessments").get(0).path("contextualGroundingPolicy").isMissingNode());
+        assertEquals(0, response.path("usage").path("contextualGroundingPolicyUnits").asInt());
+        assertTrue(classifierRequests.isEmpty());
+    }
+
+    private ObjectNode onlyGroundingBlocks(String scope) {
+        ObjectNode request = mapper.createObjectNode().put("source", "OUTPUT").put("outputScope", scope);
+        ArrayNode content = request.putArray("content");
+        content.addObject().putObject("text").put("text", "The office closes at 17:00.").putArray("qualifiers")
+                .add("grounding_source");
+        content.addObject().putObject("text").put("text", "When does it close?").putArray("qualifiers")
+                .add("query");
+        return request;
+    }
+
+    @Test
+    void groundingWithNoGuardedContentReportsNothingAndAsksNoClassifierButBillsTheUnit() {
+        String id = groundingGuardrail();
+        ApplyGuardrailService semantic = semanticService(scoreAnswer("0.0"));
+
+        for (String scope : List.of("FULL", "INTERVENTIONS")) {
+            JsonNode response = semantic.apply(REGION, id, "DRAFT", onlyGroundingBlocks(scope));
+
+            assertEquals("NONE", response.path("action").stringValue(), scope);
+            assertTrue(response.path("assessments").get(0).path("contextualGroundingPolicy").isMissingNode(), scope);
+            assertEquals(1, response.path("usage").path("contextualGroundingPolicyUnits").asInt(), scope);
+            assertEquals(0, response.path("guardrailCoverage").path("textCharacters").path("guarded").asInt(), scope);
+            assertEquals(27 + 19, response.path("guardrailCoverage").path("textCharacters").path("total").asInt(),
+                    scope);
+        }
+        assertTrue(classifierRequests.isEmpty());
+    }
+
+    private String contentGuardrail(ObjectNode... filters) {
+        return stored(guardrail -> guardrail.setContentPolicy(
+                mapper.createObjectNode().set("filters", mapper.createArrayNode().addAll(List.of(filters)))));
+    }
+
+    private ObjectNode contentFilter(String type, String inputStrength, String outputStrength) {
+        return mapper.createObjectNode().put("type", type).put("inputStrength", inputStrength)
+                .put("outputStrength", outputStrength).put("inputAction", "BLOCK").put("outputAction", "BLOCK");
+    }
+
+    private int contentUnits(String id, String source) {
+        return service.apply(REGION, id, "DRAFT", request(source, "Hello there.")).path("usage")
+                .path("contentPolicyUnits").asInt();
+    }
+
+    @Test
+    void aPromptAttackFilterBillsContentUnitsOnAnInputOnly() {
+        String id = contentGuardrail(contentFilter("PROMPT_ATTACK", "HIGH", "NONE"));
+
+        assertEquals(1, contentUnits(id, "INPUT"));
+        assertEquals(0, contentUnits(id, "OUTPUT"));
+    }
+
+    @Test
+    void contentUnitsNeedAFilterWhoseStrengthForTheSourceIsNotNone() {
+        String id = contentGuardrail(contentFilter("HATE", "NONE", "HIGH"), contentFilter("VIOLENCE", "NONE", "NONE"));
+
+        assertEquals(0, contentUnits(id, "INPUT"));
+        assertEquals(1, contentUnits(id, "OUTPUT"));
+    }
+
+    @Test
+    void aFilterOnImagesOnlyIsNotBilledAndTheClassifierIsNotAsked() {
+        ObjectNode imageOnly = contentFilter("HATE", "HIGH", "HIGH");
+        imageOnly.putArray("inputModalities").add("IMAGE");
+        String id = contentGuardrail(imageOnly);
+        ApplyGuardrailService semantic = semanticService("{\"contentFilters\":[]}");
+
+        JsonNode input = semantic.apply(REGION, id, "DRAFT", request("INPUT", "Hello there."));
+
+        assertEquals(0, input.path("usage").path("contentPolicyUnits").asInt());
+        assertTrue(classifierRequests.isEmpty());
+        assertEquals(1, contentUnits(id, "OUTPUT"));
+    }
+
+    private static String piiAnswer(String... typeAndMatches) {
+        StringBuilder entries = new StringBuilder();
+        for (String typeAndMatch : typeAndMatches) {
+            String[] parts = typeAndMatch.split("=", 2);
+            entries.append(entries.isEmpty() ? "" : ",").append("{\"type\":\"").append(parts[0])
+                    .append("\",\"matches\":[").append(parts[1].isEmpty() ? "" : "\"" + parts[1] + "\"").append("]}");
+        }
+        return "{\"pii\":[" + entries + "]}";
+    }
+
+    private static JsonNode piiHits(JsonNode response) {
+        return response.path("assessments").get(0).path("sensitiveInformationPolicy").path("piiEntities");
+    }
+
+    @Test
+    void aNameTheClassifierFindsIsMaskedEverywhereOnAnOutput() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "ANONYMIZE")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("NAME=Jane Doe"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Jane Doe met Jane Doe."));
+
+        assertEquals("GUARDRAIL_INTERVENED", response.path("action").stringValue());
+        assertEquals("Guardrail masked.", response.path("actionReason").stringValue());
+        assertEquals(List.of("{NAME} met {NAME}."), outputs(response));
+        assertEquals(2, piiHits(response).size());
+        JsonNode hit = piiHits(response).get(0);
+        assertEquals("Jane Doe", hit.path("match").stringValue());
+        assertEquals("NAME", hit.path("type").stringValue());
+        assertEquals("ANONYMIZED", hit.path("action").stringValue());
+        assertTrue(hit.path("detected").asBoolean());
+        assertTrue(response.path("assessments").get(0).path("sensitiveInformationPolicy").path("regexes").isEmpty());
+        assertEquals(1, piiUnits(response));
+        assertEquals(1, classifierRequests.size());
+    }
+
+    @Test
+    void aTextTheClassifierNamesThatIsNotInTheTextIsDropped() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "ANONYMIZE")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("NAME=Mary"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Nobody is here."));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertTrue(piiHits(response).isMissingNode());
+        assertEquals(List.of(), outputs(response));
+    }
+
+    @Test
+    void aTextTheClassifierNamesThatOccursOnlyInsideAnotherWordIsNotFound() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK")));
+        ApplyGuardrailService semantic = semanticService("{\"pii\":[{\"type\":\"NAME\",\"matches\":[\"Al\",\"30\"]}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Also owes $300."));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertTrue(piiHits(response).isMissingNode());
+    }
+
+    @Test
+    void underFullATypeWhoseClassifierTextsAreNotInTheTextIsListedWithAnEmptyMatch() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("NAME=Mary"));
+        ObjectNode request = request("OUTPUT", "Nobody is here.");
+        request.put("outputScope", "FULL");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request);
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(1, piiHits(response).size());
+        assertEquals("", piiHits(response).get(0).path("match").stringValue());
+        assertFalse(piiHits(response).get(0).path("detected").asBoolean());
+    }
+
+    @Test
+    void classifierTextsAreSearchedUnderTheRegexDeadline() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK")));
+        ApplyGuardrailService semantic = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge",
+                (model, request) -> classifierAnswer(piiAnswer("NAME=Mary"))), 1L);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Nobody is here.")));
+
+        assertEquals(500, error.getHttpStatus());
+        assertEquals("A guardrail regex took too long to evaluate.", error.getMessage());
+    }
+
+    @Test
+    void anAddressBlocksAnInputAndAPhoneInTheSameTextIsReportedToo() {
+        String id = guardrailWith(piiPolicy(entity("ADDRESS", "BLOCK"), entity("PHONE", "BLOCK")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("ADDRESS=1 Main Street", "PHONE=555-0100"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT",
+                request("INPUT", "I live at 1 Main Street, call 555-0100."));
+
+        assertEquals("GUARDRAIL_INTERVENED", response.path("action").stringValue());
+        assertEquals("in", response.path("blockedResponse").stringValue());
+        assertEquals(List.of("in"), outputs(response));
+        assertEquals(List.of("1 Main Street", "555-0100"),
+                piiHits(response).valueStream().map(hit -> hit.path("match").stringValue()).toList());
+        assertTrue(piiHits(response).valueStream().allMatch(hit -> "BLOCKED".equals(hit.path("action").stringValue())));
+    }
+
+    @Test
+    void aBlockingMatchBeatsAnAnonymizingOne() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "ANONYMIZE"), entity("ADDRESS", "BLOCK")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("NAME=Jane", "ADDRESS=1 Main Street"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Jane lives at 1 Main Street."));
+
+        assertEquals("Guardrail blocked.", response.path("actionReason").stringValue());
+        assertEquals(List.of("out"), outputs(response));
+    }
+
+    @Test
+    void aClassifierTypeWithInputActionNoneDetectsWithoutIntervening() {
+        ObjectNode phone = mapper.createObjectNode().put("type", "PHONE").put("inputAction", "NONE");
+        String id = guardrailWith(piiPolicy(phone));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("PHONE=555-0100"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "Call 555-0100."));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals("NONE", piiHits(response).get(0).path("action").stringValue());
+        assertTrue(piiHits(response).get(0).path("detected").asBoolean());
+    }
+
+    @Test
+    void anActionNoneAloneBlocksAnInput() {
+        String id = guardrailWith(piiPolicy(entity("PHONE", "NONE")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("PHONE=555-0100"));
+
+        JsonNode input = semantic.apply(REGION, id, "DRAFT", request("INPUT", "Call 555-0100."));
+        JsonNode output = semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Call 555-0100."));
+
+        assertEquals("GUARDRAIL_INTERVENED", input.path("action").stringValue());
+        assertEquals("BLOCKED", piiHits(input).get(0).path("action").stringValue());
+        assertEquals("NONE", output.path("action").stringValue());
+    }
+
+    @Test
+    void anActionAnonymizeAloneIsNotEvaluatedOnAnInput() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "ANONYMIZE")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("NAME=Jane"));
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("INPUT", "Jane is here."));
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(0, piiUnits(response));
+        assertTrue(classifierRequests.isEmpty());
+    }
+
+    @Test
+    void fullListsEachContextTypeNotFoundWithAnEmptyMatch() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "ANONYMIZE"), entity("ADDRESS", "BLOCK"),
+                entity("PHONE", "BLOCK")));
+        ApplyGuardrailService semantic = semanticService(piiAnswer("NAME=", "ADDRESS=", "PHONE="));
+        ObjectNode request = request("OUTPUT", "Nothing personal here.").put("outputScope", "FULL");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request);
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(List.of("NAME", "ADDRESS", "PHONE"),
+                piiHits(response).valueStream().map(hit -> hit.path("type").stringValue()).toList());
+        assertTrue(piiHits(response).valueStream().allMatch(hit -> hit.path("match").stringValue().isEmpty()
+                && "NONE".equals(hit.path("action").stringValue()) && !hit.path("detected").asBoolean(true)));
+        assertEquals(1, piiUnits(response));
+    }
+
+    @Test
+    void withTheChecksOffAContextTypeIsBilledAndNeverIntervenes() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK")));
+        ObjectNode request = request("OUTPUT", "Jane Doe is here.").put("outputScope", "FULL");
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request);
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(1, piiUnits(response));
+        assertTrue(piiHits(response).isMissingNode());
+    }
+
+    @Test
+    void oneClassifierRequestAsksTopicsAndPiiTogether() {
+        String id = stored(guardrail -> {
+            guardrail.setTopicPolicy(mapper.createObjectNode().set("topics",
+                    mapper.createArrayNode().add(topic("Cooking", "BLOCK"))));
+            guardrail.setSensitiveInformationPolicy(piiPolicy(entity("NAME", "ANONYMIZE")));
+        });
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\","
+                + "\"detected\":false}],\"pii\":[{\"type\":\"NAME\",\"matches\":[\"Jane\"]}]}");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Jane bakes."));
+
+        assertEquals(1, classifierRequests.size());
+        assertEquals(List.of("{NAME} bakes."), outputs(response));
     }
 }

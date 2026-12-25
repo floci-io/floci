@@ -24,7 +24,8 @@ class SesContactListUpdateV2IntegrationTest {
     private static final String TOPICS = "[{\"TopicName\":\"news\",\"DisplayName\":\"News\","
             + "\"DefaultSubscriptionStatus\":\"OPT_IN\"}]";
     private static final String STORED_TOPICS = "\"Topics\":[{\"TopicName\":\"news\",\"DisplayName\":\"News\","
-            + "\"DefaultSubscriptionStatus\":\"OPT_IN\",\"Description\":null}]";
+            + "\"DefaultSubscriptionStatus\":\"OPT_IN\",\"Description\":null,"
+            + "\"SubscriptionManagement\":\"ENABLED\"}]";
 
     @AfterEach
     void deleteList() {

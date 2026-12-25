@@ -167,7 +167,8 @@ class EcsExecuteCommandIntegrationTest {
     void executeCommandIsRefusedForAClusterThatDoesNotExist() {
         String taskArn = runTask("exec-unknown-cluster", true);
 
-        call("ExecuteCommand", "{\"cluster\":\"no-such-cluster\",\"task\":\"" + taskArn
+        call("ExecuteCommand", "{\"cluster\":\"no-such-cluster\",\"task\":\""
+                + taskArn.substring(taskArn.lastIndexOf('/') + 1)
                 + "\",\"container\":\"app\",\"command\":\"/bin/sh\",\"interactive\":true}", 400)
                 .then().body("__type", containsString("ClusterNotFoundException"));
     }
@@ -181,7 +182,7 @@ class EcsExecuteCommandIntegrationTest {
                 + "\",\"container\":\"app\",\"command\":\"/bin/sh\",\"interactive\":true}", 400)
                 .then()
                 .body("__type", containsString("InvalidParameterException"))
-                .body("message", containsString("is not part of the cluster"));
+                .body("message", equalTo("Invalid identifier: cluster identifiers mismatch"));
     }
 
     @Test

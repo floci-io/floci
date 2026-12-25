@@ -79,8 +79,8 @@ class ApsWorkspaceKeys {
 
     /** The error AMP answers a request with whose key AWS KMS refuses with {@code error}, as the model gives it. */
     private static AwsException unusable(AwsException error) {
-        return new AwsException("ValidationException",
-                AwsErrorMessages.relayed(error.getMessage(), "Kms", error.getHttpStatus()), 400);
+        return ApsRequestShapes.invalidField("kmsKeyArn",
+                AwsErrorMessages.relayed(error.getMessage(), "Kms", error.getHttpStatus()));
     }
 
     private static String namespaced(String operation) {

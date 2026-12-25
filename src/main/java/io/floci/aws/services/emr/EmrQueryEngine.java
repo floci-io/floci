@@ -148,10 +148,8 @@ interface EmrQueryEngine {
         if (!template.contains("%s")) {
             return template;
         }
-        return EmrReleaseCatalog.release(releaseLabel)
-                .flatMap(release -> release.applications().stream()
-                        .filter(application -> application().equals(application.name())).findFirst())
-                .map(application -> template.formatted(application.version()))
+        return EmrReleaseCatalog.applicationVersion(releaseLabel, application())
+                .map(version -> template.formatted(version))
                 .orElse(null);
     }
 

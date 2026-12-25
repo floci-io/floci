@@ -18,6 +18,7 @@ public class WorkspaceConfiguration {
     private Integer retentionPeriodInDays;
     private Integer outOfOrderTimeWindowInSeconds;
     private Integer ruleQueryOffsetInSeconds;
+    private String updateClientToken;
 
     public WorkspaceConfiguration() {
     }
@@ -44,4 +45,8 @@ public class WorkspaceConfiguration {
     public void setRuleQueryOffsetInSeconds(Integer ruleQueryOffsetInSeconds) {
         this.ruleQueryOffsetInSeconds = ruleQueryOffsetInSeconds;
     }
+
+    /** The clientToken of the update that last wrote this configuration, null for none. */
+    public String getUpdateClientToken() { return updateClientToken; }
+    public void setUpdateClientToken(String updateClientToken) { this.updateClientToken = updateClientToken; }
 }

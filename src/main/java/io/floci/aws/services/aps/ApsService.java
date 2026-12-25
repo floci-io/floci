@@ -4,9 +4,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
@@ -48,6 +48,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -73,7 +74,6 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final int MAX_PAGE = 1000;
     private static final int MAX_NAMESPACE_NAME_LENGTH = 128;
     private static final Pattern NAMESPACE_NAME = Pattern.compile(".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*");
-    private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
     /** AMP's IAM namespace, which its ARNs name too. */
     static final String NAMESPACE = "aps";
     private static final String WORKSPACE_PREFIX = "workspace/";
@@ -94,6 +94,18 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final String DELETE_QUERY_LOGGING = "DeleteQueryLoggingConfiguration";
     private static final String PUT_POLICY = "PutResourcePolicy";
     private static final String DELETE_POLICY = "DeleteResourcePolicy";
+    private static final String CREATE_NAMESPACE = "CreateRuleGroupsNamespace";
+    private static final String PUT_NAMESPACE = "PutRuleGroupsNamespace";
+    private static final String DELETE_NAMESPACE = "DeleteRuleGroupsNamespace";
+    private static final String CREATE_DEFINITION = "CreateAlertManagerDefinition";
+    private static final String PUT_DEFINITION = "PutAlertManagerDefinition";
+    private static final String DELETE_DEFINITION = "DeleteAlertManagerDefinition";
+    private static final String UPDATE_ALIAS = "UpdateWorkspaceAlias";
+    private static final String UPDATE_CONFIGURATION = "UpdateWorkspaceConfiguration";
+    /** Where a DeleteWorkspace receipt is kept: apart from the workspace's own receipts, which go with it. */
+    private static final String WORKSPACE_DELETE_PREFIX = ":DeleteWorkspace::";
+    private static final String LABEL_SET = "limitsPerLabelSet.labelSet";
+    private static final String RESOURCE_ARN = "resourceArn";
     /** The label names a label set may use (the model's pattern for a LabelSet key). */
     private static final Pattern LABEL_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
     /** The metric names a {@code __name__} label set may give (the model's documentation of LabelSet). */
@@ -259,9 +271,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private synchronized PrometheusWorkspace recordWorkspace(String region, String alias, Map<String, String> tags,
                                                              String kmsKeyArn, String clientToken,
                                                              Supplier<Runnable> created) {
-        if (clientToken != null && !CLIENT_TOKEN.matcher(clientToken).matches()) {
-            throw new AwsException("ValidationException",
-                    "clientToken must contain 1 to 64 printable ASCII characters without spaces.", 400);
+        if (clientToken != null) {
+            ApsRequestShapes.checkClientToken("CreateWorkspace", clientToken);
         }
         Map<String, String> requestedTags = tags != null ? tags : Map.of();
         if (clientToken != null) {
@@ -277,7 +288,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         }
         requireWithinQuota(CortexLimits.WORKSPACES, storage.scan(k -> k.startsWith(keyPrefix(region))).size() + 1L,
-                null);
+                null, null);
         String workspaceId = "ws-" + UUID.randomUUID();
         String arn = regionResolver.buildArn("aps", region, "workspace/" + workspaceId);
 
@@ -321,6 +332,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         PrometheusWorkspace copy = new PrometheusWorkspace();
         copy.setWorkspaceId(source.getWorkspaceId());
         copy.setAlias(source.getAlias());
+        copy.setAliasClientToken(source.getAliasClientToken());
         copy.setArn(source.getArn());
         copy.setStatus(source.getStatus());
         copy.setPrometheusEndpoint(source.getPrometheusEndpoint());
@@ -382,17 +394,37 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .filter(w -> prefix == null || prefix.isEmpty()
                         || (w.getAlias() != null && w.getAlias().startsWith(prefix)))
                 .toList();
-        return Pagination.paginate(all, PrometheusWorkspace::getWorkspaceId, maxResults, nextToken,
-                DEFAULT_PAGE, MAX_PAGE, "ValidationException");
+        return ApsRequestShapes.page(all, PrometheusWorkspace::getWorkspaceId, maxResults, nextToken,
+                DEFAULT_PAGE, MAX_PAGE);
     }
 
     /**
      * Deletes the workspace with everything in it, and has Cortex delete its tenant's rule groups, alert manager and
      * samples. AMP deletes a workspace's data in the background ("permanently deleted within one month", the model's
      * DeleteWorkspace), so what Cortex fails to delete is logged, not answered. A Cortex that keeps what it holds is
-     * not started for it: the next one handed everything deletes the tenant, as it does one Cortex failed.
+     * not started for it: the next one handed everything deletes the tenant, as it does one Cortex failed. A retry of a
+     * delete that succeeded, by its {@code clientToken}, answers the same though the workspace is gone: its receipt is
+     * kept apart from the workspace's. The token reused for another workspace is a ConflictException.
      */
-    public synchronized void deleteWorkspace(String region, String workspaceId) {
+    public synchronized void deleteWorkspace(String region, String workspaceId, String clientToken) {
+        if (clientToken == null) {
+            removeWorkspace(region, workspaceId);
+            return;
+        }
+        ApsRequestShapes.checkClientToken("DeleteWorkspace", clientToken);
+        String key = key(region, workspaceId);
+        once(WORKSPACE_DELETE_PREFIX + region + "::" + clientToken, workspaceId, () -> {
+            removeWorkspace(region, workspaceId);
+            return new RequestReceipt();
+        }, new Recovery(() -> storage.get(key).map(PrometheusWorkspace::getWorkspaceId).orElse(null),
+                before -> before != null && storage.get(key).isEmpty() ? new RequestReceipt() : null));
+    }
+
+    public void deleteWorkspace(String region, String workspaceId) {
+        deleteWorkspace(region, workspaceId, null);
+    }
+
+    private void removeWorkspace(String region, String workspaceId) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         String tenant = tenant(workspace);
         // Kept before the workspace goes, so a stop in between cannot lose its samples, which Cortex lists nowhere.
@@ -444,14 +476,61 @@ public class ApsService implements TagHandler, StoredResourceArns {
         unsettleDefinition(tenant);
     }
 
-    public synchronized void updateWorkspaceAlias(String region, String workspaceId, String alias) {
-        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
-        workspace.setAlias(stripAlias(alias));
-        storage.put(key(region, workspaceId), workspace);
+    public void updateWorkspaceAlias(String region, String workspaceId, String alias) {
+        updateWorkspaceAlias(region, workspaceId, alias, null);
     }
 
+    /**
+     * Sets the workspace's alias. A retry of the update, by its {@code clientToken}, changes nothing, so it never
+     * undoes a later update; the token reused with another alias is a ConflictException.
+     */
+    public synchronized void updateWorkspaceAlias(String region, String workspaceId, String alias,
+                                                  String clientToken) {
+        Map<String, Object> request = new HashMap<>();
+        request.put("alias", alias);
+        once(region, workspaceId, UPDATE_ALIAS, clientToken, ApsRequestShapes.fingerprint(request), () -> {
+            PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+            settlePending(region, workspaceId, UPDATE_ALIAS, workspace.getAliasClientToken(), new RequestReceipt());
+            workspace.setAlias(stripAlias(alias));
+            workspace.setAliasClientToken(clientToken);
+            storage.put(key(region, workspaceId), workspace);
+            return new RequestReceipt();
+        }, written(() -> storage.get(key(region, workspaceId))
+                .filter(workspace -> clientToken.equals(workspace.getAliasClientToken()))
+                .map(workspace -> new RequestReceipt())));
+    }
+
+    public RuleGroupsNamespace createRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                         String encodedData, Map<String, String> tags) {
+        return createRuleGroupsNamespace(region, workspaceId, name, encodedData, tags, null);
+    }
+
+    /**
+     * Creates the namespace. A retry of the create, by its {@code clientToken}, answers what the create answered and
+     * changes nothing, however late it comes; the token reused with another request is a ConflictException.
+     */
     public synchronized RuleGroupsNamespace createRuleGroupsNamespace(String region, String workspaceId, String name,
-                                                                      String encodedData, Map<String, String> tags) {
+                                                                      String encodedData, Map<String, String> tags,
+                                                                      String clientToken) {
+        if (clientToken == null) {
+            return newRuleGroupsNamespace(region, workspaceId, name, encodedData, tags, null);
+        }
+        Map<String, Object> request = new HashMap<>();
+        request.put("name", name);
+        request.put("data", encodedData);
+        request.put("tags", tags);
+        RequestReceipt answer = once(region, workspaceId, CREATE_NAMESPACE, clientToken, digest(request),
+                () -> namespaceReceipt(newRuleGroupsNamespace(region, workspaceId, name, encodedData, tags,
+                        clientToken)),
+                written(() -> namespaceStorage.get(namespaceKey(region, workspaceId, name))
+                        .filter(made -> clientToken.equals(made.getCreateClientToken()))
+                        .map(ApsService::namespaceReceipt)));
+        return namespaceAnswer(region, workspaceId, name, answer);
+    }
+
+    private RuleGroupsNamespace newRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                      String encodedData, Map<String, String> tags,
+                                                      String clientToken) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         requireNamespaceName(name);
         ApsRulesFile file = rulesFile(encodedData);
@@ -467,14 +546,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
         RuleGroupsNamespace namespace = new RuleGroupsNamespace();
         namespace.setName(name);
         namespace.setWorkspaceId(workspaceId);
-        namespace.setArn(regionResolver.buildArn("aps", region,
-                "rulegroupsnamespace/" + workspaceId + "/" + name));
+        namespace.setArn(namespaceArn(region, workspaceId, name));
         namespace.setStatus(ACTIVE);
         namespace.setEncodedData(encodedData);
         Instant now = Instant.now();
         namespace.setCreatedAt(now);
         namespace.setModifiedAt(now);
         namespace.setTags(tags);
+        namespace.setCreateClientToken(clientToken);
 
         namespaceStorage.put(namespaceKey(region, workspaceId, name), namespace);
         LOG.infov("Created AMP rule groups namespace: {0} in workspace {1}", name, workspaceId);
@@ -497,12 +576,39 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .filter(n -> namePrefix == null || namePrefix.isEmpty()
                         || (n.getName() != null && n.getName().startsWith(namePrefix)))
                 .toList();
-        return Pagination.paginate(all, RuleGroupsNamespace::getName, maxResults, nextToken,
-                DEFAULT_PAGE, MAX_PAGE, "ValidationException");
+        return ApsRequestShapes.page(all, RuleGroupsNamespace::getName, maxResults, nextToken,
+                DEFAULT_PAGE, MAX_PAGE);
     }
 
+    public RuleGroupsNamespace putRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                      String encodedData) {
+        return putRuleGroupsNamespace(region, workspaceId, name, encodedData, null);
+    }
+
+    /**
+     * Replaces the namespace's rules file. A retry of the put, by its {@code clientToken}, answers what the put
+     * answered and changes nothing, so it never undoes a later put; the token reused with another request is a
+     * ConflictException.
+     */
     public synchronized RuleGroupsNamespace putRuleGroupsNamespace(String region, String workspaceId, String name,
-                                                                   String encodedData) {
+                                                                   String encodedData, String clientToken) {
+        if (clientToken == null) {
+            return replaceRuleGroupsNamespace(region, workspaceId, name, encodedData, null);
+        }
+        Map<String, Object> request = new HashMap<>();
+        request.put("name", name);
+        request.put("data", encodedData);
+        String key = namespaceKey(region, workspaceId, name);
+        RequestReceipt answer = once(region, workspaceId, PUT_NAMESPACE, clientToken, digest(request),
+                () -> namespaceReceipt(replaceRuleGroupsNamespace(region, workspaceId, name, encodedData, clientToken)),
+                written(() -> namespaceStorage.get(key)
+                        .filter(changed -> clientToken.equals(changed.getPutClientToken()))
+                        .map(ApsService::namespaceReceipt)));
+        return namespaceAnswer(region, workspaceId, name, answer);
+    }
+
+    private RuleGroupsNamespace replaceRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                          String encodedData, String clientToken) {
         requireNamespaceData(encodedData);
         RuleGroupsNamespace namespace = describeRuleGroupsNamespace(region, workspaceId, name);
         ApsRulesFile file = rulesFile(encodedData);
@@ -511,16 +617,35 @@ public class ApsService implements TagHandler, StoredResourceArns {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         connected().ifPresent(url -> requireAccepted(pushNamespace(url, tenant(workspace), name, file,
                 storedRules(namespace))));
+        settlePending(region, workspaceId, PUT_NAMESPACE, namespace.getPutClientToken(), namespaceReceipt(namespace));
         namespace.setEncodedData(encodedData);
         namespace.setStatus(ACTIVE);
         namespace.setStatusReason(null);
         namespace.setModifiedAt(Instant.now());
+        namespace.setPutClientToken(clientToken);
         namespaceStorage.put(namespaceKey(region, workspaceId, name), namespace);
         return namespace;
     }
 
-    public synchronized void deleteRuleGroupsNamespace(String region, String workspaceId, String name) {
-        describeRuleGroupsNamespace(region, workspaceId, name);
+    public void deleteRuleGroupsNamespace(String region, String workspaceId, String name) {
+        deleteRuleGroupsNamespace(region, workspaceId, name, null);
+    }
+
+    /**
+     * Deletes the namespace. A retry of a delete that succeeded, by its {@code clientToken}, answers the same and
+     * deletes nothing created since.
+     */
+    public synchronized void deleteRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                       String clientToken) {
+        String key = namespaceKey(region, workspaceId, name);
+        once(region, workspaceId, DELETE_NAMESPACE, clientToken, name, () -> {
+            removeRuleGroupsNamespace(region, workspaceId, name);
+            return new RequestReceipt();
+        }, removal(() -> namespaceStorage.get(key).map(RuleGroupsNamespace::getCreatedAt)));
+    }
+
+    private void removeRuleGroupsNamespace(String region, String workspaceId, String name) {
+        RuleGroupsNamespace namespace = describeRuleGroupsNamespace(region, workspaceId, name);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         if (cortex.isStarted()) {
             TenantNamespace held = new TenantNamespace(tenant(workspace), name);
@@ -537,14 +662,40 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 throw e;
             }
         }
+        settlePending(region, workspaceId, CREATE_NAMESPACE, namespace.getCreateClientToken(),
+                namespaceReceipt(namespace));
+        settlePending(region, workspaceId, PUT_NAMESPACE, namespace.getPutClientToken(), namespaceReceipt(namespace));
         namespaceStorage.delete(namespaceKey(region, workspaceId, name));
         LOG.infov("Deleted AMP rule groups namespace: {0} in workspace {1}", name, workspaceId);
     }
 
     // ── Alert manager definitions ──
 
+    public AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId,
+                                                               String encodedData) {
+        return createAlertManagerDefinition(region, workspaceId, encodedData, null);
+    }
+
+    /**
+     * Creates the workspace's alert manager definition. A retry of the create, by its {@code clientToken}, answers what
+     * the create answered and changes nothing, however late it comes; the token reused with another definition is a
+     * ConflictException.
+     */
     public synchronized AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId,
-                                                                            String encodedData) {
+                                                                            String encodedData, String clientToken) {
+        if (clientToken == null) {
+            return newAlertManagerDefinition(region, workspaceId, encodedData, null);
+        }
+        RequestReceipt answer = once(region, workspaceId, CREATE_DEFINITION, clientToken, definitionDigest(encodedData),
+                () -> definitionReceipt(newAlertManagerDefinition(region, workspaceId, encodedData, clientToken)),
+                written(() -> definitionStorage.get(key(region, workspaceId))
+                        .filter(made -> clientToken.equals(made.getCreateClientToken()))
+                        .map(ApsService::definitionReceipt)));
+        return definitionAnswer(workspaceId, answer);
+    }
+
+    private AlertManagerDefinition newAlertManagerDefinition(String region, String workspaceId, String encodedData,
+                                                             String clientToken) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         String forCortex = definitionForCortex(workspace, encodedData);
         if (definitionStorage.get(key(region, workspaceId)).isPresent()) {
@@ -559,6 +710,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         Instant now = Instant.now();
         definition.setCreatedAt(now);
         definition.setModifiedAt(now);
+        definition.setCreateClientToken(clientToken);
         definitionStorage.put(key(region, workspaceId), definition);
         LOG.infov("Created the AMP alert manager definition of workspace {0}", workspaceId);
         return definition;
@@ -571,22 +723,63 @@ public class ApsService implements TagHandler, StoredResourceArns {
                         "Alert manager definition not found in workspace " + workspaceId, 404));
     }
 
+    public AlertManagerDefinition putAlertManagerDefinition(String region, String workspaceId, String encodedData) {
+        return putAlertManagerDefinition(region, workspaceId, encodedData, null);
+    }
+
+    /**
+     * Replaces the workspace's alert manager definition. A retry of the put, by its {@code clientToken}, answers what
+     * the put answered and changes nothing, so it never undoes a later put; the token reused with another definition
+     * is a ConflictException.
+     */
     public synchronized AlertManagerDefinition putAlertManagerDefinition(String region, String workspaceId,
-                                                                         String encodedData) {
+                                                                         String encodedData, String clientToken) {
+        if (clientToken == null) {
+            return replaceAlertManagerDefinition(region, workspaceId, encodedData, null);
+        }
+        String key = key(region, workspaceId);
+        RequestReceipt answer = once(region, workspaceId, PUT_DEFINITION, clientToken, definitionDigest(encodedData),
+                () -> definitionReceipt(replaceAlertManagerDefinition(region, workspaceId, encodedData, clientToken)),
+                written(() -> definitionStorage.get(key)
+                        .filter(changed -> clientToken.equals(changed.getPutClientToken()))
+                        .map(ApsService::definitionReceipt)));
+        return definitionAnswer(workspaceId, answer);
+    }
+
+    private AlertManagerDefinition replaceAlertManagerDefinition(String region, String workspaceId,
+                                                                 String encodedData, String clientToken) {
         AlertManagerDefinition definition = describeAlertManagerDefinition(region, workspaceId);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         String forCortex = definitionForCortex(workspace, encodedData);
         connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        settlePending(region, workspaceId, PUT_DEFINITION, definition.getPutClientToken(),
+                definitionReceipt(definition));
         definition.setEncodedData(encodedData);
         definition.setStatus(ACTIVE);
         definition.setStatusReason(null);
         definition.setModifiedAt(Instant.now());
+        definition.setPutClientToken(clientToken);
         definitionStorage.put(key(region, workspaceId), definition);
         return definition;
     }
 
-    public synchronized void deleteAlertManagerDefinition(String region, String workspaceId) {
-        describeAlertManagerDefinition(region, workspaceId);
+    public void deleteAlertManagerDefinition(String region, String workspaceId) {
+        deleteAlertManagerDefinition(region, workspaceId, null);
+    }
+
+    /**
+     * Deletes the workspace's alert manager definition. A retry of a delete that succeeded, by its {@code clientToken},
+     * answers the same and deletes nothing created since.
+     */
+    public synchronized void deleteAlertManagerDefinition(String region, String workspaceId, String clientToken) {
+        once(region, workspaceId, DELETE_DEFINITION, clientToken, "", () -> {
+            removeAlertManagerDefinition(region, workspaceId);
+            return new RequestReceipt();
+        }, removal(() -> definitionStorage.get(key(region, workspaceId)).map(AlertManagerDefinition::getCreatedAt)));
+    }
+
+    private void removeAlertManagerDefinition(String region, String workspaceId) {
+        AlertManagerDefinition definition = describeAlertManagerDefinition(region, workspaceId);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         if (cortex.isStarted()) {
             String tenant = tenant(workspace);
@@ -603,6 +796,10 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 throw e;
             }
         }
+        settlePending(region, workspaceId, CREATE_DEFINITION, definition.getCreateClientToken(),
+                definitionReceipt(definition));
+        settlePending(region, workspaceId, PUT_DEFINITION, definition.getPutClientToken(),
+                definitionReceipt(definition));
         definitionStorage.delete(key(region, workspaceId));
         LOG.infov("Deleted the AMP alert manager definition of workspace {0}", workspaceId);
     }
@@ -627,38 +824,65 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return effective;
     }
 
+    public void updateWorkspaceConfiguration(String region, String workspaceId, List<LabelSetLimit> limitsPerLabelSet,
+                                             Integer retentionPeriodInDays, Integer outOfOrderTimeWindowInSeconds,
+                                             Integer ruleQueryOffsetInSeconds) {
+        updateWorkspaceConfiguration(region, workspaceId, limitsPerLabelSet, retentionPeriodInDays,
+                outOfOrderTimeWindowInSeconds, ruleQueryOffsetInSeconds, null);
+    }
+
     /**
      * Sets the members given, keeping the others, and has a running Cortex apply them to the workspace's tenant. A
-     * Cortex started later is given them when it starts.
+     * Cortex started later is given them when it starts. A retry of the update, by its {@code clientToken}, changes
+     * nothing, so it never undoes a later update; the token reused with another request is a ConflictException.
      */
     public synchronized void updateWorkspaceConfiguration(String region, String workspaceId,
                                                           List<LabelSetLimit> limitsPerLabelSet,
                                                           Integer retentionPeriodInDays,
                                                           Integer outOfOrderTimeWindowInSeconds,
-                                                          Integer ruleQueryOffsetInSeconds) {
+                                                          Integer ruleQueryOffsetInSeconds, String clientToken) {
+        Map<String, Object> request = new HashMap<>();
+        request.put("limitsPerLabelSet", limitsPerLabelSet);
+        request.put("retentionPeriodInDays", retentionPeriodInDays);
+        request.put("outOfOrderTimeWindowInSeconds", outOfOrderTimeWindowInSeconds);
+        request.put("ruleQueryOffsetInSeconds", ruleQueryOffsetInSeconds);
+        once(region, workspaceId, UPDATE_CONFIGURATION, clientToken, ApsRequestShapes.fingerprint(request), () -> {
+            configure(region, workspaceId, limitsPerLabelSet, retentionPeriodInDays, outOfOrderTimeWindowInSeconds,
+                    ruleQueryOffsetInSeconds, clientToken);
+            return new RequestReceipt(ACTIVE, null, null);
+        }, written(() -> configurationStorage.get(key(region, workspaceId))
+                .filter(configuration -> clientToken.equals(configuration.getUpdateClientToken()))
+                .map(configuration -> new RequestReceipt(ACTIVE, null, null))));
+    }
+
+    private void configure(String region, String workspaceId, List<LabelSetLimit> limitsPerLabelSet,
+                           Integer retentionPeriodInDays, Integer outOfOrderTimeWindowInSeconds,
+                           Integer ruleQueryOffsetInSeconds, String clientToken) {
         describeWorkspace(region, workspaceId);
         if (limitsPerLabelSet == null && retentionPeriodInDays == null && outOfOrderTimeWindowInSeconds == null
                 && ruleQueryOffsetInSeconds == null) {
             // The model's UpdateWorkspaceConfiguration documentation, word for word.
-            throw invalid("You must specify at least one of limitsPerLabelSet or retentionPeriodInDays for the"
-                    + " request to be valid.");
+            throw ApsRequestShapes.validation("You must specify at least one of limitsPerLabelSet or"
+                    + " retentionPeriodInDays for the request to be valid.", "OTHER");
         }
         if (limitsPerLabelSet != null) {
             requireLabelSets(workspaceId, limitsPerLabelSet);
         }
         if (retentionPeriodInDays != null && (retentionPeriodInDays < 1
                 || retentionPeriodInDays > CortexLimits.MAX_RETENTION_DAYS)) {
-            throw invalid("retentionPeriodInDays must be between 1 and " + CortexLimits.MAX_RETENTION_DAYS + ".");
+            throw invalid("retentionPeriodInDays",
+                    "retentionPeriodInDays must be between 1 and " + CortexLimits.MAX_RETENTION_DAYS + ".");
         }
         if (outOfOrderTimeWindowInSeconds != null) {
             if (outOfOrderTimeWindowInSeconds < 0) {
-                throw invalid("outOfOrderTimeWindowInSeconds must be at least 0.");
+                throw invalid("outOfOrderTimeWindowInSeconds", "outOfOrderTimeWindowInSeconds must be at least 0.");
             }
-            requireWithinQuota(CortexLimits.OUT_OF_ORDER_WINDOW, outOfOrderTimeWindowInSeconds, workspaceId);
+            requireWithinQuota(CortexLimits.OUT_OF_ORDER_WINDOW, outOfOrderTimeWindowInSeconds, workspaceId,
+                    "outOfOrderTimeWindowInSeconds");
         }
         if (ruleQueryOffsetInSeconds != null && (ruleQueryOffsetInSeconds < 0
                 || ruleQueryOffsetInSeconds > CortexLimits.MAX_RULE_QUERY_OFFSET_SECONDS)) {
-            throw invalid("ruleQueryOffsetInSeconds must be between 0 and "
+            throw invalid("ruleQueryOffsetInSeconds", "ruleQueryOffsetInSeconds must be between 0 and "
                     + CortexLimits.MAX_RULE_QUERY_OFFSET_SECONDS + ".");
         }
         String key = key(region, workspaceId);
@@ -675,6 +899,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 ? outOfOrderTimeWindowInSeconds : before.getOutOfOrderTimeWindowInSeconds());
         configuration.setRuleQueryOffsetInSeconds(ruleQueryOffsetInSeconds != null ? ruleQueryOffsetInSeconds
                 : before.getRuleQueryOffsetInSeconds());
+        configuration.setUpdateClientToken(clientToken);
+        settlePending(region, workspaceId, UPDATE_CONFIGURATION, before.getUpdateClientToken(),
+                new RequestReceipt(ACTIVE, null, null));
         configurationStorage.put(key, configuration);
         if (cortex.isStarted()) {
             try {
@@ -691,20 +918,20 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     private void requireLabelSets(String workspaceId, List<LabelSetLimit> limitsPerLabelSet) {
-        requireWithinQuota(CortexLimits.LABEL_SET_LIMITS, limitsPerLabelSet.size(), workspaceId);
+        requireWithinQuota(CortexLimits.LABEL_SET_LIMITS, limitsPerLabelSet.size(), workspaceId, "limitsPerLabelSet");
         Set<Map<String, String>> seen = new HashSet<>();
         for (LabelSetLimit limit : limitsPerLabelSet) {
             if (limit == null || limit.getLabelSet() == null) {
-                throw invalid("Each entry of limitsPerLabelSet must have limits and a labelSet.");
+                throw invalid("limitsPerLabelSet", "Each entry of limitsPerLabelSet must have limits and a labelSet.");
             }
             if (limit.getMaxSeries() != null && limit.getMaxSeries() < 0) {
-                throw invalid("maxSeries must be at least 0.");
+                throw invalid("limitsPerLabelSet.limits.maxSeries", "maxSeries must be at least 0.");
             }
             for (Map.Entry<String, String> label : limit.getLabelSet().entrySet()) {
                 requireLabel(label.getKey(), label.getValue());
             }
             if (!seen.add(limit.getLabelSet())) {
-                throw invalid("A label set is a unique combination of label-value pairs, and "
+                throw invalid(LABEL_SET, "A label set is a unique combination of label-value pairs, and "
                         + limit.getLabelSet() + " is given more than once.");
             }
         }
@@ -713,14 +940,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /** A label as the model's LabelSet documents it. */
     private static void requireLabel(String name, String value) {
         if (name == null || !LABEL_NAME.matcher(name).matches()) {
-            throw invalid("Label name " + name + " must match " + LABEL_NAME.pattern() + ".");
+            throw invalid(LABEL_SET, "Label name " + name + " must match " + LABEL_NAME.pattern() + ".");
         }
         if (value == null || value.isBlank() || value.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
-            throw invalid("The value of label " + name + " must be ASCII characters, not control characters, with at"
-                    + " least one that is not whitespace.");
+            throw invalid(LABEL_SET, "The value of label " + name + " must be ASCII characters, not control"
+                    + " characters, with at least one that is not whitespace.");
         }
         if ("__name__".equals(name) && !METRIC_NAME.matcher(value).matches()) {
-            throw invalid("The metric name " + value + " must match " + METRIC_NAME.pattern() + ".");
+            throw invalid(LABEL_SET, "The metric name " + value + " must match " + METRIC_NAME.pattern() + ".");
         }
     }
 
@@ -905,23 +1132,158 @@ public class ApsService implements TagHandler, StoredResourceArns {
      */
     private RequestReceipt once(String region, String workspaceId, String operation, String clientToken,
                                 String request, Supplier<RequestReceipt> act) {
+        return once(region, workspaceId, operation, clientToken, request, act, null);
+    }
+
+    /** As above, kept pending while it runs, with {@code recovery} telling a retry of it interrupted what it did. */
+    private RequestReceipt once(String region, String workspaceId, String operation, String clientToken,
+                                String request, Supplier<RequestReceipt> act, Recovery recovery) {
         if (clientToken == null) {
             return act.get();
         }
+        ApsRequestShapes.checkClientToken(operation, clientToken);
         describeWorkspace(region, workspaceId);
-        String receiptKey = key(region, workspaceId) + "::" + operation + "::" + clientToken;
+        return once(receiptKey(region, workspaceId, operation, clientToken), request, act, recovery);
+    }
+
+    private static String receiptKey(String region, String workspaceId, String operation, String clientToken) {
+        return key(region, workspaceId) + "::" + operation + "::" + clientToken;
+    }
+
+    /**
+     * Completes, with {@code answer}, the receipt of the request {@code clientToken} made as {@code operation} if it is
+     * still pending: what that request did is about to be changed or removed, so its retry answers it from then on
+     * rather than making it again.
+     */
+    private void settlePending(String region, String workspaceId, String operation, String clientToken,
+                               RequestReceipt answer) {
+        if (clientToken == null) {
+            return;
+        }
+        String receiptKey = receiptKey(region, workspaceId, operation, clientToken);
+        receipts.get(receiptKey).filter(RequestReceipt::isPending).ifPresent(pending -> {
+            answer.setRequest(pending.getRequest());
+            receipts.put(receiptKey, answer);
+        });
+    }
+
+    /**
+     * As above, with the receipt kept under {@code receiptKey}. With a {@code recovery}, the receipt is kept pending
+     * before {@code act} runs, with the mark {@code recovery} gives, and completed with what it answered after: a stop
+     * or a failed write between the change and its receipt leaves the pending one, persistent and WAL storage writing
+     * each change in turn. A retry of it answers what {@code recovery} tells the request did, and runs it again only
+     * where it tells it never ran, so a retry neither repeats a change nor undoes a later request. A refusal changes
+     * nothing, and the token is free again.
+     */
+    private RequestReceipt once(String receiptKey, String request, Supplier<RequestReceipt> act, Recovery recovery) {
         Optional<RequestReceipt> receipt = receipts.get(receiptKey);
-        if (receipt.isPresent()) {
-            if (!request.equals(receipt.get().getRequest())) {
-                throw new AwsException("ConflictException",
-                        "clientToken has already been used with a different request.", 409);
-            }
+        if (receipt.isPresent() && !request.equals(receipt.get().getRequest())) {
+            throw new AwsException("ConflictException",
+                    "clientToken has already been used with a different request.", 409);
+        }
+        if (receipt.isPresent() && !receipt.get().isPending()) {
             return receipt.get();
         }
-        RequestReceipt answered = act.get();
+        RequestReceipt answered = receipt.isPresent() && recovery != null
+                ? recovery.settled().apply(receipt.get().getMark()) : null;
+        if (answered == null) {
+            if (recovery != null) {
+                RequestReceipt pending = new RequestReceipt();
+                pending.setRequest(request);
+                pending.setPending(true);
+                pending.setMark(recovery.mark().get());
+                receipts.put(receiptKey, pending);
+            }
+            try {
+                answered = act.get();
+            } catch (AwsException refused) {
+                if (recovery != null) {
+                    receipts.delete(receiptKey);
+                }
+                throw refused;
+            }
+        }
         answered.setRequest(request);
         receipts.put(receiptKey, answered);
         return answered;
+    }
+
+    /**
+     * How a retry of an interrupted request tells what it did. {@code mark} gives what the request needs kept of its
+     * resource as it is before it runs, null for none, kept in the pending receipt. {@code settled} gives, from that
+     * mark and the resource as it is now, the answer of a request that ran, or null for one that never ran, to run
+     * again.
+     */
+    private record Recovery(Supplier<String> mark, Function<String, RequestReceipt> settled) { }
+
+    /**
+     * The recovery of a delete of the resource {@code createdAt} gives the time of: done once the resource it found is
+     * gone, or made again since, so its retry never deletes a resource made after it.
+     */
+    private static Recovery removal(Supplier<Optional<Instant>> createdAt) {
+        Supplier<String> mark = () -> createdAt.get().map(Instant::toString).orElse(null);
+        return new Recovery(mark,
+                before -> before != null && !before.equals(mark.get()) ? new RequestReceipt() : null);
+    }
+
+    /**
+     * The recovery of a create, put or update whose resource keeps the clientToken of the request that last wrote it:
+     * {@code answerIfWritten} gives the answer while the resource still keeps the retried request's token, so it ran.
+     * Otherwise it never ran, as a later write completes the pending receipt of the one it replaces before it writes,
+     * and it runs again.
+     */
+    private static Recovery written(Supplier<Optional<RequestReceipt>> answerIfWritten) {
+        return new Recovery(() -> null, before -> answerIfWritten.get().orElse(null));
+    }
+
+    /**
+     * A request that carries a rules file or an alert manager definition, by a digest of its members, so its receipt
+     * keeps no second copy of the file.
+     */
+    private static String digest(Map<String, Object> request) {
+        return Digests.sha256Hex(ApsRequestShapes.fingerprint(request));
+    }
+
+    private static String definitionDigest(String encodedData) {
+        Map<String, Object> request = new HashMap<>();
+        request.put("data", encodedData);
+        return digest(request);
+    }
+
+    private String namespaceArn(String region, String workspaceId, String name) {
+        return regionResolver.buildArn("aps", region, NAMESPACE_PREFIX + workspaceId + "/" + name);
+    }
+
+    private static RequestReceipt namespaceReceipt(RuleGroupsNamespace namespace) {
+        RequestReceipt receipt = new RequestReceipt(namespace.getStatus(), namespace.getStatusReason(), null);
+        receipt.setTags(namespace.getTags() == null ? null : new HashMap<>(namespace.getTags()));
+        return receipt;
+    }
+
+    /** What a create or put of the namespace answered, from its receipt. */
+    private RuleGroupsNamespace namespaceAnswer(String region, String workspaceId, String name,
+                                                RequestReceipt receipt) {
+        RuleGroupsNamespace answer = new RuleGroupsNamespace();
+        answer.setName(name);
+        answer.setWorkspaceId(workspaceId);
+        answer.setArn(namespaceArn(region, workspaceId, name));
+        answer.setStatus(receipt.getStatus());
+        answer.setStatusReason(receipt.getStatusReason());
+        answer.setTags(receipt.getTags());
+        return answer;
+    }
+
+    private static RequestReceipt definitionReceipt(AlertManagerDefinition definition) {
+        return new RequestReceipt(definition.getStatus(), definition.getStatusReason(), null);
+    }
+
+    /** What a create or put of the definition answered, from its receipt. */
+    private static AlertManagerDefinition definitionAnswer(String workspaceId, RequestReceipt receipt) {
+        AlertManagerDefinition answer = new AlertManagerDefinition();
+        answer.setWorkspaceId(workspaceId);
+        answer.setStatus(receipt.getStatus());
+        answer.setStatusReason(receipt.getStatusReason());
+        return answer;
     }
 
     // ── Resource policy ──
@@ -937,7 +1299,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                                                          String revisionId, String clientToken) {
         describeWorkspace(region, workspaceId);
         if (!JsonDocuments.isObject(policyDocument)) {
-            throw ApsRequestShapes.validation("The policy document must be a JSON object.", "FIELD_VALIDATION_FAILED");
+            throw invalid("policyDocument", "The policy document must be a JSON object.");
         }
         return once(region, workspaceId, PUT_POLICY, clientToken, policyDocument, () -> {
             String key = key(region, workspaceId);
@@ -1322,19 +1684,19 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     private static void requireAccepted(String refusal) {
         if (refusal != null) {
-            throw invalid(refusal);
+            throw invalid("data", refusal);
         }
     }
 
     private String definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
-            throw invalid("data must not be empty.");
+            throw invalid("data", "data must not be empty.");
         }
         byte[] file = decode(encodedData);
         ApsAlertManagerDefinitionFile.Size size = ApsAlertManagerDefinitionFile.size(file,
                 ApsQuotas.table().value(CortexLimits.ROUTE_NODES));
-        requireWithinQuota(CortexLimits.INHIBITION_RULES, size.inhibitionRules(), workspace.getWorkspaceId());
-        requireWithinQuota(CortexLimits.ROUTE_NODES, size.routeNodes(), workspace.getWorkspaceId());
+        requireWithinQuota(CortexLimits.INHIBITION_RULES, size.inhibitionRules(), workspace.getWorkspaceId(), "data");
+        requireWithinQuota(CortexLimits.ROUTE_NODES, size.routeNodes(), workspace.getWorkspaceId(), "data");
         return ApsAlertManagerDefinitionFile.forCortex(file, flociEndpoint.get(), workspaceKey(workspace));
     }
 
@@ -1359,8 +1721,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         byte[] data = decode(encodedData);
         long maxSize = CortexLimits.bytes(ApsQuotas.table(), CortexLimits.RULES_FILE_SIZE);
         if (data.length > maxSize) {
-            throw invalid("The rule groups namespace definition file is " + data.length + " bytes; at most " + maxSize
-                    + " are accepted.");
+            throw invalid("data", "The rule groups namespace definition file is " + data.length + " bytes; at most "
+                    + maxSize + " are accepted.");
         }
         return ApsRulesFile.parse(data);
     }
@@ -1385,7 +1747,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 rules += storedRules(other).rules();
             }
         }
-        requireWithinQuota(CortexLimits.RULES_PER_WORKSPACE, rules, workspaceId);
+        requireWithinQuota(CortexLimits.RULES_PER_WORKSPACE, rules, workspaceId, null);
     }
 
     /** Refuses a rule group evaluated more often than AMP's minimum rule evaluation interval allows. */
@@ -1398,29 +1760,32 @@ public class ApsService implements TagHandler, StoredResourceArns {
             if (group.interval() != null && !group.interval().isZero() && group.interval().compareTo(minimum) < 0) {
                 refuse(quota, CortexLimits.RULE_EVALUATION_INTERVAL + " is " + minimum.toSeconds() + " seconds: the "
                         + "rule group " + group.name() + " is evaluated every " + group.interval().toMillis()
-                        + " milliseconds.", workspaceId);
+                        + " milliseconds.", workspaceId, "data");
             }
         }
     }
 
     /**
      * Refuses a value past one of AMP's quotas: as a quota exceeded when it is adjustable, naming its code, and
-     * otherwise as invalid. {@code workspaceId} is the workspace it is counted in, or null for a count of workspaces.
+     * otherwise as invalid. {@code workspaceId} is the workspace it is counted in, or null for a count of workspaces;
+     * {@code field} is the request member the value is, or null for a count across the workspace or Region.
      */
-    private static void requireWithinQuota(String quotaName, long value, String workspaceId) {
+    private static void requireWithinQuota(String quotaName, long value, String workspaceId, String field) {
         ApsQuotas.Quota quota = ApsQuotas.table().quota(quotaName);
         if (value > quota.value()) {
-            refuse(quota, quotaName + " is " + quota.value() + ": " + value + " exceeds it.", workspaceId);
+            refuse(quota, quotaName + " is " + quota.value() + ": " + value + " exceeds it.", workspaceId, field);
         }
     }
 
     /**
      * The refusal of a request past {@code quota}. The quota of a workspace's contents names the workspace as the
      * resource; the workspaces per Region have none to name, which the model's resource members give no source for.
+     * A quota that is not adjustable is a ValidationException of {@code field}, or of the whole request when null.
      */
-    private static void refuse(ApsQuotas.Quota quota, String message, String workspaceId) {
+    private static void refuse(ApsQuotas.Quota quota, String message, String workspaceId, String field) {
         if (!quota.adjustable()) {
-            throw invalid(message);
+            throw field != null ? ApsRequestShapes.invalidField(field, message)
+                    : ApsRequestShapes.validation(message, "OTHER");
         }
         throw new AwsException("ServiceQuotaExceededException", message, 402, workspaceId == null
                 ? Map.of("serviceCode", "aps", "quotaCode", quota.quotaCode())
@@ -1432,7 +1797,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         try {
             return Base64.getDecoder().decode(encodedData);
         } catch (IllegalArgumentException e) {
-            throw invalid("data must be base64-encoded.");
+            throw invalid("data", "data must be base64-encoded.");
         }
     }
 
@@ -1445,8 +1810,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return accountId + "_" + workspaceId;
     }
 
-    private static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
+    private static AwsException invalid(String field, String message) {
+        return ApsRequestShapes.invalidField(field, message);
     }
 
     // ── TagHandler: the shared /tags/{resourceArn} dispatcher routes aps ARNs here ──
@@ -1478,8 +1843,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         // (case-insensitive, matching the sibling checks in FisService and BatchService).
         for (String tagKey : tags.keySet()) {
             if (tagKey.regionMatches(true, 0, "aws:", 0, 4)) {
-                throw new AwsException("ValidationException",
-                        "Tag keys must not begin with aws:. Offending key: " + tagKey, 400);
+                throw invalid("tags", "Tag keys must not begin with aws:. Offending key: " + tagKey);
             }
         }
         Taggable taggable = taggableByArn(region, arn);
@@ -1509,12 +1873,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException", "Invalid resource ARN: " + arn, 400);
+            throw invalid(RESOURCE_ARN, "Invalid resource ARN: " + arn);
         }
         if (!"aps".equals(parsed.service()) || !region.equals(parsed.region())
                 || !regionResolver.getAccountId().equals(parsed.accountId())) {
-            throw new AwsException("ValidationException",
-                    "The resource ARN does not belong to this AMP account and region: " + arn, 400);
+            throw invalid(RESOURCE_ARN, "The resource ARN does not belong to this AMP account and region: " + arn);
         }
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
             return scraperTaggable(region, arn, parsed.resourceId());
@@ -1533,12 +1896,17 @@ public class ApsService implements TagHandler, StoredResourceArns {
         if (ids.size() == 2) {
             RuleGroupsNamespace namespace = describeRuleGroupsNamespace(region, ids.get(0), ids.get(1));
             return new Taggable(namespace.getTags(), tags -> {
+                // A create's or put's answer gives the namespace's tags, so its pending receipt keeps the ones it set.
+                settlePending(region, ids.get(0), CREATE_NAMESPACE, namespace.getCreateClientToken(),
+                        namespaceReceipt(namespace));
+                settlePending(region, ids.get(0), PUT_NAMESPACE, namespace.getPutClientToken(),
+                        namespaceReceipt(namespace));
                 namespace.setTags(tags);
                 namespaceStorage.put(namespaceKey(region, ids.get(0), ids.get(1)), namespace);
             });
         }
-        throw new AwsException("ValidationException", "Tags are only supported on AMP workspaces, rule groups "
-                + "namespaces, scrapers and anomaly detectors: " + arn, 400);
+        throw invalid(RESOURCE_ARN, "Tags are only supported on AMP workspaces, rule groups namespaces, scrapers"
+                + " and anomaly detectors: " + arn);
     }
 
     /**
@@ -1549,7 +1917,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private Taggable detectorTaggable(String region, String arn, String resource) {
         String[] ids = resource.split("/", -1);
         if (ids.length != 3) {
-            throw new AwsException("ValidationException", "Invalid anomaly detector ARN: " + arn, 400);
+            throw invalid(RESOURCE_ARN, "Invalid anomaly detector ARN: " + arn);
         }
         describeWorkspace(region, ids[1]);
         String key = ApsAnomalyDetectorStore.key(region, ids[1], ids[2]);
@@ -1740,16 +2108,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static void requireNamespaceName(String name) {
         if (name == null || name.isEmpty() || name.length() > MAX_NAMESPACE_NAME_LENGTH
                 || !NAMESPACE_NAME.matcher(name).matches() || name.indexOf('/') >= 0) {
-            throw new AwsException("ValidationException",
-                    "name must be 1 to " + MAX_NAMESPACE_NAME_LENGTH
-                            + " characters matching " + NAMESPACE_NAME.pattern()
-                            + " and must not contain '/'.", 400);
+            throw invalid("name", "name must be 1 to " + MAX_NAMESPACE_NAME_LENGTH
+                    + " characters matching " + NAMESPACE_NAME.pattern() + " and must not contain '/'.");
         }
     }
 
     private static void requireNamespaceData(String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
-            throw new AwsException("ValidationException", "data must not be empty.", 400);
+            throw invalid("data", "data must not be empty.");
         }
     }
 

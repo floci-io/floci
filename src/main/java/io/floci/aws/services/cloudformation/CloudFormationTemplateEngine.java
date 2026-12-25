@@ -16,6 +16,8 @@ import tools.jackson.databind.node.StringNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -259,6 +261,11 @@ public class CloudFormationTemplateEngine {
     /** Whether any resource of the stack has this physical id. */
     public boolean hasPhysicalId(String physicalId) {
         return physicalIds.containsValue(physicalId);
+    }
+
+    /** The attributes of each of the stack's resources, with the records the stack keeps on them. */
+    public Collection<Map<String, String>> resourceAttributes() {
+        return Collections.unmodifiableCollection(resourceAttributes.values());
     }
 
     /**

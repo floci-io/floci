@@ -13,11 +13,13 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * Answers {@code ApplyGuardrail} against the guardrails the Bedrock control plane stores. Only custom words, regexes
- * and the PII entities whose format can be checked are evaluated; see {@code docs/services/bedrock-runtime.md}.
+ * and the PII entities whose format can be checked are evaluated, and with the semantic checks on denied topics,
+ * content filters, contextual grounding and the PII that needs context; see {@code docs/services/bedrock-runtime.md}.
  */
 @ApplicationScoped
 public class ApplyGuardrailService {
@@ -25,29 +27,42 @@ public class ApplyGuardrailService {
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
     private static final String VALIDATION = "ValidationException";
     private static final String MISSING = "The guardrail identifier or version provided in the request does not exist.";
-    private static final String NO_GROUNDING_SOURCE = "The provided request does not contain the grounding source. "
-            + "Grounding source, query and content to guard are required for Guardrails contextual grounding policy "
-            + "evaluation.";
+    private static final String GROUNDING_REQUIRES = " Grounding source, query and content to guard are required for "
+            + "Guardrails contextual grounding policy evaluation.";
+    private static final String NO_GROUNDING_SOURCE =
+            "The provided request does not contain the grounding source." + GROUNDING_REQUIRES;
+    private static final String NO_QUERY = "The provided request does not contain the query." + GROUNDING_REQUIRES;
     private static final Set<String> NOT_GUARDED = Set.of("grounding_source", "query");
     private static final int CHARACTERS_PER_UNIT = 1000;
     private static final long REGEX_BUDGET_NANOS = 1_000_000_000L;
 
     private final BedrockService bedrockService;
+    private final GuardrailSemanticChecks semanticChecks;
+    private final long regexBudgetNanos;
 
     @Inject
-    public ApplyGuardrailService(BedrockService bedrockService) {
+    public ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks) {
+        this(bedrockService, semanticChecks, REGEX_BUDGET_NANOS);
+    }
+
+    /** {@code regexBudgetNanos} is how long the regexes of one request may run, once the classifier has answered. */
+    ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks,
+            long regexBudgetNanos) {
         this.bedrockService = bedrockService;
+        this.semanticChecks = semanticChecks;
+        this.regexBudgetNanos = regexBudgetNanos;
     }
 
     /**
      * Refuses what ApplyGuardrail would refuse by its path alone, a misshapen guardrail or a version that does not
-     * exist, and, when the guardrail checks grounding, an evaluation that will carry no grounding source.
+     * exist, and, when the guardrail checks grounding, an evaluation that will carry no grounding source, or no query.
      */
-    public void requireGuardrail(String region, String identifier, String version, boolean groundingSource) {
+    public void requireGuardrail(String region, String identifier, String version, boolean groundingSource,
+            boolean query) {
         ApplyGuardrailRequestShapes.checkPath(region, identifier, version);
         Guardrail guardrail = guardrail(region, identifier, version);
-        if (!groundingSource && configured(guardrail.getContextualGroundingPolicy(), "filters")) {
-            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        if (configured(guardrail.getContextualGroundingPolicy(), "filters")) {
+            requireGrounding(groundingSource, query);
         }
     }
 
@@ -57,41 +72,36 @@ public class ApplyGuardrailService {
         ApplyGuardrailRequestShapes.check(region, identifier, version, request);
         Guardrail guardrail = guardrail(region, identifier, version);
         String source = request.path("source").stringValue();
-        if ("OUTPUT".equals(source) && configured(guardrail.getContextualGroundingPolicy(), "filters")
-                && !hasGroundingSource(request.path("content"))) {
-            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        if ("OUTPUT".equals(source) && configured(guardrail.getContextualGroundingPolicy(), "filters")) {
+            requireGrounding(anyQualified(request.path("content"), "grounding_source"),
+                    anyQualified(request.path("content"), "query"));
         }
         boolean full = "FULL".equals(request.path("outputScope").stringValue(null));
 
         ObjectNode assessment = JSON.objectNode();
-        List<String> guarded = new ArrayList<>();
-        int total = 0;
+        Content content = collect(request.path("content"));
+        List<String> guarded = content.guarded();
         List<String> masked = new ArrayList<>();
+        Optional<GuardrailSemanticVerdict> verdict = semanticChecks.assess(guardrail, source, content);
         GuardrailTextMatcher matcher = new GuardrailTextMatcher(guardrail.getWordPolicy(),
-                guardrail.getSensitiveInformationPolicy(), source, full, started + REGEX_BUDGET_NANOS);
-        for (JsonNode block : request.path("content")) {
-            String text = block.path("text").path("text").stringValue(null);
-            if (text == null) {
-                continue;
-            }
-            total += characters(text);
-            if (!guardedBlock(block.path("text").path("qualifiers"))) {
-                continue;
-            }
-            guarded.add(text);
+                guardrail.getSensitiveInformationPolicy(), source, full, System.nanoTime() + regexBudgetNanos);
+        verdict.ifPresent(checked -> matcher.addContextPii(checked.piiMatches()));
+        for (String text : guarded) {
             masked.add(matcher.match(text));
         }
         matcher.report(assessment);
-        if (full) {
+        if (verdict.isPresent()) {
+            verdict.get().report(assessment, full);
+        } else if (full) {
             reportTopics(guardrail.getTopicPolicy(), source, assessment);
         }
-        boolean blocked = matcher.blocked();
+        boolean blocked = matcher.blocked() || verdict.map(GuardrailSemanticVerdict::blocked).orElse(false);
         boolean anonymized = matcher.anonymized();
 
-        ObjectNode usage = usage(guardrail, guarded, matcher);
+        ObjectNode usage = usage(guardrail, source, guarded, matcher);
         ObjectNode coverage = JSON.objectNode();
         int guardedCharacters = guarded.stream().mapToInt(ApplyGuardrailService::characters).sum();
-        coverage.putObject("textCharacters").put("guarded", guardedCharacters).put("total", total);
+        coverage.putObject("textCharacters").put("guarded", guardedCharacters).put("total", content.characters());
 
         ObjectNode response = JSON.objectNode();
         response.set("usage", usage);
@@ -146,6 +156,40 @@ public class ApplyGuardrailService {
         return guardrail;
     }
 
+    /**
+     * The text of an ApplyGuardrail request's blocks: what is guarded, what is qualified {@code grounding_source} or
+     * {@code query}, and the characters of all of it.
+     */
+    record Content(List<String> guarded, List<String> groundingSources, List<String> queries, int characters) {
+    }
+
+    /** Sorts the text blocks of {@code content}; a block with several qualifiers goes to each list that fits. */
+    static Content collect(JsonNode content) {
+        List<String> guarded = new ArrayList<>();
+        List<String> sources = new ArrayList<>();
+        List<String> queries = new ArrayList<>();
+        int characters = 0;
+        for (JsonNode block : content) {
+            String text = block.path("text").path("text").stringValue(null);
+            if (text == null) {
+                continue;
+            }
+            characters += characters(text);
+            JsonNode qualifiers = block.path("text").path("qualifiers");
+            if (guardedBlock(qualifiers)) {
+                guarded.add(text);
+            }
+            for (JsonNode qualifier : qualifiers) {
+                switch (qualifier.stringValue("")) {
+                    case "grounding_source" -> sources.add(text);
+                    case "query" -> queries.add(text);
+                    default -> { }
+                }
+            }
+        }
+        return new Content(guarded, sources, queries, characters);
+    }
+
     /** A block with no qualifier, or qualified {@code guard_content}, is guarded; grounding sources and queries are not. */
     static boolean guardedBlock(JsonNode qualifiers) {
         if (!qualifiers.isArray() || qualifiers.isEmpty()) {
@@ -170,13 +214,31 @@ public class ApplyGuardrailService {
         return grounding;
     }
 
-    /** Whether a text block is qualified {@code grounding_source}, the text a grounding check scores against. */
-    private static boolean hasGroundingSource(JsonNode content) {
+    /** The source is refused before the query, as the text of each was recorded. */
+    private static void requireGrounding(boolean groundingSource, boolean query) {
+        if (!groundingSource) {
+            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        }
+        if (!query) {
+            throw new AwsException(VALIDATION, NO_QUERY, 400);
+        }
+    }
+
+    /** Whether a text block of {@code content} is qualified {@code name}. */
+    private static boolean anyQualified(JsonNode content, String name) {
         for (JsonNode block : content) {
-            for (JsonNode qualifier : block.path("text").path("qualifiers")) {
-                if ("grounding_source".equals(qualifier.stringValue(""))) {
-                    return true;
-                }
+            if (hasQualifier(block.path("text").path("qualifiers"), name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether one block's {@code qualifiers} include {@code name}. */
+    static boolean hasQualifier(JsonNode qualifiers, String name) {
+        for (JsonNode qualifier : qualifiers) {
+            if (name.equals(qualifier.stringValue(""))) {
+                return true;
             }
         }
         return false;
@@ -188,26 +250,54 @@ public class ApplyGuardrailService {
 
     /**
      * One unit per started 1,000 guarded characters for each policy configured, for PII entities only when one applies
-     * to the source, and for regexes only once one matched.
+     * to the source, for content filters only when one looks at the source, for regexes only once one matched, and for
+     * grounding on an output only, at least one unit.
      */
-    private static ObjectNode usage(Guardrail guardrail, List<String> guarded, GuardrailTextMatcher matcher) {
+    private static ObjectNode usage(Guardrail guardrail, String source, List<String> guarded,
+            GuardrailTextMatcher matcher) {
         int units = guarded.stream().mapToInt(text -> (characters(text) + CHARACTERS_PER_UNIT - 1) / CHARACTERS_PER_UNIT)
                 .sum();
         JsonNode words = guardrail.getWordPolicy();
         return JSON.objectNode()
                 .put("topicPolicyUnits", configured(guardrail.getTopicPolicy(), "topics") ? units : 0)
-                .put("contentPolicyUnits", configured(guardrail.getContentPolicy(), "filters") ? units : 0)
+                .put("contentPolicyUnits", contentPolicyApplies(guardrail, source) ? units : 0)
                 .put("wordPolicyUnits",
                         configured(words, "words") || configured(words, "managedWordLists") ? units : 0)
                 .put("sensitiveInformationPolicyUnits", matcher.piiApplies() ? units : 0)
                 .put("sensitiveInformationPolicyFreeUnits", matcher.regexDetected() ? units : 0)
-                .put("contextualGroundingPolicyUnits", 0)
+                .put("contextualGroundingPolicyUnits",
+                        "OUTPUT".equals(source) && configured(guardrail.getContextualGroundingPolicy(), "filters")
+                                ? Math.max(units, 1) : 0)
                 .put("contentPolicyImageUnits", 0)
                 .put("automatedReasoningPolicyUnits", 0)
                 .put("automatedReasoningPolicies", 0);
     }
 
-    /** Topics are not evaluated, so under {@code FULL} each one enabled for {@code source} is reported not detected. */
+    /** Whether a content filter of {@code guardrail} looks at {@code source}, which bills the content units. */
+    private static boolean contentPolicyApplies(Guardrail guardrail, String source) {
+        JsonNode contentPolicy = guardrail.getContentPolicy();
+        for (JsonNode filter : contentPolicy == null ? JSON.arrayNode() : contentPolicy.path("filters")) {
+            if (contentFilterApplies(filter, source)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether {@code filter} looks at the text of the source: a strength above NONE for it, TEXT among its modalities
+     * for it, or none set, and PROMPT_ATTACK on INPUT only.
+     */
+    static boolean contentFilterApplies(JsonNode filter, String source) {
+        String prefix = "INPUT".equals(source) ? "input" : "output";
+        JsonNode modalities = filter.path(prefix + "Modalities");
+        return !("PROMPT_ATTACK".equals(filter.path("type").stringValue("")) && "OUTPUT".equals(source))
+                && !"NONE".equals(filter.path(prefix + "Strength").stringValue("NONE"))
+                && (!modalities.isArray()
+                || modalities.valueStream().anyMatch(modality -> "TEXT".equals(modality.stringValue(""))));
+    }
+
+    /** With the semantic checks off, {@code FULL} reports each topic enabled for {@code source} as not detected. */
     private static void reportTopics(JsonNode topicPolicy, String source, ObjectNode assessment) {
         String enabled = "INPUT".equals(source) ? "inputEnabled" : "outputEnabled";
         ArrayNode topics = JSON.arrayNode();

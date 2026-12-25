@@ -19,6 +19,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 /**
  * The ListContacts {@code Filter}. The fixture is the one the filter was probed with on real SES v2:
@@ -36,7 +37,8 @@ class SesContactFilterServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(), Clock.systemUTC());
+        service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), Clock.systemUTC());
         service.createContactList(LIST, "d", List.of(new Topic("tin", "In", IN, "d"),
                 new Topic("tout", "Out", OUT, "d")), List.of(), REGION);
         contact("c1", false, new TopicPreference("tin", OUT), new TopicPreference("tout", IN));

@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -174,7 +175,7 @@ class EcsServiceTaskOwnershipTest {
         service.reconcileServices();
         assertEquals("STOPPED", reload(service, protectedTask).getLastStatus());
         assertFalse(service.getTaskProtection("mixed-cluster",
-                List.of(protectedTask.getTaskArn()), REGION).getFirst().protectionEnabled());
+                List.of(protectedTask.getTaskArn()), REGION).protectedTasks().getFirst().protectionEnabled());
     }
 
     @Test
@@ -192,11 +193,11 @@ class EcsServiceTaskOwnershipTest {
         Instant before = clock.instant();
         clock.reset();
         ProtectedTask protection = service.updateTaskProtection("default-cluster", List.of(task.getTaskArn()),
-                true, null, REGION).getFirst();
+                true, null, REGION).protectedTasks().getFirst();
         assertTrue(protection.protectionEnabled());
         assertEquals(before.plus(Duration.ofMinutes(120)), protection.expirationDate());
         assertEquals(protection.expirationDate(), service.getTaskProtection("default-cluster",
-                List.of(task.getTaskArn()), REGION).getFirst().expirationDate());
+                List.of(task.getTaskArn()), REGION).protectedTasks().getFirst().expirationDate());
 
         service.stopTask("default-cluster", task.getTaskArn(), "requested by user", REGION);
         assertEquals("STOPPED", reload(service, task).getLastStatus());
@@ -393,7 +394,8 @@ class EcsServiceTaskOwnershipTest {
     }
 
     private static List<EcsTask> allTasks(EcsService service) {
-        return service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION).stream()
+        return Stream.of(REGION, OTHER_REGION)
+                .flatMap(region -> EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", region).stream())
                 .filter(t -> "RUNNING".equals(t.getLastStatus()))
                 .toList();
     }
@@ -406,7 +408,8 @@ class EcsServiceTaskOwnershipTest {
     }
 
     private static EcsTask reload(EcsService service, EcsTask task) {
-        EcsTask found = service.describeTasks(null, List.of(task.getTaskArn()), REGION).getFirst();
+        EcsTask found = service.describeTasks(task.getClusterArn(), List.of(task.getTaskArn()), REGION)
+                .getFirst();
         assertNotNull(found);
         return found;
     }

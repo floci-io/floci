@@ -26,7 +26,6 @@ import java.util.List;
 record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
 
     private static final Logger LOG = Logger.getLogger(S3AclPolicy.class);
-    static final String ALL_USERS_GROUP_URI = "http://acs.amazonaws.com/groups/global/AllUsers";
     private static final String SERVICE = "s3";
 
     /**
@@ -206,8 +205,13 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
     }
 
     record Grantee(String uri, String id) {
-        boolean isAllUsersGroup() {
-            return ALL_USERS_GROUP_URI.equals(uri);
+        /**
+         * Whether the grantee is a predefined group a grant to which admits an unsigned request, as the generated table
+         * gives them from the S3 user guide's ACL overview (the All Users group's "The requests can be signed
+         * (authenticated) or unsigned (anonymous)").
+         */
+        boolean admitsUnsigned() {
+            return IamAuthorizedActions.aclGroupAdmitsUnsigned(uri);
         }
 
         /**

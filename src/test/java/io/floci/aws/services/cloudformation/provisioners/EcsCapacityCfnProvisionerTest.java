@@ -303,6 +303,25 @@ class EcsCapacityCfnProvisionerTest {
     }
 
     @Test
+    void aStrategyTakesItsWeightAndBaseFromParameters() {
+        ObjectNode props = mapper.createObjectNode().put("Cluster", "the-cluster");
+        props.putArray("CapacityProviders").add("FARGATE");
+        ObjectNode item = props.putArray("DefaultCapacityProviderStrategy").addObject()
+                .put("CapacityProvider", "FARGATE");
+        ObjectNode weightRef = item.putObject("Weight").put("Ref", "Weight");
+        ObjectNode baseRef = item.putObject("Base").put("Ref", "Base");
+        CloudFormationTemplateEngine engine = ProvisionContexts.passthroughEngine();
+        when(engine.resolve(weightRef)).thenReturn("3");
+        when(engine.resolve(baseRef)).thenReturn("2");
+
+        provisioner.provision(resource(ASSOCIATIONS_TYPE, "Assoc"), props,
+                new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack"));
+
+        verify(ecs).putClusterCapacityProviders("the-cluster", List.of("FARGATE"),
+                List.of(Map.of("capacityProvider", "FARGATE", "weight", 3, "base", 2)), "us-east-1");
+    }
+
+    @Test
     void unhandledTypeThrows() {
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         assertThrows(IllegalStateException.class,

@@ -845,6 +845,12 @@ floci:
         enabled: false                      # true = run Apache Zeppelin's server on a docker cluster that installs Zeppelin
         # urls: https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz
         # sha512: b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aaca1918757eb15473a2a99d447fa6c317015b
+      oozie:
+        enabled: false                      # true = run Apache Oozie's server on a docker cluster that installs Oozie
+        # urls: https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-5.2.1-2.el8.noarch.rpm
+        # sha512: 85f86241345f3a83d1f4f9ffa23928908d93d7cb9a87e0aa85cae784c9975bb7f4c18d8553cbc9b1dc441cf9f2000cc2129fd9fd9ca56763b77b9d3c0297b873
+        # client-urls: https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm
+        # client-sha512: 47df2f0b4346bf5ab91749027f608112586a7bd12ca5bd1cdae238581a7fee14fb41e62e59ef802340fa023ddca96a55b35837b58b7ef2ebf7f3f719e566becc
       flink:
         enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
         # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
@@ -1140,6 +1146,8 @@ floci:
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
       guardrails:
         enabled: false   # apply Converse's guardrailConfig and InvokeModel's guardrail headers
+        semantic-checks: none   # none, or cli: cli.command's model checks topics, filters, grounding, context PII
+        # semantic-checks-model-id: my-classifier-model   # required, and not an ARN, when semantic-checks is cli
       cli:
         request-timeout-seconds: 300
         max-concurrency: 4     # commands running at once; more requests wait in order

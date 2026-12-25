@@ -98,6 +98,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private static final String HIVECONF_OPTION = "--hiveconf";
     private static final String HIVECONF_SHORT_OPTION = "-hiveconf";
     private static final String SPARK_DEFAULTS_VARIABLE = "FLOCI_SPARK_DEFAULTS";
+    /**
+     * What a command's copy of its Hadoop configuration names the image's own site file by, ahead of its name, which
+     * the file Floci writes in its place takes in through Hadoop's XInclude by that name, relative to the folder.
+     */
+    public static final String ORIGINAL_SITE_PREFIX = "floci-original-";
     private static final String HADOOP_SITE_VARIABLE = "FLOCI_HADOOP_SITE";
     private static final String SPARK_LOG4J2_VARIABLE = "FLOCI_SPARK_LOG4J2";
     private static final String MAPRED_SITE_VARIABLE = "FLOCI_MAPRED_SITE";
@@ -303,8 +308,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  site() {",
             "    include=",
             "    if [ -f \"$hadoop_conf/$1\" ]; then",
-            "      mv \"$hadoop_conf/$1\" \"$hadoop_conf/floci-original-$1\"",
-            "      include=\"<xi:include href=\\\"floci-original-$1\\\"/>\"",
+            "      mv \"$hadoop_conf/$1\" \"$hadoop_conf/" + ORIGINAL_SITE_PREFIX + "$1\"",
+            "      include=\"<xi:include href=\\\"" + ORIGINAL_SITE_PREFIX + "$1\\\"/>\"",
             "    fi",
             "    printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' \"$include\" \"$2\""
                     + " '</configuration>' > \"$hadoop_conf/$1\"",
@@ -1657,10 +1662,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * a runtime role's jobs "can't ... use the EC2 instance profile of the cluster".
      */
     static String flinkSite(Job job, String endpoint, List<String> awsEnvironment) {
-        List<String> classPath = new ArrayList<>(List.of("$HADOOP_CONF_DIR"));
-        classPath.addAll(hadoopLayout(hadoopRoot(job)));
         List<String> lines = new ArrayList<>();
-        lines.add("flink.yarn.application.classpath: " + String.join(",", classPath));
+        lines.add("flink.yarn.application.classpath: " + yarnApplicationClassPath(job.releaseLabel()));
         lines.add("jobmanager.archive.fs.dir: hdfs://" + FLINK_COMPLETED_JOBS);
         s3Settings(job.region(), endpoint).forEach((key, value) -> lines.add(key + ": " + value));
         for (String variable : awsEnvironment) {
@@ -1689,10 +1692,25 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return String.join(",", environment);
     }
 
-    // Where the Hadoop of a job's cluster's nodes is in its image: an emr-spark-* release's in the folder EmrReleaseImages
-    // keeps it apart in.
+    /**
+     * The {@code yarn.application.classpath} with which a YARN container on a cluster of {@code releaseLabel} finds
+     * Hadoop in its nodes' layout, which the setting's default does not name: the node's Hadoop configuration, then
+     * Hadoop's folders.
+     */
+    public static String yarnApplicationClassPath(String releaseLabel) {
+        List<String> classPath = new ArrayList<>(List.of("$HADOOP_CONF_DIR"));
+        classPath.addAll(hadoopLayout(hadoopRoot(releaseLabel)));
+        return String.join(",", classPath);
+    }
+
     private static String hadoopRoot(Job job) {
-        return sparkRuntime(job.releaseLabel()) ? "/opt" : "/usr/lib";
+        return hadoopRoot(job.releaseLabel());
+    }
+
+    // Where the Hadoop of a cluster's nodes is in the image of its release: an emr-spark-* release's in the folder
+    // EmrReleaseImages keeps it apart in.
+    private static String hadoopRoot(String releaseLabel) {
+        return sparkRuntime(releaseLabel) ? "/opt" : "/usr/lib";
     }
 
     /** The JVM options that open to Hadoop's classes the packages it reaches into, which Java 8 ignores. */

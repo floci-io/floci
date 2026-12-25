@@ -28,6 +28,7 @@ import java.util.concurrent.Future;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -190,9 +191,8 @@ class ApsAnomalyDetectorServiceTest {
         AwsException refused = assertThrows(AwsException.class, () -> service.createAnomalyDetector(REGION,
                 workspaceId, request("raw", "rate(requests_total[5m])")));
 
-        assertEquals("ValidationException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("aggregation operator"), refused.getMessage());
-        assertEquals(Map.of("reason", "FIELD_VALIDATION_FAILED"), refused.getExtendedData());
+        assertInvalidField("configuration.randomCutForest.query", refused);
         assertTrue(scheduled.isEmpty());
     }
 

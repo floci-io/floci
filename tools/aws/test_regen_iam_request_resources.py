@@ -6182,6 +6182,136 @@ def test_a_statement_resource_names_its_member_verb_and_every_variable_of_its_ty
         assert r._resource_problems("dynamodb:BatchExecuteStatement", bad, {"index", "table"}, TABLES_FORMATS)
 
 
+BULK_FORMATS = {**TABLES_FORMATS,
+                "bulk-operation": "arn:${Partition}:dynamodb:${Region}:${Account}:bulk-operation/${BulkOperationId}"}
+BULK_ACTIONS = {"dynamodb:StartBulkPutItems": [], "dynamodb:StartBulkOperation": ["bulk-operation"],
+                "dynamodb:BulkPutItems": ["table"], "dynamodb:DescribeBulkOperation": ["bulk-operation"],
+                "dynamodb:RestoreTableToPointInTime": ["table"], "dynamodb:PutItem": ["table"],
+                "dynamodb:GetItem": ["table"], "dynamodb:CreateTableReplica": ["table"]}
+BULK_SOURCE = {"actionTable": {"lead": "Bulk put items requires the following IAM actions.", "rows": [
+    {"action": "dynamodb:StartBulkOperation", "scope": "bulk-operation/*",
+     "description": "Required to start a bulk put items operation."},
+    {"action": "dynamodb:BulkPutItems", "scope": "The target table",
+     "description": "Required to write items to the target table during a bulk put items operation."},
+    {"action": "dynamodb:DescribeBulkOperation", "scope": "The operation ARN",
+     "description": "Required to monitor an operation."}]}}
+RESTORE_NOTES = [{"text": "DynamoDB RestoreTableToPointInTime permissions are necessary on the source table, and "
+                          "DynamoDB read and write permissions on the target table are necessary for restore "
+                          "functionality.", "code": []},
+                 {"text": "You can't grant permissions for the ListBackups action on a specific table.", "code": []}]
+RESTORE_SOURCE = {"policyNotes": {"examples": [
+    {"heading": "Example 1", "lead": {"text": "Allows the CreateBackup action:", "code": ["CreateBackup"]},
+     "statements": [{"effect": "Allow", "actions": ["dynamodb:CreateBackup", "dynamodb:PutItem", "dynamodb:GetItem"],
+                     "resources": ["*"]}], "notes": RESTORE_NOTES},
+    {"heading": "Example 5", "lead": {"text": "Allows DescribeBackup and denies DeleteBackup:",
+                                      "code": ["DescribeBackup", "DeleteBackup"]},
+     "statements": [{"effect": "Allow", "actions": ["dynamodb:DescribeBackup"], "resources": ["*"]},
+                    {"effect": "Allow", "actions": ["dynamodb:PutItem", "dynamodb:GetItem"], "resources": ["*"]},
+                    {"effect": "Deny", "actions": ["dynamodb:DeleteBackup"], "resources": ["*"]}],
+     "notes": RESTORE_NOTES[:1]}]}}
+
+
+def bulk_model() -> dict:
+    """A model shaped as DynamoDB's bulk put items and restores: a table named by its name or ARN, a source and a target
+    table, and a request naming no table."""
+    shapes = {"TableArn": {"type": "string"}, "TableName": {"type": "string"}, "ClientToken": {"type": "string"},
+              "StartBulkPutItemsInput": {"type": "structure", "members": {"TableName": {"shape": "TableArn"},
+                                                                          "ClientToken": {"shape": "ClientToken"}}},
+              "RestoreTableToPointInTimeInput": {"type": "structure", "members": {
+                  "SourceTableName": {"shape": "TableName"}, "TargetTableName": {"shape": "TableName"}}},
+              "ListTablesInput": {"type": "structure", "members": {"ClientToken": {"shape": "ClientToken"}}}}
+    operations = {name: {"name": name, "input": {"shape": f"{name}Input"}}
+                  for name in ("StartBulkPutItems", "RestoreTableToPointInTime", "ListTables")}
+    return {"metadata": {"apiVersion": "2012-08-10", "protocol": "json", "endpointPrefix": "dynamodb"},
+            "operations": operations, "shapes": shapes}
+
+
+def test_an_operation_authorized_by_a_vendored_tables_actions_is_checked_as_each_on_its_scope():
+    models = {"dynamodb": bulk_model()}
+    expected = ([{"type": "bulk-operation", "fill": {}, "action": "dynamodb:StartBulkOperation"},
+                 {"type": "table", "fill": {"TableName": "TableName"}, "action": "dynamodb:BulkPutItems"}],
+                {"dynamodb:StartBulkOperation": ["bulk-operation"], "dynamodb:BulkPutItems": ["table"]})
+    listed = {"dynamodb:BulkPutItems", "dynamodb:StartBulkOperation"}
+    assert r.action_table_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], BULK_SOURCE,
+                                    BULK_ACTIONS, listed, BULK_FORMATS, models) == expected
+    # --check gives the actions the file records, the operation's own among them.
+    assert r.action_table_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], BULK_SOURCE,
+                                    BULK_ACTIONS, listed | {"dynamodb:StartBulkPutItems"}, BULK_FORMATS,
+                                    models) == expected
+    # An operation checked as an action of the table, or authorized by one outside it too, is left as it is.
+    named = [{"types": ["bulk-operation"], "arn": "BulkOperationArn"}]
+    assert r.action_table_resources("dynamodb:DescribeBulkOperation", "dynamodb:DescribeBulkOperation", named,
+                                    BULK_SOURCE, BULK_ACTIONS, {"dynamodb:DescribeBulkOperation"}, BULK_FORMATS,
+                                    models) == (named, None)
+    assert r.action_table_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], BULK_SOURCE,
+                                    BULK_ACTIONS, listed | {"dynamodb:PutItem"}, BULK_FORMATS, models) == ([], None)
+
+
+@pytest.mark.parametrize("operation, resources, lead", [
+    ("dynamodb:StartImport", [], "Bulk put items requires the following IAM actions."),
+    ("dynamodb:StartBulkPutItems", [{"type": "table", "fill": {"TableName": "TableName"}}],
+     "Bulk put items requires the following IAM actions."),
+    ("dynamodb:StartBulkPutItems", [], "Bulk put items needs the following IAM actions."),
+])
+def test_a_vendored_tables_actions_authorizing_an_operation_it_does_not_name_fail_the_generation(operation, resources,
+                                                                                                 lead):
+    source = {"actionTable": dict(BULK_SOURCE["actionTable"], lead=lead)}
+    with pytest.raises(ValueError, match="names no such operation"):
+        r.action_table_resources(operation, operation, resources, source, BULK_ACTIONS,
+                                 {"dynamodb:BulkPutItems", "dynamodb:StartBulkOperation"}, BULK_FORMATS,
+                                 {"dynamodb": bulk_model()})
+
+
+def test_an_operation_a_note_under_vendored_example_policies_names_is_checked_as_their_actions_on_its_scope():
+    models = {"dynamodb": bulk_model()}
+    own = [{"type": "table", "fill": {"TableName": "SourceTableName"}}]
+    listed = {"dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:CreateTableReplica"}
+    assert r.policy_note_resources("dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own,
+                                   RESTORE_SOURCE, BULK_ACTIONS, listed, BULK_FORMATS, models) == (
+        [{"type": "table", "fill": {"TableName": "SourceTableName"}, "action": "dynamodb:RestoreTableToPointInTime"},
+         {"type": "table", "fill": {"TableName": "TargetTableName"}, "action": "dynamodb:PutItem"},
+         {"type": "table", "fill": {"TableName": "TargetTableName"}, "action": "dynamodb:GetItem"}],
+        {"dynamodb:RestoreTableToPointInTime": ["table"], "dynamodb:PutItem": ["table"],
+         "dynamodb:GetItem": ["table"]})
+    assert r.policy_note_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], RESTORE_SOURCE,
+                                   BULK_ACTIONS, listed, BULK_FORMATS, models) == ([], None)
+    # Examples allowing the same actions in another order agree, in the first one's order.
+    examples = RESTORE_SOURCE["policyNotes"]["examples"]
+    reordered = {"policyNotes": {"examples": [examples[0], dict(examples[1], statements=[
+        {"effect": "Allow", "actions": ["dynamodb:GetItem", "dynamodb:PutItem"], "resources": ["*"]}])]}}
+    assert [row["action"] for row in r.policy_note_resources(
+        "dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own, reordered, BULK_ACTIONS,
+        listed, BULK_FORMATS, models)[0]] == ["dynamodb:RestoreTableToPointInTime", "dynamodb:PutItem",
+                                              "dynamodb:GetItem"]
+
+
+def test_vendored_notes_disagreeing_or_naming_an_action_the_reference_does_not_list_fail_the_generation():
+    models = {"dynamodb": bulk_model()}
+    own = [{"type": "table", "fill": {"TableName": "SourceTableName"}}]
+    with pytest.raises(ValueError, match="not all of which"):
+        r.policy_note_resources("dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own,
+                                RESTORE_SOURCE, BULK_ACTIONS, {"dynamodb:PutItem"}, BULK_FORMATS, models)
+    examples = RESTORE_SOURCE["policyNotes"]["examples"]
+    disagreeing = {"policyNotes": {"examples": [examples[0], dict(examples[1], statements=examples[1]["statements"][1:2]
+                                                                  + [{"effect": "Allow", "resources": ["*"],
+                                                                      "actions": ["dynamodb:Scan"]}])]}}
+    with pytest.raises(ValueError, match="not one set of actions"):
+        r.policy_note_resources("dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own,
+                                disagreeing, BULK_ACTIONS, {"dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Scan"},
+                                BULK_FORMATS, models)
+
+
+@pytest.mark.parametrize("operation, action, scope, refusal", [
+    ("dynamodb:StartBulkPutItems", "dynamodb:BulkPutItems", "The operation ARN", "names none of the types"),
+    ("dynamodb:StartBulkPutItems", "dynamodb:BulkPutItems", "index/*", "names none of the types"),
+    ("dynamodb:ListTables", "dynamodb:PutItem", "The target table", "in 0 ways, not one"),
+])
+def test_a_vendored_scope_naming_no_type_of_its_action_or_none_of_the_request_fails_the_generation(operation, action,
+                                                                                                    scope, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        r._scoped_resource(operation, action, scope, BULK_ACTIONS, BULK_FORMATS, {"dynamodb": bulk_model()})
+
+
 # --------------------------------------------------------------------------- #
 # PERMISSION_SOURCES: the vendored IAM identifiers
 # --------------------------------------------------------------------------- #

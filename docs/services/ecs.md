@@ -328,9 +328,16 @@ units reports `"cpu": "0"`, as on AWS.
 A task's `attachments` entry is an `ElasticNetworkInterface` carrying `subnetId`,
 `networkInterfaceId`, `macAddress`, `privateDnsName` and `privateIPv4Address`. `DescribeTasks` and
 `DescribeServices` report tags only when the request asks for them with `include: ["TAGS"]`, as
-`DescribeTaskDefinition` already did. A task `DescribeTasks` cannot resolve comes back as a
-`MISSING` entry in `failures`, which is what the `TasksRunning` and `TasksStopped` waiters treat
-as terminal.
+`DescribeTaskDefinition` already did.
+
+A request names a task by its ID or its full ARN, and finds it only in the `cluster` it gives, or in
+the `default` cluster when it gives none, of its own account and Region. `DescribeTasks`,
+`GetTaskProtection` and `UpdateTaskProtection` report a task they do not find as a
+[`MISSING` entry in `failures`](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/api_failures_messages.html),
+which is what the `TasksRunning` and `TasksStopped` waiters treat as terminal. `StopTask` and
+`ExecuteCommand` answer `InvalidParameterException`. `StopTask`, `ExecuteCommand` and
+`UpdateTaskProtection` also refuse an ARN of another cluster, account or Region or of no task, and
+every operation refuses a cluster ARN of another account or Region.
 
 A created service reports the documented defaults: `propagateTags` is `NONE` and
 `healthCheckGracePeriodSeconds` is `0` when the request sets neither. A `role` is accepted only on
@@ -909,7 +916,10 @@ nothing manages:
 
 #### Unknown services
 
-A service reference that does not resolve is returned in `failures` with
+`UpdateService`, `DeleteService` and the task set operations take a service's name or its full ARN and answer
+`ServiceNotFoundException` when no service of the request's cluster has exactly that name or ARN.
+
+A service reference `DescribeServices` does not resolve is returned in `failures` with
 `reason: MISSING` and the ARN the service would have had, rather than being dropped from
 the response. `DescribeServices` therefore returns partial results instead of erroring, as
 AWS does, and `aws ecs wait services-stable` on a nonexistent service fails immediately

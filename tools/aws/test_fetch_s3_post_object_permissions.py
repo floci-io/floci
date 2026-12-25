@@ -70,6 +70,69 @@ DELETE = """<ul class="itemizedlist"><li class="listitem"><p><b><code class="cod
   versioning-enabled bucket, you must have the <code class="code">s3:DeleteObjectVersion</code>
   permission.</p></li></ul>"""
 
+GROUPS = """<p>Amazon S3 has a set of predefined groups. Amazon S3 provides the following
+  predefined groups:</p>
+<div class="itemizedlist">
+<ul class="itemizedlist"><li class="listitem">
+<p><b><span class="topcom">Authenticated Users
+  group</span></b> &#8211; Represented by
+  <code class="code">http://acs.amazonaws.com/groups/global/AuthenticatedUsers</code>.</p>
+<p>This group represents all AWS accounts. <b>Access permission to this
+  group allows any AWS account to access the resource.</b> However, all
+  requests must be signed (authenticated).</p>
+<div class="awsdocs-note awsdocs-warning"><div class="awsdocs-note-title"></div><div class="awsdocs-note-text"><p>When
+  you grant access to the group, any AWS authenticated user in the world can access your resource.</p></div></div>
+</li><li class="listitem">
+<p><span class="topcom"><b>All Users group</b></span> &#8211;
+  Represented by
+  <code class="code">http://acs.amazonaws.com/groups/global/AllUsers</code>.</p>
+<p><b>Access permission to this group allows anyone in the world access
+  to the resource.</b> The requests can be signed
+  (authenticated) or unsigned (anonymous).</p>
+</li></ul></div>
+"""
+
+DEFAULT = """<p>When you create a bucket or an object, Amazon S3 creates a default ACL that grants the resource
+  owner full control over the resource. This is shown in the following sample bucket ACL:</p>
+<div class="example"><pre class="programlisting"><code class="xml ">&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/"&gt;
+  &lt;Owner&gt;
+    &lt;ID&gt;*** Owner-Canonical-User-ID ***&lt;/ID&gt;
+  &lt;/Owner&gt;
+  &lt;AccessControlList&gt;
+    &lt;Grant&gt;
+      &lt;Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Canonical User"&gt;
+        &lt;ID&gt;*** Owner-Canonical-User-ID ***&lt;/ID&gt;
+      &lt;/Grantee&gt;
+      &lt;Permission&gt;FULL_CONTROL&lt;/Permission&gt;
+    &lt;/Grant&gt;
+  &lt;/AccessControlList&gt;
+&lt;/AccessControlPolicy&gt; </code></pre></div>
+"""
+
+CANNED = """<table id="d0e5"><thead>
+<tr><th>Canned ACL</th><th>Applies to</th><th>Permissions added to ACL</th></tr></thead>
+<tr>
+<td tabindex="-1"><code class="code">public-read</code></td>
+<td tabindex="-1">Bucket and object</td>
+<td tabindex="-1">Owner gets <code class="code">FULL_CONTROL</code>. The <code class="code">AllUsers</code> group (see
+  <a href="#specifying-grantee">Who is a grantee?</a>) gets <code class="code">READ</code> access. </td>
+</tr>
+<tr>
+<td tabindex="-1"><code class="code">bucket-owner-read</code></td>
+<td tabindex="-1">Object</td>
+<td tabindex="-1">Object owner gets <code class="code">FULL_CONTROL</code>. Bucket owner
+  gets <code class="code">READ</code> access. If you specify this canned ACL
+  when creating a bucket, Amazon S3 ignores it.</td>
+</tr>
+</table>
+<p>You specify a canned ACL in your request by using the <code class="code">x-amz-acl</code> request
+  header. When Amazon S3 receives a request with a canned ACL in the request, it adds the
+  predefined grants to the ACL of the resource. </p>
+"""
+
+ACL = GROUPS + DEFAULT + ACL + CANNED
+
 PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING, f.DELETE_PAGE: DELETE}
 
 
@@ -130,6 +193,63 @@ def test_reads_the_header_a_put_sends_the_tags_in_where_the_page_says_a_post_sen
         f.read_tagging_header(TAGGING.replace("You specify tags using", "You send tags in"))
 
 
+def test_reads_the_default_acl_each_canned_acl_and_each_predefined_group_as_the_page_gives_them():
+    document = f.build(PAGES.__getitem__)
+    assert document["defaultAcl"] == {
+        "sentence": "When you create a bucket or an object, Amazon S3 creates a default ACL that grants the resource "
+                    "owner full control over the resource.",
+        "owner": ["FULL_CONTROL"]}
+    assert document["cannedAcls"] == {
+        "sentence": "When Amazon S3 receives a request with a canned ACL in the request, it adds the predefined grants "
+                    "to the ACL of the resource.",
+        "rows": [{"acl": "public-read", "appliesTo": "Bucket and object",
+                  "permissions": ["Owner gets FULL_CONTROL.",
+                                  "The AllUsers group (see Who is a grantee?) gets READ access."]},
+                 {"acl": "bucket-owner-read", "appliesTo": "Object",
+                  "permissions": ["Object owner gets FULL_CONTROL.", "Bucket owner gets READ access.",
+                                  "If you specify this canned ACL when creating a bucket, Amazon S3 ignores it."]}]}
+    assert document["predefinedGroups"] == {
+        "sentence": "Amazon S3 provides the following predefined groups:",
+        "groups": [{"group": "Authenticated Users group",
+                    "uri": "http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
+                    "sentences": ["This group represents all AWS accounts.",
+                                  "Access permission to this group allows any AWS account to access the resource.",
+                                  "However, all requests must be signed (authenticated)."]},
+                   {"group": "All Users group", "uri": "http://acs.amazonaws.com/groups/global/AllUsers",
+                    "sentences": ["Access permission to this group allows anyone in the world access to the "
+                                  "resource.",
+                                  "The requests can be signed (authenticated) or unsigned (anonymous)."]}]}
+    assert f.stale(document, {**PAGES, f.ACL_PAGE: ACL.replace("gets <code class=\"code\">READ</code> access. </td>",
+                                                               "gets <code class=\"code\">WRITE</code> access. </td>")})
+
+
+def test_refuses_an_acl_page_whose_default_acl_canned_acls_or_groups_moved():
+    with pytest.raises(ValueError, match="creates with a bucket or an object 0 times"):
+        f.read_default_acl(ACL.replace("creates a default ACL", "makes a default ACL"))
+    with pytest.raises(ValueError, match="no sample ACL granting its owner"):
+        f.read_default_acl(ACL.replace("&lt;ID&gt;*** Owner-Canonical-User-ID ***&lt;/ID&gt;\n      &lt;/Grantee",
+                                       "&lt;ID&gt;*** Other ***&lt;/ID&gt;\n      &lt;/Grantee"))
+    with pytest.raises(ValueError, match="0 canned ACL tables"):
+        f.read_canned_acls(ACL.replace("<th>Applies to</th>", "<th>For</th>"))
+    with pytest.raises(ValueError, match="says 0 times that S3 adds their grants"):
+        f.read_canned_acls(ACL.replace("it adds the\n  predefined grants", "it sets the\n  predefined grants"))
+    with pytest.raises(ValueError, match="not by the URI it is represented by"):
+        f.read_predefined_groups(ACL.replace("&#8211;\n  Represented by", "is"))
+    with pytest.raises(ValueError, match="lists no predefined groups"):
+        f.read_predefined_groups(ACL.replace("provides the following\n  predefined groups:", "has groups."))
+
+
+def test_refuses_a_default_acl_granting_its_owner_a_permission_the_mapping_does_not_map():
+    with pytest.raises(ValueError, match="does not map"):
+        f.build({**PAGES, f.ACL_PAGE: ACL.replace("&lt;Permission&gt;FULL_CONTROL", "&lt;Permission&gt;OWN")}.__getitem__)
+
+
+def test_refuses_a_default_acl_granting_its_owner_less_than_full_control():
+    with pytest.raises(ValueError, match="not every access policy permission its mapping table maps"):
+        weaker = ACL.replace("&lt;Permission&gt;FULL_CONTROL", "&lt;Permission&gt;READ")
+        f.build({**PAGES, f.ACL_PAGE: weaker}.__getitem__)
+
+
 def test_refuses_an_acl_page_without_the_mapping_table():
     with pytest.raises(ValueError, match="layout changed"):
         f.read_acl_permissions(ACL.replace("Mapping of ACL permissions", "ACL permissions"))
@@ -175,3 +295,7 @@ def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_chec
     assert {key: vendored["newObjectsOnly"][key] for key in ("permission", "on")} == {"permission": "WRITE",
                                                                                      "on": "bucket"}
     assert vendored["newObjectsOnly"]["deletions"]["actions"] == ["s3:DeleteObject"]
+    assert vendored["defaultAcl"]["owner"] == ["FULL_CONTROL"]
+    assert {row["acl"] for row in vendored["cannedAcls"]["rows"]} >= {"private", "public-read", "log-delivery-write"}
+    assert {group["uri"].rsplit("/", 1)[-1] for group in vendored["predefinedGroups"]["groups"]} == {
+        "AuthenticatedUsers", "AllUsers", "LogDelivery"}

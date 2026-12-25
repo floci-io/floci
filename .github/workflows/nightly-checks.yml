@@ -79,7 +79,8 @@ jobs:
     # EmrContainersSparkNightlyIntegrationTest's three six-minute methods, eleven-minute method, two-minute setup before
     # each and 21-minute image pull, EmrContainersGatewayNightlyIntegrationTest's twenty-four-minute, seven-minute and
     # eighteen-minute methods and 21-minute image pull, EmrTrinoNightlyIntegrationTest's six seven-minute methods
-    # and ten-minute image pull, and EmrZeppelinNightlyIntegrationTest's thirty-minute method, 252 minutes. docker-e2e
+    # and ten-minute image pull, EmrZeppelinNightlyIntegrationTest's thirty-minute method, and
+    # EmrOozieNightlyIntegrationTest's sixty-minute method, 312 minutes. docker-e2e
     # holds the *DockerNightlyIntegrationTest classes, about 62 minutes for all 142 of them (730 tests) on 2026-12-22.
     # The timeouts are set by hand in select-nightly-checks.sh: a change that adds a check, or raises a bound, raises
     # its group's timeout there too, so a slow check fails with its own message.

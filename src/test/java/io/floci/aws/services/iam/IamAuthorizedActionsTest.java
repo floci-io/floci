@@ -42,6 +42,37 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
     }
 
+    /**
+     * The S3 user guide's ACL overview gives the default ACL as the owner's full control, each canned ACL's grants as
+     * its table does ("The AllUsers group ... gets READ access", "Bucket owner gets READ access. If you specify this
+     * canned ACL when creating a bucket, Amazon S3 ignores it."), and the All Users group, not the Authenticated Users
+     * group, as admitting unsigned requests.
+     */
+    @Test
+    void cannedAclsAndPredefinedGroupsAreAsTheAclOverviewGivesThem() {
+        String allUsers = "http://acs.amazonaws.com/groups/global/AllUsers";
+        assertEquals(List.of(new IamAuthorizedActions.AclGrant("owner", "", List.of("FULL_CONTROL"))),
+                IamAuthorizedActions.defaultAclGrants());
+        assertEquals(List.of(new IamAuthorizedActions.AclGrant("owner", "", List.of("FULL_CONTROL")),
+                        new IamAuthorizedActions.AclGrant("group", allUsers, List.of("READ"))),
+                IamAuthorizedActions.cannedAcl("public-read").orElseThrow().grants());
+        IamAuthorizedActions.CannedAcl bucketOwnerRead = IamAuthorizedActions.cannedAcl("bucket-owner-read")
+                .orElseThrow();
+        assertTrue(bucketOwnerRead.grants().get(1).toBucketOwner());
+        assertEquals(Set.of("bucket"), bucketOwnerRead.ignoredCreating());
+        assertEquals(Set.of(), IamAuthorizedActions.cannedAcl("public-read").orElseThrow().ignoredCreating());
+        assertEquals(Optional.empty(), IamAuthorizedActions.cannedAcl("public-write"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.cannedAcl(null));
+        assertTrue(IamAuthorizedActions.aclGroupAdmitsUnsigned(allUsers));
+        assertFalse(IamAuthorizedActions.aclGroupAdmitsUnsigned(
+                "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"));
+        assertFalse(IamAuthorizedActions.aclGroupAdmitsUnsigned(null));
+        assertTrue(IamAuthorizedActions.aclPermissionCovers("FULL_CONTROL", "READ"));
+        assertTrue(IamAuthorizedActions.aclPermissionCovers("READ", "READ"));
+        assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "FULL_CONTROL"));
+        assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "WRITE"));
+    }
+
     @Test
     void batchOperationsAreAuthorizedAsTheirSingleItemAction() {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessageBatch"));
@@ -375,6 +406,53 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * A DynamoDB UpdateTable adding a replica needs, in the Region of each replica it adds, the action botocore says
+     * that request invokes there, dynamodb:CreateTableReplica, and those the global tables security page lists beside
+     * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region. Each value that is not blank is
+     * the Region itself, one no Region table lists included, and a companion of this kind also giving Regions, or
+     * naming no path or types, is refused.
+     */
+    @Test
+    void aReplicaUpdateNeedsItsActionsInTheReplicasRegion() throws IOException {
+        List<IamAuthorizedActions.Companion> placed = IamAuthorizedActions.companions("dynamodb:UpdateTable").stream()
+                .filter(IamAuthorizedActions.Companion::checkedInRegions).toList();
+        assertEquals(List.of("dynamodb:CreateTableReplica", "dynamodb:CreateTable", "dynamodb:Query", "dynamodb:Scan",
+                "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem",
+                "dynamodb:BatchWriteItem", "dynamodb:UpdateTable"),
+                placed.stream().map(IamAuthorizedActions.Companion::action).toList());
+        for (IamAuthorizedActions.Companion companion : placed) {
+            assertEquals(companion.action().equals("dynamodb:UpdateTable") ? "ReplicaUpdates.*.Update.RegionName"
+                    : "ReplicaUpdates.*.Create.RegionName", companion.member());
+            assertTrue(companion.namesRegion());
+            assertEquals(Map.of(), companion.regions());
+            assertEquals(List.of(), companion.values());
+            assertEquals(List.of("table"), companion.types());
+            assertEquals(Map.of(), companion.keys());
+            assertEquals(List.of("eu-west-1", "us-fake-1", "US-EAST-2"),
+                    companion.regionsNamed(List.of("eu-west-1", "us-fake-1", " ", "US-EAST-2", "eu-west-1")));
+        }
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"dynamodb\": {\"UpdateTable\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": \"dynamodb:A\", "
+                + "\"member\": \"a.b\", \"namesRegion\": true, \"types\": [\"table\"], \"keys\": {}, "
+                + "\"callerPolicyWhenChained\": false}]}}}")).companions().get("dynamodb:UpdateTable").getFirst();
+        assertTrue(parsed.checkedInRegions());
+        assertEquals(List.of("anywhere-1"), parsed.regionsNamed(List.of("anywhere-1")));
+        for (String companion : List.of(
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, "
+                        + "\"regions\": {\"X\": \"us-west-2\"}, \"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"regions\": {}, "
+                        + "\"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"b\", \"namesRegion\": true, \"types\": [\"table\"], "
+                        + "\"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"keys\": {}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {
@@ -594,6 +672,19 @@ class IamAuthorizedActionsTest {
         assertTrue(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObject"));
         assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObjectVersion"));
         assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:PutObject"));
+    }
+
+    /**
+     * The file gives the actions a grant on an object admits for some permission: reading the object and its ACL, and
+     * writing its ACL; no deletion, which only a grant on the bucket admits.
+     */
+    @Test
+    void theFileGivesTheActionsAGrantOnAnObjectAdmits() {
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:GetObject"));
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:GetObjectVersionAcl"));
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:PutObjectAcl"));
+        assertFalse(IamAuthorizedActions.aclObjectGrantAdmits("s3:DeleteObject"));
+        assertFalse(IamAuthorizedActions.aclObjectGrantAdmits("s3:PutObject"));
     }
 
     @Test

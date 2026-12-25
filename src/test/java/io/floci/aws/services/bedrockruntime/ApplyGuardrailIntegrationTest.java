@@ -506,4 +506,15 @@ class ApplyGuardrailIntegrationTest {
                 .post("/guardrail/" + id + "/version/DRAFT/apply")
                 .then().statusCode(400);
     }
+
+    @Test
+    void aContextPiiTypeIsBilledButNeverIntervenesWithTheChecksOff() {
+        String id = withPii(GuardrailPiiEntityType.NAME, GuardrailSensitiveInformationAction.BLOCK).guardrailId();
+
+        ApplyGuardrailResponse response = apply(id, "DRAFT", GuardrailContentSource.INPUT, "I am Jane Doe.");
+
+        assertEquals(GuardrailAction.NONE, response.action());
+        assertEquals(List.of(), piiEntities(response));
+        assertEquals(1, response.usage().sensitiveInformationPolicyUnits());
+    }
 }

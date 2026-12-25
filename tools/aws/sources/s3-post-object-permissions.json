@@ -7,8 +7,8 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
     ],
     "fetcher": "tools/aws/fetch_s3_post_object_permissions.py",
-    "retrieved": "2026-12-23",
-    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only, with the action the DeleteObject page says deleting an object needs, for the deletions the grant allows the bucket and object owners of existing objects."
+    "retrieved": "2026-12-25",
+    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only, with the action the DeleteObject page says deleting an object needs, for the deletions the grant allows the bucket and object owners of existing objects; the default ACL S3 creates and what its sample grants the owner, each canned ACL as the table gives it with the sentence on adding its grants, and each predefined group with its URI and the sentences describing it."
   },
   "postObject": {
     "permission": "WRITE",
@@ -85,5 +85,112 @@
         "s3:DeleteObject"
       ]
     }
+  },
+  "defaultAcl": {
+    "sentence": "When you create a bucket or an object, Amazon S3 creates a default ACL that grants the resource owner full control over the resource.",
+    "owner": [
+      "FULL_CONTROL"
+    ]
+  },
+  "cannedAcls": {
+    "sentence": "When Amazon S3 receives a request with a canned ACL in the request, it adds the predefined grants to the ACL of the resource.",
+    "rows": [
+      {
+        "acl": "private",
+        "appliesTo": "Bucket and object",
+        "permissions": [
+          "Owner gets FULL_CONTROL.",
+          "No one else has access rights (default)."
+        ]
+      },
+      {
+        "acl": "public-read",
+        "appliesTo": "Bucket and object",
+        "permissions": [
+          "Owner gets FULL_CONTROL.",
+          "The AllUsers group (see Who is a grantee?) gets READ access."
+        ]
+      },
+      {
+        "acl": "public-read-write",
+        "appliesTo": "Bucket and object",
+        "permissions": [
+          "Owner gets FULL_CONTROL.",
+          "The AllUsers group gets READ and WRITE access.",
+          "Granting this on a bucket is generally not recommended."
+        ]
+      },
+      {
+        "acl": "aws-exec-read",
+        "appliesTo": "Bucket and object",
+        "permissions": [
+          "Owner gets FULL_CONTROL.",
+          "Amazon EC2 gets READ access to GET an Amazon Machine Image (AMI) bundle from Amazon S3."
+        ]
+      },
+      {
+        "acl": "authenticated-read",
+        "appliesTo": "Bucket and object",
+        "permissions": [
+          "Owner gets FULL_CONTROL.",
+          "The AuthenticatedUsers group gets READ access."
+        ]
+      },
+      {
+        "acl": "bucket-owner-read",
+        "appliesTo": "Object",
+        "permissions": [
+          "Object owner gets FULL_CONTROL.",
+          "Bucket owner gets READ access.",
+          "If you specify this canned ACL when creating a bucket, Amazon S3 ignores it."
+        ]
+      },
+      {
+        "acl": "bucket-owner-full-control",
+        "appliesTo": "Object",
+        "permissions": [
+          "Both the object owner and the bucket owner get FULL_CONTROL over the object.",
+          "If you specify this canned ACL when creating a bucket, Amazon S3 ignores it."
+        ]
+      },
+      {
+        "acl": "log-delivery-write",
+        "appliesTo": "Bucket",
+        "permissions": [
+          "The LogDelivery group gets WRITE and READ_ACP permissions on the bucket.",
+          "For more information about logs, see (Logging requests with server access logging)."
+        ]
+      }
+    ]
+  },
+  "predefinedGroups": {
+    "sentence": "Amazon S3 provides the following predefined groups:",
+    "groups": [
+      {
+        "group": "Authenticated Users group",
+        "uri": "http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
+        "sentences": [
+          "This group represents all AWS accounts.",
+          "Access permission to this group allows any AWS account to access the resource.",
+          "However, all requests must be signed (authenticated)."
+        ]
+      },
+      {
+        "group": "All Users group",
+        "uri": "http://acs.amazonaws.com/groups/global/AllUsers",
+        "sentences": [
+          "Access permission to this group allows anyone in the world access to the resource.",
+          "The requests can be signed (authenticated) or unsigned (anonymous).",
+          "Unsigned requests omit the Authentication header in the request."
+        ]
+      },
+      {
+        "group": "Log Delivery group",
+        "uri": "http://acs.amazonaws.com/groups/s3/LogDelivery",
+        "sentences": [
+          "WRITE permission on a bucket enables this group to write server access logs (see Logging requests with server access logging) to the bucket."
+        ]
+      }
+    ]
   }
 }

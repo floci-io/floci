@@ -449,7 +449,7 @@ stepfunctions-sdk-integrations-fetch: ## Read the AWS SDK services and operation
 stepfunctions-sdk-integrations-verify: ## Fail when the Step Functions guide no longer says what tools/aws/sources/stepfunctions-sdk-integrations.json does (network)
 	$(PYTHON) tools/aws/fetch_stepfunctions_sdk_integrations.py --verify
 
-scheduler-templated-targets-fetch: ## Read the templated targets of EventBridge Scheduler and their operations, as its guide says, into tools/aws/sources/scheduler-templated-targets.json (network; commit the result, then make aws-data-sync-botocore)
+scheduler-templated-targets-fetch: ## Read the templated targets of EventBridge Scheduler, their operations and parameters members, and the dead-letter queue permission, as its guide says, into tools/aws/sources/scheduler-templated-targets.json (network; commit the result, then make aws-data-sync-botocore)
 	$(PYTHON) tools/aws/fetch_scheduler_templated_targets.py
 
 scheduler-templated-targets-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-templated-targets.json does (network)
@@ -1028,6 +1028,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_object_lambda.py tools/aws/fetch_aps_prometheus_routes.py \
 	tools/aws/sources/dynamodb-required-permissions.json tools/aws/fetch_dynamodb_required_permissions.py \
 	tools/aws/test_fetch_dynamodb_required_permissions.py tools/aws/fetch_dynamodb_permissions.py \
+	tools/aws/sources/dynamodb-global-tables-permissions.json tools/aws/fetch_dynamodb_global_tables_permissions.py \
+	tools/aws/test_fetch_dynamodb_global_tables_permissions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/s3-post-object-permissions.json tools/aws/fetch_s3_post_object_permissions.py \

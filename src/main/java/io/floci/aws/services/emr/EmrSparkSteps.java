@@ -457,6 +457,14 @@ final class EmrSparkSteps {
     }
 
     /**
+     * Whether a cluster installs Oozie: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose release notes say "Pig and Oozie are not included".
+     */
+    static boolean installsOozie(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrOozie.APPLICATION);
+    }
+
+    /**
      * Whether a cluster installs Flink: its {@code Applications} name it, unless its release is of the AWS runtime for
      * Apache Spark, whose applications do not include it.
      */
@@ -569,6 +577,19 @@ final class EmrSparkSteps {
      */
     static Map<String, String> zeppelinSite(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, "zeppelin-site");
+    }
+
+    /**
+     * The variables a cluster's {@code oozie-env} exports, its nested {@code export} classification's properties,
+     * which "Change values in Oozie's environment" and go in Oozie's {@code oozie-env.sh}.
+     */
+    static Map<String, String> oozieEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "oozie-env");
+    }
+
+    /** The properties of a cluster's {@code oozie-site}, which "Change values in Oozie's oozie-site.xml file". */
+    static Map<String, String> oozieSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "oozie-site");
     }
 
     /**

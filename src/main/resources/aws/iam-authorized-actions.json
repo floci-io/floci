@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -3262,6 +3262,108 @@
           "member": "ResourcePolicy",
           "callerPolicyWhenChained": false
         }
+      ],
+      "UpdateTable": [
+        {
+          "action": "dynamodb:CreateTableReplica",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:CreateTable",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:Query",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:Scan",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:UpdateItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:PutItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:GetItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DeleteItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:BatchWriteItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:UpdateTable",
+          "member": "ReplicaUpdates.*.Update.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
       ]
     },
     "elasticache": {
@@ -5079,7 +5181,179 @@
     ],
     "ownersOnly": [
       "s3:DeleteObject"
-    ]
+    ],
+    "defaultAcl": [
+      {
+        "owner": "",
+        "permissions": [
+          "FULL_CONTROL"
+        ]
+      }
+    ],
+    "canned": {
+      "private": {
+        "on": [
+          "bucket",
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          }
+        ]
+      },
+      "public-read": {
+        "on": [
+          "bucket",
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          },
+          {
+            "group": "http://acs.amazonaws.com/groups/global/AllUsers",
+            "permissions": [
+              "READ"
+            ]
+          }
+        ]
+      },
+      "public-read-write": {
+        "on": [
+          "bucket",
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          },
+          {
+            "group": "http://acs.amazonaws.com/groups/global/AllUsers",
+            "permissions": [
+              "READ",
+              "WRITE"
+            ]
+          }
+        ]
+      },
+      "aws-exec-read": {
+        "on": [
+          "bucket",
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          },
+          {
+            "named": "Amazon EC2",
+            "permissions": [
+              "READ"
+            ]
+          }
+        ]
+      },
+      "authenticated-read": {
+        "on": [
+          "bucket",
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          },
+          {
+            "group": "http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
+            "permissions": [
+              "READ"
+            ]
+          }
+        ]
+      },
+      "bucket-owner-read": {
+        "on": [
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "object",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          },
+          {
+            "owner": "bucket",
+            "permissions": [
+              "READ"
+            ]
+          }
+        ],
+        "ignoredCreating": [
+          "bucket"
+        ]
+      },
+      "bucket-owner-full-control": {
+        "on": [
+          "object"
+        ],
+        "grants": [
+          {
+            "owner": "object",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          },
+          {
+            "owner": "bucket",
+            "permissions": [
+              "FULL_CONTROL"
+            ]
+          }
+        ],
+        "ignoredCreating": [
+          "bucket"
+        ]
+      },
+      "log-delivery-write": {
+        "on": [
+          "bucket"
+        ],
+        "grants": [
+          {
+            "group": "http://acs.amazonaws.com/groups/s3/LogDelivery",
+            "permissions": [
+              "WRITE",
+              "READ_ACP"
+            ]
+          }
+        ]
+      }
+    },
+    "groups": {
+      "http://acs.amazonaws.com/groups/global/AllUsers": {
+        "unsigned": true
+      },
+      "http://acs.amazonaws.com/groups/global/AuthenticatedUsers": {
+        "unsigned": false
+      },
+      "http://acs.amazonaws.com/groups/s3/LogDelivery": {}
+    }
   },
   "serviceGrants": {
     "aps": {

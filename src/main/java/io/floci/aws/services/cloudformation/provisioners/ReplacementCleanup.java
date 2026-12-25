@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -232,6 +233,16 @@ public final class ReplacementCleanup {
     static boolean hasReplacement(StackResource r) {
         ObjectNode cleanup = read(r);
         return cleanup != null && cleanup.path("displaced").size() > 0;
+    }
+
+    /** Whether the resource with these attributes still owes the entity of this id a delete. */
+    static boolean owesDelete(Map<String, String> attributes, String physicalId) {
+        if (attributes == null) {
+            return false;
+        }
+        StackResource resource = new StackResource();
+        resource.setAttributes(new HashMap<>(attributes));
+        return owedPhysicalIds(resource).contains(physicalId);
     }
 
     /** The physical ids still owed a delete. */

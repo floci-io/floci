@@ -181,7 +181,7 @@ class EcsServiceConnectRoutingServiceTest {
     }
 
     private EcsTask onlyTask() {
-        List<EcsTask> tasks = service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION);
+        List<EcsTask> tasks = EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION);
         assertEquals(1, tasks.size());
         return tasks.getFirst();
     }

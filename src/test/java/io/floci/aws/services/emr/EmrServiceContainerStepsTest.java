@@ -21,6 +21,8 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -32,14 +34,19 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
@@ -2539,69 +2546,160 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
-    void aClusterWithZeppelinRunsNoServerWithIamEnforcementOnWhereItsHostRefusesIt() {
+    void aClusterWithOozieRunsItsServerAsItBecomesReadyWithItsClassificationsAndItsNodesLetItActForItsUsers() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withOozie = fixture.withOozie(false);
+        EmrCluster requested = cluster("oozie", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Spark\"}, {\"Name\": \"Oozie\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "oozie-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"OOZIE_HEAPSIZE": "2048"}}]},
+                 {"Classification": "oozie-site", "Properties": {"oozie.http.port": "11001",
+                  "oozie.service.coord.check.maximum.frequency": "false"}},
+                 {"Classification": "spark-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"PYSPARK_PYTHON": "/usr/bin/python3.11"}}]}]""");
+        String id = withOozie.runJobFlow(requested, REGION).getId();
+        List<Optional<EmrClusterHostRoutes.HostedCluster>> hostedWhileRunning = new ArrayList<>();
+        runner.whileRunning = () -> hostedWhileRunning.add(withOozie.oozieCluster(id));
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(List.of(EmrOozie.COMMAND_FOLDER + "/" + EmrOozie.COMMAND_NAME), job.command());
+        assertTrue(job.runId().startsWith("oozie-" + id + "-"), job.runId());
+        assertEquals(List.of(true), fixture.releaseImages.oozie);
+        // It listens for Floci at the port its oozie-site names, with no time limit.
+        assertEquals(11001, job.listenPort());
+        assertEquals(Duration.ZERO, job.timeout());
+        // Its launchers call it back at its container's name on the cluster's network; the cluster's properties in
+        // its oozie-site's order.
+        Map<String, String> oozieSite = new LinkedHashMap<>();
+        oozieSite.put("oozie.http.port", "11001");
+        oozieSite.put("oozie.service.coord.check.maximum.frequency", "false");
+        assertEquals(EmrOozie.site(oozieSite, EmrServerlessSparkRunner.driverHost(job.runId())),
+                job.environment().get(EmrOozie.SITE_VARIABLE));
+        assertEquals("export OOZIE_HEAPSIZE='2048'", job.environment().get(EmrOozie.ENV_VARIABLE));
+        assertEquals("/user/oozie/share/lib", job.environment().get(EmrOozie.LIBPATH_VARIABLE));
+        // Its launchers find Hadoop in the layout of the nodes of the cluster's release.
+        assertEquals(EmrServerlessSparkRunner.siteProperty(EmrOozie.CLASSPATH_PROPERTY,
+                EmrServerlessSparkRunner.yarnApplicationClassPath(job.releaseLabel())),
+                job.environment().get(EmrOozie.YARN_SITE_VARIABLE));
+        // Its Spark actions get the cluster's spark-env, as a step does.
+        assertEquals("/usr/bin/python3.11", job.environment().get("PYSPARK_PYTHON"));
+        assertEquals(List.of(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING", 11001,
+                null))), hostedWhileRunning);
+        // The NameNode and the ResourceManager let its user act for those whose workflows it runs.
+        assertEquals(EmrOozie.PROXY_USER, fixture.clusterStorage.yarns.get(0).coreSite());
+        // Its server is the cluster's Oozie's alone.
+        assertEquals(Optional.empty(), withOozie.zeppelinCluster(id));
+    }
+
+    /**
+     * A server Floci runs on a cluster as a command, Zeppelin's or Oozie's, as the tests below turn it on for a
+     * fixture: the applications a cluster names to run it, its port, why IAM enforcement refuses it, and the service's
+     * methods that start it and look its cluster up, with what a cluster and its release image record of it.
+     */
+    record ClusterServer(String application, String applications, int port, String refused,
+                         BiFunction<EmrServiceFixture, Boolean, EmrService> enabled,
+                         BiConsumer<EmrService, String> start,
+                         BiFunction<EmrService, String, Optional<EmrClusterHostRoutes.HostedCluster>> hosted,
+                         Predicate<EmrCluster> bootstrapImageHas,
+                         Function<EmrServiceFixture.RecordingReleaseImages, List<Boolean>> inImage) {
+
+        String name(String suffix) {
+            return application.toLowerCase(Locale.ROOT) + "-" + suffix;
+        }
+
+        @Override
+        public String toString() {
+            return application;
+        }
+    }
+
+    static List<ClusterServer> clusterServers() {
+        return List.of(
+                new ClusterServer("Zeppelin", "[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]", EmrZeppelin.PORT,
+                        EmrZeppelin.SERVER_REFUSED, (fixture, enforced) -> fixture.withZeppelin(false, enforced),
+                        EmrService::startZeppelinServer, EmrService::zeppelinCluster,
+                        EmrCluster::isBootstrapImageHasZeppelin, images -> images.zeppelin),
+                new ClusterServer("Oozie", "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Oozie\"}]", EmrOozie.PORT,
+                        EmrOozie.SERVER_REFUSED, (fixture, enforced) -> fixture.withOozie(enforced),
+                        EmrService::startOozieServer, EmrService::oozieCluster,
+                        EmrCluster::isBootstrapImageHasOozie, images -> images.oozie));
+    }
+
+    @ParameterizedTest
+    @MethodSource("clusterServers")
+    void aClustersServerIsNotRunWithIamEnforcementOnWhereItsHostRefusesIt(ClusterServer server) {
         fixture.clusterStorage.ownNetwork = true;
         // It takes no credentials.
-        EmrService enforced = fixture.withZeppelin(false, true);
-        EmrCluster on = cluster("zeppelin-enforced", true);
-        on.setApplications("[{\"Name\": \"Zeppelin\"}]");
+        EmrService enforced = server.enabled().apply(fixture, true);
+        EmrCluster on = cluster(server.name("enforced"), true);
+        on.setApplications(server.applications());
         String onId = enforced.runJobFlow(on, REGION).getId();
-        enforced.startZeppelinServer(onId);
+        server.start().accept(enforced, onId);
 
         assertEquals(0, fixture.stepThreadsWaiting());
         assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, onId, "WAITING",
-                EmrZeppelin.PORT, String.format(EmrZeppelin.SERVER_REFUSED, onId))), enforced.zeppelinCluster(onId));
-        // None where Floci's Zeppelin is off.
-        assertEquals(Optional.empty(), service.zeppelinCluster(onId));
+                server.port(), String.format(server.refused(), onId))), server.hosted().apply(enforced, onId));
+        // None where Floci's server is off.
+        assertEquals(Optional.empty(), server.hosted().apply(service, onId));
     }
 
-    @Test
-    void aClusterWithZeppelinRunsNoServerOnAReleaseWhoseSparkItsInterpreterRefuses() {
+    @ParameterizedTest
+    @MethodSource("clusterServers")
+    void aClusterOfAReleaseItsServerDoesNotRunOnRunsNone(ClusterServer server) {
         fixture.clusterStorage.ownNetwork = true;
-        EmrService withZeppelin = fixture.withZeppelin(false, false);
-        EmrCluster requested = cluster("zeppelin-5", true);
-        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+        EmrService enabled = server.enabled().apply(fixture, false);
+        // emr-5.36.2's Spark 2.4.8, which Zeppelin's Spark interpreter refuses, and its Hadoop 2.10.1, which Bigtop's
+        // Oozie does not run on.
+        EmrCluster requested = cluster(server.name("5"), true);
+        requested.setApplications(server.applications());
         requested.setReleaseLabel("emr-5.36.2");
-        String id = withZeppelin.runJobFlow(requested, REGION).getId();
+        String id = enabled.runJobFlow(requested, REGION).getId();
 
-        withZeppelin.startZeppelinServer(id);
+        server.start().accept(enabled, id);
 
-        assertTrue(runner.jobs.stream().noneMatch(job -> job.runId().startsWith("zeppelin-")), runner.jobs.toString());
-        assertEquals(Optional.empty(), withZeppelin.zeppelinCluster(id));
+        assertTrue(runner.jobs.stream().noneMatch(job -> job.runId().startsWith(server.name(""))),
+                runner.jobs.toString());
+        assertEquals(Optional.empty(), server.hosted().apply(enabled, id));
     }
 
-    @Test
-    void aClusterBootstrappedWhileFlocisZeppelinWasOffRunsNoZeppelinServer() {
-        // Its bootstrap actions left an image made without Zeppelin, which its commands keep running in.
+    @ParameterizedTest
+    @MethodSource("clusterServers")
+    void aClusterBootstrappedWhileFlocisServerWasOffRunsNoServer(ClusterServer server) {
+        // Its bootstrap actions left an image made without the server, which its commands keep running in.
         EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
         bootstrapping.clusterStorage.ownNetwork = true;
-        EmrCluster requested = bootstrapped(cluster("zeppelin-off", true));
-        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+        EmrCluster requested = bootstrapped(cluster(server.name("off"), true));
+        requested.setApplications(server.applications());
         EmrCluster cluster = bootstrapping.service.runJobFlow(requested, REGION);
         bootstrapping.runStepThread();
-        EmrService withZeppelin = bootstrapping.withZeppelin(false, false);
+        EmrService enabled = server.enabled().apply(bootstrapping, false);
 
-        withZeppelin.startZeppelinServer(cluster.getId());
+        server.start().accept(enabled, cluster.getId());
 
-        assertFalse(withZeppelin.describeCluster(cluster.getId()).isBootstrapImageHasZeppelin());
+        assertFalse(server.bootstrapImageHas().test(enabled.describeCluster(cluster.getId())));
         assertEquals(0, bootstrapping.stepThreadsWaiting());
-        assertEquals(Optional.empty(), withZeppelin.zeppelinCluster(cluster.getId()));
+        assertEquals(Optional.empty(), server.hosted().apply(enabled, cluster.getId()));
     }
 
-    @Test
-    void aClusterBootstrappedWithFlocisZeppelinKeepsItsZeppelin() {
+    @ParameterizedTest
+    @MethodSource("clusterServers")
+    void aClusterBootstrappedWithFlocisServerKeepsIt(ClusterServer server) {
         EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
         bootstrapping.clusterStorage.ownNetwork = true;
-        EmrService withZeppelin = bootstrapping.withZeppelin(false, false);
-        EmrCluster requested = bootstrapped(cluster("zeppelin-on", true));
-        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
-        EmrCluster cluster = withZeppelin.runJobFlow(requested, REGION);
+        EmrService enabled = server.enabled().apply(bootstrapping, false);
+        EmrCluster requested = bootstrapped(cluster(server.name("on"), true));
+        requested.setApplications(server.applications());
+        EmrCluster cluster = enabled.runJobFlow(requested, REGION);
 
         bootstrapping.runStepThread();
 
-        assertTrue(withZeppelin.describeCluster(cluster.getId()).isBootstrapImageHasZeppelin());
-        assertEquals(List.of(true), bootstrapping.releaseImages.zeppelin);
-        assertTrue(withZeppelin.zeppelinCluster(cluster.getId()).isPresent());
+        assertTrue(server.bootstrapImageHas().test(enabled.describeCluster(cluster.getId())));
+        assertEquals(List.of(true), server.inImage().apply(bootstrapping.releaseImages));
+        assertTrue(server.hosted().apply(enabled, cluster.getId()).isPresent());
     }
 
     @Test

@@ -335,6 +335,9 @@ on:
       - 'tools/aws/sources/dynamodb-required-permissions.json'
       - 'tools/aws/fetch_dynamodb_required_permissions.py'
       - 'tools/aws/test_fetch_dynamodb_required_permissions.py'
+      - 'tools/aws/sources/dynamodb-global-tables-permissions.json'
+      - 'tools/aws/fetch_dynamodb_global_tables_permissions.py'
+      - 'tools/aws/test_fetch_dynamodb_global_tables_permissions.py'
       - 'tools/aws/sources/s3-post-object-permissions.json'
       - 'tools/aws/fetch_s3_post_object_permissions.py'
       - 'tools/aws/test_fetch_s3_post_object_permissions.py'
@@ -657,7 +660,7 @@ jobs:
   iam-data-drift:
     name: Vendored IAM data still matches upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
