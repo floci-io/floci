@@ -166,7 +166,6 @@ FENCE_RE = re.compile(r"^\s*```[a-z]*\n(?P<block>.*?)^\s*```", re.S | re.M)
 # (arn:partition:service:region:account-id:resource), where the field holds no account ID: a letter in it.
 ACCOUNT_FIELD_RE = re.compile(r"\barn:[^:\s\"'<>]+:[a-z0-9-]+:[^:\s\"'<>]*:(?P<account>[^:\s\"'<>]*[A-Za-z][^:\s\"'<>]*):")
 ASSUME_ROLE = "sts:assumerole"
-ROLE_ARN_RE = re.compile(r"^arn:[^:]+:iam::[^:]+:role/.+$")
 SOURCE_ARN = "aws:sourcearn"
 
 
@@ -266,8 +265,8 @@ def read_aws_principal_grants(url: str, page: str) -> list[dict]:
 
 def read_role_chain(service: str, url: str, page: str) -> dict:
     """The statements of the page on `service`'s chains of roles that allow an AWS principal (`"Principal": {"AWS": ...}`),
-    the trust of the role a hop assumes (for the role assuming it or its account), or name no principal and act on a
-    role, the policy of the role assuming it, with the principals, actions, resources and conditions each names."""
+    the trust of the role a hop assumes (for the role assuming it or its account), or name no principal, the policy of
+    the role assuming it, with the principals, actions, resources and conditions each names."""
     trusts, policies = [], []
     for statement in _page_statements(url, page):
         principal = statement.get("Principal")
@@ -277,7 +276,7 @@ def read_role_chain(service: str, url: str, page: str) -> dict:
                  "conditions": statement.get("Condition") or {}}
         if isinstance(principal, dict) and "AWS" in principal:
             trusts.append(entry)
-        elif principal is None and any(map(ROLE_ARN_RE.match, resources)):
+        elif principal is None:
             policies.append(entry)
     if not trusts or not policies:
         raise ValueError(f"{url} does not give both the policy of a role assuming another and the trust of the role "

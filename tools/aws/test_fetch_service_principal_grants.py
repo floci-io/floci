@@ -183,8 +183,9 @@ def test_copies_the_policy_and_the_trust_of_a_hop_of_a_chain_of_roles():
     assert f.stale(document, site)
 
 
-@pytest.mark.parametrize(("old", "new"), [('"Resource": "arn:aws:iam::111122223333:role/RoleB"', '"Sid": "Gone"'),
-                                          ('"AWS":', '"Service":')])
+@pytest.mark.parametrize(("old", "new"), [
+    ('"Sid": "Stmt1487639602000", "Effect": "Allow"', '"Sid": "Stmt1487639602000", "Effect": "Deny"'),
+    ('"AWS":', '"Service":')])
 def test_refuses_a_page_on_chains_of_roles_missing_either_half_of_a_hop(old, new):
     site = pages()
     site[CHAINING] = ROLE_CHAIN.replace(old, new)

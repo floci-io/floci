@@ -5275,8 +5275,9 @@ def role_chains(documents: list[dict], source: dict | None) -> dict[str, str]:
     """The action each role of a chain a service takes assumes the next with, by the service, from the policy and the
     trust its guide gives the two roles of a hop (`source`'s `roleChains`, `load_service_principal_grants`): Amazon
     Redshift's RoleA has a policy allowing "sts:AssumeRole" on RoleB, which trusts RoleA for it. Every statement has to
-    allow the same one action, which the reference lists on a role, with no condition: a condition would be a key the
-    service gives the request, which this leaves out. A namespace the reference gives no document of gives none."""
+    allow the same one action, every policy's resource has to fit the ARN formats the reference lists for it, and no
+    statement may carry a condition: a condition would be a key the service gives the request, which this leaves out. A
+    namespace the reference gives no document of gives none."""
     by_name = {document.get("Name"): document for document in documents}
     found = {}
     for chain in (source or {}).get("roleChains") or []:
@@ -5284,11 +5285,18 @@ def role_chains(documents: list[dict], source: dict | None) -> dict[str, str]:
         actions = {action for statement in statements for action in statement["actions"]}
         if not {action.split(":", 1)[0] for action in actions} <= set(by_name):
             continue
-        listed, types = _action_and_types(by_name, next(iter(actions))) if len(actions) == 1 else (None, None)
-        if listed is None or "role" not in types or any(statement["conditions"] for statement in statements):
-            raise ValueError(f"{chain['page']} gives the roles of a chain policies allowing {sorted(actions)}, not one "
-                             f"action the reference lists on a role with no condition")
-        found[chain["service"]] = next(iter(actions))
+        action = next(iter(actions)) if len(actions) == 1 else None
+        listed, types = _action_and_types(by_name, action) if action is not None else (None, [])
+        namespace = action.split(":", 1)[0] if action is not None else ""
+        formats = [arn_format for resource in (by_name.get(namespace) or {}).get("Resources") or []
+                   if resource.get("Name") in types for arn_format in resource.get("ARNFormats") or []]
+        resources = [arn for policy in chain["policies"] for arn in policy["resources"]]
+        if (listed is None or not resources
+                or not all(any(_fits(arn, arn_format) for arn_format in formats) for arn in resources)
+                or any(statement["conditions"] for statement in statements)):
+            raise ValueError(f"{chain['page']} gives the roles of a chain policies allowing {sorted(actions)} on "
+                             f"{resources}, not one action of the reference on a resource it lists with no condition")
+        found[chain["service"]] = action
     return dict(sorted(found.items()))
 
 

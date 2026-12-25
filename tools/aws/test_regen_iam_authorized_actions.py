@@ -79,7 +79,8 @@ CODEARTIFACT_READ = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthori
 # have a role's trust policy allow it.
 STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
     {"Name": "AssumeRole", "Resources": [{"Name": "role"}]},
-    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
+    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}],
+    "Resources": [{"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]}
 EC_CONNECT = connect("elasticache", {
     "replicationgroup": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:${ReplicationGroupId}",
     "serverlesscache": "arn:${Partition}:elasticache:${Region}:${Account}:serverlesscache:${ServerlessCacheName}",
@@ -1005,7 +1006,7 @@ def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_com
     # One STS document, with the anchors' action of STS beside AssumeRole's, which acts on a role.
     actions = [{**action, "Resources": [{"Name": "role"}]} if action["Name"] == "AssumeRole" else action
                for action in STS["Actions"]]
-    sts = {**STS, "Actions": actions + STS_BEARER["Actions"]}
+    sts = {**STS, "Actions": actions + STS_BEARER["Actions"], "Resources": STS_BEARER["Resources"]}
     document = r.build([sts, *(service for service in ANCHOR_SERVICES if service["Name"] != "sts")], "a test", [],
                        source_identity=SOURCE_IDENTITY, requests=STS_REQUESTS)
     assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
@@ -3512,7 +3513,8 @@ SCRAPER = "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"
 REQUEST_DOCUMENTS = [
     {"Name": "sts", "Operations": [], "Actions": [
         {"Name": "AssumeRole", "Resources": [{"Name": "role"}],
-         "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"]}]},
+         "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"]}],
+     "Resources": [{"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]},
     {"Name": "aps", "Operations": [], "Actions": [],
      "Resources": [{"Name": "scraper", "ARNFormats": ["arn:${Partition}:aps:${Region}:${Account}:scraper/${ScraperId}"]},
                    {"Name": "workspace",
@@ -3563,9 +3565,11 @@ def test_the_vendored_trusts_give_a_scrapers_request_for_its_target_role():
                                        "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}
 
 
-def role_chain(policy: str = "sts:AssumeRole", trust: str = "sts:AssumeRole", conditions: dict | None = None) -> dict:
+def role_chain(policy: str = "sts:AssumeRole", trust: str = "sts:AssumeRole", conditions: dict | None = None,
+               resources: list[str] | None = None) -> dict:
     return {"roleChains": [{"service": "redshift", "page": "chaining", "policies": [
-        {"principals": [], "actions": [policy], "resources": ["arn:aws:iam::111122223333:role/RoleB"],
+        {"principals": [], "actions": [policy],
+         "resources": ["arn:aws:iam::111122223333:role/RoleB"] if resources is None else resources,
          "conditions": {}}], "trusts": [
         {"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": [trust], "resources": [],
          "conditions": conditions or {}}]}]}
@@ -3586,7 +3590,9 @@ def test_a_chain_of_roles_gives_the_action_each_assumes_the_next_with():
 @pytest.mark.parametrize("chain", [
     role_chain(trust="sts:TagSession"), role_chain("sts:AssumeRoles", "sts:AssumeRoles"),
     role_chain("ses:SendEmail", "ses:SendEmail"),
-    role_chain(conditions={"StringEquals": {"sts:ExternalId": "id"}})])
+    role_chain(conditions={"StringEquals": {"sts:ExternalId": "id"}}),
+    role_chain(resources=[]),
+    role_chain(resources=["arn:aws:s3:::bucket"])])
 def test_a_chain_of_roles_allowing_anything_but_one_unconditioned_action_on_a_role_fails(chain):
     with pytest.raises(ValueError, match="chaining gives the roles of a chain"):
         r.role_chains(REQUEST_DOCUMENTS, chain)
