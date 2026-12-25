@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * The part of undoing a failed stack update that an {@code AWS::IAM::Role} and an {@code AWS::IAM::User}
@@ -84,12 +85,21 @@ final class IamUpdateUndo {
         });
     }
 
-    /** {@code boundaryIds} holds the ID of the boundary policy from before the update, by ARN. */
-    void restoreBoundary(String live, JsonNode boundaryIds, Consumer<String> restore) {
-        restoreValue("boundary", "permissions boundary", live, before -> {
-            requireSamePolicy(boundaryIds, before, "restore it on");
-            restore.accept(before);
-        });
+    /**
+     * Puts the boundary back, but keeps one the update set while the principal still has a grant of the
+     * update ({@code grantLeft}). Returns whether what the update removed or replaced can return: only
+     * once the boundary that limited it is back. {@code boundaryIds} holds the ID of the boundary policy
+     * from before the update, by ARN.
+     */
+    boolean restoreBoundary(boolean grantLeft, Supplier<String> live, JsonNode boundaryIds, Consumer<String> restore) {
+        if (!grantLeft || CfnRollback.snapshotText(changes, "boundary") == null) {
+            restoreValue("boundary", "permissions boundary", live.get(), before -> {
+                requireSamePolicy(boundaryIds, before, "restore it on");
+                restore.accept(before);
+            });
+        }
+        String before = changes.has("boundary") ? CfnRollback.snapshotText(prior, "boundary") : null;
+        return before == null || before.equals(live.get());
     }
 
     /** Takes out what the update added to the set {@code field} and is still there. */
@@ -143,7 +153,8 @@ final class IamUpdateUndo {
         requireSamePolicy(policyIds, policyArn, action);
     }
 
-    private void requireSamePolicy(JsonNode ids, String policyArn, String action) {
+    /** As {@link #requireSamePolicy(String, String)}, against the IDs that {@code ids} holds by ARN. */
+    void requireSamePolicy(JsonNode ids, String policyArn, String action) {
         String priorId = policyArn == null ? null : CfnRollback.snapshotText(ids, policyArn);
         if (priorId == null) {
             return;
