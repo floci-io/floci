@@ -854,6 +854,58 @@ class S3AccessPointIntegrationTest {
     }
 
     /**
+     * PutAccessPointPolicy refuses, through S3 Control's API with MalformedPolicy and S3's message, a policy naming an
+     * action S3 does not list, another access point's objects or a role IAM does not hold, and stores none of them.
+     */
+    @Test
+    void anAccessPointPolicyNamingAnUnlistedActionAnotherAccessPointOrAMissingRoleIsRefused() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ap-policy-check-" + suffix;
+        String apName = "ap-policy-check-" + suffix;
+        String objects = "arn:aws:s3:us-east-1:" + ACCOUNT + ":accesspoint/" + apName + "/object/*";
+        String root = "{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\"}";
+        String missingRole = "{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":role/missing-" + suffix + "\"}";
+        try {
+            given().when().put("/" + bucket).then().statusCode(200);
+            given().header("x-amz-account-id", ACCOUNT).contentType("application/xml")
+                    .body("<CreateAccessPointRequest><Bucket>" + bucket + "</Bucket></CreateAccessPointRequest>")
+                    .when().put("/v20180820/accesspoint/" + apName)
+                    .then().statusCode(200);
+            putAccessPointPolicy(apName, root, "s3:GetObjects", objects)
+                    .statusCode(400)
+                    .body(containsString("<Code>MalformedPolicy</Code>"))
+                    .body(containsString("<Message>Policy has invalid action</Message>"));
+            putAccessPointPolicy(apName, root, "s3:GetObject", objects.replace(apName, apName + "-other"))
+                    .statusCode(400)
+                    .body(containsString("<Code>MalformedPolicy</Code>"))
+                    .body(containsString("<Message>Policy has invalid resource</Message>"));
+            putAccessPointPolicy(apName, missingRole, "s3:GetObject", objects)
+                    .statusCode(400)
+                    .body(containsString("<Code>MalformedPolicy</Code>"))
+                    .body(containsString("<Message>Invalid principal in policy</Message>"));
+            given().header("x-amz-account-id", ACCOUNT)
+                    .when().get("/v20180820/accesspoint/" + apName + "/policy")
+                    .then().statusCode(404).body(containsString("<Code>NoSuchAccessPointPolicy</Code>"));
+            putAccessPointPolicy(apName, root, "s3:GetObject", objects).statusCode(200);
+        } finally {
+            given().header("x-amz-account-id", ACCOUNT).when().delete("/v20180820/accesspoint/" + apName);
+            given().when().delete("/" + bucket);
+        }
+    }
+
+    private static ValidatableResponse putAccessPointPolicy(String apName, String principal, String action,
+                                                            String resource) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":%s,"Action":"%s",\
+                "Resource":"%s"}]}""".formatted(principal, action, resource);
+        return given().header("x-amz-account-id", ACCOUNT).contentType("application/xml")
+                .body("<PutAccessPointPolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\">"
+                        + "<Policy>" + policy + "</Policy></PutAccessPointPolicyRequest>")
+                .when().put("/v20180820/accesspoint/" + apName + "/policy")
+                .then();
+    }
+
+    /**
      * A copy through an access point, as its source or its destination, stays in one Region, as the API reference says
      * of the copy source; a copy between the same buckets alone crosses Regions.
      */

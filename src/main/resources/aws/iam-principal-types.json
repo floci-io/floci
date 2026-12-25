@@ -2,15 +2,21 @@
   "_source": {
     "source": "tools/aws/sources/iam-principal-types.json",
     "pages": [
-      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html"
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
     ],
+    "formats": "src/main/resources/aws/iam-action-resources.json",
     "generator": "tools/aws/regen_iam_principal_types.py",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them."
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved."
   },
   "principalTypes": [
     "AWS",
     "Federated",
     "Service",
     "CanonicalUser"
+  ],
+  "resolvedOnSave": [
+    "role",
+    "user"
   ]
 }

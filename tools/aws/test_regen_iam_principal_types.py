@@ -9,16 +9,24 @@ import pytest
 import regen_iam_principal_types as r
 
 
-def source(types: list[str] | None = None) -> dict:
+FORMATS = {"role": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"],
+           "user": ["arn:${Partition}:iam::${Account}:user/${UserNameWithPath}"],
+           "group": ["arn:${Partition}:iam::${Account}:group/${GroupNameWithPath}"]}
+RESOLVED = [{"entity": "role", "principal": "arn:aws:iam::AWS-account-ID:role/role-name", "sentence": "..."},
+            {"entity": "user", "principal": "arn:aws:iam::AWS-account-ID:user/user-name", "sentence": "..."}]
+
+
+def source(types: list[str] | None = None, resolved: list[dict] | None = None) -> dict:
     return {
         "_source": {"pages": ["https://docs.aws.amazon.com/page.html"]},
         "principalTypes": {"types": ["AWS", "Federated", "Service", "CanonicalUser"] if types is None else types,
                            "rule": "<principal_map_entry> = (...) :"},
+        "resolvedOnSave": RESOLVED if resolved is None else resolved,
     }
 
 
 def test_the_types_are_taken_in_the_grammar_order():
-    built = r.build(source(), "generator")
+    built = r.build(source(), "generator", FORMATS)
     assert built["principalTypes"] == ["AWS", "Federated", "Service", "CanonicalUser"]
     assert built["_source"]["pages"] == ["https://docs.aws.amazon.com/page.html"]
 
@@ -26,13 +34,30 @@ def test_the_types_are_taken_in_the_grammar_order():
 @pytest.mark.parametrize("types, message", [([], "names no principal type"), (["AWS", "AWS"], "twice")])
 def test_a_source_naming_no_type_or_one_twice_is_refused(types, message):
     with pytest.raises(ValueError, match=message):
-        r.build(source(types), "generator")
+        r.build(source(types), "generator", FORMATS)
+
+
+def test_each_principal_resolved_on_save_is_the_iam_type_its_form_fits():
+    assert r.build(source(), "generator", FORMATS)["resolvedOnSave"] == ["role", "user"]
+
+
+@pytest.mark.parametrize("resolved, message", [
+    ([{**RESOLVED[0], "entity": "user"}], r"for an IAM user, which the ARN format of IAM's \['role'\] fits"),
+    ([{**RESOLVED[0], "principal": "arn:aws:iam::AWS-account-ID:policy/p"}], "IAM's no type fits"),
+    ([], "names no principal IAM resolves"),
+])
+def test_a_form_of_another_type_than_its_entity_or_of_none_is_refused(resolved, message):
+    with pytest.raises(ValueError, match=message):
+        r.build(source(resolved=resolved), "generator", FORMATS)
 
 
 def test_check_compares_the_file_with_what_its_source_gives(tmp_path, monkeypatch):
     src = tmp_path / "source.json"
     src.write_text(json.dumps(source()))
+    formats = tmp_path / "iam-action-resources.json"
+    formats.write_text(json.dumps({"resourceArnFormats": FORMATS}))
     monkeypatch.setattr(r, "SOURCE", src)
+    monkeypatch.setattr(r, "ACTION_RESOURCES", formats)
     monkeypatch.setattr(r, "REPO_ROOT", tmp_path)
     output = tmp_path / "iam-principal-types.json"
     assert r.main(["--output", str(output)]) == 0

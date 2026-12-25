@@ -1098,6 +1098,34 @@ public final class RequestResources {
         return format == null || arn == null ? arn : format.checked(arn);
     }
 
+    /** The ARN format of each resource type of {@code namespace}, by its type; empty for a namespace not read. */
+    public static Map<String, String> typeFormats(String namespace) {
+        Map<String, String> formats = new LinkedHashMap<>();
+        RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of())
+                .forEach((type, format) -> formats.put(type, format.format()));
+        return Map.copyOf(formats);
+    }
+
+    /**
+     * The resource types the Service Reference lists each action of {@code namespace} as acting on, by the action's
+     * name in lower case, action names not being case-sensitive ({@code policyActions}): what a resource policy of the
+     * namespace may name as an action, and what each acts on. Empty for a namespace the table does not read.
+     */
+    public static Map<String, List<String>> policyActions(String namespace) {
+        return RequestResourceMembers.table().policyActions().getOrDefault(namespace, Map.of());
+    }
+
+    /**
+     * Whether the Service Reference lists {@code key} among the condition keys of {@code namespace}
+     * ({@code policyConditionKeys}), in any case, condition key names not being case-sensitive, and any nonempty text
+     * standing in the place of a placeholder of a key holding one ({@code s3:ExistingObjectTag/<key>}).
+     */
+    public static boolean listsConditionKey(String namespace, String key) {
+        RequestResourceMembers.PolicyConditionKeys keys = RequestResourceMembers.table().policyConditionKeys()
+                .get(namespace);
+        return keys != null && key != null && keys.lists(key);
+    }
+
     /** Whether the Service Reference gives {@code namespace} each of {@code types}, by its ARN format. */
     public static boolean hasTypes(String namespace, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats().get(namespace);

@@ -23,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class S3ObjectActionsTest {
 
     private static final Pattern NAMED_OPERATION = Pattern.compile("S3ObjectActions\\.forOperation\\(\"(\\w+)\"\\)");
+    private static final Pattern NAMED_CONTROL_OPERATION =
+            Pattern.compile("S3ObjectActions\\.forControlOperation\\(\"(\\w+)\"\\)");
 
     /**
      * S3's own checks name the action of the operation they handle as the IAM table gives it, so a rename the table
@@ -45,6 +47,16 @@ class S3ObjectActionsTest {
         assertEquals(action, S3ObjectActions.forOperation(operation));
     }
 
+    /** S3 Control's operations are checked as the IAM table gives them for that model's requests. */
+    @ParameterizedTest
+    @CsvSource({
+            "GetPublicAccessBlock, s3:GetAccountPublicAccessBlock",
+            "PutAccessPointPolicy, s3:PutAccessPointPolicy"
+    })
+    void aControlOperationIsCheckedAsTheActionTheIamTableGivesItsModel(String operation, String action) {
+        assertEquals(action, S3ObjectActions.forControlOperation(operation));
+    }
+
     /**
      * An operation name the table does not hold is checked as {@code s3:<name>}, an action no policy names, so each
      * operation S3's own checks name must be one of S3's model: a misspelt name would leave a Deny on the real action
@@ -52,14 +64,24 @@ class S3ObjectActionsTest {
      */
     @Test
     void everyOperationS3sOwnChecksNameIsOneOfItsModel() throws IOException {
+        assertEveryNamedOperationIsOneOf("s3", NAMED_OPERATION);
+    }
+
+    /** Likewise, each S3 Control operation S3's own checks name must be one of S3 Control's model. */
+    @Test
+    void everyControlOperationS3sOwnChecksNameIsOneOfS3ControlsModel() throws IOException {
+        assertEveryNamedOperationIsOneOf("s3control", NAMED_CONTROL_OPERATION);
+    }
+
+    private static void assertEveryNamedOperationIsOneOf(String model, Pattern naming) throws IOException {
         JsonNode operations;
         try (InputStream routes = S3ObjectActionsTest.class.getResourceAsStream("/aws/rest-routes.json")) {
-            operations = JacksonConfig.jsonMapper().readTree(routes).path("models").path("s3").path("operations");
+            operations = JacksonConfig.jsonMapper().readTree(routes).path("models").path(model).path("operations");
         }
         List<String> named = new ArrayList<>();
         try (Stream<Path> sources = Files.walk(Path.of("src/main/java"))) {
             for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
-                Matcher matcher = NAMED_OPERATION.matcher(Files.readString(source));
+                Matcher matcher = naming.matcher(Files.readString(source));
                 while (matcher.find()) {
                     named.add(matcher.group(1));
                 }

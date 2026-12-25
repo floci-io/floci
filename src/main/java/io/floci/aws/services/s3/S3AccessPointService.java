@@ -15,6 +15,7 @@ import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -332,8 +333,9 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
             throw new AwsException("MalformedPolicy",
                     "The access point policy is missing or empty.", 400);
         }
-        S3BucketPolicyValidator.validate(policy);
         S3AccessPoint accessPoint = get(name, accountId, region);
+        S3BucketPolicyValidator.validateAccessPointPolicy(policy, ResourcePolicyScope.of(
+                S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()), this::holdsPrincipal);
         S3BlockPublicAccessSettings inForce = effectivePublicAccessBlock(accessPoint);
         S3BlockPublicAccessSettings bucket = sameAccountBucketPublicAccessBlock(accessPoint);
         if (isPolicyPublic(accessPoint, policy)
@@ -343,6 +345,11 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         }
         accessPoint.setPolicy(policy);
         accessPointStore.putForAccount(accountId, key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);
+    }
+
+    /** Whether IAM holds the role or user {@code arn} names; none without S3's view of IAM. */
+    private boolean holdsPrincipal(String arn) {
+        return s3Service != null && s3Service.holdsPrincipal(arn);
     }
 
     public String getPolicy(String name, String accountId, String region) {

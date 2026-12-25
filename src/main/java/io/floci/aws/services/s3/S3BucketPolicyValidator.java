@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -40,10 +41,23 @@ import java.util.regex.Pattern;
  * is matched case-insensitively, a {@code Sid} may be any string and may repeat, a condition
  * operator may carry no keys and a condition key an empty list.
  *
- * <p>S3's own checks on top of the grammar are not made: that each action is one S3 defines, each
- * resource lies in the bucket, each principal exists, each {@code s3:} condition key is defined and
- * each action applies to a resource of its statement, nor the 20 KB size limit. The recorded cases they
- * decide are listed in {@code s3-put-bucket-policy-aws-gaps.tsv}.
+ * <p>A bucket policy is also checked for what it names, each in the place of the element it is in and
+ * with the message S3 gives for that element's grammar, as S3 answered the recorded cases: an action
+ * of S3's namespace has to match one the Service Reference lists, an {@code s3:} condition key has to
+ * be one it lists, a resource of S3's has to be the bucket or one of its objects when it has the form
+ * of either, a principal IAM resolves when the policy is saved (a role's or a user's ARN) has to exist,
+ * and, after the statement's resources, each of its actions has to act on one of them
+ * ({@link ResourcePolicyScope}). The 20 KB size limit is not checked, no source giving S3's answer to
+ * a larger policy.
+ *
+ * <p>An access point policy is checked for its grammar, its actions, its resources and its principals the same
+ * way, S3 Control's answers to an unlisted action ("Policy has invalid action") and to a role that does not exist
+ * ("Invalid principal in policy") having been recorded, and the guide saying "In access point policies, S3 policy
+ * actions for bucket operations require you to use the access point ARN for the Resource element" and "When you use
+ * access point policies, S3 policy actions for object operations require you to use the access point ARN for the
+ * Resource element": a resource of the form of an access point or of its objects has to be the access point's. Its
+ * condition keys, and whether its actions act on its resources, are not checked, no answer of S3 Control's to either
+ * having been recorded.
  */
 final class S3BucketPolicyValidator {
 
@@ -51,14 +65,32 @@ final class S3BucketPolicyValidator {
     private static final String INVALID_SYNTAX = "Invalid policy syntax.";
     private static final JsonFactory JSON = new JsonFactory();
     private static final String WILDCARD = "*";
+    private static final String INAPPLICABLE = "Action does not apply to any resource(s) in statement";
     /** {@code service:action}: a service prefix such as {@code execute-api}, then a name that may use wildcards. */
     private static final Pattern ACTION = Pattern.compile("(?:[A-Za-z0-9_.-]+|\\*):[A-Za-z0-9_*?-]+");
 
     private S3BucketPolicyValidator() {
     }
 
-    /** Throws {@code MalformedPolicy} when {@code policy} breaks the grammar. */
-    static void validate(String policy) {
+    /**
+     * Throws {@code MalformedPolicy} when {@code policy} breaks the grammar or names what a policy of
+     * {@code scope} cannot, a principal that has to exist included, which {@code principalExists} answers
+     * for.
+     */
+    static void validate(String policy, ResourcePolicyScope scope, Predicate<String> principalExists) {
+        validate(policy, new Named(scope, principalExists, true));
+    }
+
+    /**
+     * As {@link #validate(String, ResourcePolicyScope, Predicate)}, for an access point policy: its condition keys,
+     * and whether its actions act on its resources, are left unchecked.
+     */
+    static void validateAccessPointPolicy(String policy, ResourcePolicyScope scope,
+                                          Predicate<String> principalExists) {
+        validate(policy, new Named(scope, principalExists, false));
+    }
+
+    private static void validate(String policy, Named named) {
         // S3 looks at the raw first byte before it parses: leading whitespace fails here too.
         if (policy == null || policy.isEmpty() || policy.charAt(0) != '{') {
             throw malformed(NOT_JSON);
@@ -72,10 +104,10 @@ final class S3BucketPolicyValidator {
         } catch (JacksonException e) {
             throw malformed("This policy contains invalid Json");
         }
-        checkDocument(document, trailing);
+        checkDocument(document, trailing, named);
     }
 
-    private static void checkDocument(Members document, boolean trailing) {
+    private static void checkDocument(Members document, boolean trailing, Named named) {
         for (Value version : document.all("Version")) {
             if (!(isText(version) && StoredPolicyForm.VERSIONS.contains(textOf(version)))) {
                 throw malformed("The policy must contain a valid version string");
@@ -99,7 +131,7 @@ final class S3BucketPolicyValidator {
             checkStructure(statement);
         }
         for (Members statement : statements) {
-            checkValues(statement);
+            checkValues(statement, named);
         }
     }
 
@@ -139,7 +171,7 @@ final class S3BucketPolicyValidator {
         }
     }
 
-    private static void checkValues(Members statement) {
+    private static void checkValues(Members statement, Named named) {
         for (Value effect : statement.all("Effect")) {
             checkEffect(effect);
         }
@@ -150,17 +182,18 @@ final class S3BucketPolicyValidator {
             }
         }
         if (statement.has("Condition")) {
-            checkCondition(statement.first("Condition"));
+            checkCondition(statement.first("Condition"), named);
         }
         for (String name : List.of("Principal", "NotPrincipal")) {
             if (statement.has(name)) {
-                checkPrincipal(name, statement.first(name));
+                checkPrincipal(name, statement.first(name), named);
             }
         }
         for (String name : List.of("Action", "NotAction")) {
             if (statement.has(name)) {
                 checkStrings(name, statement.first(name), "Policy has invalid action",
-                        action -> WILDCARD.equals(action) || ACTION.matcher(action).matches());
+                        action -> (WILDCARD.equals(action) || ACTION.matcher(action).matches())
+                                && named.action(action));
             }
         }
         if (!statement.has("Resource") && !statement.has("NotResource")) {
@@ -169,8 +202,14 @@ final class S3BucketPolicyValidator {
         for (String name : List.of("Resource", "NotResource")) {
             if (statement.has(name)) {
                 checkStrings(name, statement.first(name), "Policy has invalid resource",
-                        resource -> WILDCARD.equals(resource) || AwsArnUtils.isArn(resource));
+                        resource -> (WILDCARD.equals(resource) || AwsArnUtils.isArn(resource))
+                                && named.resource(resource));
             }
+        }
+        boolean excluded = statement.has("NotResource");
+        if (statement.has("Action") && named.inapplicable(textsOf(statement.first("Action")),
+                textsOf(statement.first(excluded ? "NotResource" : "Resource")), excluded)) {
+            throw malformed(INAPPLICABLE);
         }
     }
 
@@ -188,7 +227,7 @@ final class S3BucketPolicyValidator {
     }
 
     /** {@code "*"}, or an object mapping principal types to one identifier or a nonempty list of them. */
-    private static void checkPrincipal(String name, Value principal) {
+    private static void checkPrincipal(String name, Value principal, Named named) {
         if (principal instanceof Scalar && WILDCARD.equals(textOf(principal))) {
             return;
         }
@@ -204,11 +243,12 @@ final class S3BucketPolicyValidator {
                 throw malformed(INVALID_SYNTAX);
             }
             checkStrings(name, entry.value(), "Invalid principal in policy",
-                    identifier -> !identifier.isBlank() && (!"AWS".equals(type) || isAwsPrincipal(identifier)));
+                    identifier -> !identifier.isBlank()
+                            && (!"AWS".equals(type) || isAwsPrincipal(identifier) && named.principal(identifier)));
         }
     }
 
-    /** An {@code AWS} principal is everyone, an account id, or an ARN. Whether it exists is not checked. */
+    /** An {@code AWS} principal is everyone, an account id, or an ARN. */
     private static boolean isAwsPrincipal(String identifier) {
         return WILDCARD.equals(identifier) || AccountResolver.isAccountId(identifier)
                 || AwsArnUtils.isArn(identifier);
@@ -219,7 +259,7 @@ final class S3BucketPolicyValidator {
      * is one IAM defines and appears once, every key is named and appears once in its operator, and
      * every value is a string, number or boolean.
      */
-    private static void checkCondition(Value condition) {
+    private static void checkCondition(Value condition, Named named) {
         if (!(condition instanceof Members operators)) {
             throw malformed(INVALID_SYNTAX);
         }
@@ -241,7 +281,7 @@ final class S3BucketPolicyValidator {
                 if (!seenKeys.add(key.name())) {
                     throw duplicateCondition(key.name());
                 }
-                if (key.name().isBlank()) {
+                if (key.name().isBlank() || !named.conditionKey(key.name())) {
                     throw malformed("Policy has an invalid condition key");
                 }
                 if (!isConditionValue(key.value())) {
@@ -320,7 +360,7 @@ final class S3BucketPolicyValidator {
     /** Only an empty principal or action; S3 words an empty resource as one that matches no action. */
     private static AwsException empty(String element) {
         return switch (element) {
-            case "Resource", "NotResource" -> malformed("Action does not apply to any resource(s) in statement");
+            case "Resource", "NotResource" -> malformed(INAPPLICABLE);
             default -> malformed("Missing required field " + element + " cannot be empty!");
         };
     }
@@ -407,5 +447,41 @@ final class S3BucketPolicyValidator {
 
     private static String textOf(Value value) {
         return isText(value) ? ((Scalar) value).text() : null;
+    }
+
+    /** The strings of an element the grammar has read as one string or a list of them. */
+    private static List<String> textsOf(Value value) {
+        if (value instanceof Items list) {
+            return list.items().stream().map(S3BucketPolicyValidator::textOf).toList();
+        }
+        return List.of(textOf(value));
+    }
+
+    /**
+     * What a policy names, checked on top of the grammar against what {@code scope} says it can name, and
+     * a principal IAM resolves when the policy is saved where {@code principalExists} says it exists; its
+     * condition keys, and whether its actions act on its resources, only where {@code keysAndApplicability}.
+     */
+    private record Named(ResourcePolicyScope scope, Predicate<String> principalExists, boolean keysAndApplicability) {
+
+        boolean action(String action) {
+            return scope.namesAction(action);
+        }
+
+        boolean conditionKey(String key) {
+            return !keysAndApplicability || scope.namesConditionKey(key);
+        }
+
+        boolean resource(String resource) {
+            return scope.namesResource(resource);
+        }
+
+        boolean principal(String principal) {
+            return !StoredPolicyForm.resolvedOnSave(principal) || principalExists.test(principal);
+        }
+
+        boolean inapplicable(List<String> actions, List<String> resources, boolean excluded) {
+            return keysAndApplicability && scope.namesInapplicableAction(actions, resources, excluded);
+        }
     }
 }

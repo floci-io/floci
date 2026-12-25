@@ -6,7 +6,14 @@ The vendored source (fetch_iam_principal_types.py) copies the IAM User Guide's p
 principal map with the types it names. This file takes those types in the grammar's order. A source naming none, or
 one twice, is refused.
 
-`--check` is offline: the file is what the vendored source gives.
+The source also copies each principal the guide's page on the Principal element says IAM resolves the ARN of to the
+principal's unique id when the policy is saved, with the form it gives the principal in. This file gives the IAM
+resource type of each (`resolvedOnSave`): the one whose ARN format, as the Service Reference gives it
+(src/main/resources/aws/iam-action-resources.json), the form fits, refused unless it is the entity the page names. A
+policy naming such a principal can be saved only if it exists, as S3 refuses a bucket policy naming a role that does
+not ("Invalid principal in policy", recorded on AWS).
+
+`--check` is offline: the file is what the vendored source and the IAM ARN formats give.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_principal_types.py          # rewrite the generated file
@@ -16,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +31,8 @@ from request_shapes import REPO_ROOT, generator_name, render
 
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-principal-types.json"
 SOURCE = REPO_ROOT / "tools/aws/sources/iam-principal-types.json"
+ACTION_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-action-resources.json"
+VARIABLE_RE = re.compile(r"\$\{\w+}")
 
 
 def principal_types(source: dict) -> list[str]:
@@ -34,16 +44,40 @@ def principal_types(source: dict) -> list[str]:
     return list(types)
 
 
-def build(source: dict, generator: str) -> dict:
+def fits(form: str, arn_format: str) -> bool:
+    """Whether the ARN the page gives a principal in is one of `arn_format`, each variable any nonempty text."""
+    return re.fullmatch(".+".join(re.escape(part) for part in VARIABLE_RE.split(arn_format)), form) is not None
+
+
+def resolved_on_save(source: dict, formats: dict[str, list[str]]) -> list[str]:
+    """The IAM resource type of each principal the source says IAM resolves the ARN of when a policy is saved: the one
+    type of `formats`, IAM's ARN formats by type, the form the page gives the principal in fits, which must be the
+    entity the page names."""
+    types = []
+    for entry in source["resolvedOnSave"]:
+        fitting = sorted(kind for kind, arns in formats.items() if any(fits(entry["principal"], arn) for arn in arns))
+        if fitting != [entry["entity"]]:
+            raise ValueError(f"{SOURCE.name} gives {entry['principal']} for an IAM {entry['entity']}, which the ARN "
+                             f"format of IAM's {fitting or 'no type'} fits")
+        types.append(entry["entity"])
+    if not types:
+        raise ValueError(f"{SOURCE.name} names no principal IAM resolves when a policy is saved")
+    return sorted(types)
+
+
+def build(source: dict, generator: str, formats: dict[str, list[str]]) -> dict:
     return {
         "_source": {
             "source": str(SOURCE.relative_to(REPO_ROOT)),
             "pages": source["_source"]["pages"],
+            "formats": str(ACTION_RESOURCES.relative_to(REPO_ROOT)),
             "generator": generator,
             "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User "
-                    "Guide's policy grammar gives them.",
+                    "Guide's policy grammar gives them, and the IAM resource type of each principal its page on the "
+                    "Principal element says IAM resolves the ARN of when the policy is saved.",
         },
         "principalTypes": principal_types(source),
+        "resolvedOnSave": resolved_on_save(source, formats),
     }
 
 
@@ -54,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         source = json.loads(SOURCE.read_text(encoding="utf-8"))
-        fresh = render(build(source, generator_name(__file__)))
+        formats = json.loads(ACTION_RESOURCES.read_text(encoding="utf-8"))["resourceArnFormats"]
+        fresh = render(build(source, generator_name(__file__), formats))
         current = args.output.read_text(encoding="utf-8") if args.check else None
     except OSError as e:
         print(f"error: could not read a source ({e})", file=sys.stderr)
@@ -71,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     args.output.write_text(fresh, encoding="utf-8")
     shown = args.output.relative_to(REPO_ROOT) if args.output.is_relative_to(REPO_ROOT) else args.output
-    print(f"wrote {shown} ({len(json.loads(fresh)['principalTypes'])} principal types)")
+    built = json.loads(fresh)
+    print(f"wrote {shown} ({len(built['principalTypes'])} principal types, {len(built['resolvedOnSave'])} resolved "
+          f"when a policy is saved)")
     return 0
 
 

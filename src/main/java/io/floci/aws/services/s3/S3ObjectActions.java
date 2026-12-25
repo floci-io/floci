@@ -42,6 +42,15 @@ public final class S3ObjectActions {
         return IamAuthorizedActions.actionFor("s3", operation, null, "s3", null);
     }
 
+    /**
+     * The action the IAM table gives S3 Control's {@code operation}, as IAM checks a request of S3 Control's API: the
+     * operation's own name, or the one AWS checks it as for that model's requests (S3 Control's GetPublicAccessBlock is
+     * {@code s3:GetAccountPublicAccessBlock}).
+     */
+    public static String forControlOperation(String operation) {
+        return IamAuthorizedActions.actionFor("s3", operation, null, "s3control", null);
+    }
+
     /** What a request naming {@code versionId} is checked as: {@code action}'s version counterpart, if it has one. */
     public static String forVersion(String action, String versionId) {
         return versionId == null ? action : IamAuthorizedActions.versionedAction(action);

@@ -69,6 +69,32 @@ class RequestResourceMembersTest {
         }
     }
 
+    @Test
+    void policyActionsAndConditionKeysAreReadForANamespaceTheTableReads() throws Exception {
+        String table = """
+                {"namespaces": {"svc": ["svc"]},
+                 "arnFormats": {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}},
+                 "policyActions": {"svc": {"GetThing": ["thing"], "ListThings": []}},
+                 "policyConditionKeys": {"svc": {"keys": ["svc:Mode"], "variable": [["svc:Tag/", ""]]}},
+                 "operations": {"svc:GetThing": {"resources": [{"type": "thing", "fill": {"Name": "Name"}}]}}}""";
+        RequestResourceMembers.Table parsed = parse(table);
+        assertEquals(Map.of("getthing", List.of("thing"), "listthings", List.of()),
+                parsed.policyActions().get("svc"));
+        RequestResourceMembers.PolicyConditionKeys keys = parsed.policyConditionKeys().get("svc");
+        assertTrue(keys.lists("svc:Mode"));
+        assertTrue(keys.lists("SVC:mode"));
+        assertTrue(keys.lists("svc:Tag/team"));
+        assertFalse(keys.lists("svc:Tag/"));
+        assertFalse(keys.lists("svc:Other"));
+        for (String refused : List.of(
+                table.replace("\"GetThing\": [\"thing\"]", "\"GetThing\": [\"other\"]"),
+                table.replace("\"policyActions\": {\"svc\"", "\"policyActions\": {\"other\""),
+                table.replace("\"policyConditionKeys\": {\"svc\"", "\"policyConditionKeys\": {\"other\""),
+                table.replace("[[\"svc:Tag/\", \"\"]]", "[[\"svc:Tag/\"]]"))) {
+            assertThrows(IllegalStateException.class, () -> parse(refused), refused);
+        }
+    }
+
     /**
      * A resource may be named when a field of a structure has a value, and when a field of each of a list's structures
      * has one only beside a find by a field of that list's structures, which is read for each of them apart; that list

@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -43,11 +45,56 @@ public final class StoredPolicyForm {
                 in -> principalTypes(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    /**
+     * The IAM resource types of the principals IAM resolves the ARN of to the principal's unique id when a policy is
+     * saved, read once from {@code aws/iam-principal-types.json} ({@code resolvedOnSave}), which the same generator
+     * writes from the IAM User Guide's page on the Principal element.
+     */
+    private static final class ResolvedOnSave {
+        static final Set<String> TYPES = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "principals resolved when a policy is saved",
+                in -> resolvedTypes(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
     private StoredPolicyForm() {
     }
 
     public static Set<String> principalTypes() {
         return PrincipalTypes.TYPES;
+    }
+
+    /**
+     * Whether {@code principal}, an identifier of a policy's {@code AWS} principal type, is the ARN of a principal IAM
+     * resolves to its unique id when the policy is saved: one of a type {@code resolvedOnSave} gives, by that type's
+     * ARN format as the Service Reference gives it ({@link IamActionResources#arnFormats}), in an account, naming one
+     * principal rather than a pattern of them. Such a principal has to exist for the policy to be saved, a principal
+     * that does not having no unique id to be resolved to. A CloudFront origin access identity, whose ARN names
+     * {@code cloudfront} in its account's place, is none of them.
+     */
+    public static boolean resolvedOnSave(String principal) {
+        if (!AwsArnUtils.isArn(principal) || PublicAccessConditions.hasWildcard(principal)
+                || !AccountResolver.isAccountId(AwsArnUtils.parse(principal).accountId())) {
+            return false;
+        }
+        Map<String, List<String>> formats = IamActionResources.arnFormats();
+        return ResolvedOnSave.TYPES.stream()
+                .flatMap(type -> formats.getOrDefault(type, List.of()).stream())
+                .anyMatch(format -> RequestResources.describes(format, principal));
+    }
+
+    static Set<String> resolvedTypes(JsonNode file) {
+        List<String> types = new ArrayList<>();
+        for (JsonNode type : file.path("resolvedOnSave")) {
+            if (!type.isString() || !IamActionResources.arnFormats().containsKey(type.stringValue())) {
+                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " resolves " + type
+                        + " when a policy is saved, no IAM resource type with an ARN format");
+            }
+            types.add(type.stringValue());
+        }
+        if (types.isEmpty()) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " resolves no principal when a policy is saved");
+        }
+        return Set.copyOf(types);
     }
 
     static Set<String> principalTypes(JsonNode file) {

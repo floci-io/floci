@@ -11,8 +11,22 @@ in the rule for an entry of a principal map:
     https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html
 
 This script copies that rule with the types it names, in its order. A rule in any other form, or given other than
-once, is refused, so a reworded page fails rather than dropping a type. Nothing in the output is written by hand.
-regen_iam_principal_types.py generates the file the policy checks read from it.
+once, is refused, so a reworded page fails rather than dropping a type.
+
+It also copies which principals a policy names by an ARN that IAM resolves when the policy is saved, which the user
+guide's page on the Principal element says for each, beside the form it gives the principal in:
+
+    "Principal": { "AWS": "arn:aws:iam::AWS-account-ID:role/role-name" }
+    ... If your Principal element in a role trust policy contains an ARN that points to a specific IAM role, then that
+    ARN transforms to the role's unique principal ID when you save the policy.
+
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html
+
+Each such sentence is copied with the entity it names and the form the page last gives before it. A page giving none,
+an entity twice or a sentence with no form before it is refused. A principal that does not exist has no unique id to
+be resolved to, which is why S3 refuses a bucket policy naming a role that does not exist ("Invalid principal in
+policy", recorded on AWS). Nothing in the output is written by hand. regen_iam_principal_types.py generates the file
+the policy checks read from it.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_iam_principal_types.py           # rewrite the vendored file
@@ -30,18 +44,47 @@ from pathlib import Path
 import vendored_sources
 
 PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html"
-PAGES = (PAGE,)
+PRINCIPAL_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
+PAGES = (PAGE, PRINCIPAL_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-principal-types.json"
-FIELDS = ("principalTypes",)
+FIELDS = ("principalTypes", "resolvedOnSave")
 
 RULE_RE = re.compile(r'<principal_map_entry> = \((?P<types>"\w+"(?: \| "\w+")*)\) :')
 TYPE_RE = re.compile(r'"(\w+)"')
+# The user guide's note that IAM resolves a principal's ARN to its unique id when the policy is saved, for the entity it
+# names, its two wordings as the page gives them for a role and a user.
+RESOLVED_RE = re.compile(r"If your Principal element in a role trust policy contains an ARN that points to a "
+                         r"specific IAM (?P<entity>\w+), then (?:that ARN|IAM) transforms (?:the ARN )?to the "
+                         r"(?P=entity)'s unique principal ID when you save the policy\.")
+# A principal the page gives as one ARN of the AWS principal type.
+PRINCIPAL_FORM_RE = re.compile(r'"Principal": \{ "AWS": "(?P<arn>arn:[^"\s]+)" \}')
 
 
 def text(page: str) -> str:
     """The page's text, its markup taken out and its white space one space, as a reader reads it."""
     return " ".join(html.unescape(re.sub(r"<[^>]+>", "", page)).split())
+
+
+def resolved_on_save(page: str) -> list[dict]:
+    """Each entity the page says IAM resolves the ARN of when the policy is saved, with the form it last gives a
+    principal in before saying so and the sentence it says so in."""
+    read = text(page)
+    resolved = []
+    for sentence in RESOLVED_RE.finditer(read):
+        forms = list(PRINCIPAL_FORM_RE.finditer(read, 0, sentence.start()))
+        if not forms:
+            raise ValueError(f"{PRINCIPAL_PAGE} says IAM resolves an {sentence.group('entity')}'s ARN when a policy "
+                             f"is saved with no principal given before it: its layout changed")
+        resolved.append({"entity": sentence.group("entity"), "principal": forms[-1].group("arn"),
+                         "sentence": sentence.group(0)})
+    if not resolved:
+        raise ValueError(f"{PRINCIPAL_PAGE} says of no principal that IAM resolves its ARN when a policy is saved: "
+                         "its wording changed")
+    entities = [entry["entity"] for entry in resolved]
+    if len(set(entities)) != len(entities):
+        raise ValueError(f"{PRINCIPAL_PAGE} says IAM resolves the ARN of an entity twice: {entities}")
+    return resolved
 
 
 def build(fetch) -> dict:
@@ -50,15 +93,19 @@ def build(fetch) -> dict:
         raise ValueError(f"{PAGE} gives the rule for a principal map entry {len(found)} times, not once: "
                          "its wording changed")
     rule = found[0]
+    resolved = resolved_on_save(fetch(PRINCIPAL_PAGE))
     return {
         "_source": {
             "pages": list(PAGES),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User "
-                    "Guide's policy grammar gives them, with its rule for an entry of a principal map.",
+                    "Guide's policy grammar gives them, with its rule for an entry of a principal map; and each "
+                    "principal whose ARN its page on the Principal element says IAM resolves when the policy is "
+                    "saved, with the form it gives the principal in.",
         },
         "principalTypes": {"types": TYPE_RE.findall(rule.group("types")), "rule": rule.group(0)},
+        "resolvedOnSave": resolved,
     }
 
 
@@ -68,15 +115,22 @@ def fetch_url(url: str) -> str:
         return response.read().decode("utf-8")
 
 
-def stale(vendored: dict, page: str) -> bool:
-    """Whether the page now gives something other than the vendored file, its date aside."""
-    return vendored_sources.stale(vendored, build({PAGE: page}.__getitem__), FIELDS)
+def fetch_all(fetch=fetch_url) -> dict:
+    """Every page the file is read from, by its URL."""
+    return {url: fetch(url) for url in PAGES}
+
+
+def stale(vendored: dict, pages: dict) -> bool:
+    """Whether the pages, by their URL, now give something other than the vendored file, its date aside."""
+    return vendored_sources.stale(vendored, build(pages.__getitem__), FIELDS)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the IAM User Guide's policy grammar", "iam-principal-types-sync",
-                                lambda built: f"{len(built['principalTypes']['types'])} principal types")
+                                "the IAM User Guide's policy grammar and its page on the Principal element",
+                                "iam-principal-types-sync",
+                                lambda built: f"{len(built['principalTypes']['types'])} principal types, "
+                                              f"{len(built['resolvedOnSave'])} resolved when a policy is saved")
 
 
 if __name__ == "__main__":
