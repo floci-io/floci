@@ -6,9 +6,11 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
+import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.testing.InMemoryStorageFactory;
 
 import java.time.Clock;
+import java.util.List;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -31,6 +33,14 @@ final class EcsServiceFixtures {
 
     static EcsService mockModeService() {
         return builder().build();
+    }
+
+    /** The tasks of that desired status in every cluster of the Region, as the clusters' own listings name them. */
+    static List<EcsTask> tasksOfEveryCluster(EcsService service, String desiredStatus, String region) {
+        return service.listClusters(region).stream()
+                .flatMap(cluster -> service.describeTasks(cluster,
+                        service.listTasks(cluster, null, desiredStatus, null, region), region).stream())
+                .toList();
     }
 
     static Builder builder() {

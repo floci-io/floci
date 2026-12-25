@@ -963,12 +963,12 @@ class EcsServiceDeploymentCircuitBreakerTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION)
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION)
                 .stream().filter(t -> "RUNNING".equals(t.getLastStatus())).toList();
     }
 
     private static List<EcsTask> stoppedTasks(EcsService service) {
-        return service.describeTasks(null, service.listTasks(null, null, "STOPPED", null, REGION), REGION);
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "STOPPED", REGION);
     }
 
     private static TaskDefinition registerTaskDef(EcsService service, String family, String image) {
@@ -1009,7 +1009,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
             EcsTask task = invocation.getArgument(0);
             if (stopDuringPull) {
                 stopDuringPull = false;
-                service.stopTask(null, task.getTaskArn(), "user stop", REGION);
+                service.stopTask(task.getClusterArn(), task.getTaskArn(), "user stop", REGION);
             }
             return new EcsTaskHandle(task.getTaskArn(), Map.of("app", "docker-id"), Map.of());
         });
