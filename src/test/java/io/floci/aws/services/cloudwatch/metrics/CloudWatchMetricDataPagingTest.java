@@ -145,12 +145,14 @@ class CloudWatchMetricDataPagingTest {
         addQuery(otherQueries, "more", "Depth");
         ObjectNode otherStat = request(null);
         ((ObjectNode) otherStat.path("MetricDataQueries").get(0).path("MetricStat")).put("Stat", "Average");
+        ObjectNode otherLabel = request(null);
+        ((ObjectNode) otherLabel.path("MetricDataQueries").get(0)).put("Label", "Renamed");
         ObjectNode otherDimensions = request(null);
         ((ObjectNode) otherDimensions.path("MetricDataQueries").get(0).path("MetricStat").path("Metric"))
                 .putArray("Dimensions").addObject().put("Name", "Queue").put("Value", "orders");
 
         for (ObjectNode other : List.of(request("TimestampAscending"), otherStart, otherEnd, otherQueries, otherStat,
-                otherDimensions)) {
+                otherLabel, otherDimensions)) {
             assertInvalidToken(overJson, other, token, REGION);
         }
         assertInvalidToken(overJson, request(null), token, "eu-west-1");

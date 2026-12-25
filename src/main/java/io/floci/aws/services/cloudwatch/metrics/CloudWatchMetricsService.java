@@ -706,13 +706,14 @@ public class CloudWatchMetricsService implements Resettable {
         return String.format("%020d:%05d", ascending ? second : Long.MAX_VALUE - second, result);
     }
 
-    /** Binds a token to everything that selects or orders the datapoints, so another request's token is refused. */
+    /** Binds a token to the queries, time range and order it continues, so another request's token is refused. */
     private String metricDataTokenScope(List<MetricDataQuery> queries, Instant startTime, Instant endTime,
                                         boolean ascending, String region) {
         ArrayNode scope = MAPPER.createArrayNode();
         scope.add(accountId()).add(region).add(String.valueOf(startTime)).add(String.valueOf(endTime)).add(ascending);
         for (MetricDataQuery query : queries) {
-            ArrayNode member = scope.addArray().add(query.id()).add(query.expression()).add(query.returnData());
+            ArrayNode member = scope.addArray().add(query.id()).add(query.expression()).add(query.label())
+                    .add(query.returnData());
             MetricStat stat = query.metricStat();
             if (stat != null) {
                 member.add(stat.namespace()).add(stat.metricName()).add(stat.period()).add(stat.stat())
