@@ -31,6 +31,7 @@ from pathlib import Path
 
 from regen_eventbridgev2_universal_targets import action_name, load_models, member_name
 from regen_partitions import resolve_botocore_data
+from request_shapes import reached, referred
 from served_namespaces import CATALOG, credential_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -45,14 +46,12 @@ SCALARS = ("string", "integer", "long", "boolean", "timestamp", "blob", "double"
 def reduce(model: dict) -> dict:
     """What a request to any operation of `model` is written from."""
     shapes = model["shapes"]
-    kept: dict[str, dict] = {}
+
+    def plain(name: str) -> bool:
+        return shapes[name]["type"] in SCALARS and "timestampFormat" not in shapes[name]
 
     def ref(name: str) -> str:
-        shape = shapes[name]
-        if shape["type"] in SCALARS and "timestampFormat" not in shape:
-            return shape["type"]
-        keep(name)
-        return name
+        return shapes[name]["type"] if plain(name) else name
 
     def named(key: str, entry: dict) -> dict:
         if member_name(key) != key:
@@ -61,35 +60,30 @@ def reduce(model: dict) -> dict:
             entry["sdkAliases"] = ALSO_NAMED[key]
         return entry
 
-    def keep(name: str) -> None:
-        if name in kept:
-            return
+    def entry(name: str) -> dict:
         if name in SCALARS:
             raise ValueError(f"the shape {name} is named as a scalar type is")
         shape = shapes[name]
-        entry: dict = {"type": shape["type"]}
-        kept[name] = entry
+        kept: dict = {"type": shape["type"]}
         if shape["type"] == "structure":
-            entry["members"] = {key: named(key, {"shape": ref(spec["shape"])})
-                                for key, spec in shape.get("members", {}).items()}
+            kept["members"] = {key: named(key, {"shape": ref(spec["shape"])})
+                               for key, spec in shape.get("members", {}).items()}
         elif shape["type"] == "list":
-            entry["member"] = ref(shape["member"]["shape"])
+            kept["member"] = ref(shape["member"]["shape"])
         elif shape["type"] == "map":
-            entry["value"] = ref(shape["value"]["shape"])
+            kept["value"] = ref(shape["value"]["shape"])
         elif "timestampFormat" in shape:
-            entry["timestampFormat"] = shape["timestampFormat"]
+            kept["timestampFormat"] = shape["timestampFormat"]
+        return kept
 
     operations = {}
     for name, operation in sorted(model["operations"].items()):
         if action_name(name)[:1].upper() + action_name(name)[1:] != name:
             raise ValueError(f"the operation {name} is not its action name with the first letter raised")
-        if action_name(name) in operations:
-            raise ValueError(f"two operations are the action {action_name(name)}")
-        entry = {}
-        if "input" in operation:
-            entry["input"] = operation["input"]["shape"]
-            keep(operation["input"]["shape"])
-        operations[action_name(name)] = entry
+        operations[action_name(name)] = {"input": operation["input"]["shape"]} if "input" in operation else {}
+    inputs = [operation["input"] for operation in operations.values() if operation]
+    kept = {name: entry(name)
+            for name in reached(inputs, lambda name: [child for child in referred(shapes[name]) if not plain(child)])}
     metadata = {key: model["metadata"][key] for key in METADATA if key in model["metadata"]}
     return {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items()))}
 
