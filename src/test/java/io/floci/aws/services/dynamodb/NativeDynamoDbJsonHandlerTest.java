@@ -4561,6 +4561,29 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            GetItem | {"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | The parameter cannot be converted to a numeric value: abc
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"N":"abc"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | The parameter cannot be converted to a numeric value: abc
+            """)
+    void aReadRefusesAnExpressionAttributeNameItsProjectionDoesNotUse(String operation, String request,
+            String message) throws Exception {
+        assertEquals(message, expectValidationException(operation, mapper.readTree(request)).getMessage());
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             DescribeTable | {}                                                                 | pattern
             UpdateTable   | {"BillingMode":"PAY_PER_REQUEST"}                                  | pattern
