@@ -3381,7 +3381,7 @@ public class CloudFormationService implements ResourceProvider {
                         JsonNode props = engine.omitNoValue(resDef.path("Properties"));
                         String priorId = previousResource == null ? null : previousResource.getPhysicalId();
                         CfnResourceClaims.Identity identity = CfnResourceClaims.identity(type, logicalId, props, engine);
-                        String conflictingId = claims.claim(identity, logicalId, stack.getResources());
+                        String conflictingId = claims.claim(identity, logicalId, priorId, stack.getResources());
                         if (conflictingId != null) {
                             StackResource failure = failed(conflictingId + " already exists in stack " + stack.getStackId());
                             failure.setPhysicalId(priorId);

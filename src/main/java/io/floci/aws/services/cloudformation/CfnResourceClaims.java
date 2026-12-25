@@ -27,6 +27,9 @@ final class CfnResourceClaims {
     /** What an omitted identifier member stands for, where that is one fixed entity and not a generated name. */
     private static final Map<String, Map<String, String>> OMITTED_MEANS = Map.of(
             "AWS::Events::EventBusPolicy", Map.of("EventBusName", "default"));
+    /** Types that manage the entity of another type, under the same identifier. */
+    private static final Map<String, String> SAME_ENTITY = Map.of(
+            "AWS::DynamoDB::GlobalTable", "AWS::DynamoDB::Table");
     /** An identifier the template sets but that did not resolve: unlike an absent one, it may be any value. */
     private static final Identity UNRESOLVED = new Identity("", List.of());
     private final ConcurrentHashMap<Identity, Claim> claims = new ConcurrentHashMap<>();
@@ -54,19 +57,23 @@ final class CfnResourceClaims {
         }
     }
 
-    String claim(Identity identity, String logicalId, Map<String, StackResource> resources) {
+    String claim(Identity identity, String logicalId, String priorId, Map<String, StackResource> resources) {
         Identity previous = previousIdentities.get(logicalId);
         if (identity == null || identity == UNRESOLVED || identity.equals(previous)) {
             return null;
         }
         Claim holder = claims.putIfAbsent(identity, new Claim(logicalId, null));
-        // Whether an unresolved identifier changed is unknown, so an existing resource is not refused for it.
-        if (holder == null || holder.logicalId().equals(logicalId) || previous == UNRESOLVED) {
+        if (holder == null || holder.logicalId().equals(logicalId)) {
             return null;
         }
         String physicalId = holder.physicalId();
         if (physicalId == null) {
             physicalId = resources.get(holder.logicalId()).getPhysicalId();
+        }
+        // Whether an unresolved identifier changed is unknown: the resource may share the holder's entity since an
+        // earlier deployment, which stays updatable. A different physical ID shows that it moves onto that entity now.
+        if (previous == UNRESOLVED && (physicalId == null || physicalId.equals(priorId))) {
+            return null;
         }
         return physicalId == null || physicalId.isBlank() ? String.join("|", identity.values()) : physicalId;
     }
@@ -96,8 +103,10 @@ final class CfnResourceClaims {
                 }
                 values.add(JsonNodes.asText(value));
             }
-            return new Identity(type, values);
+            return new Identity(SAME_ENTITY.getOrDefault(type, type), values);
         } catch (RuntimeException e) {
+            // The previous template is read again here: a secret key deleted since then must not fail the update
+            // that removes its resource, and in the current template provisioning reports the same failure.
             LOG.warnv(e, "Primary identifier of {0} ({1}) could not be resolved; duplicates are not checked", logicalId, type);
             return UNRESOLVED;
         }

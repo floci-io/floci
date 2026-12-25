@@ -49,8 +49,14 @@ class CloudFormationSameIdentityIntegrationTest {
             AWS::DynamoDB::Table | "Fn::If":["IsA",{"TableName":{"Ref":"AWS::StackName"},"BillingMode":"PAY_PER_REQUEST",\
             "AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],\
             "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}]},{"Ref":"AWS::NoValue"}] | NONE | NONE
+            AWS::DynamoDB::Table>AWS::DynamoDB::GlobalTable | "TableName":{"Ref":"AWS::StackName"},\
+            "BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],\
+            "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],"Replicas":[{"Region":"us-east-1"}] | NONE | NONE
             """, delimiter = '|', nullValues = "NONE")
-    void renamingTheLogicalIdRefusesASecondClaim(String type, String properties, String backingType, String nameProperty) {
+    void renamingTheLogicalIdRefusesASecondClaim(String types, String properties, String backingType, String nameProperty) {
+        // "Old>New" renames the logical id and changes its type: both types name the same entity.
+        String type = types.split(">")[0];
+        String renamedType = types.substring(types.indexOf('>') + 1);
         boolean usesDefaultBus = "AWS::Events::EventBusPolicy".equals(type) && backingType == null;
         String backing = backingType == null ? "" : """
                 "Backing":{"Type":"%s","Properties":{"%s":{"Ref":"AWS::StackName"}}},
@@ -88,11 +94,35 @@ class CloudFormationSameIdentityIntegrationTest {
         if (usesDefaultBus) {
             renamedProperties = "\"EventBusName\":\"default\"," + properties.replace("111122223333", "444455556666");
         }
-        String renamed = template.formatted(backing, "Renamed", type, renamedProperties);
+        String renamed = template.formatted(backing, "Renamed", renamedType, renamedProperties);
         stack.update(renamed, "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(physicalId + " already exists in stack " + created.stackId(),
                 CfnStackWaits.failedResourceReason(stack.name()));
         assertEquals(original, readEntity.get());
+    }
+
+    @Test
+    void anUnresolvablePreviousNameDoesNotAllowTakingAHeldBucket() {
+        String held = stack.name() + "-a";
+        String own = stack.name() + "-b";
+        String parameter = "/" + stack.name();
+        SsmClient ssm = stack.client(SsmClient.builder());
+        ssm.putParameter(r -> r.name(parameter).type("String").value(own));
+        String template = """
+                {"Resources":{"A":{"Type":"AWS::S3::Bucket","Properties":{"BucketName":"%s"}},
+                  "B":{"Type":"AWS::S3::Bucket","Properties":{"BucketName":"%s"}}}}
+                """;
+        Stack created = stack.create(template.formatted(held, "{{resolve:ssm:" + parameter + "}}"));
+        // The previous template's name of B can no longer be resolved.
+        ssm.deleteParameter(r -> r.name(parameter));
+
+        stack.update(template.formatted(held, held), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(held + " already exists in stack " + created.stackId(),
+                CfnStackWaits.failedResourceReason(stack.name()));
+        S3Client s3 = stack.client(S3Client.builder().forcePathStyle(true));
+        s3.headBucket(r -> r.bucket(held));
+        s3.headBucket(r -> r.bucket(own));
     }
 
     @Test
