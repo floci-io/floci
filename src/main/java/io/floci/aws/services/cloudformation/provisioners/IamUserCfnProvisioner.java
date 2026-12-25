@@ -461,22 +461,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         String written = CfnRollback.snapshotText(changes, "boundary");
         String live = user.getPermissionsBoundaryArn();
         Map<String, String> liveInline = new HashMap<>(user.getInlinePolicies());
-        Runnable restoreBoundary = () -> undo.restoreBoundary(live, snapshot.path("boundaryIds"),
-                boundary -> applyPermissionsBoundary(userName, boundary, user.getUserId()));
         Predicate<StoredInlinePolicyChange> addedOnly = change -> change.before() == null;
 
         if (before == null) {
             // Without a boundary before, or with one the update did not change, no old policy has to wait.
             undoInlineChanges(undo, inline, userName, addedOnly.negate());
-            if (!hasGrantOfUpdate(undo, inline, userName, change -> true)) {
-                restoreBoundary.run();
-            }
-            return true;
+            return restoreBoundary(undo, snapshot, user, hasGrantOfUpdate(undo, inline, userName, change -> true));
         }
-        if (written == null || !hasGrantOfUpdate(undo, inline, userName, addedOnly)) {
-            restoreBoundary.run();
-        }
-        if (!before.equals(iamService.getUser(userName).getPermissionsBoundaryArn())) {
+        if (!restoreBoundary(undo, snapshot, user, hasGrantOfUpdate(undo, inline, userName, addedOnly))) {
             return false;
         }
         undoInlineChanges(undo, inline, userName, addedOnly.negate());
@@ -489,6 +481,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 undone.put(name, reinstating(user.getUserId(), liveInline.get(name), restored.get(name))));
         undo.attempt(() -> reinstateUpdate(userName, user.getUserId(), written, undone));
         return false;
+    }
+
+    private boolean restoreBoundary(IamUpdateUndo undo, JsonNode snapshot, IamUser user, boolean grantLeft) {
+        String userName = user.getUserName();
+        return undo.restoreBoundary(grantLeft, () -> iamService.getUser(userName).getPermissionsBoundaryArn(),
+                snapshot.path("boundaryIds"),
+                boundary -> applyPermissionsBoundary(userName, boundary, user.getUserId()));
     }
 
     /** Whether the user still has a policy, group or selected inline document the update gave it. */

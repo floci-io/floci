@@ -53,6 +53,7 @@ class CloudFormationIamAttachmentProvisionerTest {
     void setUp() {
         iamService = mock(IamService.class);
         IamInlinePolicyMock.configure(iamService);
+        IamInlinePolicyMock.runVerifiedRoleChanges(iamService);
         when(iamService.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
         provisioner = CfnProvisionerFixture.builder()
                 .iam(iamService)
