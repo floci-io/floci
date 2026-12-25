@@ -1,6 +1,5 @@
 package io.floci.aws.services.aps;
 
-import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.model.Domain;
 
 import java.util.List;
@@ -12,6 +11,13 @@ import java.util.Optional;
  * open-source elasticsearch_exporter ({@code floci.services.aps.opensearch-exporter-image}), whose metrics are the
  * guide's once {@link ManagedExporter.Kind#OPENSEARCH} renames their {@code elasticsearch_} prefix
  * {@code opensearch_}, against the domain's node.
+ *
+ * <p>The exporter signs nothing and sends no credentials, as the collector AWS runs is given none: the guide asks only
+ * for VPC access and a security group open to it on 443, and the OpenSearch Service developer guide's "About access
+ * policies on VPC domains" has such a domain accept "unsigned HTTP requests from any traffic that the security group
+ * permits" under an open access policy. With fine-grained access control a request "must be signed with valid
+ * credentials", so the Security plugin of such a domain answers the exporter {@code 401}, and none of the domain's
+ * metrics are collected.
  */
 final class OpenSearchExporter {
 
@@ -24,8 +30,7 @@ final class OpenSearchExporter {
     /**
      * Why the exporter cannot collect from {@code domain}, the one {@code domainArn} names in the scraper's account, or
      * empty when there is none: it does not exist, or it has no VPC access, as "Managed collectors support only
-     * OpenSearch Service domains that have VPC access. Domains with public access are not supported". A domain running
-     * the Security plugin takes only signed or authenticated requests, which Floci does not make for it yet.
+     * OpenSearch Service domains that have VPC access. Domains with public access are not supported".
      */
     static Optional<String> unmetPrerequisite(String domainArn, Domain domain) {
         if (domain == null) {
@@ -34,10 +39,6 @@ final class OpenSearchExporter {
         if (domain.getVpcOptions() == null) {
             return unmet(domainArn, "has public access; managed collectors support only OpenSearch Service domains "
                     + "that have VPC access.");
-        }
-        if (OpenSearchService.runsSecurityPlugin(domain)) {
-            return unmet(domainArn, "has fine-grained access control: Floci does not sign the managed OpenSearch "
-                    + "exporter's requests yet.");
         }
         return Optional.empty();
     }
