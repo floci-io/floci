@@ -1488,6 +1488,7 @@ SCHEDULER_UNSUPPORTED_ACTIONS_PATHS := tools/aws/sources/scheduler-unsupported-a
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS := tools/aws/sources/lambda-cross-account-actions.json \
 	tools/aws/fetch_lambda_cross_account_actions.py tools/aws/test_fetch_lambda_cross_account_actions.py \
+	tools/aws/sources/lambda-function-url-permissions.json \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover

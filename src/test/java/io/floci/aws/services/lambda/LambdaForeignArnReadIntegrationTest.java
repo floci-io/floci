@@ -5,6 +5,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -123,6 +124,22 @@ class LambdaForeignArnReadIntegrationTest {
         String name = "own-" + suffix();
 
         assertReadsTheFunctionOf(CALLER, read, name, name, arn(CALLER, name), CALLER + ":function:" + name);
+    }
+
+    /** A function without a durable execution answers too, so only the owner's function being there tells the two. */
+    @Test
+    void theDurableExecutionsListedAreThoseOfTheFunctionTheArnNames() {
+        String name = "durable-" + suffix();
+        String path = "/2025-12-01/functions/{f}/durable-executions";
+        createFunction(CALLER, name);
+        lambda(CALLER).get(path, arn(OWNER, name)).then()
+                .statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+
+        createFunction(OWNER, name);
+
+        for (String functionName : List.of(arn(OWNER, name), OWNER + ":function:" + name)) {
+            lambda(CALLER).get(path, functionName).then().statusCode(200).body("DurableExecutions.size()", equalTo(0));
+        }
     }
 
     /** Both accounts have a function of this name; each way to write it answers with the expected account's. */

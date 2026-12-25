@@ -165,10 +165,9 @@ part in authorizing calls to the function:
   `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
   the same for a function; the Resource Groups Tagging API acts in the caller's account only.
   `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
-- `ListDurableExecutionsByFunction`, given a full ARN with a version or alias, and
-  `GetFunctionUrlConfig`, given a full or partial ARN, read the function in the account in the ARN
-  too, and need its function policy to allow the caller. The guide does not list them, so they are
-  also authorized against the caller's own function of that name.
+- `ListDurableExecutionsByFunction` and `GetFunctionUrlConfig`, given a full or partial ARN, read the
+  function in the account in the ARN too, and need its function policy to allow the caller. The guide
+  does not list them, so they are also authorized against the caller's own function of that name.
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
   function of that name.

@@ -300,7 +300,7 @@ class LambdaDeleteFunctionQualifierIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void emptyQualifierIsTreatedAsAbsent() throws Exception {
         // RESTEasy binds an empty query value as null, so ?Qualifier= is a whole-function
         // delete; pinned so the distinction is not lost if that binding ever changes.
