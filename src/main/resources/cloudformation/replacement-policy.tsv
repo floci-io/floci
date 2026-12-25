@@ -43,9 +43,9 @@ AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
 AWS::Bedrock::ApplicationInferenceProfile	engine
-AWS::BedrockAgentCore::Memory	provisioner
-AWS::BedrockAgentCore::Runtime	provisioner
-AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::BedrockAgentCore::Memory	engine
+AWS::BedrockAgentCore::Runtime	engine
+AWS::BedrockAgentCore::RuntimeEndpoint	engine
 AWS::CDK::Metadata	unchecked:not read yet
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.
@@ -240,9 +240,9 @@ AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
-AWS::VerifiedPermissions::Policy	provisioner
+AWS::VerifiedPermissions::Policy	engine
 AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
-AWS::VerifiedPermissions::PolicyTemplate	provisioner
+AWS::VerifiedPermissions::PolicyTemplate	engine
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner
 AWS::WAFv2::WebACL	engine
