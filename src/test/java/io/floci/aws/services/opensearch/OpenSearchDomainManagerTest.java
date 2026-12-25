@@ -921,6 +921,8 @@ class OpenSearchDomainManagerTest {
         verify(builder).withBind(hostRoot.resolve("opensearch")
                 .resolve("floci-aws-opensearch-000000000000-us-east-1-my-domain")
                 .toAbsolutePath().normalize().toString(), "/usr/share/opensearch/data");
+        // Only an Elasticsearch domain's directory is prepared in this mode.
+        verify(lifecycleManager, never()).ensureBindDirectory(anyString(), anyString(), anyString());
     }
 
     /** Every kind of volume is mounted where the engine's image keeps its data, at the first start and a later one. */
