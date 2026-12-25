@@ -286,6 +286,14 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
         });
     }
 
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.updateContinuousBackups(
+                tableName, enabled, recoveryPeriodInDays, scope.region()));
+        return describeTable(scope, tableName);
+    }
+
     // Mirrors the native DescribeTimeToLive: no attribute name is reported while TTL is off.
     @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
