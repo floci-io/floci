@@ -662,10 +662,10 @@ class IamUserCfnProvisionerTest {
         AwsException failure = refusedRollback(r);
 
         assertEquals("ConcurrentModification", failure.getErrorCode());
-        assertEquals("Cannot restore the permissions boundary of user app-user because it was changed after the update.",
-                failure.getMessage());
-        assertEquals(List.of("Cannot restore inline policy app on app-user because its rollback ownership or state "
-                        + "changed after the update.",
+        assertEquals("Cannot restore inline policy app on app-user because its rollback ownership or state "
+                + "changed after the update.", failure.getMessage());
+        assertEquals(List.of("Cannot restore the permissions boundary of user app-user because it was changed after "
+                        + "the update.",
                 "Cannot restore the path of user app-user because it was changed after the update.",
                 "Cannot restore the tag team of user app-user because it was changed after the update."),
                 Stream.of(failure.getSuppressed()).map(Throwable::getMessage).toList());
@@ -848,6 +848,50 @@ class IamUserCfnProvisionerTest {
 
         assertEquals(List.of(), realIam.getUser("app-user").getGroupNames());
         assertEquals("/outside/", realIam.getUser("app-user").getPath());
+    }
+
+    /** Someone changes the user after the update read it and before it writes the same values. */
+    @Test
+    void rollbackRestoresWhatTheUpdateReplacedNotWhatItReadFirst() {
+        String first = createPolicy("first");
+        String between = createPolicy("between");
+        String after = createPolicy("after");
+        String tag = ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"%s\"}]";
+        StackResource r = resource();
+        owner.provision(r, appUser("\"PermissionsBoundary\": \"" + first + "\"" + tag.formatted("first")), ctx());
+        doAnswer(call -> {
+            Object read = call.callRealMethod();
+            realIam.putUserPermissionsBoundary("app-user", between);
+            realIam.tagUser("app-user", Map.of("team", "between"));
+            return read;
+        }).doCallRealMethod().when(realIam).withVerifiedUser(any(), any(), any());
+        owner.provision(r, appUser("\"PermissionsBoundary\": \"" + after + "\"" + tag.formatted("after")),
+                updateCtx("app-user"));
+        assertEquals(after, realIam.getUser("app-user").getPermissionsBoundaryArn());
+        assertEquals(Map.of("team", "after"), realIam.getUser("app-user").getTags());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(between, realIam.getUser("app-user").getPermissionsBoundaryArn());
+        assertEquals(Map.of("team", "between"), realIam.getUser("app-user").getTags());
+    }
+
+    /** The old document has no room, so the new one stays, and with it the boundary the update set for it. */
+    @Test
+    void addedBoundaryStaysWhileAPolicyTheUpdateReplacedIsLeft() {
+        String boundary = createPolicy("boundary");
+        StackResource r = updated(inline("app", document(2_000)),
+                "\"PermissionsBoundary\": \"" + boundary + "\", " + inline("app", DOCUMENT));
+        realIam.putUserPolicy("app-user", "other", document(200));
+
+        assertEquals("LimitExceeded", refusedRollback(r).getErrorCode());
+        assertEquals(DOCUMENT, realIam.getUser("app-user").getInlinePolicies().get("app"));
+        assertEquals(boundary, realIam.getUser("app-user").getPermissionsBoundaryArn());
+
+        realIam.deleteUserPolicy("app-user", "other");
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(Map.of("app", document(2_000)), realIam.getUser("app-user").getInlinePolicies());
+        assertNull(realIam.getUser("app-user").getPermissionsBoundaryArn());
     }
 
     /** The boundary the update set goes only after what the update granted under it. */
