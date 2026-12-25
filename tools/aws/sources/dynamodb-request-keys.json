@@ -3,13 +3,14 @@
     "repository": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810",
     "files": [
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/authorization.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/indexed_read.rs",
       "https://api.github.com/repos/aws/aws-emulator/contents/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/ops"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_request_keys.py",
     "botocore": "botocore 1.45.5 (installed package)",
     "retrieved": "2026-12-25",
     "license": "CC0-1.0",
-    "note": "AWS's emulator of DynamoDB: each method of its request keys taking a parameter of the request, with the condition key it gives the value it sets and the default it sets where the request gives none; and, for each operation's handler, every call of one of those methods, with what it passes (the member of the request, as botocore names it, where it is one), and the action the handler authorizes the keys the call is in for, where it names it as a literal."
+    "note": "AWS's emulator of DynamoDB: each method of its request keys taking a parameter of the request, with the condition key it gives the value it sets and the default it sets where the request gives none; and, for each operation's handler, every call of one of those methods, with what it passes (the member of the request, as botocore names it, where it is one), and the action the handler authorizes the keys the call is in for, where it names it as a literal. Also how its constructors of request keys set the key whose value is a constant (the selection a read asks for), with how a selection is resolved, and, for each handler, the members it builds them from for an action named as a literal, by the parameter each is passed for."
   },
   "methods": {
     "reporting_capacity": {
@@ -18,6 +19,55 @@
     "returning": {
       "key": "dynamodb:ReturnValues",
       "default": "NONE"
+    }
+  },
+  "selections": {
+    "key": "dynamodb:Select",
+    "constructors": {
+      "projected": {
+        "parameter": "projection",
+        "position": 1,
+        "given": "SPECIFIC_ATTRIBUTES",
+        "otherwise": "ALL_ATTRIBUTES"
+      },
+      "selected": {
+        "parameter": "selection",
+        "position": 1,
+        "variants": {
+          "Specific": "SPECIFIC_ATTRIBUTES",
+          "AllAttributes": "ALL_ATTRIBUTES",
+          "AllProjected": "ALL_PROJECTED_ATTRIBUTES",
+          "Count": "COUNT"
+        }
+      }
+    },
+    "resolution": {
+      "parameters": [
+        "select",
+        "projection_member",
+        "requested",
+        "on_index"
+      ],
+      "stated": "select",
+      "statedValues": [
+        "ALL_ATTRIBUTES",
+        "ALL_PROJECTED_ATTRIBUTES",
+        "COUNT",
+        "SPECIFIC_ATTRIBUTES"
+      ],
+      "unstated": [
+        {
+          "when": "requested",
+          "variant": "Specific"
+        },
+        {
+          "when": "on_index",
+          "variant": "AllProjected"
+        },
+        {
+          "variant": "AllAttributes"
+        }
+      ]
     }
   },
   "handlers": [
@@ -44,6 +94,18 @@
           "argument": "input.return_consumed_capacity.as_deref()",
           "action": "dynamodb:BatchGetItem",
           "member": "ReturnConsumedCapacity"
+        }
+      ],
+      "selections": [
+        {
+          "constructor": "projected",
+          "action": "dynamodb:BatchGetItem",
+          "members": {
+            "projection": [
+              "AttributesToGet",
+              "ProjectionExpression"
+            ]
+          }
         }
       ]
     },
@@ -121,6 +183,18 @@
           "action": "dynamodb:GetItem",
           "member": "ReturnConsumedCapacity"
         }
+      ],
+      "selections": [
+        {
+          "constructor": "projected",
+          "action": "dynamodb:GetItem",
+          "members": {
+            "projection": [
+              "AttributesToGet",
+              "ProjectionExpression"
+            ]
+          }
+        }
       ]
     },
     {
@@ -151,6 +225,24 @@
           "action": "dynamodb:Query",
           "member": "ReturnConsumedCapacity"
         }
+      ],
+      "selections": [
+        {
+          "constructor": "selected",
+          "action": "dynamodb:Query",
+          "members": {
+            "select": [
+              "Select"
+            ],
+            "requested": [
+              "AttributesToGet",
+              "ProjectionExpression"
+            ],
+            "on_index": [
+              "IndexName"
+            ]
+          }
+        }
       ]
     },
     {
@@ -162,6 +254,24 @@
           "argument": "input.return_consumed_capacity.as_deref()",
           "action": "dynamodb:Scan",
           "member": "ReturnConsumedCapacity"
+        }
+      ],
+      "selections": [
+        {
+          "constructor": "selected",
+          "action": "dynamodb:Scan",
+          "members": {
+            "select": [
+              "Select"
+            ],
+            "requested": [
+              "AttributesToGet",
+              "ProjectionExpression"
+            ],
+            "on_index": [
+              "IndexName"
+            ]
+          }
         }
       ]
     },
@@ -186,6 +296,17 @@
           "argument": "input.return_consumed_capacity.as_deref()",
           "action": "dynamodb:GetItem",
           "member": "ReturnConsumedCapacity"
+        }
+      ],
+      "selections": [
+        {
+          "constructor": "projected",
+          "action": "dynamodb:GetItem",
+          "members": {
+            "projection": [
+              "ProjectionExpression"
+            ]
+          }
         }
       ]
     },

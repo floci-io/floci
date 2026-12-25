@@ -210,45 +210,15 @@ public final class DynamoDbConditionKeys {
     }
 
     private static String effectiveSelect(String action, JsonNode body) {
-        if (!DynamoDbConditionKeyMembers.supports(action, "dynamodb:Select")) {
-            return null;
-        }
-        if ("dynamodb:PartiQLSelect".equals(action)) {
-            DynamoDbPartiQLParser.Stmt.Select select = partiQLSelect(body, "dynamodb:Select");
-            return select == null ? null : !select.columns().isEmpty() ? "SPECIFIC_ATTRIBUTES"
-                    : select.index() == null ? "ALL_ATTRIBUTES" : "ALL_PROJECTED_ATTRIBUTES";
-        }
-
-        String operation = action.substring("dynamodb:".length());
-        for (JsonNode select : DynamoDbConditionKeyMembers.values(
-                operation, "dynamodb:Select", "Select", body)) {
-            String value = textOrNull(select);
-            if (value != null) {
-                return value;
-            }
-        }
-        for (JsonNode projection : DynamoDbConditionKeyMembers.values(
-                operation, "dynamodb:Select", "ProjectionExpression", body)) {
-            if (ProjectionEvaluator.hasProjection(textOrNull(projection))) {
-                return "SPECIFIC_ATTRIBUTES";
-            }
-        }
-        for (JsonNode attributes : DynamoDbConditionKeyMembers.values(
-                operation, "dynamodb:Select", "AttributesToGet", body)) {
-            if (attributes.isArray() && !attributes.isEmpty()) {
-                return "SPECIFIC_ATTRIBUTES";
-            }
-        }
-        return DynamoDbConditionKeyMembers.values(operation, "dynamodb:Select", "IndexName", body)
-                .stream().anyMatch(index -> textOrNull(index) != null)
-                ? "ALL_PROJECTED_ATTRIBUTES" : "ALL_ATTRIBUTES";
+        return DynamoDbConditionKeyMembers.select(action == null ? "" : action.substring(action.indexOf(':') + 1),
+                body);
     }
 
     private static void addPartiQLAttributes(String action, JsonNode body, Set<String> attributes) {
         if (!"dynamodb:PartiQLSelect".equals(action)) {
             return;
         }
-        DynamoDbPartiQLParser.Stmt.Select select = partiQLSelect(body, "dynamodb:Attributes");
+        DynamoDbPartiQLParser.Stmt.Select select = partiQLSelect(body);
         if (select != null) {
             select.columns().forEach(path -> attributes.add(path.root()));
             select.where().stream().flatMap(DynamoDbPartiQLParser::leaves)
@@ -258,10 +228,8 @@ public final class DynamoDbConditionKeys {
         }
     }
 
-    private static DynamoDbPartiQLParser.Stmt.Select partiQLSelect(JsonNode body, String conditionKey) {
-        String statement = DynamoDbConditionKeyMembers.values(
-                "ExecuteStatement", conditionKey, "Statement", body).stream()
-                .map(DynamoDbConditionKeys::textOrNull).filter(value -> value != null).findFirst().orElse(null);
+    private static DynamoDbPartiQLParser.Stmt.Select partiQLSelect(JsonNode body) {
+        String statement = partiQLStatement(body);
         if (statement == null) {
             return null;
         }
@@ -327,7 +295,7 @@ public final class DynamoDbConditionKeys {
                 conditions.put("dynamodb:Attributes", attributes);
             }
             if (select != null) {
-                conditions.put("dynamodb:Select", List.of(select));
+                conditions.put(DynamoDbConditionKeyMembers.selectKey(), List.of(select));
             }
             requestValues.forEach((key, value) -> conditions.put(key, List.of(value)));
             return conditions;

@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from regen_dynamodb_condition_keys import (OUTPUT, action_keys, member_paths, request_members, request_values,
-                                           resource_types)
+                                           resource_types, select_rules)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -30,17 +30,25 @@ def test_nested_batch_member_paths_and_recursive_shapes():
         "Request": {"members": {"ProjectionExpression": {"shape": "String"},
                                 "Recursive": {"shape": "Request"}}}, "String": {}}}
     assert member_paths(model, "Input", {"ProjectionExpression"}) == ["RequestItems.*.ProjectionExpression"]
-    assert request_members(model, {"dynamodb:BatchGetItem": ["dynamodb:Select"]}) == {
-        "BatchGetItem": {"dynamodb:Select": ["RequestItems.*.ProjectionExpression"]}}
+    assert request_members(model, {"dynamodb:BatchGetItem": ["dynamodb:Attributes"]}) == {
+        "BatchGetItem": {"dynamodb:Attributes": ["RequestItems.*.ProjectionExpression"]}}
 
 
-def test_all_five_select_actions_are_vendored():
+def test_all_five_select_actions_are_vendored_and_the_four_reads_the_emulator_builds_choose_theirs():
     document = json.loads(OUTPUT.read_text())
     assert {action for action, keys in document["actions"].items() if "dynamodb:Select" in keys} == {
         "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:PartiQLSelect",
         "dynamodb:Query", "dynamodb:Scan"}
-    assert "RequestItems.*.AttributesToGet" in document["members"]["BatchGetItem"]["dynamodb:Select"]
-    assert "Statement" in document["members"]["ExecuteStatement"]["dynamodb:Select"]
+    select = document["select"]
+    assert select["key"] == "dynamodb:Select"
+    assert set(select["operations"]) == {"BatchGetItem", "GetItem", "Query", "Scan"}
+    assert select["operations"]["BatchGetItem"] == [
+        {"members": ["RequestItems.*.AttributesToGet", "RequestItems.*.ProjectionExpression"],
+         "value": "SPECIFIC_ATTRIBUTES"}, {"value": "ALL_ATTRIBUTES"}]
+    assert select["operations"]["Scan"] == [
+        {"members": ["Select"]},
+        {"members": ["AttributesToGet", "ProjectionExpression"], "value": "SPECIFIC_ATTRIBUTES"},
+        {"members": ["IndexName"], "value": "ALL_PROJECTED_ATTRIBUTES"}, {"value": "ALL_ATTRIBUTES"}]
 
 
 EMULATOR = {"methods": {"returning": {"key": "dynamodb:ReturnValues", "default": "NONE"},
@@ -91,6 +99,66 @@ def test_a_member_the_request_does_not_have_or_a_key_given_twice_is_refused():
     doubled["handlers"][0]["calls"].append(doubled["handlers"][0]["calls"][0])
     with pytest.raises(ValueError, match="two values for dynamodb:ReturnValues"):
         request_values(EMULATED_MODEL, keys, doubled)
+
+
+SELECTING = {
+    "selections": {"key": "dynamodb:Select", "constructors": {
+        "projected": {"parameter": "projection", "given": "SPECIFIC_ATTRIBUTES", "otherwise": "ALL_ATTRIBUTES"},
+        "selected": {"parameter": "selection", "variants": {
+            "Specific": "SPECIFIC_ATTRIBUTES", "AllAttributes": "ALL_ATTRIBUTES",
+            "AllProjected": "ALL_PROJECTED_ATTRIBUTES", "Count": "COUNT"}}},
+        "resolution": {"parameters": ["select", "projection_member", "requested", "on_index"], "stated": "select",
+                       "unstated": [{"when": "requested", "variant": "Specific"},
+                                    {"when": "on_index", "variant": "AllProjected"}, {"variant": "AllAttributes"}]}},
+    "handlers": [
+        {"file": "get_item.rs", "operation": "GetItem", "calls": [], "selections": [
+            {"constructor": "projected", "action": "dynamodb:GetItem",
+             "members": {"projection": ["AttributesToGet", "ProjectionExpression"]}}]},
+        {"file": "query.rs", "operation": "Query", "calls": [], "selections": [
+            {"constructor": "selected", "action": "dynamodb:Query", "members": {
+                "select": ["Select"], "requested": ["ProjectionExpression"], "on_index": ["IndexName"]}}]},
+        {"file": "transact_get_items.rs", "operation": "TransactGetItems", "calls": [], "selections": [
+            {"constructor": "projected", "action": "dynamodb:GetItem",
+             "members": {"projection": ["ProjectionExpression"]}}]}]}
+SELECTING_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in
+                                  ("GetItem", "Query", "TransactGetItems")},
+                   "shapes": {"GetItemInput": {"members": {"AttributesToGet": {"shape": "S"},
+                                                           "ProjectionExpression": {"shape": "S"}}},
+                              "QueryInput": {"members": {"Select": {"shape": "S"}, "IndexName": {"shape": "S"},
+                                                         "ProjectionExpression": {"shape": "S"}}},
+                              "TransactGetItemsInput": {"members": {"TransactItems": {"shape": "Items"}}},
+                              "Items": {"member": {"shape": "Item"}},
+                              "Item": {"members": {"Get": {"shape": "Get"}}},
+                              "Get": {"members": {"ProjectionExpression": {"shape": "S"}}}, "S": {}}}
+
+
+def test_a_read_the_emulator_builds_for_its_own_action_chooses_its_selection_by_its_members_in_order():
+    keys = {"dynamodb:GetItem": ["dynamodb:Select"], "dynamodb:Query": ["dynamodb:Select"]}
+    assert select_rules(SELECTING_MODEL, keys, SELECTING) == {"key": "dynamodb:Select", "operations": {
+        "GetItem": [{"members": ["AttributesToGet", "ProjectionExpression"], "value": "SPECIFIC_ATTRIBUTES"},
+                    {"value": "ALL_ATTRIBUTES"}],
+        "Query": [{"members": ["Select"]}, {"members": ["ProjectionExpression"], "value": "SPECIFIC_ATTRIBUTES"},
+                  {"members": ["IndexName"], "value": "ALL_PROJECTED_ATTRIBUTES"}, {"value": "ALL_ATTRIBUTES"}]}}
+
+
+def test_a_read_whose_action_the_service_reference_gives_no_select_chooses_none():
+    keys = {"dynamodb:GetItem": ["dynamodb:Select"], "dynamodb:Query": []}
+    assert set(select_rules(SELECTING_MODEL, keys, SELECTING)["operations"]) == {"GetItem"}
+
+
+def test_a_selection_built_from_a_member_the_request_does_not_have_is_refused():
+    renamed = json.loads(json.dumps(SELECTING))
+    renamed["handlers"][1]["selections"][0]["members"]["on_index"] = ["IndexArn"]
+    with pytest.raises(ValueError, match="no member the emulator chooses its selection by"):
+        select_rules(SELECTING_MODEL, {"dynamodb:Query": ["dynamodb:Select"]}, renamed)
+
+
+def test_a_selection_chosen_two_ways_is_refused():
+    doubled = json.loads(json.dumps(SELECTING))
+    doubled["handlers"][0]["selections"].append({"constructor": "projected", "action": "dynamodb:GetItem",
+                                                 "members": {"projection": ["ProjectionExpression"]}})
+    with pytest.raises(ValueError, match="chooses GetItem's selection two ways"):
+        select_rules(SELECTING_MODEL, {"dynamodb:GetItem": ["dynamodb:Select"]}, doubled)
 
 
 def test_the_vendored_table_reads_return_values_and_capacity_from_the_emulators_members():

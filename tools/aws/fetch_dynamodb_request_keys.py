@@ -50,7 +50,7 @@ from pathlib import Path
 import vendored_sources
 from fetch_eks_conditions import fetch_url
 from fetch_ses_sending_conditions import (LITERAL_RE, PAIRS, STRING_CONSTANT_RE, body, closing, constants,
-                                          masked, snake)
+                                          masked, parts, snake)
 from regen_partitions import resolve_botocore_data
 from request_shapes import load_model
 
@@ -60,11 +60,13 @@ CRATE = "services/service-com-amazonaws-dynamodb-dynamodb-20120810"
 LISTING = f"https://api.github.com/repos/aws/aws-emulator/contents/{CRATE}/src/ops"
 RAW = f"https://raw.githubusercontent.com/aws/aws-emulator/main/{CRATE}/src/"
 AUTHORIZATION = RAW + "state/authorization.rs"
+# The module resolving what a `Query` or `Scan` selects, and the projection every read states.
+INDEXED_READ = RAW + "state/indexed_read.rs"
 MODEL = Path("dynamodb/2012-08-10")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 # What the sources say, the fields a refresh compares; the date they were read on is no change.
-FIELDS = ("methods", "handlers")
+FIELDS = ("methods", "selections", "handlers")
 
 # A method of `RequestKeys` taking a parameter of the request, and the two ways it sets a value from it: the value it
 # is given or a default, and the value it is given or none.
@@ -84,6 +86,35 @@ KEYS_RE = re.compile(r"&crate::state::authorization::RequestKeys::(?P<constructo
 ACTION_RE = re.compile(r'^"(?P<action>dynamodb:[A-Z][A-Za-z]+)"$')
 # A member of the handler's request, as a call passes it.
 MEMBER_RE = re.compile(r"^input\.(?P<member>\w+)(?:\.as_deref\(\))?$")
+# How `condition_context` gives the key whose value is a constant a constructor of `RequestKeys` sets.
+SELECTED_RE = re.compile(r"ifletSome\((?P<value>\w+)\)=keys\.(?P<field>\w+)\{context\.push\(\((?P<key>[A-Z_]+)"
+                         r"\.to_string\(\),(?P=value)\.to_string\(\),?\)\);\}")
+# A constructor of `RequestKeys`, and the two ways one sets that value: by whether the projection it is passed is
+# given, and by the variant of the selection it is passed.
+CONSTRUCTOR_RE = re.compile(r"\bpub fn (?P<constructor>\w+)(?:<[^(]*>)?\((?P<parameters>[^)]*)\)\s*->\s*Self\b")
+BY_PROJECTION_RE = re.compile(r"^Some\(match(?P<parameter>\w+)\{Some\(_\)=>(?P<given>[A-Z_]+),None=>(?P<none>[A-Z_]+),?"
+                              r"\}\)$")
+BY_VARIANT_RE = re.compile(r"let\((?P<value>\w+),\w+\):\([^)]*\)=match(?P<parameter>\w+)\{(?P<arms>[^}]*)\};")
+VARIANT_ARM_RE = re.compile(r"(?P<type>\w+)::(?P<variant>\w+)(?:\(\w+\))?=>\((?P<constant>[A-Z_]+),")
+# How `resolve_selection` resolves a read that states no selection, by the projection it requested and whether it reads
+# an index, and the selection each value a read states resolves to.
+UNSTATED_RE = re.compile(r"match(?P<stated>\w+)\{None=>Ok\(match(?P<requested>\w+)\{Some\((?P<paths>\w+)\)=>"
+                         r"(?P<type>\w+)::(?P<projected>\w+)\((?P=paths)\),Noneif(?P<index>\w+)=>(?P=type)::"
+                         r"(?P<indexed>\w+),None=>(?P=type)::(?P<otherwise>\w+),?\}\),")
+STATED_RE = re.compile(r"Some\(\"(?P<value>[A-Z_]+)\"\)(?:if\w+)?=>(?:Ok\(|\w+\.map\()(?P<type>\w+)::"
+                       r"(?P<variant>\w+)\b")
+# A value a handler passes for a parameter: a member of what it reads, kept as it is or asked whether it is given.
+PASSED_RE = re.compile(r"^(?:\w+\.)+(?P<field>\w+)(?:\.as_deref\(\)|\.as_ref\(\)|\.is_some\(\))?$")
+# A branch of `resolve_selection` for a value a read states.
+STATED_ARM_RE = re.compile(r"Some\(\"[A-Z_]+\"\)(?:if\w+)?=>")
+# The ways a handler carries a value on to another name: bound by `let`, unwrapped by `if let`, put in a collection, and
+# taken out of one by a loop.
+CARRYING = (
+    re.compile(r"\blet\s+(?:mut\s+)?(?P<names>\w+)\s*(?::[^=;]+)?=(?!=)(?P<source>[^;]*);"),
+    re.compile(r"\bif\s+let\s+Some\((?P<names>\w+)\)\s*=(?P<source>[^{]*)\{"),
+    re.compile(r"\b(?P<names>\w+)\.(?:insert|push)\((?P<source>[^;]*)\);"),
+    re.compile(r"\bfor\s+(?P<names>\((?:[^()]|\([^()]*\))*\)|\w+)\s+in\b(?P<source>[^{]*)\{"),
+)
 
 
 def compact(code: str) -> str:
@@ -129,6 +160,201 @@ def authorization(source: str) -> dict[str, dict]:
         raise ValueError(f"{AUTHORIZATION}: RequestKeys has no method taking a parameter of the request: its layout "
                          f"changed")
     return dict(sorted(methods.items()))
+
+
+def parameters(signature: str) -> list[str]:
+    """The names of the parameters a function's signature, between its brackets, declares."""
+    return [found.group(1) for found in re.finditer(r"(?:^|,)\s*(?:mut\s+)?(\w+)\s*:(?!:)", signature)]
+
+
+def selections(source: str, indexed_read: str) -> dict:
+    """The key a constructor of `RequestKeys` gives a constant as, and how each constructor setting one chooses it: by
+    whether the projection it is passed is given, or by the variant of the selection it is passed, which
+    `resolve_selection` resolves from the selection a read states, the projection it requested and whether it reads an
+    index. A constructor setting the value otherwise is refused, as is a key no constructor read here sets."""
+    code = masked(source)
+    names = constants(source, STRING_CONSTANT_RE)
+    start, end = body(code, r"\bfn condition_context\(", AUTHORIZATION)
+    keyed = {found.group("field"): found.group("key") for found in SELECTED_RE.finditer(compact(code[start:end]))}
+    constructors, keys = {}, set()
+    for found in CONSTRUCTOR_RE.finditer(code):
+        opening = code.index("{", found.end())
+        text = compact(code[opening + 1:closing(code, opening)])
+        literal = re.search(r"Self\{", text)
+        if literal is None:
+            continue
+        fields = dict(part.split(":", 1) for part in parts(text[literal.end():closing(text, literal.end() - 1)])
+                      if ":" in part)
+        setting = [(field, value) for field, value in fields.items() if field in keyed]
+        if not setting or all(value == "None" for _, value in setting):
+            continue
+        if len(setting) != 1:
+            raise ValueError(f"{AUTHORIZATION}: RequestKeys::{found.group('constructor')} sets {len(setting)} such "
+                             f"values, not one")
+        field, value = setting[0]
+        declared = parameters(found.group("parameters"))
+        by_projection = BY_PROJECTION_RE.match(value)
+        by_variant = BY_VARIANT_RE.search(text) if value == f"Some({field})" else None
+        if by_projection and by_projection.group("parameter") in declared \
+                and {by_projection.group("given"), by_projection.group("none")} <= names.keys():
+            constructors[found.group("constructor")] = {
+                "parameter": by_projection.group("parameter"),
+                "position": declared.index(by_projection.group("parameter")),
+                "given": names[by_projection.group("given")], "otherwise": names[by_projection.group("none")]}
+        elif by_variant and by_variant.group("value") == field and by_variant.group("parameter") in declared:
+            arms = {arm.group("variant"): names.get(arm.group("constant"))
+                    for arm in VARIANT_ARM_RE.finditer(by_variant.group("arms"))}
+            if not arms or None in arms.values():
+                raise ValueError(f"{AUTHORIZATION}: RequestKeys::{found.group('constructor')} maps a variant to no "
+                                 f"constant it declares")
+            constructors[found.group("constructor")] = {"parameter": by_variant.group("parameter"),
+                                                        "position": declared.index(by_variant.group("parameter")),
+                                                        "variants": arms}
+        else:
+            raise ValueError(f"{AUTHORIZATION}: RequestKeys::{found.group('constructor')} sets {field} as "
+                             f"{value}, which this reading does not read")
+        keys.add(names.get(keyed[field]))
+    if len(keys) != 1 or None in keys:
+        raise ValueError(f"{AUTHORIZATION}: the constructors read here set {len(keys)} keys, not one: its layout "
+                         f"changed")
+    variants = [constructor for constructor in constructors.values() if "variants" in constructor]
+    if len(variants) != 1:
+        raise ValueError(f"{AUTHORIZATION}: {len(variants)} constructors set the value by a selection's variant, not "
+                         f"one")
+    return {"key": keys.pop(), "constructors": dict(sorted(constructors.items())),
+            "resolution": resolution(indexed_read, variants[0]["variants"])}
+
+
+def resolution(source: str, variants: dict[str, str]) -> dict:
+    """How `resolve_selection` resolves a read's selection, by its parameters' names: the selection a read states, the
+    variant each value it states resolves to having that value, and, where it states none, the variant of a requested
+    projection, of a read of an index, and otherwise."""
+    code = masked(source)
+    signature = re.search(r"\bpub fn resolve_selection\((?P<parameters>[^)]*)\)", code)
+    if signature is None:
+        raise ValueError(f"{INDEXED_READ}: no resolve_selection: its layout changed")
+    start, end = body(code, r"\bpub fn resolve_selection\(", INDEXED_READ)
+    text = compact(LITERAL_RE.sub(lambda found: found.group(0) if found.group(0)[0] in "\"'" else " ",
+                                  source[start:end]))
+    unstated = UNSTATED_RE.search(compact(code[start:end]))
+    declared = parameters(signature.group("parameters"))
+    if unstated is None or not {unstated.group("stated"), unstated.group("requested"),
+                                unstated.group("index")} <= set(declared):
+        raise ValueError(f"{INDEXED_READ}: resolve_selection resolves a read stating no selection otherwise than this "
+                         f"reading reads")
+    rules = [("requested", "projected"), ("index", "indexed"), (None, "otherwise")]
+    if any(unstated.group(variant) not in variants for _, variant in rules):
+        raise ValueError(f"{INDEXED_READ}: resolve_selection resolves to a variant no constructor maps")
+    stated = list(STATED_RE.finditer(text))
+    if not stated or any(variants.get(arm.group("variant")) != arm.group("value") for arm in stated):
+        raise ValueError(f"{INDEXED_READ}: resolve_selection resolves a stated selection to a variant of another "
+                         f"value")
+    if {arm.start() for arm in STATED_ARM_RE.finditer(text)} != {arm.start() for arm in stated}:
+        raise ValueError(f"{INDEXED_READ}: resolve_selection resolves a stated selection otherwise than this reading "
+                         f"reads")
+    return {"parameters": declared, "stated": unstated.group("stated"),
+            "statedValues": sorted(arm.group("value") for arm in stated),
+            "unstated": [{"when": unstated.group(when), "variant": unstated.group(variant)} if when
+                         else {"variant": unstated.group(variant)} for when, variant in rules]}
+
+
+def projection_parameters(source: str) -> list[str]:
+    """The parameters of `requested_projection`, in order: a handler's projection is the members it passes for those
+    named as they are."""
+    signature = re.search(r"\bpub fn requested_projection\((?P<parameters>[^)]*)\)", masked(source))
+    if signature is None:
+        raise ValueError(f"{INDEXED_READ}: no requested_projection: its layout changed")
+    return parameters(signature.group("parameters"))
+
+
+def bound_call(source: str, code: str, function: str, where: str) -> tuple[str | None, list[str]]:
+    """The one call of `crate::state::<function>` in a handler: the name its result is bound to, and its arguments."""
+    found = list(re.finditer(rf"(?:\blet\s+(?P<name>\w+)\s*=\s*)?crate::state::{function}\(", code))
+    if len(found) != 1:
+        raise ValueError(f"{where}: {len(found)} calls of {function}, not one")
+    return found[0].group("name"), [text for _, text in arguments(source, code, found[0].end() - 1)]
+
+
+def passed_fields(arguments_: list[str], declared: list[str], where: str) -> dict[str, str]:
+    """Each parameter passed a member of what the handler reads, by name: the member's Rust name."""
+    if len(arguments_) != len(declared):
+        raise ValueError(f"{where}: a call passes {len(arguments_)} values for {len(declared)} parameters")
+    return {parameter: PASSED_RE.match(argument).group("field") for parameter, argument in zip(declared, arguments_)
+            if PASSED_RE.match(argument)}
+
+
+def carriers(code: str, bound: str) -> set[str]:
+    """`bound` and every name a handler carries its value on to, the names of what a value reaching it is carried in."""
+    carried, grown = {bound}, True
+    while grown:
+        grown = False
+        for carrying in CARRYING:
+            for found in carrying.finditer(code):
+                if set(re.findall(r"\w+", found.group("source"))) & carried:
+                    names = set(re.findall(r"\b[a-z_]\w*", found.group("names"))) - carried
+                    grown |= bool(names)
+                    carried |= names
+    return carried
+
+
+def passes(code: str, given: str, bound: str | None) -> bool:
+    """Whether the value a handler passes is one `bound`'s value is carried in."""
+    root = re.match(r"&?(?P<name>[a-z_]\w*)\b(?!::|\()", given)
+    return bound is not None and root is not None and root.group("name") in carriers(code, bound)
+
+
+def handler_selections(source: str, selection: dict, projection: list[str], where: str) -> list[dict]:
+    """Each place a handler passes the authorization keys a constructor read in `selection` builds, behind an action
+    named as a literal: the constructor, the action, and the members, by their Rust names, it reads them from. The
+    projection is the one `requested_projection` call's, from each member passed for a parameter of its name; a
+    selection is the one `resolve_selection` call's, from the member passed for the selection a read states, that
+    projection, and the member asked whether it is given for an index. The constructor must be passed that call's
+    result, or a name the handler carries it on to."""
+    code = masked(source)
+    found = []
+    for keys in KEYS_RE.finditer(code):
+        constructor = selection["constructors"].get(keys.group("constructor"))
+        if constructor is None:
+            continue
+        given = arguments(source, code, opened(code, keys.start()))
+        at = next((index for index, (start, _) in enumerate(given) if start <= keys.start()
+                   and (index + 1 == len(given) or given[index + 1][0] > keys.start())), None)
+        action = ACTION_RE.match(given[at - 2][1]) if at is not None and at >= 2 and given[at - 1][1] == "now" else None
+        if action is None:
+            continue
+        bound, passed = bound_call(source, code, "requested_projection", where)
+        requested = sorted(field for parameter, field in passed_fields(passed, projection, where).items()
+                           if field == parameter)
+        if not requested:
+            raise ValueError(f"{where}: requested_projection is passed no member for a parameter of its name")
+        entry = {"constructor": keys.group("constructor"), "action": action.group("action")}
+        built = arguments(source, code, keys.end() - 1)
+        passed_on = built[constructor["position"]][1] if constructor["position"] < len(built) else ""
+        refusal = (f"{where}: RequestKeys::{keys.group('constructor')} is passed {passed_on or 'nothing'} for its "
+                   f"{constructor['parameter']}, not what")
+        if "variants" not in constructor:
+            if not passes(code, passed_on, bound):
+                raise ValueError(f"{refusal} requested_projection gives")
+            found.append({**entry, "members": {constructor["parameter"]: requested}})
+            continue
+        resolution = selection["resolution"]
+        resolved, resolving = bound_call(source, code, "resolve_selection", where)
+        if not passes(code, passed_on, resolved):
+            raise ValueError(f"{refusal} resolve_selection gives")
+        if len(resolving) != len(resolution["parameters"]):
+            raise ValueError(f"{where}: resolve_selection is passed {len(resolving)} values for "
+                             f"{len(resolution['parameters'])} parameters")
+        by_parameter = dict(zip(resolution["parameters"], resolving))
+        whens = [rule["when"] for rule in resolution["unstated"] if "when" in rule]
+        stated = PASSED_RE.match(by_parameter[resolution["stated"]])
+        index = PASSED_RE.match(by_parameter[whens[1]])
+        if stated is None or index is None or not by_parameter[whens[1]].endswith(".is_some()") \
+                or bound is None or by_parameter[whens[0]] != bound:
+            raise ValueError(f"{where}: resolve_selection is passed {', '.join(resolving)}, which this reading does "
+                             f"not read")
+        found.append({**entry, "members": {resolution["stated"]: [stated.group("field")], whens[0]: requested,
+                                           whens[1]: [index.group("field")]}})
+    return found
 
 
 def arguments(source: str, code: str, opening: int) -> list[tuple[int, str]]:
@@ -187,6 +413,24 @@ def member(model: dict, operation: str, rust: str) -> str:
     return named[0]
 
 
+def member_within(model: dict, operation: str, rust: str) -> str:
+    """A member anywhere in the operation's request as botocore's model names it, from the emulator's Rust name of it:
+    one name, wherever the request's shapes carry it."""
+    named, pending, seen = set(), [model["operations"][operation]["input"]["shape"]], set()
+    while pending:
+        shape = pending.pop()
+        if shape in seen:
+            continue
+        seen.add(shape)
+        spec = model["shapes"][shape]
+        named |= {name for name in spec.get("members", {}) if snake(name) == rust}
+        pending += [member["shape"] for member in spec.get("members", {}).values()]
+        pending += [spec[field]["shape"] for field in ("member", "key", "value") if field in spec]
+    if len(named) != 1:
+        raise ValueError(f"{operation}'s request has {len(named)} members named {rust} in Rust, not one")
+    return named.pop()
+
+
 def handler(source: str, methods: dict[str, dict], where: str) -> list[dict]:
     """Every call in a handler of a method taking a parameter of the request: the method, what it passes, and the action
     of the keys it is in where the handler passes them the authorization behind an action named as a literal."""
@@ -234,9 +478,9 @@ def operation_named(model: dict, file: str) -> str:
 
 
 def read_all(fetch=fetch_url) -> dict[str, str]:
-    """The crate's list of handlers, each handler and the authorization module."""
+    """The crate's list of handlers, each handler, the authorization module and the module resolving selections."""
     listing = fetch(LISTING)
-    return {LISTING: listing, AUTHORIZATION: fetch(AUTHORIZATION),
+    return {LISTING: listing, AUTHORIZATION: fetch(AUTHORIZATION), INDEXED_READ: fetch(INDEXED_READ),
             **{RAW + "ops/" + name: fetch(RAW + "ops/" + name) for name in handler_files(listing)}}
 
 
@@ -245,23 +489,31 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
         data, provenance = resolve_botocore_data(None)
         model = load_model(data, MODEL)
     methods = authorization(fetch(AUTHORIZATION))
+    selection = selections(fetch(AUTHORIZATION), fetch(INDEXED_READ))
+    projection = projection_parameters(fetch(INDEXED_READ))
     handlers = []
     for file in handler_files(fetch(LISTING)):
-        calls = handler(fetch(RAW + "ops/" + file), methods, RAW + "ops/" + file)
-        if not calls:
+        where = RAW + "ops/" + file
+        calls = handler(fetch(where), methods, where)
+        selected = handler_selections(fetch(where), selection, projection, where)
+        if not calls and not selected:
             continue
         operation = operation_named(model, file)
         for call in calls:
             passed = MEMBER_RE.match(call["argument"])
             if passed:
                 call["member"] = member(model, operation, passed.group("member"))
-        handlers.append({"file": file, "operation": operation, "calls": calls})
+        for each in selected:
+            each["members"] = {parameter: [member_within(model, operation, rust) for rust in rusts]
+                               for parameter, rusts in each["members"].items()}
+        handlers.append({"file": file, "operation": operation, "calls": calls,
+                         **({"selections": selected} if selected else {})})
     if not handlers:
         raise ValueError(f"no handler of {LISTING} passes a parameter of its request: its layout changed")
     return {
         "_source": {
             "repository": f"{REPOSITORY}/tree/main/{CRATE}",
-            "files": [AUTHORIZATION, LISTING],
+            "files": [AUTHORIZATION, INDEXED_READ, LISTING],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "botocore": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -270,9 +522,13 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
                     "with the condition key it gives the value it sets and the default it sets where the request "
                     "gives none; and, for each operation's handler, every call of one of those methods, with what it "
                     "passes (the member of the request, as botocore names it, where it is one), and the action the "
-                    "handler authorizes the keys the call is in for, where it names it as a literal.",
+                    "handler authorizes the keys the call is in for, where it names it as a literal. Also how its "
+                    "constructors of request keys set the key whose value is a constant (the selection a read asks "
+                    "for), with how a selection is resolved, and, for each handler, the members it builds them from "
+                    "for an action named as a literal, by the parameter each is passed for.",
         },
         "methods": methods,
+        "selections": selection,
         "handlers": handlers,
     }
 

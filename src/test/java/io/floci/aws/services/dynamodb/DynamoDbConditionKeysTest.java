@@ -44,7 +44,16 @@ class DynamoDbConditionKeysTest {
                 .set("Parameters", statement.contains("?") ? json("[{\"S\":\"one\"}]") : json("[]"));
         DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract("dynamodb:PartiQLSelect", body, table);
         assertEquals(List.of(expected.split(",")), result.attributes());
-        assertEquals("SPECIFIC_ATTRIBUTES", result.select());
+        assertNull(result.select());
+    }
+
+    /** AWS's emulator authorizes a PartiQL statement with no selection, whatever it projects. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"SELECT * FROM FgacTable", "SELECT PK FROM FgacTable",
+            "SELECT * FROM \"FgacTable\".\"by-value\""})
+    void aPartiqlStatementGivesNoSelection(String statement) {
+        assertNull(DynamoDbConditionKeys.extract("dynamodb:PartiQLSelect",
+                mapper.createObjectNode().put("Statement", statement), table).select());
     }
 
     @Test
@@ -64,8 +73,6 @@ class DynamoDbConditionKeysTest {
             "GetItem | {\"ProjectionExpression\":\"PK\"} | SPECIFIC_ATTRIBUTES",
             "BatchGetItem | {\"RequestItems\":{\"FgacTable\":{\"Keys\":[]}}} | ALL_ATTRIBUTES",
             "BatchGetItem | {\"RequestItems\":{\"FgacTable\":{\"Keys\":[],\"AttributesToGet\":[\"PK\"]}}} | SPECIFIC_ATTRIBUTES",
-            "PartiQLSelect | {\"Statement\":\"SELECT * FROM FgacTable\"} | ALL_ATTRIBUTES",
-            "PartiQLSelect | {\"Statement\":\"SELECT PK FROM FgacTable\"} | SPECIFIC_ATTRIBUTES",
             "Query | {} | ALL_ATTRIBUTES",
             "Scan | {} | ALL_ATTRIBUTES",
             "Query | {\"IndexName\":\"by-value\"} | ALL_PROJECTED_ATTRIBUTES",

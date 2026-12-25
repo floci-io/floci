@@ -11,6 +11,10 @@ import fetch_dynamodb_request_keys as f
 AUTHORIZATION = '''//! A call that carries such a parameter answers for this key with the value it asked for.
 
 const SELECT_CONDITION_KEY: &str = "dynamodb:Select";
+const SPECIFIC_ATTRIBUTES_SELECT: &str = "SPECIFIC_ATTRIBUTES";
+const ALL_ATTRIBUTES_SELECT: &str = "ALL_ATTRIBUTES";
+const ALL_PROJECTED_ATTRIBUTES_SELECT: &str = "ALL_PROJECTED_ATTRIBUTES";
+const COUNT_SELECT: &str = "COUNT";
 const RETURN_VALUES_CONDITION_KEY: &str = "dynamodb:ReturnValues";
 /// "if ReturnValues is not specified, or if its value is NONE, then nothing is returned"
 pub const RETURN_VALUES_NONE: &str = "NONE";
@@ -29,6 +33,45 @@ pub struct RequestKeys {
 }
 
 impl RequestKeys {
+    #[must_use]
+    pub fn projected(addressed: AddressedKeys, projection: Option<&[DocumentPath]>) -> Self {
+        Self {
+            addressed,
+            attributes: named_attributes(projection.unwrap_or_default()),
+            select: Some(match projection {
+                Some(_) => SPECIFIC_ATTRIBUTES_SELECT,
+                None => ALL_ATTRIBUTES_SELECT,
+            }),
+            return_values: None,
+        }
+    }
+
+    #[must_use]
+    pub fn selected(addressed: AddressedKeys, selection: &Selection) -> Self {
+        let (select, paths): (&'static str, &[DocumentPath]) = match selection {
+            Selection::Specific(paths) => (SPECIFIC_ATTRIBUTES_SELECT, paths),
+            Selection::AllAttributes => (ALL_ATTRIBUTES_SELECT, &[]),
+            Selection::AllProjected => (ALL_PROJECTED_ATTRIBUTES_SELECT, &[]),
+            Selection::Count => (COUNT_SELECT, &[]),
+        };
+        Self {
+            addressed,
+            attributes: named_attributes(paths),
+            select: Some(select),
+            return_values: None,
+        }
+    }
+
+    #[must_use]
+    pub fn storing_maps<'a, I: IntoIterator<Item = &'a Item>>(addressed: AddressedKeys, maps: I) -> Self {
+        Self {
+            addressed,
+            attributes: published_attributes(maps.into_iter().flat_map(|map| map.keys().map(String::as_str))),
+            select: None,
+            return_values: None,
+        }
+    }
+
     /// Not one: `pub fn other(mut self, asked_for: Option<&str>) -> Self` in a comment is not read.
     #[must_use]
     pub fn returning(mut self, asked_for: Option<&str>) -> Self {
@@ -117,6 +160,91 @@ EXECUTE_TRANSACTION = '''fn refused(statement: &Statement) -> Option<RequestErro
 }
 '''
 
+INDEXED_READ = '''pub fn resolve_selection(
+    select: Option<&str>,
+    projection_member: Option<&'static str>,
+    requested: Option<Vec<DocumentPath>>,
+    on_index: bool,
+) -> Result<Selection, RequestError> {
+    let member = projection_member.unwrap_or(PROJECTION_MEMBER);
+    match select {
+        None => Ok(match requested {
+            Some(paths) => Selection::Specific(paths),
+            None if on_index => Selection::AllProjected,
+            None => Selection::AllAttributes,
+        }),
+        // A comment naming Some("COUNT") => Ok(Selection::AllAttributes) is not read.
+        Some("SPECIFIC_ATTRIBUTES") => requested.map(Selection::Specific).ok_or_else(|| refused()),
+        Some(other) if requested.is_some() => Err(refused()),
+        Some("ALL_ATTRIBUTES") => Ok(Selection::AllAttributes),
+        Some("COUNT") => Ok(Selection::Count),
+        Some("ALL_PROJECTED_ATTRIBUTES") if on_index => Ok(Selection::AllProjected),
+        Some(other) => Err(refused()),
+    }
+}
+
+pub fn requested_projection(
+    member: &'static str,
+    projection_expression: Option<&str>,
+    attributes_to_get: Option<&[String]>,
+    names: Option<&HashMap<String, String>>,
+) -> Result<Option<Vec<DocumentPath>>, RequestError> {
+    Ok(None)
+}
+'''
+
+GET_ITEM = '''pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
+    let projected = crate::state::requested_projection(
+        PROJECTION_EXPRESSION,
+        input.projection_expression.as_deref(),
+        input.attributes_to_get.as_deref(),
+        input.expression_attribute_names.as_ref(),
+    )?;
+    if let Some(denial) = crate::state::authorization::denial_keys(
+        &caller,
+        table,
+        "dynamodb:GetItem",
+        now,
+        &crate::state::authorization::RequestKeys::projected(
+            crate::state::authorization::AddressedKeys::of_maps(table, [&input.key]),
+            projected.as_deref(),
+        ),
+    ) {
+        return Err(denied(denial));
+    }
+    Ok(output)
+}
+'''
+
+QUERY = '''pub async fn query(input: QueryInput) -> Result<QueryOutput, Error> {
+    let requested = crate::state::requested_projection(
+        PROJECTION_EXPRESSION,
+        input.projection_expression.as_deref(),
+        input.attributes_to_get.as_deref(),
+        input.expression_attribute_names.as_ref(),
+    )?;
+    let selection = crate::state::resolve_selection(
+        input.select.as_deref(),
+        crate::state::stated_projection_member(
+            input.projection_expression.as_deref(),
+            input.attributes_to_get.as_deref(),
+        ),
+        requested,
+        input.index_name.is_some(),
+    )?;
+    if let Some(denial) = crate::state::authorization::denial_keys(
+        &caller,
+        table,
+        "dynamodb:Query",
+        now,
+        &crate::state::authorization::RequestKeys::selected(addressed, &selection),
+    ) {
+        return Err(denied(denial));
+    }
+    Ok(output)
+}
+'''
+
 LIST_TABLES = '''pub async fn list_tables(input: ListTablesInput) -> Result<ListTablesOutput, Error> {
     Ok(output)
 }
@@ -127,7 +255,14 @@ MODEL = {"operations": {
     "TransactWriteItems": {"input": {"shape": "TransactWriteItemsInput"}},
     "ExecuteTransaction": {"input": {"shape": "ExecuteTransactionInput"}},
     "ListTables": {"input": {"shape": "ListTablesInput"}},
+    "GetItem": {"input": {"shape": "GetItemInput"}},
+    "Query": {"input": {"shape": "QueryInput"}},
 }, "shapes": {
+    "GetItemInput": {"members": {name: {"shape": "String"} for name in (
+        "TableName", "Key", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}},
+    "QueryInput": {"members": {name: {"shape": "String"} for name in (
+        "TableName", "IndexName", "Select", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}},
+    "String": {"type": "string"},
     "PutItemInput": {"members": {"TableName": {}, "Item": {}, "ReturnValues": {}, "ReturnConsumedCapacity": {},
                                  "ReturnValuesOnConditionCheckFailure": {}}},
     "TransactWriteItemsInput": {"members": {"TransactItems": {}, "ReturnConsumedCapacity": {}}},
@@ -138,12 +273,14 @@ MODEL = {"operations": {
 
 def served(**handlers: str):
     files = {"put_item.rs": PUT_ITEM, "transact_write_items.rs": TRANSACT_WRITE_ITEMS,
-             "execute_transaction.rs": EXECUTE_TRANSACTION, "list_tables.rs": LIST_TABLES, "mod.rs": "pub mod x;"}
+             "execute_transaction.rs": EXECUTE_TRANSACTION, "list_tables.rs": LIST_TABLES, "get_item.rs": GET_ITEM,
+             "query.rs": QUERY, "mod.rs": "pub mod x;"}
     files.update({name.replace("__", "."): code for name, code in handlers.items()})
     authorization = files.pop("authorization.rs", AUTHORIZATION)
+    indexed_read = files.pop("indexed_read.rs", INDEXED_READ)
     pages = {f.LISTING: json.dumps([{"type": "file", "name": name} for name in files]
                                    + [{"type": "dir", "name": "nested"}]),
-             f.AUTHORIZATION: authorization}
+             f.AUTHORIZATION: authorization, f.INDEXED_READ: indexed_read}
     pages.update({f.RAW + "ops/" + name: code for name, code in files.items()})
     return pages.__getitem__
 
@@ -176,7 +313,7 @@ def test_a_call_for_an_action_not_named_as_a_literal_keeps_what_it_passes_as_wri
 
 def test_a_handler_calling_none_of_the_methods_is_left_out():
     operations = [handler["operation"] for handler in built(served())["handlers"]]
-    assert operations == ["PutItem", "TransactWriteItems"]
+    assert operations == ["GetItem", "PutItem", "Query", "TransactWriteItems"]
 
 
 def test_a_call_naming_the_method_of_another_type_is_not_read():
@@ -223,7 +360,8 @@ def test_one_method_no_longer_read_is_refused_rather_than_its_key_dropped(method
 
 def test_no_handler_passing_a_parameter_is_refused():
     with pytest.raises(ValueError, match="no handler"):
-        built(served(put_item__rs=LIST_TABLES, transact_write_items__rs=LIST_TABLES))
+        built(served(put_item__rs=LIST_TABLES, transact_write_items__rs=LIST_TABLES, get_item__rs=LIST_TABLES,
+                     query__rs=LIST_TABLES))
 
 
 def test_a_rust_name_matching_no_member_is_refused():
@@ -235,6 +373,106 @@ def test_a_rust_name_matching_no_member_is_refused():
 def test_a_handler_named_for_no_operation_is_refused():
     with pytest.raises(ValueError, match="0 operations named put_items.rs"):
         built(served(put_items__rs=PUT_ITEM))
+
+
+def test_the_selection_is_the_key_of_the_constructors_setting_a_constant_and_how_each_chooses_it():
+    assert built(served())["selections"] == {
+        "key": "dynamodb:Select",
+        "constructors": {
+            "projected": {"parameter": "projection", "position": 1, "given": "SPECIFIC_ATTRIBUTES",
+                          "otherwise": "ALL_ATTRIBUTES"},
+            "selected": {"parameter": "selection", "position": 1, "variants": {
+                "Specific": "SPECIFIC_ATTRIBUTES", "AllAttributes": "ALL_ATTRIBUTES",
+                "AllProjected": "ALL_PROJECTED_ATTRIBUTES", "Count": "COUNT"}}},
+        "resolution": {"parameters": ["select", "projection_member", "requested", "on_index"], "stated": "select",
+                       "statedValues": ["ALL_ATTRIBUTES", "ALL_PROJECTED_ATTRIBUTES", "COUNT", "SPECIFIC_ATTRIBUTES"],
+                       "unstated": [{"when": "requested", "variant": "Specific"},
+                                    {"when": "on_index", "variant": "AllProjected"},
+                                    {"variant": "AllAttributes"}]}}
+
+
+def test_a_read_gives_the_members_its_selection_is_built_from_by_the_parameter_each_is_passed_for():
+    handlers = {handler["operation"]: handler for handler in built(served())["handlers"]}
+    assert handlers["GetItem"]["selections"] == [{"constructor": "projected", "action": "dynamodb:GetItem",
+                                                  "members": {"projection": ["AttributesToGet",
+                                                                             "ProjectionExpression"]}}]
+    assert handlers["Query"]["selections"] == [{"constructor": "selected", "action": "dynamodb:Query", "members": {
+        "select": ["Select"], "requested": ["AttributesToGet", "ProjectionExpression"], "on_index": ["IndexName"]}}]
+    assert "selections" not in handlers["PutItem"]
+
+
+def test_a_constructor_choosing_its_selection_otherwise_is_refused():
+    changed = AUTHORIZATION.replace("Some(_) => SPECIFIC_ATTRIBUTES_SELECT,",
+                                    "Some(_) if true => SPECIFIC_ATTRIBUTES_SELECT,")
+    with pytest.raises(ValueError, match="RequestKeys::projected sets select"):
+        built(served(authorization__rs=changed))
+
+
+def test_a_variant_mapped_to_no_declared_constant_is_refused():
+    changed = AUTHORIZATION.replace("Selection::Count => (COUNT_SELECT, &[]),", "Selection::Count => (COUNTED, &[]),")
+    with pytest.raises(ValueError, match="maps a variant to no constant"):
+        built(served(authorization__rs=changed))
+
+
+def test_a_stated_selection_resolving_to_a_variant_of_another_value_is_refused():
+    changed = INDEXED_READ.replace('Some("COUNT") => Ok(Selection::Count)',
+                                   'Some("COUNT") => Ok(Selection::AllAttributes)')
+    with pytest.raises(ValueError, match="resolves a stated selection to a variant of another value"):
+        built(served(indexed_read__rs=changed))
+
+
+def test_a_stated_selection_resolved_in_a_way_this_reading_does_not_read_is_refused():
+    changed = INDEXED_READ.replace('Some("COUNT") => Ok(Selection::Count)',
+                                   'Some("COUNT") => Ok({ Selection::AllAttributes })')
+    with pytest.raises(ValueError, match="resolves a stated selection otherwise than this reading reads"):
+        built(served(indexed_read__rs=changed))
+
+
+def test_a_stated_selection_no_longer_resolved_changes_the_values_read():
+    changed = INDEXED_READ.replace('        Some("COUNT") => Ok(Selection::Count),\n', "")
+    assert built(served(indexed_read__rs=changed))["selections"]["resolution"]["statedValues"] == [
+        "ALL_ATTRIBUTES", "ALL_PROJECTED_ATTRIBUTES", "SPECIFIC_ATTRIBUTES"]
+
+
+@pytest.mark.parametrize("file, passed, origin", [
+    ("get_item.rs", "projected.as_deref()", "requested_projection"),
+    ("query.rs", "&selection", "resolve_selection")])
+def test_a_constructor_not_passed_what_the_handler_resolved_is_refused(file, passed, origin):
+    source = {"get_item.rs": GET_ITEM, "query.rs": QUERY}[file]
+    with pytest.raises(ValueError, match=f"is passed None for its \\w+, not what {origin} gives"):
+        built(served(**{file.replace(".", "__"): source.replace(passed, "None")}))
+
+
+def test_a_projection_carried_through_a_collection_and_a_loop_is_read():
+    carried = GET_ITEM.replace("    if let Some(denial)", "    let mut projections = Vec::new();\n"
+                                                         "    projections.push(projected);\n"
+                                                         "    for (at, kept) in projections.iter().enumerate() {\n"
+                                                         "    if let Some(denial)", 1)
+    carried = carried.replace("projected.as_deref(),\n        ),", "kept.as_deref(),\n        ),").replace(
+        "    Ok(output)", "    }\n    Ok(output)")
+    handlers = {handler["operation"]: handler for handler in built(served(get_item__rs=carried))["handlers"]}
+    assert handlers["GetItem"]["selections"][0]["members"] == {"projection": ["AttributesToGet",
+                                                                              "ProjectionExpression"]}
+
+
+def test_an_unstated_selection_resolved_otherwise_is_refused():
+    changed = INDEXED_READ.replace("None if on_index => Selection::AllProjected,", "")
+    with pytest.raises(ValueError, match="resolves a read stating no selection otherwise"):
+        built(served(indexed_read__rs=changed))
+
+
+def test_a_selection_passed_an_index_otherwise_than_whether_it_is_given_is_refused():
+    changed = QUERY.replace("input.index_name.is_some()", "input.index_name.as_deref() == Some(\"x\")")
+    with pytest.raises(ValueError, match="resolve_selection is passed"):
+        built(served(query__rs=changed))
+
+
+def test_a_handler_projecting_twice_is_refused():
+    changed = GET_ITEM.replace("    if let Some(denial)",
+                               "    let again = crate::state::requested_projection(a, b, c, d)?;\n"
+                               "    if let Some(denial)", 1)
+    with pytest.raises(ValueError, match="2 calls of requested_projection"):
+        built(served(get_item__rs=changed))
 
 
 def test_a_listing_that_is_no_list_of_files_is_refused():
@@ -283,3 +521,12 @@ def test_the_vendored_file_gives_the_single_item_writes_return_values_and_every_
     assert {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:Query",
             "dynamodb:Scan"} <= {action for action, method in direct if method == "reporting_capacity"}
     assert vendored["methods"]["returning"] == {"key": "dynamodb:ReturnValues", "default": "NONE"}
+
+
+def test_the_vendored_file_gives_the_selection_of_the_key_addressed_reads_and_of_query_and_scan():
+    vendored = json.loads(f.OUTPUT.read_text())
+    selected = {each["action"]: each["constructor"] for handler in vendored["handlers"]
+                for each in handler.get("selections", []) if each["action"] == f"dynamodb:{handler['operation']}"}
+    assert selected == {"dynamodb:GetItem": "projected", "dynamodb:BatchGetItem": "projected",
+                        "dynamodb:Query": "selected", "dynamodb:Scan": "selected"}
+    assert vendored["selections"]["key"] == "dynamodb:Select"
