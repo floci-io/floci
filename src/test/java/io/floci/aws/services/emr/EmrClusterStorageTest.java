@@ -2679,11 +2679,22 @@ class EmrClusterStorageTest {
         // Started with the NameNode, as it needs no HDFS to start, and waited for once the HDFS is ready.
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).indexOf("hive --service metastore")
                 < entrypoint.get(2).indexOf("until curl -sf -m 5 \"http://$(cat /tmp/floci-hdfs-bind):9870/jmx")));
-        // With the Hive image's Hadoop configuration, as Hive steps run; in a folder Derby can write its log in; its
-        // database on the primary node's own volume, its warehouse in the HDFS, ready only once it listens, and the
-        // node gone if it exits while starting.
-        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
-                "cd /tmp; LOGS_DIR=/tmp/floci-hive-logs HADOOP_CONF_DIR=/etc/hadoop/conf.hive"
+        // With the Hive image's Hadoop configuration, as Hive steps run, its core-site.xml with the properties the
+        // node's daemons get after the image's, which Hadoop takes its proxy users from; in a folder Derby can write
+        // its log in; its database on the primary node's own volume, its warehouse in the HDFS, ready only once it
+        // listens, and the node gone if it exits while starting.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
+                "if [ -n \"$FLOCI_HIVE_METASTORE\" ]; then",
+                "  mkdir -p /tmp/floci-metastore-conf && cp -rL /etc/hadoop/conf.hive/. /tmp/floci-metastore-conf/"
+                        + " || exit",
+                "  printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">'"
+                        + " '<xi:include href=\"file:///etc/hadoop/conf.hive/core-site.xml\"/>'"
+                        + " \"$FLOCI_HDFS_CORE_SITE\" '</configuration>' > /tmp/floci-metastore-conf/core-site.xml"
+                        + " || exit",
+                "fi",
+                "exec setpriv "))
+                && entrypoint.get(2).contains(
+                "cd /tmp; LOGS_DIR=/tmp/floci-hive-logs HADOOP_CONF_DIR=/tmp/floci-metastore-conf"
                         + " hive --service metastore -p 9083"
                         + " --hiveconf fs.defaultFS=hdfs://$FLOCI_HDFS_HOST:8020 $FLOCI_HIVE_METASTORE"
                         + " --hiveconf \"javax.jdo.option.ConnectionURL=jdbc:derby:;"

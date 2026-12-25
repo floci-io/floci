@@ -204,10 +204,11 @@ public interface ClusterStorage {
      * one with Tez; the HBase its nodes run, null for none; the Flink history server its primary node runs, as on a
      * cluster with Floci's Flink, null for none; the Hue its primary node runs, as on a cluster with Floci's Hue, null
      * for none; and the properties of Floci's own its daemons' {@code core-site.xml} gets after {@code fs.defaultFS},
-     * those letting a server of an application act for its users, as Oozie's and Hue's do ({@link EmrOozie#PROXY_USER},
-     * {@link EmrHue#PROXY_USER}); and the ports of the servers of its applications that run on its primary node, in the
-     * node's network namespace ({@link SparkJobRunner.Job#primaryNode}), Livy's, Zeppelin's and Oozie's, which the
-     * node publishes for Floci. A primary node that works runs a DataNode as well.
+     * those letting a server of an application act for its users, as Oozie's, Hue's and HiveServer2's do ({@link
+     * EmrOozie#PROXY_USER}, {@link EmrHue#PROXY_USER}, {@link EmrHiveServer2#PROXY_USER}); and the ports of the
+     * servers of its applications that run on its primary node, in the node's network namespace ({@link
+     * SparkJobRunner.Job#primaryNode}), Livy's, Zeppelin's, Oozie's and HiveServer2's, which the node publishes for
+     * Floci. A primary node that works runs a DataNode as well.
      */
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
                 boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,

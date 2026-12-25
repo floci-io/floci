@@ -99,6 +99,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String COMPONENT = "emr-storage";
     private static final String HDFS_COMPONENT = SparkJobRunner.Storage.HDFS_COMPONENT;
     private static final String HDFS_CONF = "/tmp/floci-hdfs-conf";
+    // The Hadoop configuration the primary node's metastore service reads (see HDFS_SCRIPT).
+    private static final String METASTORE_CONF = "/tmp/floci-metastore-conf";
     // Where the primary node writes ZooKeeper's zoo.cfg, with the image's logback.xml.
     private static final String ZOOKEEPER_CONF = "/tmp/floci-zookeeper-conf";
     private static final String HDFS_READY = "/tmp/floci-hdfs-ready";
@@ -415,7 +417,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // no other interface serves files anyone could change; in a container's, the hosts file the name goes in is the one
     // the namespace's containers share, the steps' too. The other daemons start with them, as none needs the HDFS to
     // start. With HIVE_METASTORE_VARIABLE set, Hive's metastore service does, with the Hive image's Hadoop
-    // configuration, which the node's image keeps at HIVE_HADOOP_CONF, as Hive steps run, its settings after it: "Hive
+    // configuration, which the node's image keeps at HIVE_HADOOP_CONF, as Hive steps run, in a copy whose core-site.xml
+    // has CORE_SITE_VARIABLE's properties after the image's, as on EMR the service reads the primary node's
+    // core-site.xml (Hadoop takes its proxy users from that file alone, and Hive 3's metastore gives its notifications
+    // only to a proxy user, HiveServer2 among them), its settings after it: "Hive
     // records metastore information in a MySQL database on the primary node's file system", kept as a Derby database in
     // /mnt, which only the service opens, so any number of steps share it, its log in /tmp, and its warehouse in the
     // HDFS; the cluster's core-site and hive-site, last, replace any of them, as on EMR's primary node. With
@@ -502,6 +507,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             HOSTS_SETUP,
             "chown hadoop:hadoop " + SparkJobRunner.Storage.METRICS_COLLECTOR + " || exit",
             NODE_SETUP,
+            "if [ -n \"$" + HIVE_METASTORE_VARIABLE + "\" ]; then",
+            "  mkdir -p " + METASTORE_CONF + " && cp -rL " + EmrServerlessSparkRunner.HIVE_HADOOP_CONF + "/. "
+                    + METASTORE_CONF + "/ || exit",
+            "  " + EmrServerlessSparkRunner.siteFile("'<xi:include href=\"file://"
+                    + EmrServerlessSparkRunner.HIVE_HADOOP_CONF + "/core-site.xml\"/>'",
+                    "\"$" + CORE_SITE_VARIABLE + "\"", METASTORE_CONF + "/core-site.xml") + " || exit",
+            "fi",
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
                     + "n=0; if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
                     + "[ -d /mnt/namenode/current ] || hdfs namenode -format -nonInteractive || exit; "
@@ -519,8 +531,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "dirs=\"$dirs /user/hive/warehouse " + HIVE_JARS + "\"; "
                     + "[ -z \"$" + HIVE_METASTORE_SITE_VARIABLE + "\" ] || mapfile -t site <<< \"$"
                     + HIVE_METASTORE_SITE_VARIABLE + "\"; "
-                    + "cd /tmp; LOGS_DIR=/tmp/floci-hive-logs HADOOP_CONF_DIR="
-                    + EmrServerlessSparkRunner.HIVE_HADOOP_CONF
+                    + "cd /tmp; LOGS_DIR=/tmp/floci-hive-logs HADOOP_CONF_DIR=" + METASTORE_CONF
                     + " hive --service metastore -p " + HIVE_METASTORE_PORT
                     + " --hiveconf fs.defaultFS=hdfs://$FLOCI_HDFS_HOST:8020 $"
                     + HIVE_METASTORE_VARIABLE
@@ -1879,8 +1890,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 // Hue's, as its container shares the node's network (see hueInterface).
                 spec.withLoopbackPortBinding(yarn.hue().port(), 0);
             }
-            // The ports of its applications' servers, Livy's, Zeppelin's and Oozie's, whose containers share its
-            // network too.
+            // The ports of its applications' servers, Livy's, Zeppelin's, Oozie's and HiveServer2's, whose containers
+            // share its network too.
             for (int port : yarn.serverPorts()) {
                 spec.withLoopbackPortBinding(port, 0);
             }

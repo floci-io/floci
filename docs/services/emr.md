@@ -903,7 +903,10 @@ holding the driver and its executors, or a command or a script. The cluster itse
   image's `hadoop` user in `/home/hadoop`, on the cluster's storage, its Tez on the cluster's YARN, or, where it runs
   none, in local mode in its JVM, as an [EMR Serverless Hive job run](emr-serverless.md#running-hive-job-runs)'s does.
   The images hold EMR Serverless's build of Tez, whose `tez-site.xml` names its own plugins, so on YARN Hive runs the
-  stock classes from the same jars, with an application master of 1 GB and tasks of 768 MB and one virtual core. It gets the cluster's `core-site`,
+  stock classes from the same jars, with an application master of 1 GB and tasks of 768 MB and one virtual core, and
+  Tez's own DAG recovery folder, in the application's staging folder, rather than the image's folder on the
+  application master's host, which EMR Serverless gives each one to itself and two on one node would share. It gets
+  the cluster's `core-site`,
   `tez-site` and `hive-site` properties, each a `--hiveconf`, then the step's own arguments, so a `--hiveconf` of
   the step's wins over a classification's, as it does over `hive-site.xml`; the cluster's `hive-env` exports are its
   environment. Floci's settings come before them all, and any of them replaces one: S3A on Floci's S3 for `s3://`,
@@ -926,6 +929,28 @@ holding the driver and its executors, or a command or a script. The cluster itse
   the Glue Data Catalog. What the bootstrap actions installed is there for every step, Hive's included. A script or
   command that starts `hive` itself gets none of these settings: only a Hive step runs Hive. Hive's own log stays in
   the container.
+* **HiveServer2**: "hive-server2" is among the "Components Installed With Hive" (Release Guide), and its Thrift service
+  is "running by default" on port 10000 (`hive.server2.thrift.port`, Management Guide's "Amazon EMR service ports"),
+  where the Hive JDBC driver connects, `jdbc:hive2://localhost:10000/default` through "an SSH tunnel to the master
+  node". On a cluster whose `Applications` name Hive, and not HCatalog alone, whose components do not have it, and that
+  runs YARN (see **YARN**), Floci runs the image's `hiveserver2` on the primary node as the cluster becomes ready, as a
+  Hive step runs `hive` (see **Hive steps**): with Floci's settings, then the cluster's `core-site`, `tez-site` and
+  `hive-site` properties, in a `hive-site.xml` of its own after the image's, as HiveServer2 makes only Hive's own
+  `--hiveconf` settings its sessions', and in the `tez-site.xml` its sessions' Tez reads, after the image's, and its
+  `hive-env` exports, so its queries run on the same metastore and HDFS as the cluster's steps, their Tez on its YARN.
+  It acts as the `hive` user, as on EMR, where the primary node's `hive-server2.log` is the `hive` user's (Knowledge
+  Center, "Use logs to troubleshoot issues with Hive queries in Amazon EMR"), so the cluster's nodes' `core-site.xml`
+  gets `hadoop.proxyuser.hive.hosts` and `groups`, as the release image's own `core-site.xml` has them, to let it act
+  for the users its clients connect as; the metastore service gets the properties Floci's nodes' `core-site.xml` gets,
+  as on EMR it reads the primary node's, and so gives HiveServer2 its notifications, which Hive 3 gives only a proxy
+  user. It runs in a container of its own that shares the primary node's network, as Livy's server does, and listens on
+  10000, or the `hive.server2.thrift.port` the cluster's `hive-site` sets, so the cluster reaches it at the primary
+  node's name, DescribeCluster's `MasterPublicDnsName`, as a step's `beeline -u jdbc:hive2://<name>:10000/default` does.
+  It needs no `enabled` setting, as the cluster's image has it. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`
+  Floci starts none: it runs as the cluster's instance profile and Hive does not authenticate its clients, so a step
+  with an `ExecutionRoleArn` could act as the instance profile through it, which a runtime role's jobs "can't"
+  (Management Guide, "Runtime roles for Amazon EMR steps"). See **Known limitations** for what reaches it. A nightly
+  check runs a query through it with `beeline` from a step of an `emr-7.5.0` cluster, on a table a Hive step made.
 * **Pig steps**: no AWS image carries Pig, so Floci adds Apache Pig to a cluster whose `Applications` name it only
   with `pig.enabled` on (`FLOCI_SERVICES_EMR_PIG_ENABLED=true`), off by default. The cluster's image (see **Hive
   steps**) then gets the Tez of its EMR Serverless Hive image, which Pig runs its scripts on, with the HDFS, MapReduce
@@ -1680,6 +1705,14 @@ holding the driver and its executors, or a command or a script. The cluster itse
   namespace, the host's own for `host`. Hive steps there keep an embedded Derby database in the cluster's `/mnt`, so
   only one Hive step at a time can use it, and Spark steps see a Hive step's tables only through the Glue Data
   Catalog. On a cluster's own network, the default, the service runs (see **Storage** and **Hive steps**).
+- **HiveServer2 is reached from inside the cluster alone.** Its Thrift service is binary, which no HTTP route of
+  Floci's carries, so no host of Floci's serves it to a JDBC client outside the cluster, which on AWS connects through
+  an SSH tunnel to the primary node; its web UI, "running by default" on 10002 (`hive.server2.webui.port`), is not
+  served either. Where YARN does not run, with `docker-network` set to `host`, `container:<id>` or `none`, it does not
+  run, as the metastore service it shares with Hive steps does not, nor with IAM enforcement on (see
+  **HiveServer2**). Floci starts it as the cluster becomes ready and does not wait for it to listen, as for its other
+  servers, so a step the cluster runs at once may find it not listening yet. Its own log stays in its container, as a
+  Hive step's Hive's does.
 - **In the `immediate` mode, only steps, notebook executions and sessions keep a cluster busy.** No node runs there,
   so for its `AutoTerminationPolicy` nothing on one counts: YARN applications, HDFS use, application UIs in use and
   `/emr/metricscollector/isbusy` count in the `docker` mode alone.
