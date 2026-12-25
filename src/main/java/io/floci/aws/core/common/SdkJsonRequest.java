@@ -24,7 +24,8 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
 
     static boolean writes(JsonNode model, String action) {
-        return model.path("operations").has(action);
+        return "json".equals(model.path("metadata").path("protocol").stringValue(null))
+                && model.path("operations").has(action);
     }
 
     static SdkJsonRequest of(JsonNode model, String action, JsonNode request) {

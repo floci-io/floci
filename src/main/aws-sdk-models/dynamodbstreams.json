@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "DynamoDBStreams_20120810", "endpointPrefix": "streams.dynamodb", "signingName": "dynamodb"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "DynamoDBStreams_20120810", "endpointPrefix": "streams.dynamodb", "signingName": "dynamodb"},
  "operations": {
   "describeStream": {"input": "DescribeStreamInput"},
   "getRecords": {"input": "GetRecordsInput"},

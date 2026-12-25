@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "RedshiftServerless", "endpointPrefix": "redshift-serverless", "signingName": "redshift-serverless"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "RedshiftServerless", "endpointPrefix": "redshift-serverless", "signingName": "redshift-serverless"},
  "operations": {
   "convertRecoveryPointToSnapshot": {"input": "ConvertRecoveryPointToSnapshotRequest"},
   "createCustomDomainAssociation": {"input": "CreateCustomDomainAssociationRequest"},

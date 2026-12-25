@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "AWSStepFunctions", "endpointPrefix": "states"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "AWSStepFunctions", "endpointPrefix": "states"},
  "operations": {
   "createActivity": {"input": "CreateActivityInput"},
   "createStateMachine": {"input": "CreateStateMachineInput"},
