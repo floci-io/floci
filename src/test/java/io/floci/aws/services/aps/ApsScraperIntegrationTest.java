@@ -217,6 +217,25 @@ class ApsScraperIntegrationTest {
                 + " does not exist."));
     }
 
+    // Catches: a scraper of a cluster in another Region failed as one that does not exist, where the user guide's
+    // limitation is that the cluster, the scraper and the workspace are all in one Region.
+    @Test
+    void aScraperOfAClusterInAnotherRegionFailsWithTheGuidesLimitation() {
+        // A short name, so the reason fits the status reason's 256 characters whole.
+        String elsewhere = "arn:aws:eks:eu-west-1:000000000000:cluster/elsewhere-"
+                + UUID.randomUUID().toString().substring(0, 8);
+        String scraperId = createScraper(elsewhere);
+        try {
+            awaitStatus(scraperId, "CREATION_FAILED");
+            describe(scraperId).body("scraper.statusReason", equalTo("Your EKS cluster, managed scraper, and Amazon "
+                    + "Managed Service for Prometheus workspace must all be in the same AWS Region. The Amazon EKS "
+                    + "cluster " + elsewhere + " is in another Region than the scraper."));
+        } finally {
+            // An account's scrapers in a Region are counted against the guide's maximum, so a failed check leaves none.
+            given().when().delete("/scrapers/" + scraperId);
+        }
+    }
+
     @Test
     void aRetriedCreateAnswersTheSameScraper() {
         String token = UUID.randomUUID().toString();
