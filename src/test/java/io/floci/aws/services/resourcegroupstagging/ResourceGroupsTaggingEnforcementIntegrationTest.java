@@ -29,7 +29,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +38,9 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -81,7 +83,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     @Test
     void aCallerAllowedTheClustersTagActionTagsIt() {
         String cluster = cluster(ACCOUNT);
-        String caller = user(ACCOUNT, statement("ecs:TagResource", cluster));
+        String caller = user(ACCOUNT, statement("Allow", "ecs:TagResource", cluster));
 
         assertTrue(tag(caller, List.of(cluster), Map.of("team", "a")).isEmpty());
 
@@ -117,11 +119,11 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     void aMixedCallWritesTheAllowedClusterAndReportsTheRefusedOne() {
         String allowed = cluster(ACCOUNT);
         String refused = cluster(ACCOUNT);
-        String caller = user(ACCOUNT, statement("ecs:TagResource", allowed));
+        String caller = user(ACCOUNT, statement("Allow", "ecs:TagResource", allowed));
 
         JsonNode failed = tag(caller, List.of(allowed, refused), Map.of("team", "a"));
 
-        assertEquals(List.of(refused), fieldNames(failed));
+        assertEquals(List.of(refused), List.copyOf(failed.propertyNames()));
         assertAccessDenied(failed, refused, "ecs:TagResource");
         assertEquals(Map.of("team", "a"), listedTags(allowed));
         assertEquals(Map.of(), listedTags(refused));
@@ -151,7 +153,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
             ec2.createTags(r -> r.resources(vpc).tags(t -> t.key("env").value("prod"), t -> t.key("team").value("a")));
         }
         String arn = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc;
-        String caller = user(ACCOUNT, statement("ec2:DeleteTags", "*"), """
+        String caller = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", "*"), """
                 {"Effect":"Deny","Action":"ec2:DeleteTags","Resource":"*",
                  "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
 
@@ -182,7 +184,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     void aDenyConditionedOnAStoredTagRefusesTheUntag() {
         String cluster = cluster(ACCOUNT);
         tag(ACCOUNT, List.of(cluster), Map.of("team", "a", "env", "prod"));
-        String caller = user(ACCOUNT, statement("ecs:UntagResource", cluster), """
+        String caller = user(ACCOUNT, statement("Allow", "ecs:UntagResource", cluster), """
                 {"Effect":"Deny","Action":"ecs:UntagResource","Resource":"*",
                  "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
 
@@ -197,7 +199,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
      */
     @Test
     void aClusterEcsHoldsKeepsIgnoringAStaleTaggingStoreCopy() {
-        String name = uniqueName(12);
+        String name = uniqueName("tagging");
         String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + name;
         tag(ACCOUNT, List.of(cluster), Map.of("team", "stale"));
         try (EcsClient ecs = ecs()) {
@@ -217,16 +219,16 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
      */
     @Test
     void aDenyOnATagTheStoreHoldsForAClusterEcsHoldsRefusesTheUntag() {
-        String name = uniqueName(12);
+        String name = uniqueName("tagging");
         String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + name;
         try (EcsClient ecs = ecs()) {
             ecs.createCluster(r -> r.clusterName(name).tags(t -> t.key("team").value("red")));
         }
         registerDelete(this::ecs, owner -> owner.deleteCluster(r -> r.cluster(name)));
         tag(ACCOUNT, List.of(cluster), Map.of("env", "prod", "owner", "x"));
-        String deniedOnCopy = user(ACCOUNT, statement("ecs:UntagResource", cluster),
+        String deniedOnCopy = user(ACCOUNT, statement("Allow", "ecs:UntagResource", cluster),
                 untagWhere("Deny", "ecs:UntagResource", "env", "prod"));
-        String deniedOnOwn = user(ACCOUNT, statement("ecs:UntagResource", cluster),
+        String deniedOnOwn = user(ACCOUNT, statement("Allow", "ecs:UntagResource", cluster),
                 untagWhere("Deny", "ecs:UntagResource", "team", "red"));
         String grantOnCopy = user(ACCOUNT, untagWhere("Allow", "ecs:UntagResource", "env", "prod"));
         String grantOnOwn = user(ACCOUNT, untagWhere("Allow", "ecs:UntagResource", "team", "red"));
@@ -255,7 +257,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         String onCopy = user(ACCOUNT, """
                 {"Effect":"Allow","Action":"ec2:DeleteTags","Resource":"*",
                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}""");
-        String denied = user(ACCOUNT, statement("ec2:DeleteTags", "*"), """
+        String denied = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", "*"), """
                 {"Effect":"Deny","Action":"ec2:DeleteTags","Resource":"*",
                  "Condition":{"StringEquals":{"aws:ResourceTag/env":"dev"}}}""");
 
@@ -284,7 +286,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
      */
     @Test
     void aResourceOnlyTheTaggingStoreHoldsIsRefusedToACallerAllowedOnlyTheTaggingApiAndItsStoredTagsStay() {
-        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + uniqueName(12);
+        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + uniqueName("tagging");
         String caller = user(ACCOUNT);
 
         assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "a")), cluster, "ecs:TagResource");
@@ -300,15 +302,17 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     @Test
     void aPermissionsBoundaryDenyOfTheOwningActionRefusesTheResource() {
         String cluster = cluster(ACCOUNT);
-        String name = "tagging-boundary-" + UUID.randomUUID().toString().substring(0, 8);
-        String caller = namedUser(ACCOUNT, name, statement("ecs:TagResource", cluster));
-        String boundary = iam(ACCOUNT, "CreatePolicy", Map.of("PolicyName", name, "PolicyDocument", policy(TAGGING,
-                "{\"Effect\":\"Deny\",\"Action\":\"ecs:Tag*\",\"Resource\":\"*\"}")))
-                .then().statusCode(200).extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
-        cleanup.register(() -> iam(ACCOUNT, "DeletePolicy", Map.of("PolicyArn", boundary)));
-        iam(ACCOUNT, "PutUserPermissionsBoundary", Map.of("UserName", name, "PermissionsBoundary", boundary))
-                .then().statusCode(200);
-        cleanup.register(() -> iam(ACCOUNT, "DeleteUserPermissionsBoundary", Map.of("UserName", name)));
+        String name = uniqueName("tagging-boundary");
+        String caller = namedUser(ACCOUNT, name, statement("Allow", "ecs:TagResource", cluster));
+        String iam = auth(ACCOUNT, "iam");
+        String boundary = EnforcementFixtures.query(baseUri.getPort(), iam, "CreatePolicy", "PolicyName", name,
+                        "PolicyDocument", policyOf(TAGGING + "," + statement("Deny", "ecs:Tag*", "*")))
+                .statusCode(200).extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
+        cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(), iam, boundary));
+        EnforcementFixtures.query(baseUri.getPort(), iam, "PutUserPermissionsBoundary", "UserName", name,
+                "PermissionsBoundary", boundary).statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.query(baseUri.getPort(), iam, "DeleteUserPermissionsBoundary",
+                "UserName", name));
 
         assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "a")), cluster, "ecs:TagResource");
         assertEquals(Map.of(), listedTags(cluster));
@@ -328,10 +332,10 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 .path("CreateAccountStatus.AccountId");
         cleanup.register(() -> org(management, "RemoveAccountFromOrganization", Map.of("AccountId", member)));
         String cluster = cluster(member);
-        String caller = user(member, statement("ecs:TagResource", cluster));
+        String caller = user(member, statement("Allow", "ecs:TagResource", cluster));
         String policyId = org(management, "CreatePolicy", Map.of("Name", "deny-tag-cluster",
                 "Type", "SERVICE_CONTROL_POLICY", "Description", "Deny tagging clusters", "Content",
-                policy("{\"Effect\":\"Deny\",\"Action\":\"ecs:Tag*\",\"Resource\":\"*\"}")))
+                policyOf(statement("Deny", "ecs:Tag*", "*"))))
                 .then().statusCode(200).extract().path("Policy.PolicySummary.Id");
         cleanup.register(() -> org(management, "DeletePolicy", Map.of("PolicyId", policyId)));
         org(management, "AttachPolicy", Map.of("PolicyId", policyId, "TargetId", member)).then().statusCode(200);
@@ -367,7 +371,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     @Test
     void aCallerWithoutTagTagResourcesIsRefusedTheWholeCall() {
         String cluster = cluster(ACCOUNT);
-        String caller = userWithout(ACCOUNT, statement("ecs:TagResource", cluster));
+        String caller = userWithout(ACCOUNT, statement("Allow", "ecs:TagResource", cluster));
 
         Response response = tagRequest(caller, List.of(cluster), Map.of("team", "a"));
 
@@ -450,7 +454,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         String launchOnly = user(ACCOUNT, """
                 {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*",
                  "Condition":{"StringEquals":{"ec2:CreateAction":"RunInstances"}}}""");
-        String anyTagging = user(ACCOUNT, statement("ec2:CreateTags", "*"));
+        String anyTagging = user(ACCOUNT, statement("Allow", "ec2:CreateTags", "*"));
 
         assertAccessDenied(tag(launchOnly, List.of(instance), Map.of("team", "a")), instance, "ec2:CreateTags");
         assertEquals(Map.of(), listedTags(instance));
@@ -484,7 +488,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     void theSameAnswersHoldOverRpcV2Cbor() throws Exception {
         String allowed = cluster(ACCOUNT);
         String refused = cluster(ACCOUNT);
-        String caller = user(ACCOUNT, statement("ecs:TagResource", allowed));
+        String caller = user(ACCOUNT, statement("Allow", "ecs:TagResource", allowed));
         ObjectNode body = JSON.createObjectNode();
         body.putArray("ResourceARNList").add(allowed).add(refused);
         body.putObject("Tags").put("team", "a");
@@ -498,7 +502,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
         assertEquals(200, response.statusCode());
         JsonNode failed = CBOR.readTree(response.asByteArray()).path("FailedResourcesMap");
-        assertEquals(List.of(refused), fieldNames(failed));
+        assertEquals(List.of(refused), List.copyOf(failed.propertyNames()));
         assertAccessDenied(failed, refused, "ecs:TagResource");
         assertEquals(Map.of("team", "a"), listedTags(allowed));
         assertEquals(Map.of(), listedTags(refused));
@@ -509,12 +513,6 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals("AccessDeniedException", entry.path("ErrorCode").asString(), failed.toString());
         assertEquals(403, entry.path("StatusCode").asInt(), failed.toString());
         assertThat(entry.path("ErrorMessage").asString(), containsString("is not authorized to perform: " + action));
-    }
-
-    private static List<String> fieldNames(JsonNode node) {
-        List<String> names = new ArrayList<>();
-        node.propertyNames().iterator().forEachRemaining(names::add);
-        return names;
     }
 
     private JsonNode tag(String caller, List<String> arns, Map<String, String> tags) {
@@ -550,7 +548,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String logGroup(String account) {
-        String name = uniqueName(12);
+        String name = uniqueName("tagging");
         try (CloudWatchLogsClient logs = logs(account)) {
             logs.createLogGroup(r -> r.logGroupName(name));
         }
@@ -560,7 +558,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     /** A cluster of {@code account} the tagging store alone holds, by its ARN. */
     private String cluster(String account) {
-        return "arn:aws:ecs:us-east-1:" + account + ":cluster/" + uniqueName(12);
+        return "arn:aws:ecs:us-east-1:" + account + ":cluster/" + uniqueName("tagging");
     }
 
     private Map<String, String> logGroupTags(String account, String logGroupArn) {
@@ -574,7 +572,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String queue() {
-        String name = uniqueName(12);
+        String name = uniqueName("tagging");
         try (SqsClient sqs = sqs()) {
             String url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
             registerDelete(this::sqs, owner -> owner.deleteQueue(r -> r.queueUrl(url)));
@@ -586,7 +584,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     private String restApi(Map<String, String> tags) {
         try (ApiGatewayClient apigateway = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1,
                 baseUri)) {
-            String id = apigateway.createRestApi(r -> r.name(uniqueName(8))
+            String id = apigateway.createRestApi(r -> r.name(uniqueName("tagging"))
                     .tags(tags)).id();
             registerDelete(() -> AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri),
                     owner -> owner.deleteRestApi(r -> r.restApiId(id)));
@@ -603,7 +601,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String bucket() {
-        String name = uniqueName(12);
+        String name = uniqueName("tagging");
         try (S3Client s3 = s3()) {
             s3.createBucket(r -> r.bucket(name));
         }
@@ -649,7 +647,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String glueJob() {
-        String name = uniqueName(12);
+        String name = uniqueName("tagging");
         ObjectNode job = JSON.createObjectNode().put("Name", name)
                 .put("Role", "arn:aws:iam::" + ACCOUNT + ":role/tagging-glue");
         job.putObject("Command").put("Name", "glueetl").put("ScriptLocation", "s3://tagging-scripts/job.py");
@@ -665,19 +663,19 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     /** A user of {@code account} allowed the tagging API's own actions and {@code statements} beside them. */
     private String user(String account, String... statements) {
-        return namedUser(account, uniqueName(8), statements);
+        return namedUser(account, uniqueName("tagging"), statements);
     }
 
     private String namedUser(String account, String name, String... statements) {
         String[] all = new String[statements.length + 1];
         all[0] = TAGGING;
         System.arraycopy(statements, 0, all, 1, statements.length);
-        return userWithPolicy(account, name, policy(all));
+        return userWithPolicy(account, name, policyOf(String.join(",", all)));
     }
 
     /** A user of {@code account} allowed {@code statements} and not the tagging API's own actions. */
     private String userWithout(String account, String... statements) {
-        return userWithPolicy(account, uniqueName(8), policy(statements));
+        return userWithPolicy(account, uniqueName("tagging"), policyOf(String.join(",", statements)));
     }
 
     private String userWithPolicy(String account, String name, String document) {
@@ -685,11 +683,6 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 .accessKeyId();
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(account, "iam"), name, "tagging", document);
         return key;
-    }
-
-    /** A name no other test's resource or user has: {@code tagging-} and the first {@code length} of a UUID. */
-    private static String uniqueName(int length) {
-        return "tagging-" + UUID.randomUUID().toString().substring(0, length);
     }
 
     /** A grant of {@code ecs:UntagResource} on {@code cluster} while it is tagged {@code team} with {@code value}. */
@@ -704,22 +697,6 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         return """
                 {"Effect":"%s","Action":"%s","Resource":"*",
                  "Condition":{"StringEquals":{"aws:ResourceTag/%s":"%s"}}}""".formatted(effect, action, key, value);
-    }
-
-    private static String statement(String action, String resource) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}";
-    }
-
-    private static String policy(String... statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
-    }
-
-    private Response iam(String account, String action, Map<String, String> params) {
-        return given().port(baseUri.getPort())
-                .header("Authorization", auth(account, "iam"))
-                .formParam("Action", action)
-                .formParams(params)
-                .post("/");
     }
 
     private Response org(String account, String action, Map<String, String> body) {

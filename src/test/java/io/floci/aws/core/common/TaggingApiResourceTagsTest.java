@@ -164,31 +164,15 @@ class TaggingApiResourceTagsTest {
 
     /** ECS's finder, which answers {@code held} for every ARN and finds {@code tags} on each. */
     private static StoredResourceArns ecs(Held held, Map<String, String> tags) {
-        return new StoredResourceArns() {
-            @Override
-            public String namespace() {
-                return "ecs";
-            }
-
-            @Override
-            public Optional<String> find(String type, List<String> names, String region) {
-                return Optional.empty();
-            }
-
-            @Override
-            public Map<String, String> storedTags(String arn) {
-                return tags;
-            }
-
-            @Override
-            public Optional<Boolean> holds(String arn) {
-                return switch (held) {
-                    case YES -> Optional.of(true);
-                    case NO -> Optional.of(false);
-                    case UNKNOWN -> Optional.empty();
-                };
-            }
-        };
+        StoredResourceArns ecs = mock(StoredResourceArns.class);
+        when(ecs.namespace()).thenReturn("ecs");
+        when(ecs.storedTags(anyString())).thenReturn(tags);
+        when(ecs.holds(anyString())).thenReturn(switch (held) {
+            case YES -> Optional.of(true);
+            case NO -> Optional.of(false);
+            case UNKNOWN -> Optional.empty();
+        });
+        return ecs;
     }
 
     private void assertDenied(String arn, String tag, String value, StoredResourceArns... readers) {

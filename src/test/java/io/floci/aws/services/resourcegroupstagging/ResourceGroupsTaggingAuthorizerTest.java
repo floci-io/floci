@@ -2,6 +2,7 @@ package io.floci.aws.services.resourcegroupstagging;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.testing.EnforcementFixtures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,8 +29,7 @@ import static org.mockito.Mockito.when;
  */
 class ResourceGroupsTaggingAuthorizerTest {
 
-    private static final String AUTHORIZATION = "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261220/us-east-1/tagging/"
-            + "aws4_request, SignedHeaders=host, Signature=0";
+    private static final String AUTHORIZATION = EnforcementFixtures.auth("AKIAEXAMPLE", "tagging");
     private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
     private static final IamEnforcementFilter.CallerRefusal REFUSED = new IamEnforcementFilter.CallerRefusal(
             "arn:aws:iam::000000000000:user/u", "because no identity-based policy allows the action",
