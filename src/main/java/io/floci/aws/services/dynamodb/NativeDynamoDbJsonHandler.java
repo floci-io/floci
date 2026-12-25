@@ -3601,7 +3601,8 @@ public class NativeDynamoDbJsonHandler {
         for (TransactAction action : actions) {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
-                tableNames.addAll(DynamoDbTableNames.nameViolations(name, action.path("TableName")));
+                tableNames.addAll(older ? DynamoDbTableNames.olderNameViolations(name, action.path("TableName"))
+                        : DynamoDbTableNames.nameViolations(name, action.path("TableName")));
             } else if (older) {
                 addIfPresent(tableNames,
                         DynamoDbTableNames.tableCallArnViolation(name, region, partition, action.path("TableName")));
