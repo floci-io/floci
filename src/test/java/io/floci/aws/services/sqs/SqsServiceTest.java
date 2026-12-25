@@ -2295,11 +2295,14 @@ class SqsServiceTest {
     void setQueueAttributes_redrivePolicyNamingAMissingQueueIsRejectedAndChangesNothing() {
         Queue source = sqsService.createQueue("orders", null, "us-east-1");
 
+        String policy = redrivePolicy(queueArn("no-such-dlq"));
+
         AwsException ex = assertThrows(AwsException.class, () -> sqsService.setQueueAttributes(source.getQueueUrl(),
-                Map.of("VisibilityTimeout", "7", "RedrivePolicy", redrivePolicy(queueArn("no-such-dlq"))),
-                "us-east-1"));
+                Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy), "us-east-1"));
 
         assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
+                + "Reason: Dead letter target does not exist.", ex.getMessage());
         Map<String, String> stored = sqsService.getQueueAttributes(source.getQueueUrl(), List.of("All"), "us-east-1");
         assertFalse(stored.containsKey("RedrivePolicy"));
         assertEquals("30", stored.get("VisibilityTimeout"));
