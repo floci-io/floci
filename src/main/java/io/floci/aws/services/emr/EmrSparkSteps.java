@@ -465,6 +465,14 @@ final class EmrSparkSteps {
     }
 
     /**
+     * Whether a cluster installs Hue: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHue(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHue.APPLICATION);
+    }
+
+    /**
      * Whether a cluster installs Flink: its {@code Applications} name it, unless its release is of the AWS runtime for
      * Apache Spark, whose applications do not include it.
      */
@@ -585,6 +593,14 @@ final class EmrSparkSteps {
      */
     static Map<String, String> oozieEnvironment(String configurations, ObjectMapper objectMapper) {
         return exports(configurations, objectMapper, "oozie-env");
+    }
+
+    /**
+     * The sections of a cluster's {@code hue-ini}, which "Change values in Hue's ini file", each a nested
+     * classification ({@link EmrHue.Section#merged}).
+     */
+    static EmrHue.Section hueIni(String configurations, ObjectMapper objectMapper) {
+        return EmrHue.Section.merged(classified(configurations, objectMapper, EmrHue.CLASSIFICATION));
     }
 
     /** The properties of a cluster's {@code oozie-site}, which "Change values in Oozie's oozie-site.xml file". */

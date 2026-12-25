@@ -237,6 +237,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final boolean zeppelinEnabled;
     // Whether a cluster whose Applications name Oozie runs Apache Oozie's server (floci.services.emr.oozie.enabled).
     private final boolean oozieEnabled;
+    // Whether a cluster whose Applications name Hue runs the Hue project's image beside its primary node
+    // (floci.services.emr.hue.enabled), that image, %s the release's Hue version, and its container's memory.
+    private final boolean hueEnabled;
+    private final String hueImage;
+    private final int hueMemoryMb;
     // Whether a cluster whose Applications name Flink gets EMR's Flink (floci.services.emr.flink.enabled), and the
     // image it comes from, %s the cluster's release label.
     private final boolean flinkEnabled;
@@ -484,6 +489,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.livyEnabled = config.services().emr().livy().enabled();
         this.zeppelinEnabled = config.services().emr().zeppelin().enabled();
         this.oozieEnabled = config.services().emr().oozie().enabled();
+        this.hueEnabled = config.services().emr().hue().enabled();
+        this.hueImage = config.services().emr().hue().image();
+        this.hueMemoryMb = config.services().emr().hue().memoryMb();
         this.flinkEnabled = config.services().emr().flink().enabled();
         this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
         this.serverProbes = livyEnabled || zeppelinEnabled || oozieEnabled
@@ -1341,6 +1349,29 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                                     EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
                             iamEnforced ? String.format(EmrFlink.UI_REFUSED, cluster.getId()) : null);
                 });
+    }
+
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Hue names it ({@link
+     * EmrHueRoutes}), at the port its {@code hue-ini} gives it ({@link EmrHue#port}), refused with IAM enforcement on
+     * ({@link EmrHue#UI_REFUSED}); empty where there is none, or it runs no Hue of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> hueCluster(String clusterId) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && withHue(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(),
+                            EmrHue.port(EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                            iamEnforced ? String.format(EmrHue.UI_REFUSED, cluster.getId()) : null);
+                });
+    }
+
+    /** Where Floci reaches the Hue of the cluster of that id on {@code port}, while its container runs. */
+    public Optional<ContainerLifecycleManager.EndpointInfo> hueInterface(String clusterId, int port) {
+        return clusterStorage == null ? Optional.empty() : clusterStorage.hueInterface(clusterId, port);
     }
 
     /**
@@ -4160,9 +4191,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         }
 
-        // A cluster with a query engine starts its primary node, and the engine on it, as it becomes ready, steps or
-        // none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, and one with Oozie its Oozie
-        // server.
+        // A cluster with a query engine, HBase or Hue starts its primary node, and what runs on it, as it becomes
+        // ready, steps or none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, and one with
+        // Oozie its Oozie server.
         @Override
         public void ready(EmrCluster cluster, String region) {
             if (tornDown) {
@@ -4183,15 +4214,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         () -> startOozieServer(clusterId));
             }
             EmrQueryEngine engine = runsQueryEngine(cluster) ? runningEngineOf(cluster) : null;
-            if (engine == null && !withHbase(cluster)) {
+            boolean hue = runsHue(cluster);
+            if (engine == null && !withHbase(cluster) && !hue) {
                 return;
             }
-            String application = engine != null ? engine.application() : EmrHbase.APPLICATION;
+            String application = engine != null ? engine.application()
+                    : withHbase(cluster) ? EmrHbase.APPLICATION : EmrHue.APPLICATION;
             if (engine != null) {
                 LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
                         application, engine.address(baseUrl, clusterId));
-            } else {
+            } else if (withHbase(cluster)) {
                 LOG.infov("EMR cluster {0} starts its {1}", clusterId, application);
+            }
+            if (hue) {
+                LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
+                        EmrHue.APPLICATION, EmrClusterHostRoutes.address(EmrHue.HOST_LABEL, baseUrl, clusterId));
             }
             try {
                 // On a thread of its own, which reads the cluster under the service's lock, so once this is stored.
@@ -4525,6 +4562,30 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasOozie());
     }
 
+    // Whether a cluster has Floci's Hue: it installs Hue, floci.services.emr.hue.enabled adds it, the Release Guide
+    // gives its release's Hue version, which names Hue's image, and the cluster runs YARN, on whose primary node Hue
+    // runs.
+    private boolean withHue(EmrCluster cluster) {
+        return hueEnabled && EmrSparkSteps.installsHue(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(),
+                EmrHue.APPLICATION).isPresent() && runsYarn(cluster);
+    }
+
+    // Whether a cluster's Hue runs: it has Floci's, and IAM enforcement, which its host refuses, is off.
+    private boolean runsHue(EmrCluster cluster) {
+        return withHue(cluster) && !iamEnforced;
+    }
+
+    // The primary node's Hue: the release's image, its container's memory, and the cluster's hue-ini, as a file and for
+    // the port it gives Hue.
+    private ClusterStorage.Hue hueOf(EmrCluster cluster) {
+        EmrHue.Section ini = EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER);
+        String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrHue.APPLICATION)
+                .orElseThrow();
+        return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
+                EmrHue.clusterIni(ini));
+    }
+
     // Starts the server of a cluster's application, Livy's, Zeppelin's or Oozie's, off the caller's thread, in the
     // cluster's account and Region, saying where clients outside the cluster reach it.
     private void startServerOf(String clusterId, String accountId, String region, String application,
@@ -4641,7 +4702,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The YARN timeline server runs on a cluster with Hadoop, and the Tez UI on one with Tez too, as their persistent
     // interfaces are there (EmrAppUiService), but for a release of the AWS runtime for Apache Spark; the Tez UI only
     // where the cluster's image has Tez, which one with Hive, Floci's Trino or Floci's Pig has (releaseImage). The
-    // daemons of one with Floci's Oozie let its server act for the users whose workflows it runs (EmrOozie.PROXY_USER).
+    // daemons of one with Floci's Oozie let its server act for the users whose workflows it runs (EmrOozie.PROXY_USER),
+    // and those of one whose Hue runs let Hue act for the users signed in to it (EmrHue.PROXY_USER).
     private ClusterStorage.Yarn yarnOf(EmrCluster cluster) {
         List<ClusterStorage.Node> nodes = workerNodes(cluster);
         boolean timeline = EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Hadoop")
@@ -4658,7 +4720,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
                 .withHbase(hbaseOf(cluster))
                 .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null)
-                .withCoreSite(withOozie(cluster) ? EmrOozie.PROXY_USER : Map.of());
+                .withHue(runsHue(cluster) ? hueOf(cluster) : null)
+                .withCoreSite(proxyUsers(cluster));
+    }
+
+    // The properties that let the servers a cluster runs act for their users, Oozie's and Hue's.
+    private Map<String, String> proxyUsers(EmrCluster cluster) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        if (withOozie(cluster)) {
+            properties.putAll(EmrOozie.PROXY_USER);
+        }
+        if (runsHue(cluster)) {
+            properties.putAll(EmrHue.PROXY_USER);
+        }
+        return properties;
     }
 
     // The primary node's Flink history server, at the port the cluster's flink-conf gives it, with the variables a

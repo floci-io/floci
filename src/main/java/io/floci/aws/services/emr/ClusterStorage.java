@@ -8,6 +8,8 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -200,22 +202,23 @@ public interface ClusterStorage {
      * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
      * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
      * one with Tez; the HBase its nodes run, null for none; the Flink history server its primary node runs, as on a
-     * cluster with Floci's Flink, null for none; and the properties of Floci's own its daemons' {@code core-site.xml}
-     * gets after {@code fs.defaultFS}, those letting a server of an application act for its users, as Oozie's does
-     * ({@link EmrOozie#PROXY_USER}). A primary node that works runs a DataNode as well.
+     * cluster with Floci's Flink, null for none; the Hue its primary node runs, as on a cluster with Floci's Hue, null
+     * for none; and the properties of Floci's own its daemons' {@code core-site.xml} gets after {@code fs.defaultFS},
+     * those letting a server of an application act for its users, as Oozie's and Hue's do ({@link EmrOozie#PROXY_USER},
+     * {@link EmrHue#PROXY_USER}). A primary node that works runs a DataNode as well.
      */
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
                 boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,
-                FlinkHistory flinkHistory, Map<String, String> coreSite) {
+                FlinkHistory flinkHistory, Hue hue, Map<String, String> coreSite) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, Map.of());
+            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, null, Map.of());
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
             return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, coreSite);
+                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
         }
 
         /**
@@ -225,43 +228,60 @@ public interface ClusterStorage {
         Yarn onNodes(List<Node> workers, int copies, String folder) {
             return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory,
-                    coreSite);
+                    hue, coreSite);
         }
 
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, coreSite);
+                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez, hbase, flinkHistory, coreSite);
+                    timeline, tez, hbase, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi, hbase, flinkHistory, coreSite);
+                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
         Yarn withHbase(Hbase with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, with, flinkHistory, coreSite);
+                    timelineServer, tezUi, with, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its primary node running {@code with}, Flink's history server, or none where that is null. */
         Yarn withFlinkHistory(FlinkHistory with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, with, coreSite);
+                    timelineServer, tezUi, hbase, with, hue, coreSite);
+        }
+
+        /** This YARN with its primary node running {@code with}, Hue, or none where that is null. */
+        Yarn withHue(Hue with) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
+                    timelineServer, tezUi, hbase, flinkHistory, with, coreSite);
         }
 
         /** This YARN with {@code properties} in its daemons' {@code core-site.xml}. */
+        /**
+         * The properties of a cluster's {@code core-site.xml} that let a server running as {@code user} act for any
+         * user, from any host, as Hadoop's proxy users do: {@code hadoop.proxyuser.<user>.hosts} and {@code .groups}.
+         */
+        static Map<String, String> proxyUser(String user) {
+            Map<String, String> properties = new LinkedHashMap<>();
+            properties.put("hadoop.proxyuser." + user + ".hosts", "*");
+            properties.put("hadoop.proxyuser." + user + ".groups", "*");
+            return Collections.unmodifiableMap(properties);
+        }
+
         Yarn withCoreSite(Map<String, String> properties) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, Map.copyOf(properties));
+                    timelineServer, tezUi, hbase, flinkHistory, hue, Map.copyOf(properties));
         }
     }
 
@@ -271,6 +291,14 @@ public interface ClusterStorage {
      * takes the cluster's {@code flink-conf} and Log4j lines from, as a step's Flink does.
      */
     record FlinkHistory(int webPort, Map<String, String> environment) {
+    }
+
+    /**
+     * Hue on a cluster's primary node ({@link EmrHue}): the image it runs from, the memory its container gets, the port
+     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), and that {@code
+     * hue-ini} as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}).
+     */
+    record Hue(String image, int memoryMb, int port, String clusterIni) {
     }
 
     /**
@@ -344,6 +372,14 @@ public interface ClusterStorage {
      * engine has answered queries ({@link #hdfs}), and while it is not running, or where Floci cannot reach it.
      */
     default Optional<ContainerLifecycleManager.EndpointInfo> queryEngineInterface(String clusterId, int port) {
+        return Optional.empty();
+    }
+
+    /**
+     * Where Floci reaches {@code port}, its Hue's, on {@code clusterId}'s primary node: empty while Hue's container is
+     * not running ({@link Yarn#hue}), or where Floci cannot reach it.
+     */
+    default Optional<ContainerLifecycleManager.EndpointInfo> hueInterface(String clusterId, int port) {
         return Optional.empty();
     }
 
