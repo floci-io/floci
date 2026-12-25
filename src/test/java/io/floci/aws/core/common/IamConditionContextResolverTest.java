@@ -96,8 +96,6 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class IamConditionContextResolverTest {
 
-    private static final Instant LOCK_NOW = Instant.parse("2026-01-01T00:00:00Z");
-
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbService dynamoDbService;
     private Instance<DynamoDbFacade> dynamoDbFacadeInstance;
@@ -1482,10 +1480,9 @@ class IamConditionContextResolverTest {
     }
 
     /**
-     * A part copy is checked as s3:PutObject, but its request sends neither the encryption headers the request
-     * condition key table reads a creation's keys from nor the Object Lock headers the conditionally required table
-     * gives a creation, and the copy applies none of them to its part: sent anyway, they offer no key, where the same
-     * headers on a PutObject offer theirs.
+     * A part copy is checked as s3:PutObject, but its request sends none of the encryption headers the request
+     * condition key table reads a creation's keys from, and the copy applies none of them to its part: sent anyway,
+     * they offer no key, where the same headers on a PutObject offer theirs.
      */
     @Test
     void aPartCopyOffersNoKeyFromTheCreationHeadersItsRequestDoesNotSend() {
@@ -1494,17 +1491,13 @@ class IamConditionContextResolverTest {
         copy.getUriInfo().getQueryParameters().putSingle("partNumber", "1");
         when(copy.getHeaderString("x-amz-copy-source")).thenReturn("/source/object");
         when(copy.getHeaderString("x-amz-server-side-encryption")).thenReturn("aws:kms");
-        when(copy.getHeaderString("x-amz-object-lock-mode")).thenReturn("GOVERNANCE");
         Map<String, List<String>> copied = resolver.resolve("s3", "s3:PutObject", "s3:UploadPartCopy", copy);
         assertFalse(copied != null && copied.containsKey("s3:x-amz-server-side-encryption"));
-        assertFalse(copied != null && copied.containsKey("s3:object-lock-mode"));
 
         ContainerRequestContext put = s3Request("/bucket/object", "");
         when(put.getHeaderString("x-amz-server-side-encryption")).thenReturn("aws:kms");
-        when(put.getHeaderString("x-amz-object-lock-mode")).thenReturn("GOVERNANCE");
         Map<String, List<String>> created = resolver.resolve("s3", "s3:PutObject", "s3:PutObject", put);
         assertEquals(List.of("aws:kms"), created.get("s3:x-amz-server-side-encryption"));
-        assertEquals(List.of("GOVERNANCE"), created.get("s3:object-lock-mode"));
     }
 
     @Test
@@ -1574,40 +1567,25 @@ class IamConditionContextResolverTest {
         }
     }
 
+    /**
+     * No AWS source says which header or body member of a request each Object Lock key holds, so none is read: an
+     * object creation's Object Lock headers, a retention body and a legal hold body offer no Object Lock key.
+     */
     @Test
-    void objectLockKeysComeFromTheHeadersOfTheObjectCreated() {
-        ContainerRequestContext request = s3Request("/bucket/object", "");
-        when(request.getHeaderString("x-amz-object-lock-mode")).thenReturn("GOVERNANCE");
-        when(request.getHeaderString("x-amz-object-lock-retain-until-date")).thenReturn("2026-01-11T00:00:00Z");
-        when(request.getHeaderString("x-amz-object-lock-legal-hold")).thenReturn("ON");
-        Map<String, List<String>> conditions = resolverAt(LOCK_NOW).resolve("s3", "s3:PutObject", request);
-        assertEquals(List.of("GOVERNANCE"), conditions.get("s3:object-lock-mode"));
-        assertEquals(List.of("2026-01-11T00:00:00Z"), conditions.get("s3:object-lock-retain-until-date"));
-        assertEquals(List.of("10"), conditions.get("s3:object-lock-remaining-retention-days"));
-        assertEquals(List.of("ON"), conditions.get("s3:object-lock-legal-hold"));
-    }
-
-    @Test
-    void remainingRetentionDaysCountAPartDayAsAWholeOne() {
-        assertEquals(List.of("10"), remainingRetentionDays("2026-01-11T00:00:00Z"));
-        assertEquals(List.of("11"), remainingRetentionDays("2026-01-11T00:00:01Z"));
-        assertEquals(List.of("1"), remainingRetentionDays("2026-01-01T00:00:01Z"));
-        assertEquals(List.of("0"), remainingRetentionDays("2025-12-31T00:00:00Z"));
-        assertNull(remainingRetentionDays("not-a-date"), "a date S3 would not parse offers no count");
-    }
-
-    @Test
-    void legalHoldStatusComesFromTheBody() {
-        ContainerRequestContext request = s3Request("/bucket/object", "<LegalHold><Status>OFF</Status></LegalHold>");
-        assertEquals(Map.of("s3:object-lock-legal-hold", List.of("OFF")),
-                resolver.resolve("s3", "s3:PutObjectLegalHold", request));
-    }
-
-    private List<String> remainingRetentionDays(String until) {
-        ContainerRequestContext request = s3Request("/bucket/object",
-                "<Retention><Mode>GOVERNANCE</Mode><RetainUntilDate>" + until + "</RetainUntilDate></Retention>");
-        return resolverAt(LOCK_NOW).resolve("s3", "s3:PutObjectRetention", request)
-                .get("s3:object-lock-remaining-retention-days");
+    void theObjectLockKeysAreReadFromNoRequest() {
+        ContainerRequestContext created = s3Request("/bucket/object", "");
+        when(created.getHeaderString("x-amz-object-lock-mode")).thenReturn("GOVERNANCE");
+        when(created.getHeaderString("x-amz-object-lock-retain-until-date")).thenReturn("2026-01-11T00:00:00Z");
+        when(created.getHeaderString("x-amz-object-lock-legal-hold")).thenReturn("ON");
+        ContainerRequestContext retention = s3Request("/bucket/object", "<Retention><Mode>GOVERNANCE</Mode>"
+                + "<RetainUntilDate>2026-01-11T00:00:00Z</RetainUntilDate></Retention>");
+        ContainerRequestContext legalHold = s3Request("/bucket/object", "<LegalHold><Status>OFF</Status></LegalHold>");
+        Map<String, Map<String, List<String>>> offered = new LinkedHashMap<>();
+        offered.put("s3:PutObject", resolver.resolve("s3", "s3:PutObject", created));
+        offered.put("s3:PutObjectRetention", resolver.resolve("s3", "s3:PutObjectRetention", retention));
+        offered.put("s3:PutObjectLegalHold", resolver.resolve("s3", "s3:PutObjectLegalHold", legalHold));
+        offered.forEach((action, conditions) -> assertTrue(conditions == null
+                || conditions.keySet().stream().noneMatch(key -> key.startsWith("s3:object-lock-")), action));
     }
 
     /**
@@ -1947,14 +1925,6 @@ class IamConditionContextResolverTest {
         assertTrue(keyed > 0);
     }
 
-    @SuppressWarnings("unchecked")
-    private IamConditionContextResolver resolverAt(Instant now) {
-        return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class),
-                spellings(), mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"),
-                config, null,
-                serviceCatalog, Clock.fixed(now, ZoneOffset.UTC));
-    }
 
     /**
      * A check on the open ARN of a type the request makes is made once for each resource of it the service says the

@@ -1058,8 +1058,7 @@ public class S3Controller {
                 checkVersionId(bucket, versionId);
                 String retention = new String(readWholeBody(body), StandardCharsets.UTF_8);
                 s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
-                        "PutObjectRetention"), authorization,
-                        S3ObjectActions.retentionBodyConditions(retention, clock.instant()));
+                        "PutObjectRetention"), authorization, null);
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -1078,9 +1077,7 @@ public class S3Controller {
                 checkVersionId(bucket, versionId);
                 byte[] legalHold = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null,
-                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization,
-                        S3ObjectActions.legalHoldBodyConditions(
-                                new String(legalHold, StandardCharsets.UTF_8), clock.instant()));
+                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization, null);
                 return handlePutObjectLegalHold(bucket, key, versionId, legalHold);
             }
             if (params.has("acl")) {
@@ -2162,7 +2159,8 @@ public class S3Controller {
      * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
      * each setting it applies to the new object needs besides it (see
      * {@link S3ObjectActions#settingActions}), offered the condition keys the request sets, its
-     * tags and Object Lock settings, and those it carries, as the request condition key table reads them for
+     * tags and encryption (no Object Lock key, see {@link S3ObjectActions#objectCreationConditions}), and those it
+     * carries, as the request condition key table reads them for
      * {@code operation} ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key its
      * encryption header names by its ID or an alias, found in the bucket's Region, where S3 reads it
      * ({@link S3Service#creationKmsKey}); and the tagging action its tags need, offered the keys
@@ -2178,7 +2176,7 @@ public class S3Controller {
                 ResteasyRequests.queryParameters(uriInfo), null);
         List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
-                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, clock.instant()), null,
+                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString), null,
                 s3Service.findBucketRegion(bucket).orElse(null));
         for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {

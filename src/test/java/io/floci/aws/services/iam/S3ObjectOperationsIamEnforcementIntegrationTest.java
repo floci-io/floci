@@ -861,32 +861,6 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
     }
 
     @Test
-    void objectLockConditionKeysLimitWhatARequestMaySet() {
-        // The keys come from the retention and legal-hold bodies, and from an object creation's
-        // headers, which reach the extra actions it is checked as.
-        Fixture f = new Fixture("lock-keys", true);
-        f.seed("a/locked");
-        f.policy(f.allow("s3:PutObject", "s3:PutObjectRetention", "s3:PutObjectLegalHold") + ","
-                + "{\"Effect\":\"Deny\",\"Action\":\"s3:PutObjectRetention\",\"Resource\":\"arn:aws:s3:::"
-                + f.bucket + "/*\",\"Condition\":{\"DateGreaterThan\":"
-                + "{\"s3:object-lock-retain-until-date\":\"2035-01-01T00:00:00Z\"}}},"
-                + "{\"Effect\":\"Deny\",\"Action\":\"s3:PutObjectLegalHold\",\"Resource\":\"arn:aws:s3:::"
-                + f.bucket + "/*\",\"Condition\":{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}}");
-
-        denied(f.putRetention("a/locked", "2036-01-01T00:00:00Z"), "s3:PutObjectRetention");
-        f.putRetention("a/locked", "2031-01-01T00:00:00Z").statusCode(200);
-        denied(f.legalHold("a/locked", "ON"), "s3:PutObjectLegalHold");
-        f.legalHold("a/locked", "OFF").statusCode(200);
-
-        denied(f.user().header("x-amz-object-lock-mode", "GOVERNANCE")
-                .header("x-amz-object-lock-retain-until-date", "2036-01-01T00:00:00Z").body("locked")
-                .when().put(f.path("a/created")).then(), "s3:PutObjectRetention");
-        f.user().header("x-amz-object-lock-mode", "GOVERNANCE")
-                .header("x-amz-object-lock-retain-until-date", "2031-01-01T00:00:00Z").body("locked")
-                .when().put(f.path("a/created")).then().statusCode(200);
-    }
-
-    @Test
     void readingAVersionNeedsGetObjectVersion() {
         // The API reference: with a versionId, s3:GetObjectVersion is needed and s3:GetObject is not.
         Fixture f = new Fixture("version-read", true);
@@ -1238,12 +1212,6 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
                 request = request.header("x-amz-bypass-governance-retention", "true");
             }
             return request.when().put(path(key)).then();
-        }
-
-        ValidatableResponse legalHold(String key, String status) {
-            return user().queryParam("legal-hold", "")
-                    .body("<LegalHold><Status>" + status + "</Status></LegalHold>")
-                    .when().put(path(key)).then();
         }
 
         ValidatableResponse attributes(String key, String versionId) {

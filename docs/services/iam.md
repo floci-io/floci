@@ -5299,12 +5299,12 @@ floci populates:
   do not contribute to this requested set. See the [AWS object-tag policy guidance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging-and-policies.html).
 - `s3:versionid`: the `versionId` of the request, for the version actions it selects.
 - `s3:object-lock-mode`, `s3:object-lock-retain-until-date`,
-  `s3:object-lock-remaining-retention-days` and `s3:object-lock-legal-hold`: the Object Lock
-  settings a request applies, for `s3:PutObject` (from its `x-amz-object-lock-*` headers),
-  `s3:PutObjectRetention` (the `<Retention>` body) and `s3:PutObjectLegalHold` (the `<LegalHold>`
-  body). AWS does not document how it counts the remaining retention days; floci counts a part
-  day as a whole one, so a Deny on retention longer than N days refuses a date a few hours past
-  N days.
+  `s3:object-lock-remaining-retention-days`, `s3:object-lock-legal-hold`,
+  `s3:object-lock-event-hold` and `s3:object-lock-event-hold-duration-days` are not read. No AWS
+  source says which header or body member of a request each holds: the S3 user guide's rule, "Each
+  Amazon S3 condition key maps to the same name request header", does not reach them, since their
+  headers are named `x-amz-object-lock-*`, and AWS does not document how it counts the remaining
+  retention days. A request offers none of them, so a condition on one matches as on an absent key.
 - `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`: the
   encryption a request asks for, for `s3:PutObject`, from the `x-amz-server-side-encryption` and
   `x-amz-server-side-encryption-aws-kms-key-id` headers of a `PutObject`, `CopyObject` or
