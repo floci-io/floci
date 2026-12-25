@@ -980,3 +980,15 @@ def test_reached_names_each_shape_once_through_a_cycle():
     names = r.reached(["Root", "Root"], lambda name: r.referred(WALKED[name]))
 
     assert sorted(names) == ["Items", "Root", "Tags", "Value"]
+
+
+def test_build_refuses_an_input_with_located_members_inside_another_shape():
+    shapes = {
+        "Outer": {"type": "structure", "members": {"Inner": {"shape": "Inner"}}},
+        "Inner": {"type": "structure", "members": {"Id": {"shape": "Text", "location": "uri"}}},
+        "Text": {"type": "string"},
+    }
+    operations = {"A": {"input": {"shape": "Outer"}}, "B": {"input": {"shape": "Inner"}}}
+
+    with pytest.raises(ValueError, match="Outer holds Inner"):
+        r.build({"operations": operations, "shapes": shapes}, "botocore", "generator")

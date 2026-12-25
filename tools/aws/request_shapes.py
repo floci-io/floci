@@ -143,7 +143,11 @@ def build(model: dict, provenance: str, generator: str, outputs: bool = False, r
                 if not (name in roots and "location" in spec)}
 
     def follow(name: str) -> Iterable[str]:
-        return members(name).values() if shapes[name]["type"] == "structure" else referred(shapes[name])
+        led = members(name).values() if shapes[name]["type"] == "structure" else referred(shapes[name])
+        for child in led:
+            if child in roots and len(members(child)) != len(shapes[child].get("members", {})):
+                raise ValueError(f"{name} holds {child}, whose members outside the body are left out")
+        return led
 
     def entry(name: str) -> dict:
         shape = shapes[name]
