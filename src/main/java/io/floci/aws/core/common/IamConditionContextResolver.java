@@ -145,6 +145,7 @@ public class IamConditionContextResolver {
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
     private final Instance<StoredResourceArns> storedResourceArns;
+    private final Instance<TaggingStoreTags> taggingStore;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
@@ -165,14 +166,15 @@ public class IamConditionContextResolver {
                                        Instance<LambdaWebService> lambdaWebService,
                                        Instance<RequestConditionSpelling> requestConditionSpellings,
                                        Instance<StoredResourceArns> storedResourceArns,
+                                       Instance<TaggingStoreTags> taggingStore,
                                        RequestContext requestContext,
                                        RegionResolver regionResolver,
                                        EmulatorConfig config,
                                        CurrentVertxRequest currentVertxRequest,
                                        ResolvedServiceCatalog serviceCatalog) {
         this(dynamoDbFacade, ec2Service, s3Service, iamService,
-                lambdaWebService, requestConditionSpellings, storedResourceArns, requestContext, regionResolver,
-                config, currentVertxRequest, serviceCatalog, Clock.systemUTC());
+                lambdaWebService, requestConditionSpellings, storedResourceArns, taggingStore, requestContext,
+                regionResolver, config, currentVertxRequest, serviceCatalog, Clock.systemUTC());
     }
 
     IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -182,6 +184,7 @@ public class IamConditionContextResolver {
                                 Instance<LambdaWebService> lambdaWebService,
                                 Instance<RequestConditionSpelling> requestConditionSpellings,
                                 Instance<StoredResourceArns> storedResourceArns,
+                                Instance<TaggingStoreTags> taggingStore,
                                 RequestContext requestContext,
                                 RegionResolver regionResolver,
                                 EmulatorConfig config,
@@ -194,6 +197,7 @@ public class IamConditionContextResolver {
         this.lambdaWebService = lambdaWebService;
         this.requestConditionSpellings = requestConditionSpellings;
         this.storedResourceArns = storedResourceArns;
+        this.taggingStore = taggingStore;
         this.requestContext = requestContext;
         this.regionResolver = regionResolver;
         this.config = config;
@@ -276,7 +280,11 @@ public class IamConditionContextResolver {
      * (it reads no resource tag for {@code iam:PassRole}). Null when none is left.
      */
     public Map<String, List<String>> resourceTags(String action, String resource) {
-        Map<String, List<String>> tags = resourceTags(resource);
+        return readTags(action, resourceTags(resource));
+    }
+
+    /** {@code tags} without the keys the generated IAM condition-key table does not read for {@code action}. */
+    private static Map<String, List<String>> readTags(String action, Map<String, List<String>> tags) {
         Set<String> unread = IamConditionKeys.unreadTagPrefixes(action);
         if (tags == null || unread.isEmpty()) {
             return tags;
@@ -512,6 +520,39 @@ public class IamConditionContextResolver {
         kept.keySet().removeIf(key -> specs.containsKey(key) && specs.get(key).requestFirst()
                 && given.keySet().stream().anyMatch(key::equalsIgnoreCase));
         return kept;
+    }
+
+    /**
+     * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be
+     * the API's own store's ({@link TaggingStoreTags}): where no service holds a record of the resource
+     * ({@link StoredResourceArns#holds}), the copy the store keeps of its tags in {@code accountId} and {@code region}
+     * gives the {@code aws:ResourceTag/<key>} keys, so a grant or a deny scoped to a tag the write saved there holds as
+     * it does for a tag a service saved. Where a service holds the resource its own tags alone count, and a copy left
+     * in the store from before it was created is not read.
+     */
+    public Map<String, List<String>> withTaggingApiResourceContext(Map<String, List<String>> context, String action,
+                                                                   String resource, String region,
+                                                                   String accountId) {
+        Map<String, List<String>> stored = taggingStoreTags(action, resource, region, accountId);
+        return withResourceTags(withResourceTags(context, stored != null ? stored : resourceTags(action, resource)),
+                resourceKeys(action, resource));
+    }
+
+    /**
+     * The condition keys the tags the Resource Groups Tagging API's store keeps for {@code resource} give a request
+     * for {@code action}, as {@link #resourceTags(String, String)} gives those a service holds; null when its service
+     * holds the resource, or the store keeps no tag the table gives the type a key for.
+     */
+    private Map<String, List<String>> taggingStoreTags(String action, String resource, String region,
+                                                       String accountId) {
+        if (!AwsArnUtils.isArn(resource) || taggingStore == null || !taggingStore.isResolvable()) {
+            return null;
+        }
+        StoredResourceArns owner = storedResourceArns(AwsArnUtils.parse(resource).service());
+        if (owner != null && owner.holds(resource)) {
+            return null;
+        }
+        return readTags(action, resourceTagKeys(resource, taggingStore.get().storedTags(accountId, region, resource)));
     }
 
     /**

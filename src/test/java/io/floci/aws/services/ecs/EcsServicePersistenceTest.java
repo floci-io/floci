@@ -141,6 +141,24 @@ class EcsServicePersistenceTest {
     }
 
     /**
+     * A resource ECS keeps is held tagged or not, so the tags another store keeps for its ARN are not read in place of
+     * its own; an ARN of another account, of no resource or of another service is not held.
+     */
+    @Test
+    void holdsAResourceTheArnNamesWhetherOrNotItIsTagged() {
+        EcsService service = serviceWithStorage(new SharedStorageFactory());
+        String tagged = service.createCluster("tagged", Map.of("team", "web"), REGION).getClusterArn();
+        String untagged = service.createCluster("untagged", Map.of(), REGION).getClusterArn();
+
+        assertTrue(service.holds(tagged));
+        assertTrue(service.holds(untagged));
+        assertTrue(service.storedTags(untagged).isEmpty());
+        assertFalse(service.holds(untagged + "0"));
+        assertFalse(service.holds(untagged.replace(":000000000000:", ":111122223333:")));
+        assertFalse(service.holds("arn:aws:s3:::untagged"));
+    }
+
+    /**
      * A cluster saved before storage was account-aware, and a task definition saved before that and before its key
      * named its Region, are read in place for the default account and never migrated; another account's ARN reads
      * nothing.

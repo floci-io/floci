@@ -49,9 +49,9 @@ class DocumentedRouteMembersTest {
         Instance<RequestConditionSpelling> spellings = mock(Instance.class);
         when(spellings.isUnsatisfied()).thenReturn(true);
         resolver = new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), spellings, mock(Instance.class), new RequestContext(),
-                new RegionResolver("us-east-1", "111111111111"), mock(EmulatorConfig.class), null,
-                mock(ResolvedServiceCatalog.class));
+                mock(Instance.class), mock(Instance.class), spellings, mock(Instance.class), mock(Instance.class),
+                new RequestContext(), new RegionResolver("us-east-1", "111111111111"), mock(EmulatorConfig.class),
+                null, mock(ResolvedServiceCatalog.class));
     }
 
     @Test

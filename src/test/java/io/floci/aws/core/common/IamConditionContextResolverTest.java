@@ -419,7 +419,7 @@ class IamConditionContextResolverTest {
         CountingDocuments documents = new CountingDocuments();
         IamConditionContextResolver reading = new IamConditionContextResolver(mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                spellings(documents), mock(Instance.class), requestContext,
+                spellings(documents), mock(Instance.class), mock(Instance.class), requestContext,
                 new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog);
         String request = "{\"Recipient\":{\"AttestationDocument\":\"%s\"}}";
 
@@ -684,7 +684,7 @@ class IamConditionContextResolverTest {
         resolver = new IamConditionContextResolver(
                 dynamoDbFacadeInstance, ec2ServiceInstance, s3ServiceInstance, iamServiceInstance,
                 lambdaWebServiceInstance, spellings(new ShapeNamingSpelling()), mock(Instance.class),
-                requestContext, new RegionResolver("us-east-1", "123456789012"), config,
+                mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"), config,
                 null, serviceCatalog);
     }
 
@@ -1951,8 +1951,8 @@ class IamConditionContextResolverTest {
     private IamConditionContextResolver resolverAt(Instant now) {
         return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
                 mock(Instance.class), mock(Instance.class),
-                spellings(), mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"),
-                config, null,
+                spellings(), mock(Instance.class), mock(Instance.class), requestContext,
+                new RegionResolver("us-east-1", "123456789012"), config, null,
                 serviceCatalog, Clock.fixed(now, ZoneOffset.UTC));
     }
 
@@ -2098,13 +2098,27 @@ class IamConditionContextResolverTest {
 
     /** A resolver whose only finder of stored resources is {@code stored}, its present time {@code clock}'s. */
     private IamConditionContextResolver resolverReading(StoredResourceArns stored, Clock clock) {
+        return resolverReading(stored, clock, mock(Instance.class));
+    }
+
+    /** A resolver whose only finder of stored resources is {@code stored} and whose tagging store is {@code tagging}. */
+    @SuppressWarnings("unchecked")
+    private IamConditionContextResolver resolverReading(StoredResourceArns stored, TaggingStoreTags tagging) {
+        Instance<TaggingStoreTags> store = mock(Instance.class);
+        when(store.isResolvable()).thenReturn(true);
+        when(store.get()).thenReturn(tagging);
+        return resolverReading(stored, Clock.systemUTC(), store);
+    }
+
+    private IamConditionContextResolver resolverReading(StoredResourceArns stored, Clock clock,
+                                                        Instance<TaggingStoreTags> taggingStore) {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
         return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
                 mock(Instance.class), mock(Instance.class),
-                spellings(), instance, requestContext, new RegionResolver("us-east-1", "123456789012"), config,
-                null, serviceCatalog, clock);
+                spellings(), instance, taggingStore, requestContext, new RegionResolver("us-east-1", "123456789012"),
+                config, null, serviceCatalog, clock);
     }
 
     /**
@@ -2322,7 +2336,7 @@ class IamConditionContextResolverTest {
                 new RegionResolver("us-east-1", "123456789012"))).iterator());
         return new IamConditionContextResolver(dynamoDbFacadeInstance, services, mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), spellings(new ShapeNamingSpelling()),
-                readers, requestContext, new RegionResolver("us-east-1", "123456789012"),
+                readers, mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"),
                 config, null, serviceCatalog);
     }
 
@@ -2649,6 +2663,97 @@ class IamConditionContextResolverTest {
         assertFalse(checked.containsKey("AWS:ResourceTag/environment"));
         assertEquals(List.of("me"), checked.get("aws:RequestTag/Owner"));
         assertSame(context, IamConditionContextResolver.withResourceTags(context, null));
+    }
+
+    /** A finder of ECS's stored resources that holds only {@code held}, with {@code tags} on it. */
+    private static StoredResourceArns ecsHolding(String held, Map<String, String> tags) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ecs";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, String> storedTags(String arn) {
+                return held.equals(arn) ? tags : Map.of();
+            }
+
+            @Override
+            public boolean holds(String arn) {
+                return held.equals(arn);
+            }
+        };
+    }
+
+    /** A tagging store that keeps {@code tags} for {@code arn} in {@code region} of account 123456789012. */
+    private static TaggingStoreTags taggingStoreKeeping(String region, String arn, Map<String, String> tags) {
+        return (accountId, regionName, key) ->
+                "123456789012".equals(accountId) && region.equals(regionName) && arn.equals(key) ? tags : Map.of();
+    }
+
+    @Test
+    void aResourceNoServiceHoldsHasTheTaggingStoresTagsForATaggingApiWrite() {
+        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
+        IamConditionContextResolver reading = resolverReading(
+                ecsHolding("arn:aws:ecs:us-east-1:123456789012:cluster/other", Map.of("team", "red")),
+                taggingStoreKeeping("us-east-1", cluster, Map.of("team", "blue")));
+
+        Map<String, List<String>> tagged = reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource",
+                cluster, "us-east-1", "123456789012");
+
+        assertEquals(List.of("blue"), tagged.get("aws:ResourceTag/team"));
+        assertNull(reading.withResourceContext(Map.of(), "ecs:UntagResource", cluster).get("aws:ResourceTag/team"));
+        assertNull(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "eu-west-1",
+                "123456789012").get("aws:ResourceTag/team"));
+        assertNull(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1",
+                "999999999999").get("aws:ResourceTag/team"));
+    }
+
+    @Test
+    void aResourceAServiceHoldsHasItsOwnTagsAloneAndAStoreCopyIsIgnored() {
+        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/live";
+        TaggingStoreTags stale = taggingStoreKeeping("us-east-1", cluster, Map.of("team", "stale"));
+
+        Map<String, List<String>> own = resolverReading(ecsHolding(cluster, Map.of("team", "red")), stale)
+                .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012");
+        Map<String, List<String>> untagged = resolverReading(ecsHolding(cluster, Map.of()), stale)
+                .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012");
+
+        assertEquals(List.of("red"), own.get("aws:ResourceTag/team"));
+        assertNull(untagged.get("aws:ResourceTag/team"));
+    }
+
+    @Test
+    void aResourceOfAServiceWithNoFinderHasTheTaggingStoresTags() {
+        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "s3";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        }, taggingStoreKeeping("us-east-1", cluster, Map.of("team", "blue")));
+
+        assertEquals(List.of("blue"), reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster,
+                "us-east-1", "123456789012").get("aws:ResourceTag/team"));
+    }
+
+    @Test
+    void aTaggingStoreCopyIsNotReadWhereTheStoreIsNotThere() {
+        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
+        IamConditionContextResolver reading = resolverReading(ecsHolding("arn:aws:ecs:::none", Map.of()));
+
+        assertNull(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1",
+                "123456789012").get("aws:ResourceTag/team"));
     }
 
     @Test

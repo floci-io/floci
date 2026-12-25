@@ -70,6 +70,8 @@ class RoleResourceAccessAuthorizerTest {
                 .thenAnswer(call -> call.getArgument(0));
         when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(call -> call.getArgument(4));
+        when(conditionContext.withTaggingApiResourceContext(any(), anyString(), anyString(), anyString(),
+                anyString())).thenAnswer(call -> call.getArgument(0));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, scps, new ResourceArnBuilder(), conditionContext);
     }
@@ -453,6 +455,43 @@ class RoleResourceAccessAuthorizerTest {
 
         assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
                 containsString("ec2:CreateTags"));
+    }
+
+    /**
+     * A resource the service owning it holds no record of has the tags the tagging store keeps for it, as the same
+     * request made directly reads them: a role allowed {@code ecs:UntagResource} on a cluster only while it is tagged
+     * {@code team=a} untags it through the tagging API once the store's copy gives it that tag.
+     */
+    @Test
+    void aTaggingApiWriteAsARoleReadsTheTagsTheTaggingStoreKeepsForTheResource() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ecs:UntagResource","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}]}""")));
+        assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ecs:UntagResource"));
+
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ecs:UntagResource"), eq(CLUSTER),
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(Map.of("aws:ResourceTag/team", List.of("a")));
+
+        assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]"),
+                equalTo(Optional.empty()));
+    }
+
+    /** A Deny conditioned on the stored tag refuses the role too: without the tag it would match nothing. */
+    @Test
+    void aTaggingApiWriteAsARoleIsRefusedByADenyOnTheTagsTheTaggingStoreKeeps() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ecs:UntagResource","Resource":"*"},
+                  {"Effect":"Deny","Action":"ecs:UntagResource","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}""")));
+        assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]"),
+                equalTo(Optional.empty()));
+
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ecs:UntagResource"), eq(CLUSTER),
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(Map.of("aws:ResourceTag/env", List.of("prod")));
+
+        assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ecs:UntagResource"));
     }
 
     private static Map<String, List<String>> withVpc(Map<String, List<String>> context, String vpc) {

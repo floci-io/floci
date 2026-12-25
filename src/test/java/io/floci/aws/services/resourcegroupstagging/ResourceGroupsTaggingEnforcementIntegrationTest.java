@@ -20,6 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.JsonNode;
@@ -158,6 +159,56 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
             assertEquals(2, ec2.describeTags(r -> r.filters(f -> f.name("resource-id").values(vpc))).tags().size());
         }
+    }
+
+    /**
+     * A tag only the tagging store holds, on a cluster ECS has no record of, is the resource's tag for the condition on
+     * the owning action: a grant on the tag lets the untag through, and one on another value refuses it.
+     */
+    @Test
+    void aGrantConditionedOnAStoredTagLetsTheUntagThrough() {
+        String cluster = cluster(ACCOUNT);
+        tag(ACCOUNT, List.of(cluster), Map.of("team", "a", "env", "dev"));
+        String otherValue = user(ACCOUNT, untagGrantOnTeam(cluster, "b"));
+        String sameValue = user(ACCOUNT, untagGrantOnTeam(cluster, "a"));
+
+        assertAccessDenied(untag(otherValue, List.of(cluster), List.of("env")), cluster, "ecs:UntagResource");
+        assertEquals(Map.of("team", "a", "env", "dev"), listedTags(cluster));
+        assertTrue(untag(sameValue, List.of(cluster), List.of("env")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(cluster));
+    }
+
+    @Test
+    void aDenyConditionedOnAStoredTagRefusesTheUntag() {
+        String cluster = cluster(ACCOUNT);
+        tag(ACCOUNT, List.of(cluster), Map.of("team", "a", "env", "prod"));
+        String caller = user(ACCOUNT, statement("ecs:UntagResource", cluster), """
+                {"Effect":"Deny","Action":"ecs:UntagResource","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
+
+        assertAccessDenied(untag(caller, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
+        assertEquals(Map.of("team", "a", "env", "prod"), listedTags(cluster));
+    }
+
+    /**
+     * A cluster ECS holds has its own tags alone for those conditions: a copy the store kept from before the cluster
+     * existed is not read, so a grant on the stale value refuses the untag and one on the cluster's own value allows
+     * it.
+     */
+    @Test
+    void aClusterEcsHoldsKeepsIgnoringAStaleTaggingStoreCopy() {
+        String name = uniqueName(12);
+        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + name;
+        tag(ACCOUNT, List.of(cluster), Map.of("team", "stale"));
+        try (EcsClient ecs = ecs()) {
+            ecs.createCluster(r -> r.clusterName(name).tags(t -> t.key("team").value("red")));
+        }
+        registerDelete(this::ecs, owner -> owner.deleteCluster(r -> r.cluster(name)));
+        String stale = user(ACCOUNT, untagGrantOnTeam(cluster, "stale"));
+        String own = user(ACCOUNT, untagGrantOnTeam(cluster, "red"));
+
+        assertAccessDenied(untag(stale, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
+        assertTrue(untag(own, List.of(cluster), List.of("team")).isEmpty());
     }
 
     /** The keys a request writes are {@code aws:TagKeys}, so an allowlist of keys holds through the tagging API. */
@@ -489,6 +540,10 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         }
     }
 
+    private EcsClient ecs() {
+        return AwsTestClients.create(EcsClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri);
+    }
+
     private SqsClient sqs() {
         return AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri);
     }
@@ -581,6 +636,13 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     /** A name no other test's resource or user has: {@code tagging-} and the first {@code length} of a UUID. */
     private static String uniqueName(int length) {
         return "tagging-" + UUID.randomUUID().toString().substring(0, length);
+    }
+
+    /** A grant of {@code ecs:UntagResource} on {@code cluster} while it is tagged {@code team} with {@code value}. */
+    private static String untagGrantOnTeam(String cluster, String value) {
+        return """
+                {"Effect":"Allow","Action":"ecs:UntagResource","Resource":"%s",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"%s"}}}""".formatted(cluster, value);
     }
 
     private static String statement(String action, String resource) {

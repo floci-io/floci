@@ -537,31 +537,40 @@ public class TransferService {
      * whole set.
      */
     public Map<String, String> heldTags(String arn) {
+        return readHeldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /** Whether this service holds the server or user the ARN names, tagged or not, found as {@link #heldTags} does. */
+    public boolean holds(String arn) {
+        return readHeldTags(arn).isPresent();
+    }
+
+    private Optional<Map<String, String>> readHeldTags(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no server or user.
-            return Map.of();
+            return Optional.empty();
         }
         String account = parsed.accountId();
         if (!"transfer".equals(parsed.service()) || !account.equals(currentAccount())) {
-            return Map.of();
+            return Optional.empty();
         }
         String resource = parsed.resource();
-        Optional<Map<String, String>> tags = Optional.empty();
         if (resource.startsWith("server/")) {
             String key = resource.substring("server/".length());
-            tags = serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+            return serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
                             server -> arn.equals(server.getArn()))
-                    .map(Server::getTags);
-        } else if (resource.startsWith("user/")) {
-            String key = resource.substring("user/".length());
-            tags = userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
-                            user -> arn.equals(user.getArn()))
-                    .map(User::getTags);
+                    .map(server -> server.getTags() == null ? Map.of() : server.getTags());
         }
-        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        if (resource.startsWith("user/")) {
+            String key = resource.substring("user/".length());
+            return userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+                            user -> arn.equals(user.getArn()))
+                    .map(user -> user.getTags() == null ? Map.of() : user.getTags());
+        }
+        return Optional.empty();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

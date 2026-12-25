@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.TaggingStoreTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -40,7 +41,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class ResourceGroupsTaggingService implements Resettable {
+public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTags {
 
     private static final Logger LOG = Logger.getLogger(ResourceGroupsTaggingService.class);
     private static final Pattern TYPE_DELIMITER = Pattern.compile("[/:]");
@@ -114,6 +115,7 @@ public class ResourceGroupsTaggingService implements Resettable {
      * A copy of the tags applied to the resource {@code arn} names, stored in {@code accountId} and {@code region},
      * read in place, a pre-multi-account mapping of the default account included; empty when none were applied.
      */
+    @Override
     public Map<String, String> storedTags(String accountId, String region, String arn) {
         String storeKey = key(region, arn);
         Optional<ResourceTagMapping> mapping = storage == null ? Optional.ofNullable(store.get(storeKey))

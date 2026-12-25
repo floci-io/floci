@@ -485,4 +485,21 @@ class TransferServiceTest {
         assertSame(importFailure, failure);
         assertSame(cleanupFailure, failure.getSuppressed()[0]);
     }
+
+    /** A server or a user is held tagged or not, so tags kept elsewhere for its ARN are not read in place of its own. */
+    @Test
+    void holdsAServerOrAUserWhetherOrNotItIsTagged() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, new HashMap<>());
+        User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
+                null, null, null);
+        TransferStoredResourceArns arns = new TransferStoredResourceArns(service);
+
+        assertEquals(Map.of(), arns.storedTags(user.getArn()));
+        assertTrue(arns.holds(server.getArn()));
+        assertTrue(arns.holds(user.getArn()));
+        assertFalse(arns.holds(user.getArn() + "x"));
+        assertFalse(arns.holds(user.getArn().replace("111111111111", "222222222222")));
+        assertFalse(arns.holds("arn:aws:s3:::alice"));
+    }
 }

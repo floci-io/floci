@@ -155,7 +155,9 @@ public class RoleResourceAccessAuthorizer {
      * Why {@code decision} refuses {@code check}, decided with each set of condition keys a direct request's check has
      * ({@link #checkContexts}) and those its resource gives it. A Resource Groups Tagging API write's check of an EC2
      * resource also has the keys EC2 holds for it, a network interface's {@code ec2:Vpc}, as the direct request's check
-     * of it has them ({@link io.floci.aws.core.common.IamEnforcementFilter#entryRefusal}).
+     * of it has them ({@link io.floci.aws.core.common.IamEnforcementFilter#entryRefusal}), and its
+     * {@code aws:ResourceTag} keys are the Resource Groups Tagging API's store's where the service owning it holds no
+     * record of it ({@link IamConditionContextResolver#withTaggingApiResourceContext}).
      */
     private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
                                           RequestChecks.Check check, CheckDecision decision) {
@@ -163,8 +165,10 @@ public class RoleResourceAccessAuthorizer {
         for (Map<String, List<String>> requestKeys : checkContexts(operation, request, region, accountId, check)) {
             Map<String, List<String>> keys = taggingApiWrite ? conditionContext.withEc2EntryContext(check.action(),
                     check.resource(), region, accountId, requestKeys) : requestKeys;
-            Map<String, List<String>> context = conditionContext.withResourceContext(keys, check.action(),
-                    check.resource());
+            Map<String, List<String>> context = taggingApiWrite
+                    ? conditionContext.withTaggingApiResourceContext(keys, check.action(), check.resource(), region,
+                            accountId)
+                    : conditionContext.withResourceContext(keys, check.action(), check.resource());
             Optional<String> refused = decision.refusal(check, context);
             if (refused.isPresent()) {
                 return refused;
