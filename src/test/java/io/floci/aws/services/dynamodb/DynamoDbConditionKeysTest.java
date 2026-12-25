@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbConditionKeysTest {
@@ -511,6 +513,93 @@ class DynamoDbConditionKeysTest {
                 table);
 
         assertTrue(result.attributes().contains("inStock"), result.attributes().toString());
+    }
+
+    /** A read continuing from a key names that key's attributes, as botocore types its members as attribute names. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"dynamodb:Query", "dynamodb:Scan"})
+    void aReadNamesTheAttributesOfTheKeyItStartsFrom(String action) {
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract(action, json("""
+                {"TableName":"FgacTable","ExclusiveStartKey":{"PK":{"S":"USER_alice"},"lastSeen":{"N":"1"}}}"""),
+                table);
+
+        assertEquals(List.of("PK", "lastSeen"), result.attributes());
+    }
+
+    /** Every kind of statement names the top-level attributes it reads or writes, not a nested one. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "dynamodb:PartiQLInsert | INSERT INTO FgacTable VALUE {'PK': 'mine', 'payload': 'x'} | PK,payload",
+            "dynamodb:PartiQLUpdate | UPDATE FgacTable SET total = price + 1 SET doc.child = 'x' REMOVE oldFlag "
+                    + "WHERE PK = 'mine' | total,price,doc,oldFlag,PK",
+            "dynamodb:PartiQLUpdate | UPDATE FgacTable SET history = list_append(oldHistory, ['a']) "
+                    + "WHERE PK = 'mine' | history,oldHistory,PK",
+            "dynamodb:PartiQLDelete | DELETE FROM FgacTable WHERE PK = 'mine' AND hidden = 'x' | PK,hidden",
+            "dynamodb:PartiQLSelect | SELECT payload FROM FgacTable WHERE PK = 'mine' ORDER BY SK | payload,PK,SK",
+            "dynamodb:PartiQLSelect | EXISTS(SELECT * FROM FgacTable WHERE PK = 'mine' AND hidden = 'x') | PK,hidden"
+    })
+    void aStatementOfEveryKindNamesTheAttributesItReadsOrWrites(String action, String statement, String expected) {
+        assertEquals(List.of(expected.split(",")), DynamoDbConditionKeys.extract(action,
+                mapper.createObjectNode().put("Statement", statement), table).attributes());
+    }
+
+    /**
+     * A transaction's condition check names its key's attributes and those its condition reads, its tokens resolved by
+     * the names beside it, as a direct write's would.
+     */
+    @Test
+    void aTransactionsConditionCheckNamesItsKeyAndTheAttributesItsConditionReads() {
+        Map<String, List<String>> keys = DynamoDbConditionKeys.partConditionKeys("dynamodb:ConditionCheckItem",
+                "TransactWriteItems", json("""
+                        {"TableName":"FgacTable","Key":{"PK":{"S":"mine"}},
+                         "ConditionExpression":"attribute_exists(#v) AND hidden = :x",
+                         "ExpressionAttributeNames":{"#v":"version"},
+                         "ExpressionAttributeValues":{":x":{"S":"y"}}}"""), json("{}"), name -> table, "us-east-1");
+
+        assertEquals(List.of("version", "PK", "hidden"), keys.get("dynamodb:Attributes"));
+    }
+
+    /**
+     * A malformed expression names no attributes, as its parser refuses it the way the handler then refuses the
+     * request; the names the request's other members hold are still given.
+     */
+    @Test
+    void aMalformedExpressionNamesNoneAsTheHandlerRefusesIt() {
+        assertEquals(List.of("PK"), DynamoDbConditionKeys.extract("dynamodb:GetItem",
+                json("{\"Key\":{\"PK\":{\"S\":\"mine\"}},\"ProjectionExpression\":\"a,,b\"}"), table).attributes());
+        assertEquals(List.of("PK"), DynamoDbConditionKeys.extract("dynamodb:PutItem",
+                json("{\"Item\":{\"PK\":{\"S\":\"mine\"}},\"ConditionExpression\":\"a = \"}"), table).attributes());
+        assertEquals(List.of("PK"), DynamoDbConditionKeys.extract("dynamodb:UpdateItem",
+                json("{\"Key\":{\"PK\":{\"S\":\"mine\"}},\"UpdateExpression\":\"SET\"}"), table).attributes());
+        assertThrows(AwsException.class, () -> ProjectionEvaluator.validateExpression("a,,b", null));
+        assertThrows(AwsException.class, () -> ExpressionEvaluator.validateSyntax("a = ", "ConditionExpression"));
+        assertThrows(AwsException.class, () -> DynamoDbUpdateExpressionSyntax.actions("SET"));
+    }
+
+    /** A batch's table names the attributes its own projection reads, its tokens resolved by that table's names. */
+    @Test
+    void aBatchTablesProjectionIsReadWithTheNamesBesideIt() {
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract("dynamodb:BatchGetItem", json("""
+                {"RequestItems":{"FgacTable":{"Keys":[{"PK":{"S":"mine"}}],
+                 "ProjectionExpression":"#p, doc.child","ExpressionAttributeNames":{"#p":"payload"}}}}"""), table);
+
+        assertEquals(List.of("payload", "PK", "doc"), result.attributes());
+    }
+
+    /** A rule reads each form a path holds names in: a name itself, a map's keys, a list's members, a map's values. */
+    @Test
+    void aRuleReadsTheNamesEachPathHoldsInItsForm() {
+        JsonNode rule = json("""
+                {"names":[{"path":"Single","form":"name"},{"path":"Map","form":"keys"},
+                          {"path":"Parts.*.List","form":"members"},{"path":"Names","form":"values"}],
+                 "expressions":{}}""");
+
+        assertEquals(List.of("one", "two", "three", "four", "five"), List.copyOf(DynamoDbConditionKeys.namedAttributes(
+                rule, json("""
+                        {"Single":"one","Map":{"two":{"S":"x"}},"Parts":[{"List":["three"]},{"List":["four",1]}],
+                         "Names":{"#n":"five"}}"""))));
+        assertEquals(List.of(), List.copyOf(DynamoDbConditionKeys.namedAttributes(rule, json("""
+                {"Single":{"S":"x"},"Map":["a"],"Parts":{"List":"b"},"Names":["c"]}"""))));
     }
 
     @Test

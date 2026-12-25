@@ -17,11 +17,28 @@ import java.util.Set;
 
 /**
  * Action coverage and resource types from AWS Service Reference, with the keys the developer guide's example policies
- * give an action, request member paths from pinned botocore, and the member of a request AWS's emulator of DynamoDB
- * gives a key from, with how it addresses the partitions of a call, the keys of a part of a request and whether a
- * statement reads its whole source.
+ * give an action, the attributes a request names, read from the members pinned botocore types as attribute names and
+ * the expressions AWS's emulator of DynamoDB checks the request's tokens against, and the member of a request the
+ * emulator gives a key from, with how it addresses the partitions of a call, the keys of a part of a request and
+ * whether a statement reads its whole source.
  */
 final class DynamoDbConditionKeyMembers {
+
+    // How a member holds attribute names: as itself (one name), the keys of a map, the members of a list or the values
+    // of a map.
+    static final String NAME = "name";
+    static final String KEYS = "keys";
+    static final String MEMBERS = "members";
+    static final String VALUES = "values";
+
+    // The grammars an expression the emulator checks a request's tokens against is parsed in.
+    static final String CONDITION = "condition";
+    static final String KEY_CONDITION = "keyCondition";
+    static final String PROJECTION = "projection";
+    static final String UPDATE = "update";
+
+    private static final Set<String> FORMS = Set.of(NAME, KEYS, MEMBERS, VALUES);
+    private static final Set<String> GRAMMARS = Set.of(CONDITION, KEY_CONDITION, PROJECTION, UPDATE);
 
     // How a kind of statement reads its whole source unless its filter pins the partition key of that source.
     private static final String UNPINNED = "unpinned";
@@ -35,7 +52,7 @@ final class DynamoDbConditionKeyMembers {
                 JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("resourceTypes").isObject() || document.path("resourceTypes").isEmpty()
-                        || !document.path("members").isObject() || document.path("members").isEmpty()
+                        || !readAttributes(document.path("attributes"))
                         || !document.path("requestValues").isObject() || document.path("requestValues").isEmpty()
                         || !document.path("select").path("key").isString()
                         || !document.path("select").path("operations").isObject()
@@ -67,6 +84,44 @@ final class DynamoDbConditionKeyMembers {
         return true;
     }
 
+    /**
+     * Whether the attribute rules name the key, the member a request's tokens are resolved by, and for each action and
+     * each part either a statement and its parameters, or paths each holding names in a form the reader reads, and
+     * expressions each in a grammar it parses.
+     */
+    private static boolean readAttributes(JsonNode attributes) {
+        if (!attributes.path("key").isString() || !attributes.path("tokens").isString()
+                || !attributes.path("actions").isObject() || attributes.path("actions").isEmpty()
+                || !attributes.path("parts").isObject()) {
+            return false;
+        }
+        List<JsonNode> rules = new ArrayList<>();
+        attributes.path("actions").forEach(rules::add);
+        attributes.path("parts").forEach(part -> part.forEach(rules::add));
+        for (JsonNode rule : rules) {
+            if (rule.has("statement")) {
+                if (!rule.path("statement").isString() || !rule.path("parameters").isString()) {
+                    return false;
+                }
+                continue;
+            }
+            if (!rule.path("names").isArray() || !rule.path("expressions").isObject()) {
+                return false;
+            }
+            for (JsonNode names : rule.path("names")) {
+                if (!names.path("path").isString() || !FORMS.contains(JsonNodes.asText(names.path("form")))) {
+                    return false;
+                }
+            }
+            for (Map.Entry<String, JsonNode> grammar : rule.path("expressions").properties()) {
+                if (!GRAMMARS.contains(grammar.getKey()) || !grammar.getValue().isArray()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** Whether each kind of statement the full table scan rules name never reads its whole source, or does unpinned. */
     private static boolean readScans(JsonNode scanning) {
         if (!scanning.path("key").isString() || !scanning.path("texts").path("true").isString()
@@ -86,6 +141,36 @@ final class DynamoDbConditionKeyMembers {
 
     static int attributesToGetMinimum() {
         return JsonNodes.intValue(TABLE.path("attributesToGetMinimum"));
+    }
+
+    /** The key the attributes a request names are given as. */
+    static String attributesKey() {
+        return JsonNodes.asText(TABLE.path("attributes").path("key"));
+    }
+
+    /** The member beside each expression that resolves the expression's tokens to attribute names. */
+    static String attributeTokens() {
+        return JsonNodes.asText(TABLE.path("attributes").path("tokens"));
+    }
+
+    /**
+     * How a request for the action names attributes: the paths holding names, each with its form, and the paths of its
+     * expressions by grammar, or the members of its statement; missing for an action the key is not given for.
+     */
+    static JsonNode attributes(String action) {
+        return TABLE.path("attributes").path("actions").path(action == null ? "" : action);
+    }
+
+    /** As {@link #attributes}, for a part of a request for {@code enclosing}, which AWS authorizes as {@code action}. */
+    static JsonNode partAttributes(String enclosing, String action) {
+        return TABLE.path("attributes").path("parts").path(enclosing).path(action == null ? "" : action);
+    }
+
+    /** What a path of the table, its steps separated by dots and {@code *} each element, reaches in {@code body}. */
+    static List<JsonNode> reached(JsonNode body, String path) {
+        List<JsonNode> values = new ArrayList<>();
+        collectAll(body, List.<String[]>of(path.split("\\.")), 0, values);
+        return values;
     }
 
     /** Whether the Service Reference, or one of the developer guide's example policies, gives the action the key. */

@@ -199,9 +199,28 @@ it names a projection, `ALL_PROJECTED_ATTRIBUTES` when it reads an index, and `A
 expressions and empty lists name no projection. A PartiQL statement gives no `dynamodb:Select`, as the emulator
 authorizes one with none. Legacy Query uses `Count` and `AttributesToGet` for the same purpose.
 
-`dynamodb:Attributes` still describes attributes named in the request, not all
-attributes returned. An attributes-only condition does not require a projection;
-use a `dynamodb:Select` condition when the policy must require specific attributes.
+## IAM attributes
+
+With IAM enforcement enabled, `dynamodb:Attributes` is the top-level attributes a request names, as the developer
+guide defines the key ("specified in the request parameters"), for the actions the Service Authorization Reference
+gives it, as the generated DynamoDB condition key table records it:
+
+- Each member botocore types as attribute names: the keys of a `Key`, `Item`, `ExclusiveStartKey`, `Expected`,
+  `AttributeUpdates`, `KeyConditions`, `QueryFilter` or `ScanFilter`, the names in `AttributesToGet`, and the values
+  of `ExpressionAttributeNames`. A name inside an attribute value's map is nested, not top-level, and is not given.
+- Each expression
+  [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
+  checks the request's names against, parsed in its own grammar: the top-level attribute of each path a
+  `ProjectionExpression`, `KeyConditionExpression`, `FilterExpression`, `ConditionExpression` or `UpdateExpression`
+  reads or writes, its `#name` tokens resolved by the `ExpressionAttributeNames` beside it.
+- A PartiQL statement gives the attributes it names: a `SELECT`'s columns, `WHERE` and `ORDER BY`, an `INSERT`'s
+  item, an `UPDATE`'s targets, the attributes its values read and its `WHERE`, and a `DELETE`'s `WHERE`.
+- Each table of a batch, and each item or statement of a transaction, gives those of its own entry.
+
+`dynamodb:Attributes` describes the attributes named in the request, not all attributes returned. An attributes-only
+condition does not require a projection; use a `dynamodb:Select` condition when the policy must require specific
+attributes. As the developer guide notes, a policy on the key lists the table's key attributes too, which a request
+naming its key names.
 
 ## IAM leading keys
 

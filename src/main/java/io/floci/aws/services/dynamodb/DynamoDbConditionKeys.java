@@ -15,12 +15,9 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Extracts the DynamoDB IAM condition keys - {@code dynamodb:LeadingKeys},
@@ -49,86 +46,22 @@ public final class DynamoDbConditionKeys {
      *               {@code null}, in which case no leading keys are produced
      */
     public static Result extract(String action, JsonNode body, TableDefinition table) {
+        return extract(action, DynamoDbConditionKeyMembers.attributes(action), body, table);
+    }
+
+    private static Result extract(String action, JsonNode attributeRule, JsonNode body, TableDefinition table) {
         if (body == null || !body.isObject()) {
             return new Result(List.of(), List.of(), null, Map.of());
         }
         body = DynamoDbLoneSurrogates.replace(body);
-        List<String> leadingKeys = addressedPartitions(action, body, table);
-        Set<String> attributes = new LinkedHashSet<>();
-
-        switch (action == null ? "" : action) {
-            case "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:UpdateItem",
-                    "dynamodb:ConditionCheckItem" -> {
-                JsonNode key = body.get("Key");
-                addAttributeNames(attributes, key);
-            }
-            case "dynamodb:PutItem" -> {
-                JsonNode item = body.get("Item");
-                addAttributeNames(attributes, item);
-            }
-            case "dynamodb:Query" -> {
-                // Legacy map forms of the same clauses; the expression forms are covered below.
-                addAttributeNames(attributes, body.get("KeyConditions"));
-                addAttributeNames(attributes, body.get("QueryFilter"));
-            }
-            case "dynamodb:BatchGetItem" -> {
-                for (JsonNode tableRequest : requestItemsFor(body, table)) {
-                    JsonNode keys = tableRequest.get("Keys");
-                    if (keys != null && keys.isArray()) {
-                        for (JsonNode key : keys) {
-                            addAttributeNames(attributes, key);
-                        }
-                    }
-                    addAttributesToGet(attributes, tableRequest.get("AttributesToGet"));
-                    addProjectionAttributes(attributes,
-                            textOrNull(tableRequest.get("ProjectionExpression")),
-                            tableRequest.get("ExpressionAttributeNames"));
-                }
-            }
-            case "dynamodb:BatchWriteItem" -> {
-                for (JsonNode tableRequest : requestItemsFor(body, table)) {
-                    if (!tableRequest.isArray()) {
-                        continue;
-                    }
-                    for (JsonNode write : tableRequest) {
-                        addAttributeNames(attributes, write.path("PutRequest").get("Item"));
-                        addAttributeNames(attributes, write.path("DeleteRequest").get("Key"));
-                    }
-                }
-            }
-            default -> {
-                // Scan and everything else: Attributes and Select below still apply where the body carries them.
-            }
-        }
-
-        addPartiQLAttributes(action, body, attributes);
-        addAttributesToGet(attributes, body.get("AttributesToGet"));
-        addProjectionAttributes(attributes, textOrNull(body.get("ProjectionExpression")),
-                body.get("ExpressionAttributeNames"));
-        addUpdateExpressionAttributes(attributes, textOrNull(body.get("UpdateExpression")),
-                body.get("ExpressionAttributeNames"));
-        addExpressionAttributeNameValues(attributes, body.get("ExpressionAttributeNames"));
-
-        // Names an expression references are attributes the request touches too. Under-reporting
-        // these is the unsafe direction: a Query projecting only allowed attributes but filtering
-        // on a forbidden one would still slip past a ForAllValues:StringEquals on dynamodb:Attributes.
-        JsonNode exprAttrNames = body.get("ExpressionAttributeNames");
-        addExpressionAttributes(attributes, textOrNull(body.get("KeyConditionExpression")), exprAttrNames);
-        addExpressionAttributes(attributes, textOrNull(body.get("FilterExpression")), exprAttrNames);
-        addExpressionAttributes(attributes, textOrNull(body.get("ConditionExpression")), exprAttrNames);
-
-        // Legacy map forms naming attributes being read or updated.
-        addAttributeNames(attributes, body.get("AttributeUpdates"));
-        addAttributeNames(attributes, body.get("Expected"));
-        addAttributeNames(attributes, body.get("ScanFilter"));
-
         Map<String, String> values = new LinkedHashMap<>(DynamoDbConditionKeyMembers.requestValues(
                 action == null ? "" : action.substring(action.indexOf(':') + 1), body));
         String scan = fullTableScan(action, body, table);
         if (scan != null) {
             values.put(DynamoDbConditionKeyMembers.fullTableScanKey(), scan);
         }
-        return result(action, leadingKeys, attributes, effectiveSelect(action, body), values);
+        return result(action, addressedPartitions(action, body, table), namedAttributes(attributeRule, body),
+                effectiveSelect(action, body), values);
     }
 
     /**
@@ -175,13 +108,18 @@ public final class DynamoDbConditionKeys {
                                  Map<String, String> requestValues) {
         return new Result(DynamoDbConditionKeyMembers.supports(action, DynamoDbConditionKeyMembers.leadingKeysKey())
                 ? List.copyOf(leadingKeys) : List.of(),
-                DynamoDbConditionKeyMembers.supports(action, "dynamodb:Attributes")
+                DynamoDbConditionKeyMembers.supports(action, DynamoDbConditionKeyMembers.attributesKey())
                         ? List.copyOf(attributes) : List.of(), select, Map.copyOf(requestValues));
     }
 
     /** The key the partitions a request addresses are given as, as the generated table records it. */
     public static String leadingKeysKey() {
         return DynamoDbConditionKeyMembers.leadingKeysKey();
+    }
+
+    /** The key the attributes a request names are given as, as the generated table records it. */
+    public static String attributesKey() {
+        return DynamoDbConditionKeyMembers.attributesKey();
     }
 
     /** The key the selection a read asks for is given as, as the generated table records it. */
@@ -372,27 +310,6 @@ public final class DynamoDbConditionKeys {
                 body);
     }
 
-    private static void addPartiQLAttributes(String action, JsonNode body, Set<String> attributes) {
-        if (!"dynamodb:PartiQLSelect".equals(action)) {
-            return;
-        }
-        DynamoDbPartiQLParser.Stmt.Select select = partiQLSelect(action, body);
-        if (select != null) {
-            select.columns().forEach(path -> attributes.add(path.root()));
-            select.where().stream().flatMap(DynamoDbPartiQLParser::leaves)
-                    .flatMap(DynamoDbPartiQLParser.Cond.Leaf::attributes)
-                    .forEach(attributes::add);
-            select.orderBy().forEach(order -> attributes.add(order.attribute()));
-        }
-    }
-
-    private static DynamoDbPartiQLParser.Stmt.Select partiQLSelect(String action, JsonNode body) {
-        JsonNode rule = DynamoDbConditionKeyMembers.addressing(action);
-        return rule.has("statement") && parsedStatement(body, JsonNodes.asText(rule.path("statement")),
-                JsonNodes.asText(rule.path("parameters"))) instanceof DynamoDbPartiQLParser.Stmt.Select select
-                ? select : null;
-    }
-
     private static String legacySelect(String action, JsonNode body) {
         if (!"dynamodb:Query".equals(action)) {
             return null;
@@ -441,7 +358,7 @@ public final class DynamoDbConditionKeys {
                 conditions.put(DynamoDbConditionKeyMembers.leadingKeysKey(), leadingKeys);
             }
             if (!attributes.isEmpty()) {
-                conditions.put("dynamodb:Attributes", attributes);
+                conditions.put(DynamoDbConditionKeyMembers.attributesKey(), attributes);
             }
             if (select != null) {
                 conditions.put(DynamoDbConditionKeyMembers.selectKey(), List.of(select));
@@ -492,7 +409,7 @@ public final class DynamoDbConditionKeys {
                                                               String region) {
         JsonNode modeled = DynamoDbConditionKeyMembers.partMembers(enclosing, action, part);
         TableDefinition table = partTable(action, modeled, tables, region);
-        Result own = extract(action, modeled, table);
+        Result own = extract(action, DynamoDbConditionKeyMembers.partAttributes(enclosing, action), modeled, table);
         Map<String, String> values = new LinkedHashMap<>(DynamoDbConditionKeyMembers.partValues(enclosing, action,
                 modeled, request));
         String scan = fullTableScan(action, modeled, table);
@@ -607,56 +524,152 @@ public final class DynamoDbConditionKeys {
         }
     }
 
-    private static void addProjectionAttributes(Set<String> attributes, String projectionExpression,
-                                                JsonNode exprAttrNames) {
-        if (projectionExpression == null || projectionExpression.isBlank()) {
-            return;
+    /**
+     * The attributes a request names, by the generated rule for its action or part: the names each path holds, as a
+     * name itself, the keys of a map, the members of a list or the values of a map; the top-level attributes each
+     * expression reads or writes, parsed in its grammar, its tokens resolved by the names beside it; or the attributes
+     * its statement names. A malformed expression or statement names none, DynamoDB refusing the request.
+     */
+    static Set<String> namedAttributes(JsonNode rule, JsonNode body) {
+        Set<String> attributes = new LinkedHashSet<>();
+        if (rule.has("statement")) {
+            statementAttributes(parsedStatement(body, JsonNodes.asText(rule.path("statement")),
+                    JsonNodes.asText(rule.path("parameters"))), attributes);
+            return attributes;
         }
-        try {
-            attributes.addAll(ProjectionEvaluator.topLevelAttributes(projectionExpression, exprAttrNames));
-        } catch (RuntimeException e) {
-            // A malformed projection is the request handler's problem to report; for condition
-            // keys it just means those attribute names stay unknown.
-        }
-    }
-
-    private static void addExpressionAttributeNameValues(Set<String> attributes, JsonNode exprAttrNames) {
-        if (exprAttrNames == null || !exprAttrNames.isObject()) {
-            return;
-        }
-        exprAttrNames.values().iterator().forEachRemaining(value -> {
-            if (value.isString()) {
-                attributes.add(JsonNodes.asText(value));
+        for (JsonNode names : rule.path("names")) {
+            String form = JsonNodes.asText(names.path("form"));
+            for (JsonNode node : DynamoDbConditionKeyMembers.reached(body, JsonNodes.asText(names.path("path")))) {
+                if (DynamoDbConditionKeyMembers.NAME.equals(form) && node.isString()) {
+                    attributes.add(JsonNodes.asText(node));
+                } else if (DynamoDbConditionKeyMembers.KEYS.equals(form) && node.isObject()) {
+                    node.propertyNames().forEach(attributes::add);
+                } else if (DynamoDbConditionKeyMembers.MEMBERS.equals(form) && node.isArray()
+                        || DynamoDbConditionKeyMembers.VALUES.equals(form) && node.isObject()) {
+                    node.values().forEach(name -> {
+                        if (name.isString()) {
+                            attributes.add(JsonNodes.asText(name));
+                        }
+                    });
+                }
             }
-        });
+        }
+        String tokens = DynamoDbConditionKeyMembers.attributeTokens();
+        for (Map.Entry<String, JsonNode> grammar : rule.path("expressions").properties()) {
+            for (JsonNode path : grammar.getValue()) {
+                String text = JsonNodes.asText(path);
+                int last = text.lastIndexOf('.');
+                String member = text.substring(last + 1);
+                for (JsonNode holder : last < 0 ? List.of(body)
+                        : DynamoDbConditionKeyMembers.reached(body, text.substring(0, last))) {
+                    String expression = textOrNull(holder.get(member));
+                    if (expression != null && !expression.isBlank()) {
+                        expressionAttributes(grammar.getKey(), expression, holder.get(tokens), attributes);
+                    }
+                }
+            }
+        }
+        return attributes;
     }
 
-    private static final Set<String> UPDATE_EXPRESSION_KEYWORDS = Set.of(
-            "set", "remove", "add", "delete", "if_not_exists", "list_append"
-    );
-    private static final Pattern UPDATE_EXPRESSION_ATTRIBUTE_PATTERN =
-            Pattern.compile("(?<![.#a-zA-Z0-9_:'\"])(#?[a-zA-Z_][a-zA-Z0-9_]*)");
+    private static void expressionAttributes(String grammar, String expression, JsonNode names,
+                                             Set<String> attributes) {
+        try {
+            switch (grammar) {
+                case DynamoDbConditionKeyMembers.PROJECTION ->
+                        attributes.addAll(ProjectionEvaluator.topLevelAttributes(expression, names));
+                case DynamoDbConditionKeyMembers.UPDATE -> {
+                    for (DynamoDbUpdateExpressionSyntax.Action action : DynamoDbUpdateExpressionSyntax.actions(
+                            expression)) {
+                        updateOperandAttributes(action.target(), names, attributes);
+                        updateOperandAttributes(action.value(), names, attributes);
+                    }
+                }
+                case DynamoDbConditionKeyMembers.CONDITION, DynamoDbConditionKeyMembers.KEY_CONDITION ->
+                        collectExpressionPaths(ExpressionEvaluator.parse(expression), attributes, names);
+                default -> { }
+            }
+        } catch (AwsException | IllegalArgumentException ignored) {
+            // The parsers' refusals, which the handler gives as a ValidationException: its attributes stay unknown.
+        }
+    }
+
+    private static void updateOperandAttributes(DynamoDbUpdateExpressionSyntax.Operand operand, JsonNode names,
+                                                Set<String> attributes) {
+        switch (operand) {
+            case DynamoDbUpdateExpressionSyntax.PathOperand path -> {
+                String name = resolveAlias(path.names().getFirst().value(), names);
+                if (name != null && !name.startsWith("#")) {
+                    attributes.add(name);
+                }
+            }
+            case DynamoDbUpdateExpressionSyntax.Call call ->
+                    call.arguments().forEach(argument -> updateOperandAttributes(argument, names, attributes));
+            case DynamoDbUpdateExpressionSyntax.Sum sum -> {
+                updateOperandAttributes(sum.left(), names, attributes);
+                updateOperandAttributes(sum.right(), names, attributes);
+            }
+            case DynamoDbUpdateExpressionSyntax.Equality equality -> {
+                updateOperandAttributes(equality.left(), names, attributes);
+                updateOperandAttributes(equality.right(), names, attributes);
+            }
+            case DynamoDbUpdateExpressionSyntax.Group group -> updateOperandAttributes(group.inner(), names,
+                    attributes);
+            case DynamoDbUpdateExpressionSyntax.ValueOperand ignored -> { }
+            case null -> { }
+        }
+    }
 
     /**
-     * Top-level attribute names an UpdateExpression reads or writes. Captures LHS targets of
-     * SET/REMOVE/ADD/DELETE and RHS operands (such as attributes in arithmetic, list_append,
-     * or if_not_exists).
+     * The top-level attributes a statement names: a selection's columns, filter and order; the attributes an INSERT's
+     * item holds; an UPDATE's targets, the attributes its values read, and its filter; a DELETE's filter.
      */
-    private static void addUpdateExpressionAttributes(Set<String> attributes, String updateExpression,
-                                                      JsonNode exprAttrNames) {
-        if (updateExpression == null || updateExpression.isBlank()) {
-            return;
+    private static void statementAttributes(DynamoDbPartiQLParser.Stmt statement, Set<String> attributes) {
+        switch (statement) {
+            case DynamoDbPartiQLParser.Stmt.Select select -> {
+                select.columns().forEach(path -> attributes.add(path.root()));
+                filterAttributes(select.where(), attributes);
+                select.orderBy().forEach(order -> attributes.add(order.attribute()));
+            }
+            case DynamoDbPartiQLParser.Stmt.Exists exists -> statementAttributes(exists.select(), attributes);
+            case DynamoDbPartiQLParser.Stmt.Insert insert -> attributes.addAll(insert.item().keySet());
+            case DynamoDbPartiQLParser.Stmt.Update update -> {
+                for (DynamoDbPartiQLParser.SetClause clause : update.sets()) {
+                    attributes.add(clause.path().root());
+                    if (clause instanceof DynamoDbPartiQLParser.Assign assign) {
+                        statementOperandAttributes(assign.value(), attributes);
+                    }
+                }
+                update.removes().forEach(path -> attributes.add(path.root()));
+                filterAttributes(update.where(), attributes);
+            }
+            case DynamoDbPartiQLParser.Stmt.Delete delete -> filterAttributes(delete.where(), attributes);
+            case null -> { }
         }
-        Matcher matcher = UPDATE_EXPRESSION_ATTRIBUTE_PATTERN.matcher(updateExpression);
-        while (matcher.find()) {
-            String token = matcher.group(1);
-            if (UPDATE_EXPRESSION_KEYWORDS.contains(token.toLowerCase(Locale.ROOT))) {
-                continue;
+    }
+
+    private static void filterAttributes(List<DynamoDbPartiQLParser.Cond> where, Set<String> attributes) {
+        where.stream().flatMap(DynamoDbPartiQLParser::leaves)
+                .flatMap(DynamoDbPartiQLParser.Cond.Leaf::attributes)
+                .forEach(attributes::add);
+    }
+
+    private static void statementOperandAttributes(DynamoDbPartiQLParser.Operand operand, Set<String> attributes) {
+        switch (operand) {
+            case DynamoDbPartiQLParser.Operand.Attribute attribute -> attributes.add(attribute.path().root());
+            case DynamoDbPartiQLParser.Operand.ListAppend append -> {
+                statementOperandAttributes(append.first(), attributes);
+                statementOperandAttributes(append.second(), attributes);
             }
-            String resolved = resolveAlias(token, exprAttrNames);
-            if (resolved != null && !resolved.startsWith("#")) {
-                attributes.add(resolved);
+            case DynamoDbPartiQLParser.Operand.IfNotExists ifNotExists -> {
+                attributes.add(ifNotExists.path().root());
+                statementOperandAttributes(ifNotExists.fallback(), attributes);
             }
+            case DynamoDbPartiQLParser.Operand.Binary binary -> {
+                statementOperandAttributes(binary.left(), attributes);
+                statementOperandAttributes(binary.right(), attributes);
+            }
+            case DynamoDbPartiQLParser.Operand.Value ignored -> { }
         }
     }
 
@@ -674,26 +687,6 @@ public final class DynamoDbConditionKeys {
             return null;
         }
         return list.get(0);
-    }
-
-    /**
-     * Top-level attribute names a DynamoDB expression references: a FilterExpression,
-     * ConditionExpression or KeyConditionExpression. Walks the parsed tree so a literal name
-     * such as {@code ssn} in {@code "ssn = :x"} is captured, not only {@code #alias}es.
-     * A malformed expression yields no attribute names; normal absent-key condition rules apply.
-     */
-    private static void addExpressionAttributes(Set<String> attributes, String expression,
-                                                JsonNode exprAttrNames) {
-        if (expression == null || expression.isBlank()) {
-            return;
-        }
-        ExpressionEvaluator.Expr root;
-        try {
-            root = ExpressionEvaluator.parse(expression);
-        } catch (RuntimeException e) {
-            return;
-        }
-        collectExpressionPaths(root, attributes, exprAttrNames);
     }
 
     private static void collectExpressionPaths(ExpressionEvaluator.Expr expr, Set<String> attributes,

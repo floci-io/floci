@@ -91,11 +91,29 @@ STATE = RAW + "state.rs"
 PARTIQL = RAW + "state/partiql.rs"
 # The module planning a parsed statement, where whether a statement reads its whole source is decided.
 PLANS = RAW + "state/partiql/plans.rs"
+# The modules parsing a read's filter and a write's condition, each in the grammar it is written in.
+READ_FILTER = RAW + "state/read_filter.rs"
+CONDITIONS = RAW + "state/expressions/legacy_conditions.rs"
 MODEL = Path("dynamodb/2012-08-10")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 # What the sources say, the fields a refresh compares; the date they were read on is no change.
-FIELDS = ("methods", "selections", "addressing", "enclosing", "fullTableScan", "handlers")
+FIELDS = ("methods", "selections", "addressing", "enclosing", "fullTableScan", "attributes", "handlers")
+# How `condition_context` gives the attributes a call names as a key: each name the field holds, under the key.
+ATTRIBUTES_CONTEXT_RE = re.compile(r"context\.extend\(keys\.(?P<field>\w+)\.iter\(\)\.flatten\(\)"
+                                   r"\.map\(\|(?P<value>\w+)\|\((?P<key>[A-Z_]+)\.to_string\(\),"
+                                   r"(?P=value)\.clone\(\)\)\),?\);")
+# The grammars a request's expression is parsed in, each by the call parsing it, passed the member it is read from.
+GRAMMAR_RES = {"condition": re.compile(r"(?<!fn )\bParsedCondition::parse\("),
+               "update": re.compile(r"(?<!fn )\bParsedUpdate::parse\("),
+               "projection": re.compile(r"(?<!fn )\brequested_projection\(")}
+# A key condition, parsed by the one function reading it, from the member of the request a match reads it from.
+KEY_CONDITION_RE = re.compile(r"\bmatch\(input\.(?P<field>\w+)\.as_deref\(\),\w+\)\{(?:(?!\bmatch\().)*?"
+                              r"\(Some\((?P<bound>\w+)\),None\)=>parse_key_condition_expression\((?P=bound),")
+# A check of a request's substitution tables against each expression it carries, named by its member.
+CHECKED_RE = re.compile(r"\.check_(?:all_referenced(?:_outside|_in_element)?|tables_well_formed)\(")
+# A request's substitution tables, the first the attribute names its expressions' tokens stand for.
+SUBSTITUTIONS_RE = re.compile(r"\bSubstitutions::new\(")
 
 # A method of `RequestKeys` taking a parameter of the request, and the two ways it sets a value from it: the value it
 # is given or a default, and the value it is given or none.
@@ -114,7 +132,7 @@ VARIANT_RE = re.compile(r"iflet(?P<type>\w+)::(?P<variant>\w+)\((?P<value>\w+)\)
 KEYS_RE = re.compile(r"&crate::state::authorization::RequestKeys::(?P<constructor>\w+)\(")
 ACTION_RE = re.compile(r'^"(?P<action>dynamodb:[A-Z][A-Za-z]+)"$')
 # A member of the handler's request, as a call passes it.
-MEMBER_RE = re.compile(r"^input\.(?P<member>\w+)(?:\.as_deref\(\))?$")
+MEMBER_RE = re.compile(r"^input\.(?P<member>\w+)(?:\.as_deref\(\)|\.as_ref\(\))?$")
 # How `condition_context` gives the key whose value is a constant a constructor of `RequestKeys` sets.
 SELECTED_RE = re.compile(r"ifletSome\((?P<value>\w+)\)=keys\.(?P<field>\w+)\{context\.push\(\((?P<key>[A-Z_]+)"
                          r"\.to_string\(\),(?P=value)\.to_string\(\),?\)\);\}")
@@ -182,7 +200,7 @@ TEXT_FORMS = (re.compile(r"^Some\((?P<value>\w+)\.(?P<function>clone)\(\)\)$"),
 # optional text, or a literal.
 FIELD_ARM_RE = re.compile(r"^Self::(?P<variant>\w+)\((?P<binding>\w+)\)=>&?(?P=binding)\.(?P<field>\w+)$")
 TEXT_FIELD_ARM_RE = re.compile(r"^Self::(?P<variant>\w+)\((?P<binding>\w+)\)=>(?P=binding)\.(?P<field>\w+)"
-                               r"\.as_deref\(\)$")
+                               r"\.as_(?:deref|ref)\(\)$")
 LITERAL_ARM_RE = re.compile(r"^(?P<variants>Self::\w+\(_\)(?:\|Self::\w+\(_\))*)=>\"(?P<value>[^\"]+)\"$")
 # The method of `RequestKeys` setting the operation a call is performed inside, passed it whole, how it sets it, how
 # `condition_context` gives it, by a method of the operation's type, and an arm of that method.
@@ -792,14 +810,14 @@ def fields(code: str, text: str) -> list[str]:
 
 def method_arms(source: str, code: str, method: str, where: str) -> tuple[str, int, int]:
     """The type a method of the handler's own, on `self`, is of, and its body's span."""
-    found = list(re.finditer(rf"\bfn {method}\(&self\)", code))
+    found = list(re.finditer(rf"\bfn {method}\(\s*&self,?\s*\)", code))
     if len(found) != 1:
         raise ValueError(f"{where}: {len(found)} methods named {method}, not one")
     impls = [each for each in re.finditer(r"\bimpl(?:<[^>]*>)?\s+(?P<type>\w+)(?:<[^>]*>)?\s*\{", code)
              if each.end() - 1 < found[0].start() < closing(code, each.end() - 1)]
     if len(impls) != 1:
         raise ValueError(f"{where}: {method} is a method of no one type")
-    start, end = body(code, rf"\bfn {method}\(&self\)", where)
+    start, end = body(code, rf"\bfn {method}\(\s*&self,?\s*\)", where)
     return impls[0].group("type"), start, end
 
 
@@ -956,6 +974,90 @@ def built_across(code: str, fn: tuple[int, int], span: tuple[int, int], where: s
     return spans
 
 
+def attributes_key(source: str) -> dict:
+    """The key `condition_context` gives each attribute a call names as: the field of `RequestKeys` it reads, which
+    holds the names or none (`Option<Vec<String>>`), and the key, a constant of the module."""
+    code = masked(source)
+    start, end = body(code, r"\bfn condition_context\(", AUTHORIZATION)
+    found = list(ATTRIBUTES_CONTEXT_RE.finditer(compact(code[start:end])))
+    names = constants(source, STRING_CONSTANT_RE)
+    if len(found) != 1 or found[0].group("key") not in names:
+        raise ValueError(f"{AUTHORIZATION}: condition_context gives {len(found)} keys of each name a field holds, "
+                         f"not one key of the attributes a call names")
+    field = found[0].group("field")
+    if not re.search(rf"\b{field}:\s*Option<Vec<String>>,", code):
+        raise ValueError(f"{AUTHORIZATION}: RequestKeys::{field} holds no names, or holds them otherwise")
+    return {"key": names[found[0].group("key")]}
+
+
+def written_member(source: str, text: str, where: str) -> str:
+    """The member an argument names, as a string literal or a constant of `source` holding one."""
+    if re.fullmatch(r'"\w+"', text):
+        return text.strip('"')
+    named = constants(source, STRING_CONSTANT_RE)
+    if text not in named:
+        raise ValueError(f"{where}: an expression is named by {text}, which this reading does not read")
+    return named[text]
+
+
+def expression_grammars(sources: dict[str, str]) -> dict[str, str]:
+    """The grammar each member of a request holding an expression is parsed in, by the call parsing it: the member is
+    the first argument the call is passed. A member parsed in two grammars is refused."""
+    found = {}
+    for where, source in sources.items():
+        code = masked(source)
+        for grammar, pattern in GRAMMAR_RES.items():
+            for call in pattern.finditer(code):
+                passed = arguments(source, code, call.end() - 1)
+                put_grammar(found, written_member(source, passed[0][1], where), grammar, where)
+    return found
+
+
+def key_condition_fields(source: str) -> list[str]:
+    """The fields of a handler's request its key condition is parsed from, by the one function parsing it."""
+    return [found.group("field") for found in KEY_CONDITION_RE.finditer(compact(masked(source)))]
+
+
+def handler_expressions(source: str, where: str) -> list[str]:
+    """The members holding an expression a handler checks its request's substitution tables against: each pair of
+    the first array each check is passed names one, by a literal or a constant; a pair naming it otherwise is
+    refused."""
+    code = masked(source)
+    found = set()
+    for check in CHECKED_RE.finditer(code):
+        passed = arguments(source, code, check.end() - 1)
+        if not passed or not passed[0][1].startswith("&["):
+            given = passed[0][1] if passed else "nothing"
+            raise ValueError(f"{where}: a check of the substitution tables is passed {given}, no array of the "
+                             f"expressions")
+        pairs = re.findall(r"[\[,]\((\"\w+\"|[A-Z_]+),", passed[0][1])
+        if not pairs or len(pairs) != len(re.findall(r"[\[,]\(", passed[0][1])):
+            raise ValueError(f"{where}: a check of the substitution tables names an expression otherwise than by a "
+                             f"literal or a constant, or names none")
+        found.update(written_member(source, each, where) for each in pairs)
+    return sorted(found)
+
+
+def substitution_names(source: str, where: str) -> set[str]:
+    """The fields a handler's substitution tables take the attribute names its expressions' tokens stand for from: a
+    member of its request or of the part of it an element is, as `traced` follows the first value each is passed."""
+    code = masked(source)
+    found = set()
+    for call in SUBSTITUTIONS_RE.finditer(code):
+        passed = arguments(source, code, call.end() - 1)
+        if not passed:
+            raise ValueError(f"{where}: substitution tables are built from nothing")
+        read = re.match(r"^&?(?:\w+\.)+(?P<field>\w+)\.as_(?:deref|ref)\(\)$", passed[0][1])
+        if read:
+            found.add(read.group("field"))
+            continue
+        value = traced(source, code, passed[0][1], passed[0][0], where)
+        if not {"request", "part"} & set(value):
+            raise ValueError(f"{where}: substitution tables are built from {passed[0][1]}, no member of the request")
+        found.add(value.get("request") or value["part"])
+    return found
+
+
 def chained(code: str, start: int, end: int, names: set[str], where: str) -> dict[str, int]:
     """The methods among `names` called one after another on the value the code from `start` to `end` gives, outside
     every bracket of it: each with the place of its opening bracket."""
@@ -1000,7 +1102,7 @@ def traced(source: str, code: str, text: str, at: int, where: str, seen: frozens
     function passes it, each giving the same. Any other value is refused."""
     member_ = MEMBER_RE.match(text)
     whole = re.match(r"^(?:\w+::)*(?P<type>[A-Z]\w*)::(?P<variant>[A-Z]\w*)$", text)
-    field = re.match(r"^(?P<binding>\w+)\.(?P<field>\w+)\.as_deref\(\)$", text)
+    field = re.match(r"^(?P<binding>\w+)\.(?P<field>\w+)\.as_(?:deref|ref)\(\)$", text)
     method = re.match(r"^(?P<binding>\w+)\.(?P<method>\w+)\(\)$", text)
     if member_:
         return {"request": member_.group("member")}
@@ -1229,10 +1331,11 @@ def operation_named(model: dict, file: str) -> str:
 
 def read_all(fetch=fetch_url) -> dict[str, str]:
     """The crate's list of handlers, each handler, the authorization module, the module resolving selections, the
-    store's types and the PartiQL module."""
+    store's types, the PartiQL module and its planner, and the modules parsing a filter and a condition."""
     listing = fetch(LISTING)
     return {LISTING: listing, AUTHORIZATION: fetch(AUTHORIZATION), INDEXED_READ: fetch(INDEXED_READ),
-            STATE: fetch(STATE), PARTIQL: fetch(PARTIQL), PLANS: fetch(PLANS),
+            STATE: fetch(STATE), PARTIQL: fetch(PARTIQL), PLANS: fetch(PLANS), READ_FILTER: fetch(READ_FILTER),
+            CONDITIONS: fetch(CONDITIONS),
             **{RAW + "ops/" + name: fetch(RAW + "ops/" + name) for name in handler_files(listing)}}
 
 
@@ -1246,6 +1349,10 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
     reading = addressing(fetch(AUTHORIZATION), fetch(STATE), fetch(PARTIQL))
     enclosing_ = enclosings(fetch(AUTHORIZATION))
     scanning = full_table_scan(fetch(AUTHORIZATION), fetch(PLANS), reading["statements"])
+    named = attributes_key(fetch(AUTHORIZATION))
+    files = {RAW + "ops/" + file: fetch(RAW + "ops/" + file) for file in handler_files(fetch(LISTING))}
+    grammars = expression_grammars({READ_FILTER: fetch(READ_FILTER), CONDITIONS: fetch(CONDITIONS), **files})
+    names = set()
     handlers = []
     for file in handler_files(fetch(LISTING)):
         where = RAW + "ops/" + file
@@ -1254,6 +1361,10 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
         if not selected and not addressed:
             continue
         operation = operation_named(model, file)
+        for field in key_condition_fields(fetch(where)):
+            put_grammar(grammars, member_within(model, operation, field), "keyCondition", where)
+        names |= {member_within(model, operation, field) for field in substitution_names(fetch(where), where)}
+        expressions = handler_expressions(fetch(where), where)
         for each in selected:
             each["members"] = {parameter: [member_within(model, operation, rust) for rust in rusts]
                                for parameter, rusts in each["members"].items()}
@@ -1261,9 +1372,17 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
             resolve_addressing(model, operation, reading["item"], each, where)
         handlers.append({"file": file, "operation": operation,
                          **({"selections": selected} if selected else {}),
-                         **({"authorizations": addressed} if addressed else {})})
+                         **({"authorizations": addressed} if addressed else {}),
+                         **({"expressions": expressions} if expressions else {})})
     if not handlers:
         raise ValueError(f"no handler of {LISTING} passes a parameter of its request: its layout changed")
+    if len(names) != 1:
+        raise ValueError(f"the handlers of {LISTING} take the attribute names their expressions' tokens stand for from "
+                         f"{len(names)} members, not one")
+    unparsed = sorted({member for handler in handlers for member in handler.get("expressions", [])} - set(grammars))
+    if unparsed:
+        raise ValueError(f"the handlers of {LISTING} check {', '.join(unparsed)}, which no call this reading reads "
+                         f"parses")
     passed = {method for handler in handlers for site in handler.get("authorizations", [])
               for method in site.get("calls", {})}
     if set(methods) - passed:
@@ -1272,7 +1391,7 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
     return {
         "_source": {
             "repository": f"{REPOSITORY}/tree/main/{CRATE}",
-            "files": [AUTHORIZATION, INDEXED_READ, STATE, PARTIQL, PLANS, LISTING],
+            "files": [AUTHORIZATION, INDEXED_READ, STATE, PARTIQL, PLANS, READ_FILTER, CONDITIONS, LISTING],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "botocore": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -1291,15 +1410,25 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
                     "kind of statement addresses, and, for each handler, the constructor its authorization's keys "
                     "address the partitions by, for the action it names, with the maps of attribute values it reads "
                     "them from (each path of the request, as botocore names it, whose members it reads), the members "
-                    "a key condition, or a statement and its parameters, is read from.",
+                    "a key condition, or a statement and its parameters, is read from. Also the key each attribute a "
+                    "call names is given as, the member holding the attribute names its expressions' tokens stand "
+                    "for, and the grammar each member holding an expression is parsed in, and, for each handler, the "
+                    "members holding the expressions it checks those names against.",
         },
         "methods": methods,
         "selections": selection,
         "addressing": reading,
         "enclosing": enclosing_,
         "fullTableScan": scanning,
+        "attributes": {**named, "names": names.pop(), "grammars": dict(sorted(grammars.items()))},
         "handlers": handlers,
     }
+
+
+def put_grammar(grammars: dict[str, str], member: str, grammar: str, where: str) -> None:
+    """Records that `member` is parsed in `grammar`, refusing a member parsed in two."""
+    if grammars.setdefault(member, grammar) != grammar:
+        raise ValueError(f"{where}: {member} is parsed as a {grammars[member]} and as a {grammar}")
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
