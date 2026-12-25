@@ -71,7 +71,11 @@ stays. An edit to anything the update did not change also stays, and does not fa
 
 Policies the update removed or replaced return only once their old permissions boundary is back. A
 boundary the update set stays while a managed policy the update attached, or one recreated under its
-ARN, is still attached. `ContinueUpdateRollback` finishes the rollback once the cause is gone.
+ARN, is still attached, or while an inline policy the update wrote could not be put back.
+`ContinueUpdateRollback` finishes the rollback once the cause is gone.
+
+An update that fails on the role itself is undone in the same way. A role that was deleted and
+recreated under the same name is left alone.
 
 ## IAM user update rollback
 

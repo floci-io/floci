@@ -9,13 +9,16 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.function.Predicate;
 
 /**
  * The part of undoing a failed stack update that an {@code AWS::IAM::Role} and an {@code AWS::IAM::User}
@@ -24,6 +27,34 @@ import java.util.function.Supplier;
  * step that is refused does not keep the others from running.
  */
 final class IamUpdateUndo {
+
+    /** What an update did to an inline policy: {@code before} is null when it added it, {@code after} when it removed it. */
+    record InlineChange(String before, String after) {
+
+        boolean added() {
+            return before == null;
+        }
+    }
+
+    /** The principal whose boundary and inline policies {@link #restoreUnderBoundary} puts back. */
+    interface BoundedPrincipal {
+
+        String boundary();
+
+        /** Sets the boundary, or removes it for null. */
+        void applyBoundary(String boundaryArn);
+
+        Map<String, String> inlinePolicies();
+
+        /** Whether a grant of the update other than an inline policy is still there. */
+        boolean hasOtherGrantOfUpdate();
+
+        /** Undoes the change of the update to the inline policy {@code name}. */
+        void undoInline(String name);
+
+        /** Makes {@code document}, null for none, the inline policy {@code name} that is now {@code current}. */
+        void reinstateInline(String name, String document, String current);
+    }
 
     private final IamService iamService;
     private final String kind;
@@ -86,20 +117,83 @@ final class IamUpdateUndo {
     }
 
     /**
-     * Puts the boundary back, but keeps one the update set while the principal still has a grant of the
-     * update ({@code grantLeft}). Returns whether what the update removed or replaced can return: only
-     * once the boundary that limited it is back. {@code boundaryIds} holds the ID of the boundary policy
-     * from before the update, by ARN.
+     * Undoes the changes to the inline policies and the boundary, without giving the principal rights it
+     * had neither before nor after the update:
+     * <ul>
+     * <li>What the update removed or replaced returns only once the boundary that limited it is back.</li>
+     * <li>The boundary the update set stays while a grant the update made is still there.</li>
+     * </ul>
+     * {@code boundaryIds} holds the ID of the boundary policy from before the update, by ARN. Returns
+     * whether the other grants the update removed can return too.
      */
-    boolean restoreBoundary(boolean grantLeft, Supplier<String> live, JsonNode boundaryIds, Consumer<String> restore) {
-        if (!grantLeft || CfnRollback.snapshotText(changes, "boundary") == null) {
-            restoreValue("boundary", "permissions boundary", live.get(), before -> {
-                requireSamePolicy(boundaryIds, before, "restore it on");
-                restore.accept(before);
-            });
-        }
+    boolean restoreUnderBoundary(JsonNode boundaryIds, Map<String, InlineChange> inline, BoundedPrincipal target) {
         String before = changes.has("boundary") ? CfnRollback.snapshotText(prior, "boundary") : null;
-        return before == null || before.equals(live.get());
+        String written = CfnRollback.snapshotText(changes, "boundary");
+        String live = target.boundary();
+        Predicate<InlineChange> replaced = change -> !change.added();
+
+        undoInline(inline, InlineChange::added, target);
+        if (before == null) {
+            // Without a boundary before, or with one the update did not change, no old policy has to wait.
+            undoInline(inline, replaced, target);
+            restoreBoundary(hasGrantOfUpdate(inline, change -> true, target), boundaryIds, target);
+            return true;
+        }
+        restoreBoundary(hasGrantOfUpdate(inline, InlineChange::added, target), boundaryIds, target);
+        if (!before.equals(target.boundary())) {
+            return false;
+        }
+        Map<String, String> updated = new HashMap<>(target.inlinePolicies());
+        undoInline(inline, replaced, target);
+        if (written == null || !written.equals(live) || !hasGrantOfUpdate(inline, change -> true, target)) {
+            return true;
+        }
+        // The old and the new documents cannot share one boundary, so the update's come back whole.
+        attempt(() -> {
+            target.applyBoundary(written);
+            reinstateInline(inline.keySet(), updated, target);
+        });
+        return false;
+    }
+
+    /** Puts the boundary back, but keeps one the update set while a grant of the update is left. */
+    private void restoreBoundary(boolean grantLeft, JsonNode boundaryIds, BoundedPrincipal target) {
+        if (grantLeft && CfnRollback.snapshotText(changes, "boundary") != null) {
+            return;
+        }
+        restoreValue("boundary", "permissions boundary", target.boundary(), before -> {
+            requireSamePolicy(boundaryIds, before, "restore it on");
+            target.applyBoundary(before);
+        });
+    }
+
+    /** Whether the principal still has a grant of the update, counting only the {@code selected} inline policies. */
+    private static boolean hasGrantOfUpdate(Map<String, InlineChange> inline, Predicate<InlineChange> selected,
+                                            BoundedPrincipal target) {
+        Map<String, String> live = target.inlinePolicies();
+        return target.hasOtherGrantOfUpdate()
+                || inline.entrySet().stream().anyMatch(entry -> selected.test(entry.getValue())
+                        && entry.getValue().after() != null
+                        && !entry.getValue().after().equals(entry.getValue().before())
+                        && entry.getValue().after().equals(live.get(entry.getKey())));
+    }
+
+    private void undoInline(Map<String, InlineChange> inline, Predicate<InlineChange> selected,
+                            BoundedPrincipal target) {
+        inline.entrySet().stream()
+                .filter(change -> selected.test(change.getValue()))
+                .sorted(Comparator.comparingLong(change ->
+                        growth(change.getValue().before(), change.getValue().after())))
+                .forEach(change -> attempt(() -> target.undoInline(change.getKey())));
+    }
+
+    private static void reinstateInline(Collection<String> names, Map<String, String> documents,
+                                        BoundedPrincipal target) {
+        Map<String, String> live = new HashMap<>(target.inlinePolicies());
+        names.stream()
+                .filter(name -> !Objects.equals(documents.get(name), live.get(name)))
+                .sorted(Comparator.comparingLong(name -> growth(documents.get(name), live.get(name))))
+                .forEach(name -> target.reinstateInline(name, documents.get(name), live.get(name)));
     }
 
     /** Takes out what the update added to the set {@code field} and is still there. */
@@ -170,7 +264,7 @@ final class IamUpdateUndo {
      * How much putting {@code before} back over {@code live} adds to the inline policy quota. The
      * documents that shrink go first, so the principal stays within it.
      */
-    static long growth(String before, String live) {
+    private static long growth(String before, String live) {
         return documentSize(before) - documentSize(live);
     }
 
