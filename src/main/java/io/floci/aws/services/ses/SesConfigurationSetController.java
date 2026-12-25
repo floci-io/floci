@@ -8,6 +8,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ConfigurationSetListManagementOptions;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.DashboardOptions;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.EventDestination;
@@ -90,8 +92,10 @@ public class SesConfigurationSetController {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("CreateConfigurationSet", request);
             String name = JsonNodes.asText(request.path("ConfigurationSetName"), null);
+            ContactListOptions contactListOptions = parseContactListOptions(request.path("ContactListOptions"));
             SesConfigurationSetService.validateName(name);
             ConfigurationSet cs = new ConfigurationSet(name);
+            cs.setContactListOptions(contactListOptions);
             List<Tag> parsedTags = parseTagsArray(request.path("Tags"));
             if (parsedTags != null) {
                 cs.setTags(parsedTags);
@@ -236,6 +240,9 @@ public class SesConfigurationSetController {
                 result.set("MessageSecurityOptions",
                         objectMapper.valueToTree(cs.getMessageSecurityOptions()));
             }
+            if (cs.getContactListOptions() != null) {
+                result.set("ContactListOptions", objectMapper.valueToTree(cs.getContactListOptions()));
+            }
             return Response.ok(result).build();
         } catch (AwsException e) {
             throw remapV1Exception(e);
@@ -376,10 +383,11 @@ public class SesConfigurationSetController {
             if (name == null || name.isBlank()) {
                 throw new AwsException("BadRequestException", "ConfigurationSetName is required.", 400);
             }
+            ContactListOptions contactListOptions = parseContactListOptions(request.path("ContactListOptions"));
             JsonNode messageSecurityNode = request.path("MessageSecurityOptions");
-            MessageSecurityOptions options = (messageSecurityNode.isMissingNode() || messageSecurityNode.isNull())
+            MessageSecurityOptions messageSecurityOptions = (messageSecurityNode.isMissingNode() || messageSecurityNode.isNull())
                     ? null : parseMessageSecurityOptions(messageSecurityNode);
-            configSetService.updateMessageSecurityOptions(name, options, region);
+            sesService.updateConfigurationSet(name, messageSecurityOptions, contactListOptions, region);
             LOG.infov("SES V2 UpdateConfigurationSet on {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -489,6 +497,27 @@ public class SesConfigurationSetController {
                             + "satisfy constraint: Member must satisfy enum value set: [DETACHED]");
         }
         return new MessageSecurityOptions(SigningScheme.smime(format));
+    }
+
+    // SES reports a missing ContactListName ahead of the configuration set name, so it is checked while
+    // reading; which union members are set is left to the service, which SES checks later.
+    private static ContactListOptions parseContactListOptions(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        JsonNode listNode = node.path("ListManagementOptions");
+        ConfigurationSetListManagementOptions list = null;
+        if (!listNode.isMissingNode() && !listNode.isNull()) {
+            String listName = JsonNodes.asText(listNode.path("ContactListName"), null);
+            if (listName == null) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNullWithoutValue(
+                        "contactListOptions.listManagementOptions.contactListName"));
+            }
+            list = new ConfigurationSetListManagementOptions(listName,
+                    JsonNodes.asText(listNode.path("TopicName"), null));
+        }
+        JsonNode noListNode = node.path("NoContactListOptions");
+        return new ContactListOptions(!noListNode.isMissingNode() && !noListNode.isNull(), list);
     }
 
     private static VdmOptions parseVdmOptions(JsonNode node) {

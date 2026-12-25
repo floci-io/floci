@@ -76,7 +76,8 @@ class SesImportJobServiceTest {
         Clock clock = Clock.fixed(Instant.parse("2026-09-18T00:00:00Z"), ZoneOffset.UTC);
         suppressionService = new SesSuppressionService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>());
-        contactService = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(), clock);
+        contactService = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), clock);
         contactService.createContactList(LIST, null,
                 List.of(new Topic("Sports", "Sports", "OPT_OUT", null),
                         new Topic("Cycling", "Cycling", "OPT_IN", null)),

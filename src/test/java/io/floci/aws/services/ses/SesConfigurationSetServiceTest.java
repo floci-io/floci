@@ -3,6 +3,8 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ConfigurationSetListManagementOptions;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.MessageSecurityOptions;
 import io.floci.aws.services.ses.model.SigningScheme;
@@ -239,13 +241,45 @@ class SesConfigurationSetServiceTest {
         service.requireVerifiedRedirectDomain("example.com", domain -> true);
     }
 
+    private static void updateMessageSecurity(SesConfigurationSetService target, String name,
+                                              MessageSecurityOptions options) {
+        target.update(name, options, null, REGION, unused -> { });
+    }
+
+    @Test
+    void contactListOptions_surviveAPersistentStorageReload(@TempDir Path dir) {
+        Path file = dir.resolve("ses-config-sets.json");
+        SesConfigurationSetService writer = new SesConfigurationSetService(
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {}),
+                mock(SesEventPublisher.class), new RegionResolver(REGION, "000000000000"));
+        writer.create(cs("list-cs"), REGION);
+        writer.create(cs("none-cs"), REGION);
+        writer.create(cs("unset-cs"), REGION);
+        writer.update("list-cs", null, new ContactListOptions(false,
+                new ConfigurationSetListManagementOptions("news", "sports")), REGION, unused -> { });
+        writer.update("none-cs", null, new ContactListOptions(true, null), REGION, unused -> { });
+
+        PersistentStorage<String, ConfigurationSet> reloaded =
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {});
+        reloaded.load();
+        SesConfigurationSetService reader = new SesConfigurationSetService(reloaded, mock(SesEventPublisher.class),
+                new RegionResolver(REGION, "000000000000"));
+
+        ContactListOptions list = reader.get("list-cs", REGION).getContactListOptions();
+        assertEquals("news", list.getListManagementOptions().getContactListName());
+        assertEquals("sports", list.getListManagementOptions().getTopicName());
+        assertNull(list.getNoContactListOptions());
+        assertEquals(Map.of(), reader.get("none-cs", REGION).getContactListOptions().getNoContactListOptions());
+        assertNull(reader.get("unset-cs", REGION).getContactListOptions());
+    }
+
     @Test
     void updateMessageSecurityOptions_nullKeepsTheStoredValue() {
         service.create(cs("my-cs"), REGION);
-        service.updateMessageSecurityOptions("my-cs",
-                new MessageSecurityOptions(SigningScheme.smime("DETACHED")), REGION);
+        updateMessageSecurity(service, "my-cs",
+                new MessageSecurityOptions(SigningScheme.smime("DETACHED")));
 
-        service.updateMessageSecurityOptions("my-cs", null, REGION);
+        updateMessageSecurity(service, "my-cs", null);
 
         assertEquals("DETACHED", service.get("my-cs", REGION).getMessageSecurityOptions()
                 .getSigningScheme().getSmimeScheme().getSignatureFormat());
@@ -259,10 +293,10 @@ class SesConfigurationSetServiceTest {
                 mock(SesEventPublisher.class), new RegionResolver(REGION, "000000000000"));
         writer.create(cs("smime-cs"), REGION);
         writer.create(cs("default-cs"), REGION);
-        writer.updateMessageSecurityOptions("smime-cs",
-                new MessageSecurityOptions(SigningScheme.smime("DETACHED")), REGION);
-        writer.updateMessageSecurityOptions("default-cs",
-                new MessageSecurityOptions(SigningScheme.defaultScheme()), REGION);
+        updateMessageSecurity(writer, "smime-cs",
+                new MessageSecurityOptions(SigningScheme.smime("DETACHED")));
+        updateMessageSecurity(writer, "default-cs",
+                new MessageSecurityOptions(SigningScheme.defaultScheme()));
 
         PersistentStorage<String, ConfigurationSet> reloaded =
                 new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {});
@@ -281,7 +315,7 @@ class SesConfigurationSetServiceTest {
     @Test
     void updateMessageSecurityOptions_missingSetThrowsEvenWithoutOptions() {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.updateMessageSecurityOptions("ghost", null, REGION));
+                () -> updateMessageSecurity(service, "ghost", null));
         assertEquals("ConfigurationSetDoesNotExist", e.getErrorCode());
     }
 }

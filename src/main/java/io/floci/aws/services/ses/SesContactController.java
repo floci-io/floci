@@ -155,11 +155,13 @@ public class SesContactController {
         }
         List<Topic> out = new ArrayList<>();
         for (JsonNode t : topicsNode) {
-            out.add(new Topic(
+            Topic topic = new Topic(
                     JsonNodes.asText(t.path("TopicName"), null),
                     JsonNodes.asText(t.path("DisplayName"), null),
                     JsonNodes.asText(t.path("DefaultSubscriptionStatus"), null),
-                    JsonNodes.asText(t.path("Description"), null)));
+                    JsonNodes.asText(t.path("Description"), null));
+            topic.setSubscriptionManagement(JsonNodes.asText(t.path("SubscriptionManagement"), null));
+            out.add(topic);
         }
         return out;
     }
@@ -179,6 +181,7 @@ public class SesContactController {
                 to.put("DisplayName", t.getDisplayName());
                 to.put("DefaultSubscriptionStatus", t.getDefaultSubscriptionStatus());
                 to.put("Description", t.getDescription());
+                to.put("SubscriptionManagement", t.effectiveSubscriptionManagement());
             }
         }
         putTimestamp(result, "CreatedTimestamp", cl.getCreatedTimestamp());
@@ -189,6 +192,8 @@ public class SesContactController {
             tn.put("Key", tag.key());
             tn.put("Value", tag.value());
         }
+        // Floci stores no attributes schema; SES writes an empty map for a list without one.
+        result.putObject("AttributesSchemaDetails");
         return result;
     }
 
@@ -329,7 +334,7 @@ public class SesContactController {
         }
         result.put("EmailAddress", c.getEmailAddress());
         ArrayNode prefs = result.putArray("TopicPreferences");
-        for (TopicPreference p : c.getTopicPreferences()) {
+        for (TopicPreference p : contactService.managedTopicPreferences(c, list)) {
             ObjectNode po = prefs.addObject();
             po.put("TopicName", p.getTopicName());
             po.put("SubscriptionStatus", p.getSubscriptionStatus());

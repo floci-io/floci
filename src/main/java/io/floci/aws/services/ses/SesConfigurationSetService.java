@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.EventBridgeDestination;
 import io.floci.aws.services.ses.model.EventDestination;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -93,12 +95,13 @@ public class SesConfigurationSetService implements SesTaggable {
 
     /**
      * v1 CreateConfigurationSet / v2 CreateConfigurationSet: the full probe-confirmed validation
-     * sequence (name, tags, suppression reasons, tracking, delivery, VDM) followed by the write.
-     * The two cross-domain probes arrive as predicates from the facade.
+     * sequence (name, tags, suppression reasons, tracking, delivery, VDM, then a duplicate name ahead
+     * of the contact list) followed by the write. The cross-domain checks arrive from the facade.
      */
     public ConfigurationSet createConfigurationSet(ConfigurationSet configSet, String region,
                                                    Predicate<String> verifiedDomainIdentity,
-                                                   Predicate<String> dedicatedIpPoolExists) {
+                                                   Predicate<String> dedicatedIpPoolExists,
+                                                   Consumer<ContactListOptions> contactListCheck) {
         if (configSet == null) {
             throw new AwsException("InvalidParameterValue",
                     "ConfigurationSetName is required.", 400);
@@ -124,22 +127,30 @@ public class SesConfigurationSetService implements SesTaggable {
         validateTrackingOptions(configSet.getTrackingOptions(), verifiedDomainIdentity);
         validateDeliveryOptions(configSet.getDeliveryOptions(), dedicatedIpPoolExists);
         validateVdmOptions(configSet.getVdmOptions());
+        if (configSet.getContactListOptions() != null) {
+            requireAbsent(configSet.getName(), region);
+            contactListCheck.accept(configSet.getContactListOptions());
+        }
         return create(configSet, region);
     }
 
     /** The raw duplicate check, timestamp, and write behind the validated create above. */
     public ConfigurationSet create(ConfigurationSet configSet, String region) {
         String key = configSetKey(region, configSet.getName());
-        if (configSetStore.get(key).isPresent()) {
-            throw new AwsException("ConfigurationSetAlreadyExists",
-                    "Configuration set " + configSet.getName() + " already exists.", 400);
-        }
+        requireAbsent(configSet.getName(), region);
         if (configSet.getCreatedTimestamp() == null) {
             configSet.setCreatedTimestamp(Instant.now());
         }
         configSetStore.put(key, configSet);
         LOG.infov("Created SES configuration set: {0} in region {1}", configSet.getName(), region);
         return configSet;
+    }
+
+    private void requireAbsent(String name, String region) {
+        if (configSetStore.get(configSetKey(region, name)).isPresent()) {
+            throw new AwsException("ConfigurationSetAlreadyExists",
+                    "Configuration set " + name + " already exists.", 400);
+        }
     }
 
     public ConfigurationSet get(String name, String region) {
@@ -490,19 +501,25 @@ public class SesConfigurationSetService implements SesTaggable {
     }
 
     /**
-     * UpdateConfigurationSet: a partial update, so a null {@code options} keeps the stored value
-     * while the set must still exist.
+     * UpdateConfigurationSet: a partial update, so null options keep the stored value while the set
+     * must still exist. Nothing is stored when the contact list is refused.
      */
-    public void updateMessageSecurityOptions(String configSetName, MessageSecurityOptions options,
-                                             String region) {
+    public void update(String configSetName, MessageSecurityOptions messageSecurityOptions,
+                       ContactListOptions contactListOptions, String region,
+                       Consumer<ContactListOptions> contactListCheck) {
         ConfigurationSet cs = get(configSetName, region);
-        if (options == null) {
+        if (messageSecurityOptions == null && contactListOptions == null) {
             return;
         }
-        cs.setMessageSecurityOptions(options);
+        if (contactListOptions != null) {
+            contactListCheck.accept(contactListOptions);
+            cs.setContactListOptions(contactListOptions);
+        }
+        if (messageSecurityOptions != null) {
+            cs.setMessageSecurityOptions(messageSecurityOptions);
+        }
         configSetStore.put(configSetKey(region, configSetName), cs);
-        LOG.infov("Updated MessageSecurityOptions on configuration set {0} in region {1}",
-                configSetName, region);
+        LOG.infov("Updated configuration set {0} in region {1}", configSetName, region);
     }
 
     public void setVdmOptions(String configSetName, VdmOptions options, String region) {
