@@ -1467,6 +1467,10 @@ Floci keeps it from reaching addresses that only make sense on the machine Floci
   certificate check still use the endpoint's name. The lookup counts against the task's
   `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
 
+An endpoint whose certificate is issued by a private or corporate CA fails the task with
+`States.TaskFailed` until that CA is in the `FLOCI_TLS_EXTRA_CA_PATH` file. See
+[Trusting Your Own CAs for Outbound Calls](../configuration/tls.md#trusting-your-own-cas-for-outbound-calls).
+
 ## Executions abandoned by a restart
 
 An execution runs in the Floci process. When Floci restarts while an execution is `RUNNING`,
