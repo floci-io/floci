@@ -128,7 +128,7 @@ public final class RequestChecks {
 
     /**
      * The checks a Resource Groups Tagging API write needs on each resource it names, beside its own action on
-     * {@code *}, as its handler makes them: the action the authorized-actions table gives the operation on each entry,
+     * {@code *}, as its handler makes them: the actions the authorized-actions table gives the operation on each entry,
      * chosen by the resource's type from the tagging API action table
      * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}), with the keys the request
      * gives it, {@code aws:RequestTag/<key>} and {@code aws:TagKeys} for the tags it writes or {@code aws:TagKeys} for
@@ -146,7 +146,7 @@ public final class RequestChecks {
             List<String> tagKeys = TaggingApiMembers.stringsOrNull(member(request, write.tagKeys()));
             List<String> arns = TaggingApiMembers.stringsOrNull(member(request, write.resources()));
             for (String arn : arns == null ? List.<String>of() : arns) {
-                TaggingApiActions.needed(arn, write.side()).ifPresent(needed -> checks.add(new Check(needed.action(),
+                TaggingApiActions.needed(arn, write.side()).forEach(needed -> checks.add(new Check(needed.action(),
                         arn, Map.copyOf(needed.conditions(tags == null ? Map.of() : tags,
                                 tagKeys == null ? List.of() : tagKeys)))));
             }

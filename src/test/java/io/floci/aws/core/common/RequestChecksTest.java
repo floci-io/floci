@@ -334,6 +334,22 @@ class RequestChecksTest {
                         + "\"Tags\":{\"team\":\"a\"}}"));
     }
 
+    /**
+     * What a tagging API page says a type also needs is checked so as well: the read of a bucket's tags to tag it and
+     * of a Glue connection to untag it, neither of which takes a key of the request's.
+     */
+    @Test
+    void aTaggingApiWriteIsCheckedForTheReadAPageSaysTheTypeNeeds() throws Exception {
+        String connection = "arn:aws:glue:us-east-1:000000000000:connection/c1";
+        String arns = "\"ResourceARNList\":[\"arn:aws:s3:::b1\",\"" + connection + "\"]";
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("s3:GetBucketTagging", "arn:aws:s3:::b1", Map.of())),
+                checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"team\":\"a\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("glue:GetConnection", connection, Map.of())),
+                checks("tag:UntagResources", "{" + arns + ",\"TagKeys\":[\"team\"]}"));
+    }
+
     /** An untag gives the owning service's action the keys it removes as {@code aws:TagKeys}, and nothing else. */
     @Test
     void aTaggingApiUntagGivesTheOwningServicesActionTheKeysItRemoves() throws Exception {
@@ -369,15 +385,15 @@ class RequestChecksTest {
 
     /**
      * A resource the table gives no action for is checked for the write's own action alone, as in its handler: among
-     * them an ECS cluster, a bucket and a log group, whose tagging actions no example of the tagging API's pages gives
-     * a side, and an API Gateway REST API.
+     * them an ECS cluster and a log group, whose tagging actions no example of the tagging API's pages gives a side,
+     * and an API Gateway REST API.
      */
     @Test
     void aTaggingApiWriteOnAResourceTheTableHasNoActionForIsCheckedForItsOwnActionAlone() throws Exception {
         String arns = "\"ResourceARNList\":[\"arn:aws:sqs:us-east-1:000000000000:q1\","
                 + "\"arn:aws:ecs:us-east-1:000000000000:cluster/c1\","
                 + "\"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1\",\"arn:aws:s3:::b1/key.txt\","
-                + "\"arn:aws:s3:::b1\",\"arn:aws:logs:us-east-1:000000000000:log-group:g1\","
+                + "\"arn:aws:logs:us-east-1:000000000000:log-group:g1\","
                 + "\"arn:aws:apigateway:us-east-1::/restapis/a1b2c3\"]";
         assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
                 checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"k\":\"v\"}}"));

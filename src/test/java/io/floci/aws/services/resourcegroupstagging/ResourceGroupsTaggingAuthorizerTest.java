@@ -66,6 +66,13 @@ class ResourceGroupsTaggingAuthorizerTest {
                 Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")));
     }
 
+    /** Tagging a bucket needs the read of its tags, which takes none of the request's. */
+    @Test
+    void aBucketIsCheckedForTheReadOfItsTagsWhenItIsTagged() {
+        assertEquals(Optional.empty(), tagging(Map.of("team", "a")).refusal("arn:aws:s3:::my-bucket"));
+        verify(filter).entryRefusal(AUTHORIZATION, "s3:GetBucketTagging", "arn:aws:s3:::my-bucket", Map.of());
+    }
+
     @Test
     void aRefusedActionIsTheArnsAccessDeniedWithIamsSentence() {
         when(filter.entryRefusal(AUTHORIZATION, "ec2:DeleteTags", INSTANCE, Map.of("aws:TagKeys", List.of("team"))))
@@ -80,13 +87,12 @@ class ResourceGroupsTaggingAuthorizerTest {
 
     /**
      * A resource the table gives no action for needs only the operation's own action, which the filter has checked: an
-     * ECS cluster, a queue, a Glue connection, a bucket and a log group, whose tagging actions no example of the
-     * tagging API's pages gives a side, an API Gateway API, one of a namespace the table does not have, and an S3
-     * object.
+     * ECS cluster, a queue, a Glue job and a log group, whose tagging actions no example of the tagging API's pages
+     * gives a side, an API Gateway API, one of a namespace the table does not have, and an S3 object.
      */
     @ParameterizedTest
     @ValueSource(strings = {"arn:aws:ecs:us-east-1:000000000000:cluster/c1", "arn:aws:sqs:us-east-1:000000000000:q1",
-            "arn:aws:glue:us-east-1:000000000000:connection/c1", "arn:aws:s3:::my-bucket",
+            "arn:aws:glue:us-east-1:000000000000:job/j1",
             "arn:aws:logs:us-east-1:000000000000:log-group:g1", "arn:aws:apigateway:us-east-1::/apis/a1",
             "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1", "arn:aws:s3:::my-bucket/key.txt"})
     void aResourceTheTableHasNoActionForIsNotRefused(String arn) {

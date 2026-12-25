@@ -7,11 +7,11 @@ A TagResources or UntagResources check of a resource carries the request's tags 
 copies which it lists (`REQUEST_TAG_KEYS`, the two keys as src/main/resources/aws/iam-global-condition-keys.json gives
 them, as Floci reads them), from the document of each namespace that table can have an entry of (`namespaces`):
 
-- `actions`: for each action the reference marks as only tagging (`IsTaggingOnly`), none among them;
+- `actions`: for each action an entry can have, none among them;
 - `types`: for each resource type that lists any.
 
-An entry takes its actions from the ones the tagging API pages' examples give a side (`action_sides`), so no other
-namespace's keys are read or vendored. The tagging API action generator's offline check derives every entry's
+An entry takes its actions from the ones the tagging API's pages name (`page_actions`), so no other action's keys and no
+other namespace's are read or vendored. The tagging API action generator's offline check derives every entry's
 `requestKeys` from these, and its online one compares them with the documents it reads.
 
 Run from anywhere in the repo:
@@ -54,33 +54,42 @@ REQUEST_TAG_KEYS = request_tag_keys()
 
 
 def action_sides(permissions: dict) -> tuple[dict[str, str], list[str]]:
-    """The side of each action the example on a tagging API page gives one, the side of the page's operation, and the
-    actions the examples give both."""
+    """The side of each action an example of the tagging API's pages gives one, the side of the example's operation, and
+    the actions the examples give both."""
     given: dict[str, set[str]] = {}
     for operation in permissions["operations"]:
-        given.setdefault(operation["example"]["permissions"][1], set()).add(operation["side"])
+        for example in operation["examples"]:
+            given.setdefault(example["permissions"][1], set()).add(operation["side"])
     problems = [f"the tagging API pages' examples give {action} both sides, so which one it takes is not known"
                 for action, sides in sorted(given.items()) if len(sides) > 1]
     return {action: next(iter(sides)) for action, sides in given.items() if len(sides) == 1}, problems
 
 
-def namespaces() -> list[str]:
-    """The namespaces with an action the tagging API pages' examples give a side, of those the request resources table
-    gives ARN formats for: the only ones the tagging API action table can have an entry of."""
+def page_actions(permissions: dict) -> set[str]:
+    """The actions the tagging API's pages name for a resource beside the operation's own: each example's, and each a
+    type also needs. The tagging API action table can have no other."""
+    return {action for operation in permissions["operations"]
+            for action in [*(example["permissions"][1] for example in operation["examples"]),
+                           *(also["action"] for also in operation["also"])]}
+
+
+def namespaces(permissions: dict) -> list[str]:
+    """The namespaces with an action the tagging API's pages name, of those the request resources table gives ARN
+    formats for: the only ones the tagging API action table can have an entry of."""
     mapped = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
-    sides, _ = action_sides(fetch_tagging_api_permissions.load(PERMISSIONS))
-    return sorted({action.split(":", 1)[0] for action in sides} & set(mapped))
+    return sorted({action.split(":", 1)[0] for action in page_actions(permissions)} & set(mapped))
 
 
-def request_keys(documents: dict[str, dict]) -> dict:
-    """The request-tag keys (`REQUEST_TAG_KEYS`) the Service Reference lists for each tagging-only action, none among
-    them, and for each resource type of `documents` that lists any. The table gives an action the keys it or its type
-    lists, and the generator's offline check compares each entry's `requestKeys` with these."""
+def request_keys(documents: dict[str, dict], named: set[str]) -> dict:
+    """The request-tag keys (`REQUEST_TAG_KEYS`) the Service Reference lists for each action of `documents` the pages
+    name (`named`), none among them, and for each resource type that lists any. The table gives an action the keys it or
+    its type lists, and the generator's offline check compares each entry's `requestKeys` with these."""
     actions: dict[str, list[str]] = {}
     types: dict[str, dict[str, list[str]]] = {}
     for namespace, document in sorted(documents.items()):
-        for action in tagging_only(document):
-            actions[f"{namespace}:{action['Name']}"] = _listed(action.get("ActionConditionKeys"))
+        for action in sorted(document.get("Actions") or [], key=lambda each: each["Name"]):
+            if f"{namespace}:{action['Name']}" in named:
+                actions[f"{namespace}:{action['Name']}"] = _listed(action.get("ActionConditionKeys"))
         for resource in document.get("Resources") or []:
             found = _listed(resource.get("ConditionKeys"))
             if found:
@@ -102,26 +111,35 @@ def tagging_only(document: dict) -> list[dict]:
 def stale(vendored: dict, documents: dict[str, dict]) -> bool:
     """Whether the Service Reference's `documents`, by namespace, now list other keys than the vendored file, its date
     aside. A namespace the file is to hold and `documents` does not have lists none."""
-    built = request_keys({namespace: documents.get(namespace, {}) for namespace in namespaces()})
+    permissions = _permissions()
+    built = request_keys({namespace: documents.get(namespace, {}) for namespace in namespaces(permissions)},
+                         page_actions(permissions))
     return vendored_sources.stale(vendored, built, FIELDS)
+
+
+def _permissions() -> dict:
+    return json.loads(PERMISSIONS.read_text(encoding="utf-8"))
 
 
 def read_all(fetch) -> dict[str, str]:
     """The Service Reference document of each of `namespaces`, by URL."""
-    return {url: fetch(url) for url in (SERVICE.format(namespace=namespace) for namespace in namespaces())}
+    return {url: fetch(url) for url in (SERVICE.format(namespace=namespace)
+                                        for namespace in namespaces(_permissions()))}
 
 
 def build(fetch) -> dict:
-    documents = {namespace: json.loads(fetch(SERVICE.format(namespace=namespace))) for namespace in namespaces()}
+    permissions = _permissions()
+    documents = {namespace: json.loads(fetch(SERVICE.format(namespace=namespace)))
+                 for namespace in namespaces(permissions)}
     return {
         "_source": {
             "pages": [SERVICE.format(namespace="{namespace}")],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "The request-tag keys the Service Reference lists for each tagging-only action and for each "
-                    "resource type listing any.",
+            "note": "The request-tag keys the Service Reference lists for each action the tagging API's pages name for "
+                    "a resource and for each resource type of their namespaces listing any.",
         },
-        **request_keys(documents),
+        **request_keys(documents, page_actions(permissions)),
     }
 
 

@@ -5,13 +5,19 @@
     ],
     "fetcher": "tools/aws/fetch_tagging_api_request_keys.py",
     "retrieved": "2026-12-25",
-    "note": "The request-tag keys the Service Reference lists for each tagging-only action and for each resource type listing any."
+    "note": "The request-tag keys the Service Reference lists for each action the tagging API's pages name for a resource and for each resource type of their namespaces listing any."
   },
   "actions": {
+    "cloudwatch:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
     "ec2:CreateTags": [],
     "ec2:DeleteTags": [
       "aws:TagKeys"
-    ]
+    ],
+    "glue:GetConnection": [],
+    "s3:GetBucketTagging": []
   },
   "types": {
     "ec2": {
@@ -448,6 +454,32 @@
         "aws:TagKeys"
       ],
       "vpn-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "s3": {
+      "accessgrant": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "accessgrantsinstance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "accessgrantslocation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "job": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "storagelensconfiguration": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "storagelensgroup": [
         "aws:RequestTag/${TagKey}",
         "aws:TagKeys"
       ]

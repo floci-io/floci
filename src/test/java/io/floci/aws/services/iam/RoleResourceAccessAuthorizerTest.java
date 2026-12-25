@@ -405,12 +405,13 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     /**
-     * The tagging actions of a bucket and of an ECS cluster are in the table's gap, as no example of the tagging API's
-     * pages gives them a side: the role path checks the write's own {@code tag:} action alone for them, as it does for
-     * any resource the table has no action for.
+     * The tagging actions of a Glue job and of an ECS cluster are in the table's gap, as no example of the tagging
+     * API's pages gives them a side: the role path checks the write's own {@code tag:} action alone for them, as it does
+     * for any resource the table has no action for.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:s3:::tagged-bucket", "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/c1"})
+    @ValueSource(strings = {"arn:aws:glue:us-east-1:" + ACCOUNT + ":job/j1",
+            "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/c1"})
     void aTaggingApiWriteAsARoleOnAnUndecidedTypeIsCheckedForTheTagActionAlone(String undecided) {
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY)));
 

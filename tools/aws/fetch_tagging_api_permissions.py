@@ -15,21 +15,33 @@ The Service Reference lists only `tag:TagResources` (or `tag:UntagResources`) fo
     https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_TagResources.html
     https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_UntagResources.html
 
+The page of FailureInfo, the entry of a resource the operations could not write, gives one more example of the first
+sentence, in the words of the owning service's API:
+
+    AccessDeniedException - This can mean that you need permission to call the tagging operations in the AWS service
+    that contains the resource. For example, to use the Resource Groups Tagging API to tag a Amazon CloudWatch alarm
+    resource, you need permission to call both TagResources and TagResource in the CloudWatch API.
+
+    https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_FailureInfo.html
+
 No word of a page gives an operation's side of the tagging API actions table: the authorized-actions generator reads it
 from the member botocore's model gives the operation's request (`SIDE_OF`), and `load` takes it from that table. This
-script copies, for each operation, the first sentence as it stands, the example's resource and the two permissions it
-lists, and each "you must also have" sentence of the note with the resource it names and the action it adds. A resource
-is named in the page's words, the vendor, the service and the type ("Amazon EC2 instance"), which give the IAM namespace
-and resource type the generators key on from the Service Reference document of the namespace of the action the same
-sentence names: the document must name the service so (`ServiceName`, "EC2"), and the type is the one of the action's
-resource types the last word names, in any case. A page naming a resource otherwise, wording either sentence otherwise,
-or giving an action of another service than its resource's is refused, so a reworded page fails rather than giving
-permissions. The permission a page gives as the operation's own is one the Service Reference links the operation to
+script copies, for each operation, the first sentence as it stands, each example with its resource and the two
+permissions it gives, and each "you must also have" sentence of the note with the resource it names and the action it
+adds. A resource is named in the page's words, the vendor, the service and the type ("Amazon EC2 instance"), which give
+the IAM namespace and resource type the generators key on from the Service Reference document of the namespace of the
+action the same sentence names: the document must name the service so (`ServiceName`, "EC2"), and the type is the one of
+the action's resource types the last word names, in any case. FailureInfo's example names an operation of the owning
+service in place of an action: its document is the one naming the service so among those of the namespaces the request
+resources table gives a type of that name (`arnFormats`), and the action is the one of that namespace the document links
+the operation to (`AuthorizedActions`). A page naming a resource otherwise, wording either sentence otherwise, or giving
+an action of another service than its resource's is refused, so a reworded page fails rather than giving permissions.
+The permission a page gives as the operation's own is one the Service Reference links the operation to
 (`AuthorizedActions` of its `Operations`), in the document of that permission's namespace, and is refused otherwise.
 Nothing in the output is written by hand. The authorized-actions generator reads the first sentence to give each
 operation an action on each entry chosen by the entry's resource type (`perEntry`, `byResourceType`), and the tagging
-API actions generator reads the rest: the example as a check of what it generates, and each note as an action the entry
-of the type it names may not leave out.
+API actions generator reads the rest: each example for the side its action takes, and each note as an action the entry
+of the type it names has too.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_tagging_api_permissions.py           # rewrite the vendored file
@@ -37,7 +49,6 @@ Run from anywhere in the repo:
 """
 from __future__ import annotations
 
-import html
 import json
 import re
 import sys
@@ -45,7 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
-from fetch_eks_conditions import fetch_url
+from fetch_eks_conditions import fetch_url, text
 
 API_PAGE = "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_{operation}.html"
 # The operations whose pages are read.
@@ -55,11 +66,14 @@ OPERATIONS = ("TagResources", "UntagResources")
 # tags to remove.
 SIDE_OF = {"tags": "tag", "tagKeys": "untag"}
 SIDES = tuple(SIDE_OF.values())
-SOURCES = tuple(API_PAGE.format(operation=operation) for operation in OPERATIONS)
+# The page of what a write answers for a resource it could not write.
+FAILURE_PAGE = API_PAGE.format(operation="FailureInfo")
+SOURCES = (*(API_PAGE.format(operation=operation) for operation in OPERATIONS), FAILURE_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
+REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 FIELDS = ("operations",)
 # The Service Reference document of the namespace of an action a page names, which places the resource it names.
 SERVICE = "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
@@ -75,14 +89,13 @@ NOTE_RE = re.compile(r"^In addition, some services might have specific requireme
                      r"types of resources\.$")
 ALSO_RE = re.compile(rf"^For example, to (?:tag|untag) (?:an? )?(?P<resource>[A-Za-z0-9 ]+?), you must also have the "
                      rf"(?P<action>{ACTION}) permission\.$")
-# The section the sentences are read from: "Minimum permissions" up to the request syntax.
+CALL_RE = re.compile(r"^For example, to use the Resource Groups Tagging API to tag an? (?P<resource>[A-Za-z0-9 ]+?) "
+                     r"resource, you need permission to call both (?P<operation>[A-Za-z]+) and (?P<call>[A-Za-z]+) in "
+                     r"the (?P<service>[A-Za-z0-9 ]+) API\.$")
+# The section the operations' sentences are read from: "Minimum permissions" up to the request syntax.
 SECTION_RE = re.compile(r"<b>\s*Minimum permissions\s*</b>(?P<body>.*?)<h2\b", re.S)
+ITEM_RE = re.compile(r"<li\b[^>]*>(.*?)</li>", re.S)
 SENTENCE_END_RE = re.compile(r"(?<=[.:])\s+(?=[A-Z])")
-
-
-def text(fragment: str) -> str:
-    """A fragment of the page as text, spaces collapsed."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
 
 
 def blocks(page: str, url: str) -> list[str]:
@@ -112,25 +125,66 @@ def resource(words: str, action: str, document: dict, url: str) -> tuple[str, st
     return namespace, types[0]
 
 
-def read_operation(operation: str, page: str, document_of) -> dict:
-    """What the operation's page says it needs beside its own permission, each resource it names placed by the Service
-    Reference document of its action's namespace, which `document_of` reads as JSON text by namespace."""
+def _failure_example(page: str) -> dict:
+    """The words of the FailureInfo page's one example of the permissions a write of a resource needs: the resource, the
+    tagging API's operation, the operation of the owning service, and that service."""
+    sentences = [sentence for item in ITEM_RE.findall(page) for sentence in SENTENCE_END_RE.split(text(item))]
+    found = [example for example in map(CALL_RE.match, sentences) if example]
+    if len(found) != 1 or found[0].group("operation") not in OPERATIONS \
+            or RESOURCE_RE.match(found[0].group("resource")) is None:
+        raise ValueError(f"{FAILURE_PAGE} no longer gives one example of the permissions a write of a resource needs: "
+                         f"its wording changed")
+    return {**found[0].groupdict(), "sentence": found[0].group(0)}
+
+
+def _failure_namespaces(page: str) -> list[str]:
+    """The namespaces the request resources table gives a type of the name the FailureInfo page's example names, in any
+    case: one of them owns the resource."""
+    kind = RESOURCE_RE.match(_failure_example(page)["resource"]).group("type").lower()
+    formats = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
+    return sorted(namespace for namespace, kinds in formats.items() if kind in {each.lower() for each in kinds})
+
+
+def failure_example(page: str, document_of) -> dict:
+    """The FailureInfo page's example with the action of the owning service (`action`) that the operation it names
+    needs."""
+    example = _failure_example(page)
+    documents = {namespace: json.loads(document_of(namespace)) for namespace in _failure_namespaces(page)}
+    actions = sorted(action for namespace, document in documents.items()
+                     if document.get("ServiceName") == example["service"]
+                     for action in authorized_actions(document, example["call"]) if action.startswith(f"{namespace}:"))
+    if len(actions) != 1:
+        raise ValueError(f"{FAILURE_PAGE} says a {example['resource']} needs {example['call']} of the "
+                         f"{example['service']} API, which the Service Reference links to {actions}, not to one action "
+                         f"of a service of that name")
+    return {**example, "action": actions[0]}
+
+
+def read_operation(operation: str, page: str, failure: str, document_of) -> dict:
+    """What the operation's page, and the FailureInfo page `failure`, say it needs beside its own permission, each
+    resource they name placed by the Service Reference document of its action's namespace, which `document_of` reads as
+    JSON text by namespace."""
     url = API_PAGE.format(operation=operation)
     parsed = _parse_operation(operation, page)
-    own, example, also = parsed["action"], parsed["example"], parsed["also"]
+    own, also = parsed["action"], parsed["also"]
     if own not in authorized_actions(json.loads(document_of(own.split(":", 1)[0])), operation):
         raise ValueError(f"{url} gives {own} as {operation}'s own permission, which the Service Reference does not "
                          f"list among the actions {operation} is authorized by")
 
-    def place(words: str, action: str) -> tuple[str, str]:
-        return resource(words, action, json.loads(document_of(action.split(":", 1)[0])), url)
+    def placed(words: str, action: str, page_url: str = url) -> dict[str, str]:
+        document = json.loads(document_of(action.split(":", 1)[0]))
+        return dict(zip(("namespace", "type"), resource(words, action, document, page_url)))
 
-    namespace, kind = place(example["resource"], example["permissions"][1])
-    return {"operation": operation, "action": own, "sentence": parsed["sentence"],
-            "example": {"namespace": namespace, "type": kind, "permissions": example["permissions"],
-                        "sentence": example["sentence"]},
-            "also": [dict(zip(("namespace", "type"), place(each["resource"], each["action"])), action=each["action"],
-                          sentence=each["sentence"]) for each in also]}
+    example = parsed["example"]
+    examples = [{**placed(example["resource"], example["permissions"][1]), "permissions": example["permissions"],
+                 "sentence": example["sentence"]}]
+    failed = failure_example(failure, document_of)
+    if failed["operation"] == operation:
+        examples.append({**placed(failed["resource"], failed["action"], FAILURE_PAGE),
+                         "permissions": [own, failed["action"]], "sentence": failed["sentence"]})
+    return {"operation": operation, "action": own, "sentence": parsed["sentence"], "examples": examples,
+            "also": [{**placed(each["resource"], each["action"]), "action": each["action"],
+                      "sentence": each["sentence"]} for each in also]}
 
 
 def authorized_actions(document: dict, operation: str) -> set[str]:
@@ -213,11 +267,12 @@ def _namespaces(page: str, operation: str) -> set[str]:
 
 
 def read_all(fetch) -> dict[str, str]:
-    """Each operation's API reference page, and the Service Reference document of each namespace an action they name is
-    of, by URL."""
+    """Each of the API reference's pages, and the Service Reference document of each namespace an action they name is
+    of, or may be of, by URL."""
     pages = {url: fetch(url) for url in SOURCES}
-    namespaces = sorted({namespace for operation in OPERATIONS
-                         for namespace in _namespaces(pages[API_PAGE.format(operation=operation)], operation)})
+    namespaces = sorted({*_failure_namespaces(pages[FAILURE_PAGE]),
+                         *(namespace for operation in OPERATIONS
+                           for namespace in _namespaces(pages[API_PAGE.format(operation=operation)], operation))})
     return {**pages, **{SERVICE.format(namespace=namespace): fetch(SERVICE.format(namespace=namespace))
                         for namespace in namespaces}}
 
@@ -228,18 +283,18 @@ def build(fetch) -> dict:
             "pages": list(SOURCES),
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "Each operation's sentence saying it also needs the owning service's tagging permission, its "
-                    "example's resource and permissions, and each resource type its note says also needs another "
-                    "action, copied as they stand.",
+            "note": "Each operation's sentence saying it also needs the owning service's tagging permission, the "
+                    "resource and permissions of each example of it, and each resource type its note says also needs "
+                    "another action, copied as they stand.",
         },
-        "operations": [read_operation(operation, fetch(API_PAGE.format(operation=operation)),
+        "operations": [read_operation(operation, fetch(API_PAGE.format(operation=operation)), fetch(FAILURE_PAGE),
                                       lambda namespace: fetch(SERVICE.format(namespace=namespace)))
                        for operation in OPERATIONS],
     }
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
-    """Each operation's API reference page and the Service Reference documents they lead to, by URL."""
+    """Each of the API reference's pages and the Service Reference documents they lead to, by URL."""
     return (read_all(fetch),)
 
 

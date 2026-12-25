@@ -10,22 +10,22 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The tagging permission of the service that owns a resource, which the Resource Groups Tagging API's TagResources
- * and UntagResources need on each resource beside their own: "In addition to the tag:TagResources permission required
+ * The permissions of the service that owns a resource, which the Resource Groups Tagging API's TagResources and
+ * UntagResources need on each resource beside their own: "In addition to the tag:TagResources permission required
  * by this operation, you must also have the tagging permission defined by the service that created the resource". Read
  * once from the vendored {@code aws/iam-tagging-api-actions.json}, which
  * {@code tools/aws/regen_iam_tagging_api_actions.py} generates from AWS's Service Reference.
  *
  * <p>A resource is looked up by its ARN's service segment and the resource type of that namespace whose ARN format it
  * fits ({@link IamConditionContextResolver#resourceType}), as its {@code aws:ResourceTag} keys are. Its entry gives
- * each side the one action of the service's own API that tags or untags it, checked on the resource itself. The file
- * gives an action a side only where an example on the tagging API's own pages does, so it does not know every type's:
- * a write on a resource it gives no action for is checked for its own {@code tag:} permission alone.
+ * each side the actions a write needs, every one checked on the resource itself: the action of the service's own API
+ * that tags or untags it, and any other a tagging API page says the type also needs ({@code s3:GetBucketTagging} to
+ * tag a bucket). The file gives an action a side only where the tagging API's own pages do, so it does not know every
+ * type's: a write on a side of a resource it gives no action for is checked for its own {@code tag:} permission alone.
  *
  * <p>A missing or malformed resource is a build defect, so loading fails with {@link IllegalStateException} rather
  * than leaving every resource unchecked.
@@ -67,7 +67,7 @@ public final class TaggingApiActions {
     }
 
     /**
-     * What a write needs on one side of one resource: {@code action} on the resource itself.
+     * One action a write needs on one side of one resource: {@code action} on the resource itself.
      *
      * @param requestKeys the request-tag keys the Service Reference lists for the action, of
      *                    {@code aws:RequestTag/${TagKey}} and {@code aws:TagKeys}
@@ -100,10 +100,10 @@ public final class TaggingApiActions {
     }
 
     /**
-     * What a write on {@code side} needs on the resource {@code arn} names; empty where the file gives its type no
-     * action for the side, or the ARN fits no type the file reads.
+     * What a write on {@code side} needs on the resource {@code arn} names, every action of it; empty where the file
+     * gives its type no action for the side, or the ARN fits no type the file reads.
      */
-    public static Optional<Needed> needed(String arn, Side side) {
+    public static List<Needed> needed(String arn, Side side) {
         return Holder.TABLE.needed(arn, side);
     }
 
@@ -112,23 +112,23 @@ public final class TaggingApiActions {
                 TaggingApiActions::parse);
     }
 
-    /** One type's entry: the action of each side it has one for, and the request-tag keys of each action. */
-    record Entry(Map<Side, String> actions, Map<String, List<String>> requestKeys) {
+    /** One type's entry: the actions of each side it has any for, and the request-tag keys of each action. */
+    record Entry(Map<Side, List<String>> actions, Map<String, List<String>> requestKeys) {
     }
 
     /** The file's entries by namespace and type. */
     record Table(Map<String, Map<String, Entry>> namespaces) {
 
-        Optional<Needed> needed(String arn, Side side) {
+        List<Needed> needed(String arn, Side side) {
             if (arn == null || !AwsArnUtils.isArn(arn)) {
-                return Optional.empty();
+                return List.of();
             }
             String namespace = AwsArnUtils.parse(arn).service();
             String type = IamConditionContextResolver.resourceType(namespace, arn);
             Entry entry = type == null ? null : namespaces.getOrDefault(namespace, Map.of()).get(type);
-            String action = entry == null ? null : entry.actions().get(side);
-            return action == null ? Optional.empty()
-                    : Optional.of(new Needed(side, action, entry.requestKeys().getOrDefault(action, List.of())));
+            return entry == null ? List.of() : entry.actions().getOrDefault(side, List.of()).stream()
+                    .map(action -> new Needed(side, action, entry.requestKeys().getOrDefault(action, List.of())))
+                    .toList();
         }
     }
 
@@ -161,17 +161,18 @@ public final class TaggingApiActions {
                         + field.getKey());
             }
         });
-        Map<Side, String> actions = new LinkedHashMap<>();
+        Map<Side, List<String>> actions = new LinkedHashMap<>();
         for (Side side : Side.values()) {
-            JsonNode action = node.path(side.key());
-            if (action.isMissingNode()) {
+            JsonNode needed = node.path(side.key());
+            if (needed.isMissingNode()) {
                 continue;
             }
-            if (!action.isString() || !ACTION.matcher(action.asString()).matches()) {
-                throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + side.key() + " " + action
-                        + ", which is no action");
+            List<String> listed = strings(where + " " + side.key(), needed);
+            if (listed.isEmpty() || !listed.stream().allMatch(action -> ACTION.matcher(action).matches())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + side.key() + " " + needed
+                        + ", which is no list of actions");
             }
-            actions.put(side, action.asString());
+            actions.put(side, listed);
         }
         if (actions.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no action on either side");

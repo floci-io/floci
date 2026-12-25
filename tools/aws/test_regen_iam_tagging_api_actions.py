@@ -28,6 +28,9 @@ def document(name: str, actions: list[dict], resources: dict[str, list[str]] | N
 
 
 DOCUMENTS = [
+    document("cloudwatch", [action("TagResource", "alarm", "dashboard", keys=(REQUEST_TAG, TAG_KEYS)),
+                            action("UntagResource", "alarm", "dashboard", keys=(TAG_KEYS,)),
+                            action("PutMetricAlarm", "alarm", tagging=False)]),
     document("ecs", [action("TagResource", "cluster", keys=(REQUEST_TAG, TAG_KEYS)),
                      action("UntagResource", "cluster", keys=(TAG_KEYS,)),
                      action("RunTask", "cluster", tagging=False)]),
@@ -61,6 +64,8 @@ DOCUMENTS = [
 ]
 
 ARN_FORMATS = {
+    "cloudwatch": {"alarm": "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:${AlarmName}",
+                   "dashboard": "arn:${Partition}:cloudwatch::${Account}:dashboard/${DashboardName}"},
     "ecs": {"cluster": "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"},
     "sqs": {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"},
     "ec2": {"fleet": "arn:${Partition}:ec2:${Region}:${Account}:fleet/${FleetId}",
@@ -90,26 +95,33 @@ ARN_FORMATS = {
 
 PERMISSIONS = {"operations": [
     {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
-     "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:TagResources", "ec2:CreateTags"]},
+     "examples": [{"namespace": "ec2", "type": "instance", "permissions": ["tag:TagResources", "ec2:CreateTags"]},
+                  {"namespace": "cloudwatch", "type": "alarm",
+                   "permissions": ["tag:TagResources", "cloudwatch:TagResource"]}],
      "also": [{"namespace": "s3", "type": "bucket", "action": "s3:GetBucketTagging",
                "sentence": "For example, to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging "
                            "permission."}]},
     {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
-     "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:UntagResources", "ec2:DeleteTags"]},
+     "examples": [{"namespace": "ec2", "type": "instance", "permissions": ["tag:UntagResources", "ec2:DeleteTags"]}],
      "also": [{"namespace": "glue", "type": "connection", "action": "glue:GetConnection",
                "sentence": "For example, to untag AWS Glue Connection, you must also have the glue:GetConnection "
                            "permission."}]},
 ]}
 
-def request_keys(documents: list[dict]) -> dict:
-    """The request-tag keys of the actions and types of the mapped ones of `documents`, as the fetcher vendors them."""
-    return f.request_keys({each["Name"]: each for each in documents if each["Name"] in ARN_FORMATS})
+def request_keys(documents: list[dict], permissions: dict | None = None) -> dict:
+    """The request-tag keys of the actions `permissions` names and of the types of the mapped ones of `documents`, as
+    the fetcher vendors them."""
+    return f.request_keys({each["Name"]: each for each in documents if each["Name"] in ARN_FORMATS},
+                          f.page_actions(permissions or PERMISSIONS))
 
 
 INPUTS = {"arnFormats": ARN_FORMATS, "permissions": PERMISSIONS, "requestKeys": request_keys(DOCUMENTS)}
 
 
 def inputs(**changes) -> dict:
+    """The vendored inputs with `changes`, the request keys following the permissions among them."""
+    if "permissions" in changes:
+        changes = {"requestKeys": request_keys(DOCUMENTS, changes["permissions"]), **changes}
     return {**copy.deepcopy(INPUTS), **changes}
 
 
@@ -124,8 +136,8 @@ def example(side: str, permission: str, kind: str) -> dict:
     """A page of the tagging API whose example gives `permission` for its side, on a resource of type `kind`."""
     operation = {"tag": "TagResources", "untag": "UntagResources"}[side]
     return {"operation": operation, "action": f"tag:{operation}", "side": side, "also": [],
-            "example": {"namespace": permission.split(":", 1)[0], "type": kind,
-                        "permissions": [f"tag:{operation}", permission]}}
+            "examples": [{"namespace": permission.split(":", 1)[0], "type": kind,
+                          "permissions": [f"tag:{operation}", permission]}]}
 
 
 def with_examples(*examples: dict) -> dict:
@@ -135,7 +147,8 @@ def with_examples(*examples: dict) -> dict:
 def test_an_action_takes_its_side_from_the_tagging_api_pages_examples_alone():
     """No name, description or other page's wording decides one, so those of every other service, TagResource and
     UntagResource among them, have none."""
-    assert f.action_sides(PERMISSIONS) == ({"ec2:CreateTags": "tag", "ec2:DeleteTags": "untag"}, [])
+    assert f.action_sides(PERMISSIONS) == ({"ec2:CreateTags": "tag", "cloudwatch:TagResource": "tag",
+                                            "ec2:DeleteTags": "untag"}, [])
 
 
 def test_an_action_two_examples_give_different_sides_stops_the_sync_and_the_check(built):
@@ -146,8 +159,9 @@ def test_an_action_two_examples_give_different_sides_stops_the_sync_and_the_chec
     assert any(problem.startswith(wanted) for problem in g.derive(built, inputs(permissions=permissions)))
 
 
-def test_a_type_with_an_action_that_has_no_side_is_undecided_and_has_no_entry(built):
+def test_the_actions_without_a_side_of_each_type_are_undecided(built):
     assert built["undecided"] == {
+        "cloudwatch": {"alarm": ["cloudwatch:UntagResource"], "dashboard": ["cloudwatch:UntagResource"]},
         "ecs": {"cluster": ["ecs:TagResource", "ecs:UntagResource"]},
         "elasticloadbalancing": {"loadbalancer/app/": ["elasticloadbalancing:AddTags",
                                                        "elasticloadbalancing:RemoveTags"],
@@ -168,21 +182,36 @@ def test_a_type_with_an_action_that_has_no_side_is_undecided_and_has_no_entry(bu
         # Cloud Map's tagging actions name no resource type.
         "servicediscovery": {"*": ["servicediscovery:TagResource", "servicediscovery:UntagResource"]},
         "sqs": {"queue": ["sqs:TagQueue", "sqs:UntagQueue"]}}
-    for namespace, kinds in built["undecided"].items():
-        assert not set(kinds) & set(built["namespaces"].get(namespace) or {})
     # A type the reference lists no tagging action for, a schedule or RDS's data group, is in neither.
     assert "schedule" not in built["undecided"]["scheduler"] and "data-group" not in built["undecided"]["rds"]
 
 
-def test_a_type_with_only_some_actions_sided_is_undecided_and_the_sync_goes_on():
-    """Checked for the sided ones alone, it would refuse a caller allowed another action that tags it too."""
+def test_each_side_of_a_type_is_decided_on_its_own(built):
+    """The example of an alarm gives CloudWatch's TagResource its side, for every type that lists it as EC2's do, and
+    nothing gives UntagResource one: tagging one needs that action, and untagging one is undecided."""
+    entry = {"tag": ["cloudwatch:TagResource"], "requestKeys": {"cloudwatch:TagResource": [REQUEST_TAG, TAG_KEYS]}}
+    assert built["namespaces"]["cloudwatch"] == {"alarm": entry, "dashboard": entry}
     documents = [d for d in DOCUMENTS if d["Name"] != "ec2"] + [
         document("ec2", [action("CreateTags", "instance"), action("DeleteTags", "instance"),
                          action("LabelInstance", "instance")])]
     built_, problems = g.build(documents, "test", inputs())
     assert problems == []
     assert built_["undecided"]["ec2"] == {"instance": ["ec2:LabelInstance"]}
-    assert built_["namespaces"] == {}
+    assert built_["namespaces"]["ec2"] == {"instance": {"tag": ["ec2:CreateTags"], "untag": ["ec2:DeleteTags"]}}
+
+
+def test_a_type_a_page_says_also_needs_an_action_has_it_on_that_side(built):
+    """Beside undecided tagging actions, on the side of the page's operation alone, and next to the tagging action once
+    an example gives one."""
+    assert built["namespaces"]["s3"] == {"bucket": {"tag": ["s3:GetBucketTagging"]}}
+    assert built["namespaces"]["glue"] == {"connection": {"untag": ["glue:GetConnection"]}}
+    permissions = with_examples(*GLUE_EXAMPLES)
+    document_, problems = g.build(DOCUMENTS, "test", inputs(permissions=permissions))
+    assert problems == [] and "glue" not in document_["undecided"]
+    assert document_["namespaces"]["glue"] == {
+        "connection": {"tag": ["glue:TagResource"], "untag": ["glue:UntagResource", "glue:GetConnection"]},
+        "job": {"tag": ["glue:TagResource"], "untag": ["glue:UntagResource"]}}
+    assert g.derive(document_, inputs(permissions=permissions)) == []
 
 
 def test_a_type_with_several_actions_on_a_side_stops_the_sync():
@@ -201,8 +230,8 @@ GLUE_EXAMPLES = (example("tag", "glue:TagResource", "job"), example("untag", "gl
 
 def test_the_check_fails_once_an_example_gives_an_undecided_type_s_action_a_side(built):
     problems = g.derive(built, inputs(permissions=with_examples(*GLUE_EXAMPLES)))
-    assert "glue job is undecided, but the tagging API pages' examples give ['glue:TagResource', " \
-           "'glue:UntagResource'] a side: run make iam-tagging-api-actions-sync" in problems
+    assert "['glue:TagResource', 'glue:UntagResource'] of glue job are undecided, but the tagging API pages' " \
+           "examples give them a side: run make iam-tagging-api-actions-sync" in problems
 
 
 def test_each_type_is_keyed_on_its_own_actions():
@@ -212,16 +241,16 @@ def test_each_type_is_keyed_on_its_own_actions():
     document_, problems = g.build(DOCUMENTS, "test", inputs(permissions=permissions))
     assert problems == []
     assert document_["namespaces"]["elasticloadbalancing"] == {
-        "proxy": {"tag": "elasticloadbalancing:TagResource", "untag": "elasticloadbalancing:UntagResource"}}
+        "proxy": {"tag": ["elasticloadbalancing:TagResource"], "untag": ["elasticloadbalancing:UntagResource"]}}
     assert set(document_["undecided"]["elasticloadbalancing"]) == {"loadbalancer/app/"}
 
 
 def test_request_keys_come_from_the_action_or_its_type(built):
     assert built["namespaces"]["ec2"]["instance"] == {
-        "tag": "ec2:CreateTags", "untag": "ec2:DeleteTags",
+        "tag": ["ec2:CreateTags"], "untag": ["ec2:DeleteTags"],
         "requestKeys": {"ec2:CreateTags": [REQUEST_TAG, TAG_KEYS], "ec2:DeleteTags": [REQUEST_TAG, TAG_KEYS]}}
     assert built["namespaces"]["ec2"]["vpc"] == {
-        "tag": "ec2:CreateTags", "untag": "ec2:DeleteTags", "requestKeys": {"ec2:CreateTags": [TAG_KEYS]}}
+        "tag": ["ec2:CreateTags"], "untag": ["ec2:DeleteTags"], "requestKeys": {"ec2:CreateTags": [TAG_KEYS]}}
 
 
 def test_the_check_fails_when_an_entry_drops_an_action_s_request_keys(built):
@@ -257,7 +286,7 @@ def test_the_check_derives_request_keys_from_the_type_too(built):
 
 
 def test_a_one_sided_type_has_no_action_on_its_missing_side(built):
-    assert built["namespaces"]["ec2"]["fleet"] == {"tag": "ec2:CreateTags",
+    assert built["namespaces"]["ec2"]["fleet"] == {"tag": ["ec2:CreateTags"],
                                                    "requestKeys": {"ec2:CreateTags": [TAG_KEYS]}}
 
 
@@ -271,16 +300,18 @@ def test_a_namespace_whose_sided_tagging_actions_name_no_type_stops_the_sync():
                                           "ARN, which an entry does not say"]
 
 
-def test_a_type_a_tagging_api_page_says_also_needs_another_action_stops_the_sync(built):
-    """The UntagResources page says untagging a Glue connection also needs glue:GetConnection. The connection is
-    undecided, as no example says which of Glue's actions untags one, so nothing is left out yet. Once one says so, its
-    entry would leave that action out."""
-    assert "glue" not in built["namespaces"] and g.derive(built, inputs()) == []
-    given = inputs(permissions=with_examples(*GLUE_EXAMPLES))
-    document_, problems = g.build(DOCUMENTS, "test", given)
-    assert problems == [] and "glue" not in document_["undecided"]
-    assert g.derive(document_, given) == ["glue connection also needs glue:GetConnection to untag, as the "
-                                          "UntagResources page says, which an entry does not say"]
+@pytest.mark.parametrize("namespace, kind, side, action_", [
+    ("ec2", "instance", "untag", "ec2:DeleteTags"), ("cloudwatch", "alarm", "tag", "cloudwatch:TagResource"),
+    ("s3", "bucket", "tag", "s3:GetBucketTagging"), ("glue", "connection", "untag", "glue:GetConnection")])
+def test_the_check_fails_when_an_entry_leaves_out_what_a_page_says_its_type_needs(built, namespace, kind, side,
+                                                                                action_):
+    wanted = f"{namespace} {kind} does not give {action_} to {side}, which the tagging API's pages say it needs"
+    edited = copy.deepcopy(built)
+    edited["namespaces"][namespace][kind].pop(side)
+    assert wanted in g.derive(edited, inputs())
+    del edited["namespaces"][namespace]
+    assert wanted in g.derive(edited, inputs())
+    assert wanted not in g.derive(built, inputs())
 
 
 def test_the_built_file_passes_its_offline_check(built):
@@ -296,13 +327,13 @@ def test_check_fails_on_a_hand_edited_entry(built):
     edited = copy.deepcopy(built)
     edited["namespaces"]["ec2"]["instance"].pop("untag")
     assert any(problem.startswith("ec2 instance gives the request keys") for problem in g.derive(edited, inputs()))
-    edited = copy.deepcopy(built)
-    edited["undecided"]["ec2"] = {"instance": ["ec2:LabelInstance"]}
-    assert "ec2 instance is undecided but has an entry" in g.derive(edited, inputs())
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["ec2"]["vpc"]["tag"] = "ec2:DeleteTags"
-    wanted = "ec2 vpc gives ec2:DeleteTags to tag, a side no tagging API page's example gives it"
-    assert wanted in g.derive(edited, inputs())
+    for namespace, kind, side, given in (("ec2", "vpc", "tag", "ec2:DeleteTags"),
+                                         ("s3", "bucket", "untag", "s3:GetBucketTagging"),
+                                         ("glue", "connection", "untag", "glue:UntagResource")):
+        edited = copy.deepcopy(built)
+        edited["namespaces"][namespace][kind][side] = [given]
+        assert f"{namespace} {kind} gives {given} to {side}, which no tagging API page says it needs" \
+            in g.derive(edited, inputs())
 
 
 def test_check_fails_on_a_type_the_request_resources_table_dropped(built):
@@ -317,7 +348,7 @@ def test_check_fails_on_a_type_the_request_resources_table_dropped(built):
 
 def test_check_fails_when_the_vendored_source_s_example_no_longer_holds(built):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ec2"]["instance"]["untag"] = "ec2:RemoveTags"
+    edited["namespaces"]["ec2"]["instance"]["untag"] = ["ec2:RemoveTags"]
     assert any("does not give ec2:DeleteTags to untag" in problem for problem in g.derive(edited, inputs()))
 
 
@@ -330,7 +361,7 @@ def test_the_tagging_api_s_own_namespace_is_no_owning_service(built):
     assert g.build(documents, "test", given)[0]["undecided"] == built["undecided"]
     problem = "tag is the tagging API's own namespace, which owns no taggable resource"
     assert problem not in g.derive(built, inputs())
-    for key, entry in (("namespaces", {"tag": "tag:TagResources"}), ("undecided", ["tag:TagResources"])):
+    for key, entry in (("namespaces", {"tag": ["tag:TagResources"]}), ("undecided", ["tag:TagResources"])):
         edited = copy.deepcopy(built)
         edited[key]["tag"] = {"*": entry}
         assert problem in g.derive(edited, inputs())
@@ -345,10 +376,11 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
     assert any("request keys other than" in problem for problem in g.validate(edited))
     edited = copy.deepcopy(built)
     edited["namespaces"]["ec2"]["vpc"] = {"requestKeys": {}}
-    assert "ec2 vpc gives no action to tag or untag it with" in g.validate(edited)
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["ec2"]["vpc"]["tag"] = ["ec2:CreateTags"]
-    assert "ec2 vpc gives no action to tag or untag it with" in g.validate(edited)
+    assert "ec2 vpc gives no actions to tag or untag it with" in g.validate(edited)
+    for given in ("ec2:CreateTags", [], ["CreateTags"]):
+        edited = copy.deepcopy(built)
+        edited["namespaces"]["ec2"]["vpc"]["tag"] = given
+        assert "ec2 vpc gives no actions to tag or untag it with" in g.validate(edited)
     edited = copy.deepcopy(built)
     edited["undecided"]["glue"]["job"] = []
     assert "undecided glue job gives no list of actions" in g.validate(edited)
@@ -358,17 +390,21 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
 
 def test_verify_reports_a_hand_edited_entry_and_a_type_aws_has_added_since(built):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ec2"]["instance"]["tag"] = "ec2:RunInstances"
+    edited["namespaces"]["ec2"]["instance"]["tag"] = ["ec2:RunInstances"]
     edited["undecided"]["glue"].pop("job")
     edited["namespaces"]["ec2"].pop("vpc")
     untrue, added = g.verify_against(edited, built)
     assert len(untrue) == 1 and untrue[0].startswith("AWS gives ec2 instance")
     assert added == ["ec2 vpc", "glue job"]
-    # A type held in the other list than AWS gives it is untrue, not added.
+    # A type held in one list and missing from the other AWS gives it in is untrue, not added.
     edited = copy.deepcopy(built)
     edited["undecided"]["ec2"] = {"vpc": ["ec2:CreateTags"]}
-    edited["namespaces"]["ec2"].pop("vpc")
-    assert g.verify_against(edited, built) == (["AWS gives ec2 vpc None in undecided, not ['ec2:CreateTags']"], [])
+    entry = edited["namespaces"]["ec2"].pop("vpc")
+    del edited["namespaces"]["s3"]
+    assert g.verify_against(edited, built) == (
+        [f"AWS gives ec2 vpc {entry} in namespaces, not None",
+         "AWS gives s3 bucket {'tag': ['s3:GetBucketTagging']} in namespaces, not None",
+         "AWS gives ec2 vpc None in undecided, not ['ec2:CreateTags']"], [])
 
 
 def test_verify_fails_once_the_reference_lists_other_request_keys_than_the_vendored_ones(monkeypatch, tmp_path, capsys):
@@ -381,7 +417,8 @@ def test_verify_fails_once_the_reference_lists_other_request_keys_than_the_vendo
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(given))
         monkeypatch.setattr(f, name, path)
-    keys = f.request_keys({each["Name"]: each for each in documents if each["Name"] in f.namespaces()})
+    keys = f.request_keys({each["Name"]: each for each in documents if each["Name"] in f.namespaces(PERMISSIONS)},
+                          f.page_actions(PERMISSIONS))
     built, problems = g.build(documents, "test", inputs(requestKeys=keys))
     assert problems == []
     monkeypatch.setattr(g, "load_inputs", lambda: inputs(requestKeys=keys))
@@ -405,10 +442,16 @@ def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
     assert g.validate(vendored) == []
     assert g.derive(vendored) == []
     namespaces, undecided = vendored["namespaces"], vendored["undecided"]
-    # Only the types an example decides, EC2's, have an entry.
-    assert set(namespaces) == {operation["example"]["namespace"] for operation in g.load_inputs()["permissions"]
-                               ["operations"]} == {"ec2"}
-    assert namespaces["ec2"]["instance"]["tag"] == "ec2:CreateTags"
+    # Only the types the tagging API's pages speak of, or that share an action with one, have an entry.
+    assert {namespace: len(kinds) for namespace, kinds in namespaces.items() if namespace != "ec2"} == {
+        "cloudwatch": len(undecided["cloudwatch"]), "glue": 1, "s3": 1}
+    assert {side: namespaces["ec2"]["instance"][side] for side in g.SIDES} == {"tag": ["ec2:CreateTags"],
+                                                                               "untag": ["ec2:DeleteTags"]}
+    assert namespaces["cloudwatch"]["alarm"] == {
+        "tag": ["cloudwatch:TagResource"], "requestKeys": {"cloudwatch:TagResource": [REQUEST_TAG, TAG_KEYS]}}
+    assert undecided["cloudwatch"]["alarm"] == ["cloudwatch:UntagResource"]
+    assert namespaces["s3"] == {"bucket": {"tag": ["s3:GetBucketTagging"]}}
+    assert namespaces["glue"] == {"connection": {"untag": ["glue:GetConnection"]}}
     assert undecided["ecs"]["cluster"] == ["ecs:TagResource", "ecs:UntagResource"]
     assert undecided["s3"]["bucket"] == ["s3:PutBucketTagging", "s3:TagResource", "s3:UntagResource"]
     assert undecided["sqs"]["queue"] == ["sqs:TagQueue", "sqs:UntagQueue"]

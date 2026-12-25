@@ -347,15 +347,19 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     /**
-     * A bucket's tagging actions are in the table's gap too, so a caller allowed the tagging API's own actions alone
-     * tags and untags it, as the root does.
+     * "to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission". No page says so of an untag,
+     * nor which of a bucket's tagging actions a write needs, so a caller allowed the tagging API's own actions alone
+     * untags it.
      */
     @Test
-    void aBucketIsWrittenOnTheTaggingApisOwnPermission() {
+    void aBucketIsTaggedByACallerAllowedToReadItsTagsAlone() {
         String arn = "arn:aws:s3:::" + bucket();
         String caller = user(ACCOUNT);
+        String reader = user(ACCOUNT, statement("Allow", "s3:GetBucketTagging", arn));
 
-        assertTrue(tag(caller, List.of(arn), Map.of("team", "a")).isEmpty());
+        assertAccessDenied(tag(caller, List.of(arn), Map.of("team", "a")), arn, "s3:GetBucketTagging");
+        assertEquals(Map.of(), listedTags(arn));
+        assertTrue(tag(reader, List.of(arn), Map.of("team", "a")).isEmpty());
         assertEquals(Map.of("team", "a"), listedTags(arn));
         assertTrue(untag(caller, List.of(arn), List.of("team")).isEmpty());
         assertEquals(Map.of(), listedTags(arn));
@@ -364,7 +368,67 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals(Map.of(), listedTags(arn));
     }
 
-    /** The same holds for a log group, whose tagging actions no example gives a side either. */
+    /**
+     * The bucket's own policy decides the read beside the caller's, as it does for a request reading the tags, and its
+     * Deny refuses the account's root too.
+     */
+    @Test
+    void aBucketsPolicyDecidesTheReadOfItsTagsToo() {
+        String bucket = bucket();
+        String arn = "arn:aws:s3:::" + bucket;
+        String granted = uniqueName("tagging");
+        String caller = namedUser(ACCOUNT, granted);
+        String reader = user(ACCOUNT, statement("Allow", "s3:GetBucketTagging", arn));
+        String principal = "{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":user/" + granted + "\"}";
+
+        bucketPolicy(bucket, "Allow", principal);
+        assertTrue(tag(caller, List.of(arn), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(arn));
+
+        bucketPolicy(bucket, "Deny", "\"*\"");
+        for (String denied : List.of(caller, reader, ACCOUNT)) {
+            assertAccessDenied(tag(denied, List.of(arn), Map.of("team", "b")), arn, "s3:GetBucketTagging");
+        }
+        assertEquals(Map.of("team", "a"), listedTags(arn));
+    }
+
+    /**
+     * "to tag a Amazon CloudWatch alarm resource, you need permission to call both TagResources and TagResource in the
+     * CloudWatch API", with the tags of the request as CloudWatch's own request has them. The page says nothing of an
+     * untag.
+     */
+    @Test
+    void anAlarmIsTaggedByACallerAllowedCloudWatchsTagResourceAlone() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:" + uniqueName("tagging");
+        String caller = user(ACCOUNT);
+        String tagger = user(ACCOUNT, """
+                {"Effect":"Allow","Action":"cloudwatch:TagResource","Resource":"%s",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""".formatted(alarm));
+
+        assertAccessDenied(tag(caller, List.of(alarm), Map.of("team", "a")), alarm, "cloudwatch:TagResource");
+        assertAccessDenied(tag(tagger, List.of(alarm), Map.of("team", "b")), alarm, "cloudwatch:TagResource");
+        assertEquals(Map.of(), listedTags(alarm));
+        assertTrue(tag(tagger, List.of(alarm), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(alarm));
+        assertTrue(untag(caller, List.of(alarm), List.of("team")).isEmpty());
+        assertEquals(Map.of(), listedTags(alarm));
+    }
+
+    /** "to untag AWS Glue Connection, you must also have the glue:GetConnection permission", which no tag needs. */
+    @Test
+    void aGlueConnectionIsUntaggedByACallerAllowedToReadItAlone() {
+        String connection = "arn:aws:glue:us-east-1:" + ACCOUNT + ":connection/" + uniqueName("tagging");
+        String caller = user(ACCOUNT);
+        String reader = user(ACCOUNT, statement("Allow", "glue:GetConnection", connection));
+
+        assertTrue(tag(caller, List.of(connection), Map.of("team", "a")).isEmpty());
+        assertAccessDenied(untag(caller, List.of(connection), List.of("team")), connection, "glue:GetConnection");
+        assertEquals(Map.of("team", "a"), listedTags(connection));
+        assertTrue(untag(reader, List.of(connection), List.of("team")).isEmpty());
+        assertEquals(Map.of(), listedTags(connection));
+    }
+
+    /** A log group is written so, whose tagging actions no page of the tagging API gives a side. */
     @Test
     void aLogGroupIsWrittenOnTheTaggingApisOwnPermission() {
         String logGroup = logGroup(ACCOUNT);
@@ -583,6 +647,16 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         }
         registerDelete(this::s3, owner -> owner.deleteBucket(r -> r.bucket(name)));
         return name;
+    }
+
+    /** Gives {@code bucket} a policy of {@code effect} on the read of its tags for {@code principal}. */
+    private void bucketPolicy(String bucket, String effect, String principal) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":%s,
+                 "Action":"s3:GetBucketTagging","Resource":"arn:aws:s3:::%s"}]}""".formatted(effect, principal, bucket);
+        try (S3Client s3 = s3()) {
+            s3.putBucketPolicy(r -> r.bucket(bucket).policy(policy));
+        }
     }
 
     /** The tags the tagging API lists for {@code arn}, read by the account's root. */

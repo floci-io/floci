@@ -167,12 +167,10 @@ public class ResourceGroupsTaggingJsonHandler {
         return TaggingApiMembers.tagsOrNull(node);
     }
 
+    /** As {@link #toStringListOrNull}, a member that is missing or no array naming nothing. */
     private List<String> toStringList(JsonNode node) {
-        List<String> result = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(n -> result.add(JsonNodes.asText(n)));
-        }
-        return result;
+        List<String> strings = TaggingApiMembers.stringsOrNull(node);
+        return strings == null ? List.of() : strings;
     }
 
     private List<ResourceGroupsTaggingService.TagFilter> parseTagFilters(JsonNode node) {

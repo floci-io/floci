@@ -15,17 +15,17 @@ import java.util.Optional;
  * The check of each resource a Resource Groups Tagging API write names: "In addition to the tag:TagResources
  * permission required by this operation, you must also have the tagging permission defined by the service that
  * created the resource". {@link IamEnforcementFilter} has checked the operation's own action on {@code *}, the only
- * resource the {@code tag} namespace takes; this checks, for each ARN, the action the authorized-actions table gives
+ * resource the {@code tag} namespace takes; this checks, for each ARN, the actions the authorized-actions table gives
  * the operation on each entry ({@link IamAuthorizedActions#perEntry}), chosen by the ARN's resource type from the
- * tagging API action table ({@link TaggingApiActions}), with the request-tag keys the Service Reference gives it and
- * the resource's own. A refusal is the ARN's entry of {@code FailedResourcesMap}, as AWS's {@code FailureInfo} gives it
- * for this missing permission ("AccessDeniedException - This can mean that you need permission to call the tagging
- * operations in the AWS service that contains the resource"), with IAM's own sentence.
+ * tagging API action table ({@link TaggingApiActions}), every one with the request-tag keys the Service Reference gives
+ * it and the resource's own. A refusal is the ARN's entry of {@code FailedResourcesMap}, as AWS's {@code FailureInfo}
+ * gives it for this missing permission ("AccessDeniedException - This can mean that you need permission to call the
+ * tagging operations in the AWS service that contains the resource"), with IAM's own sentence.
  *
- * <p>The table gives a type an action only where an AWS source says which action it is, so a resource of any other type
- * is checked for the operation's own action alone. Nothing is checked with IAM enforcement off, nor for a caller the
- * filter lets act unchecked ({@link IamEnforcementFilter#checksCaller}). The caller is the one the filter verified,
- * found by the request's credential.
+ * <p>The table gives a side of a type an action only where the tagging API's pages say which action it needs, so any
+ * other write is checked for the operation's own action alone. Nothing is checked with IAM enforcement off, nor for a
+ * caller the filter lets act unchecked ({@link IamEnforcementFilter#checksCaller}). The caller is the one the filter
+ * verified, found by the request's credential.
  */
 @ApplicationScoped
 public class ResourceGroupsTaggingAuthorizer {
@@ -62,9 +62,10 @@ public class ResourceGroupsTaggingAuthorizer {
         List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
         return arn -> {
             for (TaggingApiActions.Side side : sides) {
-                Optional<AwsException> refused = TaggingApiActions.needed(arn, side)
-                        .flatMap(needed -> filter.entryRefusal(authorization, needed.action(), arn,
+                Optional<AwsException> refused = TaggingApiActions.needed(arn, side).stream()
+                        .map(needed -> filter.entryRefusal(authorization, needed.action(), arn,
                                 needed.conditions(tags, keys)))
+                        .flatMap(Optional::stream).findFirst()
                         .map(ResourceGroupsTaggingAuthorizer::accessDenied);
                 if (refused.isPresent()) {
                     return refused;
