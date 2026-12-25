@@ -1317,6 +1317,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     // ──────────────────────────── Stages ────────────────────────────
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
+    private static final String STAGE_VARIABLE_PATH = "/variables/";
     private static final String INVALID_THROTTLING = "Invalid throttling setting";
     private static final int MAX_CACHE_TTL_SECONDS = 3600;
     private static final String INVALID_CACHE_TTL =
@@ -1407,8 +1408,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     stage.setAccessLogSettings(null);
                     continue;
                 }
-                if ("remove" .equals(opType) && path.startsWith("/variables/")) {
-                    stage.getVariables().remove(path.substring("/variables/" .length()));
+                if ("remove" .equals(opType) && path.startsWith(STAGE_VARIABLE_PATH)) {
+                    stage.getVariables().remove(path.substring(STAGE_VARIABLE_PATH.length()));
                     continue;
                 }
                 if (!"replace" .equals(opType) && !"add" .equals(opType)) continue;
@@ -1423,8 +1424,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
                 } else if ("/cacheClusterSize".equals(path)) {
                     stage.setCacheClusterSize(value);
-                } else if (path.startsWith("/variables/")) {
-                    String varKey = path.substring("/variables/" .length());
+                } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
+                    String varKey = path.substring(STAGE_VARIABLE_PATH.length());
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
                     stage.getVariables().put(varKey, value);
                 } else {
@@ -1531,6 +1532,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 collectMethodSettingUndo(stage, path, value, prior);
                 return;
             }
+            if (path.startsWith(STAGE_VARIABLE_PATH)) {
+                String before = stage.getVariables().get(path.substring(STAGE_VARIABLE_PATH.length()));
+                if (!Objects.equals(before, value)) {
+                    prior.put(path, before);
+                }
+                return;
+            }
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
             String old = switch (path) {
                 case "/deploymentId" -> stage.getDeploymentId();
@@ -1601,6 +1609,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setDescription(value);
         } else if ("/deploymentId".equals(path)) {
             stage.setDeploymentId(value);
+        } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
+            String name = path.substring(STAGE_VARIABLE_PATH.length());
+            if (value == null) {
+                stage.getVariables().remove(name);
+            } else {
+                stage.getVariables().put(name, value);
+            }
         } else if (path.startsWith(STAGE_METHOD_PATH)) {
             String key = path.substring(STAGE_METHOD_PATH.length());
             if (value == null) {

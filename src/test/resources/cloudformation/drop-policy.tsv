@@ -11,6 +11,7 @@ AWS::ApiGateway::Stage	Description	clear	the field reads back absent
 AWS::ApiGateway::Stage	MethodSettings	clear	remove methods declared by the prior template, keeping other methods
 AWS::ApiGateway::Stage	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Stage	StageName	create-only	a drop fails: the stage name is required
+AWS::ApiGateway::Stage	Variables	clear	remove variables declared by the prior template, keeping never-declared ones
 AWS::ApiGatewayV2::Authorizer	ApiId	create-only	a drop fails: the authorizer is not found
 AWS::ApiGatewayV2::Authorizer	AuthorizerCredentialsArn	clear	only credentials previously declared by the stack are cleared
 AWS::ApiGatewayV2::Authorizer	AuthorizerPayloadFormatVersion	clear	a create without it accepts the authorizer
