@@ -60,7 +60,7 @@ class SchedulerIntegrationTest {
     }
 
     @Test
-    @Order(44)
+    @Order(48)
     void aRoleOfAnotherAccountIsRefusedOnCreateAndUpdate() {
         String ownRole = """
                 {"ScheduleExpression":"rate(1 hour)",
@@ -79,15 +79,18 @@ class SchedulerIntegrationTest {
         given().contentType("application/json").body(ownRole)
                 .when().post("/schedules/cross-account-role")
                 .then().statusCode(200);
-        given().contentType("application/json").body(otherRole)
-                .when().put("/schedules/cross-account-role")
-                .then().statusCode(403)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("Cross-account pass role is not allowed."));
-        given().when().get("/schedules/cross-account-role")
-                .then().statusCode(200)
-                .body("Target.RoleArn", equalTo("arn:aws:iam::000000000000:role/scheduler-role"));
-        given().when().delete("/schedules/cross-account-role").then().statusCode(200);
+        try {
+            given().contentType("application/json").body(otherRole)
+                    .when().put("/schedules/cross-account-role")
+                    .then().statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body("message", equalTo("Cross-account pass role is not allowed."));
+            given().when().get("/schedules/cross-account-role")
+                    .then().statusCode(200)
+                    .body("Target.RoleArn", equalTo("arn:aws:iam::000000000000:role/scheduler-role"));
+        } finally {
+            given().when().delete("/schedules/cross-account-role");
+        }
     }
 
     @Test
