@@ -2691,6 +2691,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Apache Zeppelin's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
         EmrZeppelinConfig zeppelin();
 
+        /** Apache Oozie's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
+        EmrOozieConfig oozie();
+
         /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
         EmrFlinkConfig flink();
 
@@ -2977,6 +2980,57 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aac"
                 + "a1918757eb15473a2a99d447fa6c317015b")
         String sha512();
+    }
+
+    interface EmrOozieConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Oozie runs Apache Oozie's server, its
+         * workflows' actions YARN applications on the cluster, downloaded once per cluster image. Off by default, as
+         * the downloads are about 1.2 GB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_OOZIE_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Oozie's server from, the first that answers: Apache Bigtop's package of Oozie 5.2.1,
+         * the Oozie of EMR's 6.x and 7.x releases, built for Hadoop 3, as Apache publishes Oozie's source alone.
+         *
+         * Env var: FLOCI_SERVICES_EMR_OOZIE_URLS
+         */
+        @WithDefault("https://s3.amazonaws.com/repos.bigtop.apache.org" // partition-literal: configurable; Apache Bigtop's package repository, one address from every partition
+                + "/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-5.2.1-2.el8.noarch.rpm")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the package {@link #urls()} name; one downloaded with another fails what needs the cluster's
+         * image, its steps and Oozie's server, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_OOZIE_SHA512
+         */
+        @WithDefault("85f86241345f3a83d1f4f9ffa23928908d93d7cb9a87e0aa85cae784c9975bb7f4c18d8553cbc9b1dc441cf9f2000cc"
+                + "2129fd9fd9ca56763b77b9d3c0297b873")
+        String sha512();
+
+        /**
+         * Where Floci downloads Oozie's client from, the first that answers: Apache Bigtop's package of it, the
+         * {@code oozie} command and the jars the server's links lead to.
+         *
+         * Env var: FLOCI_SERVICES_EMR_OOZIE_CLIENT_URLS
+         */
+        @WithDefault("https://s3.amazonaws.com/repos.bigtop.apache.org" // partition-literal: configurable; Apache Bigtop's package repository, one address from every partition
+                + "/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm")
+        List<String> clientUrls();
+
+        /**
+         * The SHA-512 of the package {@link #clientUrls()} name.
+         *
+         * Env var: FLOCI_SERVICES_EMR_OOZIE_CLIENT_SHA512
+         */
+        @WithDefault("47df2f0b4346bf5ab91749027f608112586a7bd12ca5bd1cdae238581a7fee14fb41e62e59ef802340fa023ddca96a"
+                + "55b35837b58b7ef2ebf7f3f719e566becc")
+        String clientSha512();
     }
 
     interface EmrFlinkConfig {

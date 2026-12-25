@@ -131,10 +131,8 @@ final class EmrZeppelin {
 
     /** Whether Floci's Zeppelin takes the Spark the release's catalog entry names; none it does not list. */
     static boolean takesSparkOf(String releaseLabel) {
-        return EmrReleaseCatalog.release(releaseLabel).stream()
-                .flatMap(release -> release.applications().stream())
-                .filter(application -> application.name().equals("Spark"))
-                .anyMatch(spark -> takesSpark(spark.version()));
+        return EmrReleaseCatalog.applicationVersion(releaseLabel, "Spark").filter(EmrZeppelin::takesSpark)
+                .isPresent();
     }
 
     /** Whether Floci's Zeppelin takes a Spark of that version, by its major and minor numbers. */

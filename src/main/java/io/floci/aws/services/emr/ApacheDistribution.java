@@ -36,7 +36,8 @@ import java.util.zip.GZIPInputStream;
  * carries: downloaded from the first of its URLs that gives it whole with its checksum, and written as the archive of
  * the folder the cluster's image keeps it in, as its {@link Layout} says. An application of one distribution has the
  * bean of its own extend this, Pig's for one ({@link PigDistribution}); one of two, HBase's and ZooKeeper's for one
- * ({@link HbaseDistribution}), holds the two.
+ * ({@link HbaseDistribution}), holds the two. Oozie's, Apache Bigtop's two packages of it, are downloaded so too, and
+ * written by {@link OozieDistribution}, as they are RPMs.
  */
 class ApacheDistribution {
 
@@ -167,8 +168,9 @@ class ApacheDistribution {
     Path download() throws IOException {
         List<String> failures = new ArrayList<>();
         for (URI url : urls) {
+            String path = url.getPath();
             Path file = Files.createTempFile(downloads, "floci-" + layout.name() + "-",
-                    url.getPath().endsWith(".zip") ? ".zip" : ".tar.gz");
+                    path.endsWith(".zip") ? ".zip" : path.endsWith(".rpm") ? ".rpm" : ".tar.gz");
             try {
                 fetch(url, file);
                 return file;

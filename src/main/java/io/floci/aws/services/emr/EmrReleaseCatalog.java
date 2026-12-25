@@ -240,6 +240,13 @@ final class EmrReleaseCatalog {
         return RELEASES.stream().filter(r -> r.label().equals(label)).findFirst();
     }
 
+    /** The version of the application of that name the release of that label has; empty where it lists neither. */
+    static Optional<String> applicationVersion(String label, String application) {
+        return release(label).flatMap(release -> release.applications().stream()
+                        .filter(candidate -> candidate.name().equals(application)).findFirst())
+                .map(Application::version);
+    }
+
     // The AWS runtime for Apache Spark's releases, numbered from 8.0.0 on.
     private static final String SPARK_RUNTIME_PREFIX = "emr-spark-";
 

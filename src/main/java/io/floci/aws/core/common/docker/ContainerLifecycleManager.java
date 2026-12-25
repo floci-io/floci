@@ -5,7 +5,6 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
-import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
@@ -1400,22 +1399,33 @@ public class ContainerLifecycleManager {
     }
 
     private void runStorageInitHelper(CreateContainerCmd command, String description) {
-        CreateContainerResponse created = command.withLabels(ContainerStorageHelper.defaultLabels(config)).exec();
-        String helperId = created.getId();
+        runHelper(command.withLabels(ContainerStorageHelper.defaultLabels(config)), "Storage init for " + description,
+                Duration.ofSeconds(60), helperId -> { }, helperId -> { });
+    }
+
+    /**
+     * Runs the container {@code command} makes to its end, then removes it: {@code beforeStart} gets its id first, to
+     * copy what it reads into it, and {@code afterExit} once it has ended with status 0 within {@code timeout}, to copy
+     * what it wrote out of it. One that ends with another status fails, its message starting with {@code description}.
+     */
+    public void runHelper(CreateContainerCmd command, String description, Duration timeout,
+                          Consumer<String> beforeStart, Consumer<String> afterExit) {
+        String helperId = command.exec().getId();
         try {
+            beforeStart.accept(helperId);
             startContainer(helperId);
             Integer status = dockerClient.waitContainerCmd(helperId)
                     .exec(new WaitContainerResultCallback())
-                    .awaitStatusCode(60, TimeUnit.SECONDS);
+                    .awaitStatusCode(timeout.toSeconds(), TimeUnit.SECONDS);
             if (status == null || status != 0) {
-                throw new IllegalStateException("Storage init for " + description + " exited with status " + status);
+                throw new IllegalStateException(description + " exited with status " + status);
             }
+            afterExit.accept(helperId);
         } finally {
             try {
                 dockerClient.removeContainerCmd(helperId).withForce(true).exec();
             } catch (Exception e) {
-                LOG.warnv("Failed to remove storage init helper {0} for {1}: {2}",
-                        helperId, description, e.getMessage());
+                LOG.warnv("Failed to remove helper container {0} ({1}): {2}", helperId, description, e.getMessage());
             }
         }
     }

@@ -136,7 +136,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // How long the command that starts a cluster's primary node for its application UIs or its Trino may run: it runs
     // nothing.
     private static final Duration PRIMARY_NODE_START = Duration.ofMinutes(5);
-    // How long Floci waits for a cluster's Livy or Zeppelin server to answer it, as a client outside the cluster
+    // How long Floci waits for a cluster's Livy, Zeppelin or Oozie server to answer it, as a client outside the cluster
     // reaches it; a server that does not is starting, and the client is told to try again.
     private static final Duration SERVER_PROBE_TIMEOUT = Duration.ofSeconds(2);
     // How long after Docker refused to bring a cluster's nodes to a resize Floci tries again, as EMR goes on trying a
@@ -235,14 +235,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Whether a cluster whose Applications name Zeppelin runs Apache Zeppelin's server
     // (floci.services.emr.zeppelin.enabled).
     private final boolean zeppelinEnabled;
+    // Whether a cluster whose Applications name Oozie runs Apache Oozie's server (floci.services.emr.oozie.enabled).
+    private final boolean oozieEnabled;
     // Whether a cluster whose Applications name Flink gets EMR's Flink (floci.services.emr.flink.enabled), and the
     // image it comes from, %s the cluster's release label.
     private final boolean flinkEnabled;
     private final String flinkImageTemplate;
-    // The Livy servers of the clusters that run Floci's Livy, and the Zeppelin servers of those that run its Zeppelin.
+    // The Livy servers of the clusters that run Floci's Livy, the Zeppelin servers of those that run its Zeppelin, and
+    // the Oozie servers of those that run its Oozie.
     private final ClusterServers livyServers;
     private final ClusterServers zeppelinServers;
-    // What asks a cluster's Livy or Zeppelin server whether it answers; null where Floci runs neither.
+    private final ClusterServers oozieServers;
+    // What asks a cluster's Livy, Zeppelin or Oozie server whether it answers; null where Floci runs none.
     private final HttpClient serverProbes;
     // Whether IAM policies are enforced (floci.services.iam.enforcement-enabled), where a host of a cluster's own whose
     // application takes no credentials would let any caller of any account in.
@@ -479,13 +483,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.phoenixEnabled = config.services().emr().phoenix().enabled();
         this.livyEnabled = config.services().emr().livy().enabled();
         this.zeppelinEnabled = config.services().emr().zeppelin().enabled();
+        this.oozieEnabled = config.services().emr().oozie().enabled();
         this.flinkEnabled = config.services().emr().flink().enabled();
         this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
-        this.serverProbes = livyEnabled || zeppelinEnabled
+        this.serverProbes = livyEnabled || zeppelinEnabled || oozieEnabled
                 ? HttpClient.newBuilder().connectTimeout(SERVER_PROBE_TIMEOUT).build() : null;
         this.livyServers = new ClusterServers(EmrLivy.APPLICATION, "livy", "/version", this::withLivy);
         this.zeppelinServers = new ClusterServers(EmrZeppelin.APPLICATION, "zeppelin", EmrZeppelin.PROBE_PATH,
                 this::withZeppelin);
+        this.oozieServers = new ClusterServers(EmrOozie.APPLICATION, "oozie", EmrOozie.PROBE_PATH, this::withOozie);
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
         EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
@@ -646,6 +652,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         clusterRuns.clear();
         livyServers.clear();
         zeppelinServers.clear();
+        oozieServers.clear();
         lastResizes.clear();
         sessionServers.reset();
         if (bootstrapRunner != null) {
@@ -1439,6 +1446,43 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         });
     }
 
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Oozie server names it
+     * ({@link EmrOozieRoutes}), at the port its {@code oozie-site} names, refused with IAM enforcement on ({@link
+     * EmrOozie#SERVER_REFUSED}), and, while it runs, where its server has ended, saying how; empty where there is
+     * none, or it runs no Oozie of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> oozieCluster(String clusterId) {
+        return oozieServers.hostedCluster(clusterId, EmrOozie.SERVER_REFUSED,
+                cluster -> EmrOozie.port(EmrSparkSteps.oozieSite(cluster.getConfigurations(), SNAPSHOT_MAPPER)));
+    }
+
+    /**
+     * Where Floci reaches the Oozie server of the cluster of that id, in the account of the request, once it answers;
+     * empty while none runs, or it is starting.
+     */
+    public Optional<ContainerLifecycleManager.EndpointInfo> oozieInterface(String clusterId) {
+        return oozieServers.endpoint(clusterId);
+    }
+
+    /**
+     * Starts the Oozie server of the cluster of that id, in the account of the request, as {@link #startLivyServer}
+     * starts a Livy server: a command on the cluster with no time limit, which is no work that keeps the cluster from
+     * being idle, its workflows' YARN applications being; started as the cluster becomes ready, or by a client of its
+     * host where none has run, and not again once it has ended while its cluster runs.
+     */
+    public void startOozieServer(String clusterId) {
+        oozieServers.start(clusterId, (cluster, runId) -> {
+            String configurations = cluster.getConfigurations();
+            Map<String, String> oozieSite = EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER);
+            return new ServerLaunch(List.of(EmrOozie.COMMAND_FOLDER + "/" + EmrOozie.COMMAND_NAME),
+                    EmrOozie.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
+                            EmrSparkSteps.oozieEnvironment(configurations, SNAPSHOT_MAPPER), oozieSite,
+                            cluster.getReleaseLabel(), runId),
+                    EmrOozie.port(oozieSite));
+        });
+    }
+
     // How a server a cluster runs ended of itself, as the message of its host completes it
     // (EmrClusterHostRoutes.NOT_RUN).
     private static String serverEnd(SparkJobRunner.Outcome outcome) {
@@ -1467,10 +1511,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The servers an application runs on the clusters that run it ({@code runs}), each a command on its cluster
-     * ({@link #runOnCluster}), Livy's and Zeppelin's: by account and cluster id, each from its start until its command
-     * ends, and how each ended where it ended of itself while its cluster ran, after which none starts again for it, as
-     * it would end again, a container each time a client asks. A server answers once a request to {@code probePath}
-     * gets an answer. A reset drops both, which stops each server that still runs.
+     * ({@link #runOnCluster}), Livy's, Zeppelin's and Oozie's: by account and cluster id, each from its start until
+     * its command ends, and how each ended where it ended of itself while its cluster ran, after which none starts
+     * again for it, as it would end again, a container each time a client asks. A server answers once a request to
+     * {@code probePath} gets an answer. A reset drops both, which stops each server that still runs.
      */
     private final class ClusterServers {
 
@@ -4117,7 +4161,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
 
         // A cluster with a query engine starts its primary node, and the engine on it, as it becomes ready, steps or
-        // none; one with Livy its Livy server, and one with Zeppelin its Zeppelin server.
+        // none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, and one with Oozie its Oozie
+        // server.
         @Override
         public void ready(EmrCluster cluster, String region) {
             if (tornDown) {
@@ -4132,6 +4177,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (withZeppelin(cluster) && !iamEnforced) {
                 startServerOf(clusterId, accountId, region, EmrZeppelin.APPLICATION, EmrZeppelin.HOST_LABEL,
                         () -> startZeppelinServer(clusterId));
+            }
+            if (withOozie(cluster) && !iamEnforced) {
+                startServerOf(clusterId, accountId, region, EmrOozie.APPLICATION, EmrOozie.HOST_LABEL,
+                        () -> startOozieServer(clusterId));
             }
             EmrQueryEngine engine = runsQueryEngine(cluster) ? runningEngineOf(cluster) : null;
             if (engine == null && !withHbase(cluster)) {
@@ -4345,7 +4394,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         ReleaseImages.Contents contents = ReleaseImages.Contents.HADOOP.withHive(withHive).withPig(withPig)
                 .withSqoop(withSqoop(cluster))
                 .withHbase(withHbase(cluster)).withPhoenix(withPhoenix(cluster)).withLivy(withLivy(cluster))
-                .withZeppelin(withZeppelin(cluster))
+                .withZeppelin(withZeppelin(cluster)).withOozie(withOozie(cluster))
                 .withEngine(runningEngineOf(cluster), engineImage(cluster))
                 .withFlink(withFlink(cluster) ? String.format(flinkImageTemplate, release) : null);
         return () -> releaseImages.image(release, spark, hive, contents);
@@ -4467,8 +4516,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasZeppelin());
     }
 
-    // Starts the server of a cluster's application, Livy's or Zeppelin's, off the caller's thread, in the cluster's
-    // account and Region, saying where clients outside the cluster reach it.
+    // Whether a cluster runs Floci's Oozie: it installs Oozie, floci.services.emr.oozie.enabled adds it, its release's
+    // Hadoop is one Floci's Oozie runs on, the cluster runs YARN, which its workflows' launchers run on, and the image
+    // its bootstrap actions left, where they left one, holds Oozie.
+    private boolean withOozie(EmrCluster cluster) {
+        return oozieEnabled && EmrSparkSteps.installsOozie(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && EmrOozie.takesHadoopOf(cluster.getReleaseLabel()) && runsYarn(cluster)
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasOozie());
+    }
+
+    // Starts the server of a cluster's application, Livy's, Zeppelin's or Oozie's, off the caller's thread, in the
+    // cluster's account and Region, saying where clients outside the cluster reach it.
     private void startServerOf(String clusterId, String accountId, String region, String application,
                                String hostLabel, Runnable start) {
         LOG.infov("EMR cluster {0} starts its {1} server, which clients outside the cluster reach at {2}", clusterId,
@@ -4582,7 +4640,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     // The YARN timeline server runs on a cluster with Hadoop, and the Tez UI on one with Tez too, as their persistent
     // interfaces are there (EmrAppUiService), but for a release of the AWS runtime for Apache Spark; the Tez UI only
-    // where the cluster's image has Tez, which one with Hive, Floci's Trino or Floci's Pig has (releaseImage).
+    // where the cluster's image has Tez, which one with Hive, Floci's Trino or Floci's Pig has (releaseImage). The
+    // daemons of one with Floci's Oozie let its server act for the users whose workflows it runs (EmrOozie.PROXY_USER).
     private ClusterStorage.Yarn yarnOf(EmrCluster cluster) {
         List<ClusterStorage.Node> nodes = workerNodes(cluster);
         boolean timeline = EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Hadoop")
@@ -4598,7 +4657,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
                 .withHbase(hbaseOf(cluster))
-                .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null);
+                .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null)
+                .withCoreSite(withOozie(cluster) ? EmrOozie.PROXY_USER : Map.of());
     }
 
     // The primary node's Flink history server, at the port the cluster's flink-conf gives it, with the variables a
@@ -5317,6 +5377,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             cluster.setBootstrapImageHasFlink(withFlink(cluster));
             cluster.setBootstrapImageHasSqoop(withSqoop(cluster));
             cluster.setBootstrapImageHasZeppelin(withZeppelin(cluster));
+            cluster.setBootstrapImageHasOozie(withOozie(cluster));
         } else if (outcome.exitCode() != null) {
             message = BOOTSTRAP_ACTION_FAILED.formatted(master, outcome.failedAction());
             errorDetails = List.of(bootstrapErrorDetail(BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE, master,
