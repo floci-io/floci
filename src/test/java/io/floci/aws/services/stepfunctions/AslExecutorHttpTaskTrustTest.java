@@ -64,9 +64,9 @@ class AslExecutorHttpTaskTrustTest {
 
     @Test
     void anHttpTaskReachesAnEndpointWhoseCertificateChainsToAnExtraCa() {
-        assertRefused(run(Optional.empty(), hookUrl(endpoint)));
+        assertRefused(run(null, hookUrl(endpoint)));
 
-        Execution execution = run(privateCaPath(), hookUrl(endpoint));
+        Execution execution = run(privateCa.certificatePath(), hookUrl(endpoint));
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         assertEquals(1, hits.get());
@@ -74,16 +74,15 @@ class AslExecutorHttpTaskTrustTest {
 
     @Test
     void anHttpTaskRefusesAnEndpointWhoseCaIsNotInTheExtraCaFile() {
-        String unrelatedCa = FlociCertificateAuthority.loadOrCreate(dir.resolve("unrelated-ca"))
-                .certificatePath().toString();
+        Path unrelatedCa = FlociCertificateAuthority.loadOrCreate(dir.resolve("unrelated-ca")).certificatePath();
 
-        assertRefused(run(Optional.of(unrelatedCa), hookUrl(endpoint)));
+        assertRefused(run(unrelatedCa, hookUrl(endpoint)));
     }
 
     // Catches: a trust setting that turns off the host name check, which would accept any certificate of a trusted CA.
     @Test
     void anHttpTaskRefusesATrustedCertificateIssuedForAnotherName() {
-        Execution execution = run(privateCaPath(),
+        Execution execution = run(privateCa.certificatePath(),
                 "https://other.test:" + endpoint.getAddress().getPort() + "/hook");
 
         assertRefused(execution);
@@ -99,7 +98,8 @@ class AslExecutorHttpTaskTrustTest {
         });
         plain.start();
         try {
-            Execution execution = run(privateCaPath(), "http://localhost:" + plain.getAddress().getPort() + "/hook");
+            Execution execution = run(privateCa.certificatePath(),
+                    "http://localhost:" + plain.getAddress().getPort() + "/hook");
 
             assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
             assertEquals(1, hits.get());
@@ -116,9 +116,9 @@ class AslExecutorHttpTaskTrustTest {
         assertEquals(0, hits.get());
     }
 
-    // Runs one HTTP Task that calls apiEndpoint, whose host resolves to loopback.
-    private Execution run(Optional<String> extraCaPath, String apiEndpoint) {
-        EmulatorConfig config = ExtraCaConfigs.config(false, extraCaPath);
+    // Runs an HTTP Task that calls apiEndpoint, whose host resolves to loopback. A null extraCa means no setting.
+    private Execution run(Path extraCa, String apiEndpoint) {
+        EmulatorConfig config = ExtraCaConfigs.config(false, Optional.ofNullable(extraCa).map(Path::toString));
         when(config.services().stepfunctions().maxWaitSeconds()).thenReturn(30);
         when(config.services().stepfunctions().allowPlaintextHttp()).thenReturn(true);
         EventBridgeInvoker eventBridgeInvoker = mock(EventBridgeInvoker.class);
@@ -137,9 +137,5 @@ class AslExecutorHttpTaskTrustTest {
                     "arn:aws:events:us-east-1:000000000000:connection/http/11111111-1111-1111-1111-111111111111"}},
                   "End": true}}}
                 """.formatted(apiEndpoint), "{}", new ArrayList<>());
-    }
-
-    private Optional<String> privateCaPath() {
-        return Optional.of(privateCa.certificatePath().toString());
     }
 }
