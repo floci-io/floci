@@ -1414,8 +1414,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * or it runs no Livy of Floci's.
      */
     Optional<EmrClusterHostRoutes.HostedCluster> livyCluster(String clusterId) {
-        return livyServers.hostedCluster(clusterId, EmrLivy.SERVER_REFUSED,
-                cluster -> EmrLivy.port(EmrSparkSteps.livyConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)));
+        return livyServers.hostedCluster(clusterId, EmrLivy.SERVER_REFUSED, this::livyPort);
     }
 
     /**
@@ -1455,9 +1454,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * how; empty where there is none, or it runs no Zeppelin of Floci's.
      */
     Optional<EmrClusterHostRoutes.HostedCluster> zeppelinCluster(String clusterId) {
-        return zeppelinServers.hostedCluster(clusterId, EmrZeppelin.SERVER_REFUSED,
-                cluster -> EmrZeppelin.port(EmrSparkSteps.zeppelinEnvironment(cluster.getConfigurations(),
-                        SNAPSHOT_MAPPER), EmrSparkSteps.zeppelinSite(cluster.getConfigurations(), SNAPSHOT_MAPPER)));
+        return zeppelinServers.hostedCluster(clusterId, EmrZeppelin.SERVER_REFUSED, this::zeppelinPort);
     }
 
     /**
@@ -1493,8 +1490,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * none, or it runs no Oozie of Floci's.
      */
     Optional<EmrClusterHostRoutes.HostedCluster> oozieCluster(String clusterId) {
-        return oozieServers.hostedCluster(clusterId, EmrOozie.SERVER_REFUSED,
-                cluster -> EmrOozie.port(EmrSparkSteps.oozieSite(cluster.getConfigurations(), SNAPSHOT_MAPPER)));
+        return oozieServers.hostedCluster(clusterId, EmrOozie.SERVER_REFUSED, this::ooziePort);
     }
 
     /**
@@ -1515,7 +1511,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public void startOozieServer(String clusterId) {
         oozieServers.start(clusterId, cluster -> {
             String configurations = cluster.getConfigurations();
-            Map<String, String> oozieSite = EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER);
+            // On a cluster whose Hue runs, Hue acts for the user signed in to it, before the cluster's oozie-site.
+            Map<String, String> oozieSite = new LinkedHashMap<>(runsHue(cluster) ? EmrOozie.proxyUser(EmrHue.USER)
+                    : Map.of());
+            oozieSite.putAll(EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER));
             return new ServerLaunch(List.of(EmrOozie.COMMAND_FOLDER + "/" + EmrOozie.COMMAND_NAME),
                     EmrOozie.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
                             EmrSparkSteps.oozieEnvironment(configurations, SNAPSHOT_MAPPER), oozieSite,
@@ -4607,7 +4606,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrHue.APPLICATION)
                 .orElseThrow();
         return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
-                EmrHue.clusterIni(ini));
+                EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster));
     }
 
     // Starts the servers of a cluster's applications, Livy's, Zeppelin's and Oozie's, that it runs and that neither
@@ -4766,19 +4765,32 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The ports of the servers a cluster runs on its primary node, Livy's, Zeppelin's and Oozie's, which the node
     // publishes for Floci.
     private List<Integer> serverPorts(EmrCluster cluster) {
-        String configurations = cluster.getConfigurations();
         List<Integer> ports = new ArrayList<>();
-        if (withLivy(cluster)) {
-            ports.add(EmrLivy.port(EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER)));
-        }
-        if (withZeppelin(cluster)) {
-            ports.add(EmrZeppelin.port(EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER),
-                    EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER)));
-        }
-        if (withOozie(cluster)) {
-            ports.add(EmrOozie.port(EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER)));
+        for (int port : List.of(livyPort(cluster), zeppelinPort(cluster), ooziePort(cluster))) {
+            if (port > 0) {
+                ports.add(port);
+            }
         }
         return ports;
+    }
+
+    // The port of a cluster's Livy server, 0 where it runs none.
+    private int livyPort(EmrCluster cluster) {
+        return withLivy(cluster) ? EmrLivy.port(EmrSparkSteps.livyConf(cluster.getConfigurations(), SNAPSHOT_MAPPER))
+                : 0;
+    }
+
+    // The port of a cluster's Zeppelin server, 0 where it runs none.
+    private int zeppelinPort(EmrCluster cluster) {
+        String configurations = cluster.getConfigurations();
+        return withZeppelin(cluster) ? EmrZeppelin.port(EmrSparkSteps.zeppelinEnvironment(configurations,
+                SNAPSHOT_MAPPER), EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER)) : 0;
+    }
+
+    // The port of a cluster's Oozie server, 0 where it runs none.
+    private int ooziePort(EmrCluster cluster) {
+        return withOozie(cluster) ? EmrOozie.port(EmrSparkSteps.oozieSite(cluster.getConfigurations(),
+                SNAPSHOT_MAPPER)) : 0;
     }
 
     // The properties that let the servers a cluster runs act for their users, Oozie's and Hue's.

@@ -2685,13 +2685,46 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
         assertEquals(List.of("true"), runner.jobs.get(0).command());
-        // The release's Hue, at the port its hue-ini names, with that hue-ini's sections.
+        // The release's Hue, at the port its hue-ini names, with that hue-ini's sections, and no Livy or Oozie server
+        // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n"), yarn.hue());
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0), yarn.hue());
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersHueReachesItsLivyAndOozieServersAtTheirPortsAndItsOozieLetsHueActForTheUsersSignedInToIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withServers = fixture.withHue(true, true, false);
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Spark\"}, {\"Name\": \"Livy\"},"
+                + " {\"Name\": \"Oozie\"}, {\"Name\": \"Hue\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "livy-conf", "Properties": {"livy.server.port": "8999"}},
+                 {"Classification": "oozie-site", "Properties": {"oozie.http.port": "11001",
+                  "oozie.service.ProxyUserService.proxyuser.hue.hosts": "ip-10-0-0-9.ec2.internal"}}]""");
+        withServers.runJobFlow(requested, REGION);
+
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        // Its Spark notebook and Oozie editor reach the servers at the ports the cluster's classifications name.
+        ClusterStorage.Hue hue = fixture.clusterStorage.yarns.get(0).hue();
+        assertEquals(8999, hue.livyPort());
+        assertEquals(11001, hue.ooziePort());
+        // Oozie lets Hue act for any user from any host, before the cluster's oozie-site, which may narrow it.
+        SparkJobRunner.Job oozie = runner.jobs.stream().filter(job -> job.runId().startsWith("oozie-")).findFirst()
+                .orElseThrow();
+        Map<String, String> oozieSite = new LinkedHashMap<>();
+        oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.hosts", "ip-10-0-0-9.ec2.internal");
+        oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.groups", "*");
+        oozieSite.put("oozie.http.port", "11001");
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
+                oozie.environment().get(EmrOozie.SITE_VARIABLE));
     }
 
     @Test

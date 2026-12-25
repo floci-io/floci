@@ -275,9 +275,17 @@ public interface ClusterStorage {
          * user, from any host, as Hadoop's proxy users do: {@code hadoop.proxyuser.<user>.hosts} and {@code .groups}.
          */
         static Map<String, String> proxyUser(String user) {
+            return proxyUser("hadoop.proxyuser.", user);
+        }
+
+        /**
+         * The properties that let a client running as {@code user} act for any user, from any host, where a server
+         * names its proxy users' under {@code prefix}: {@code <prefix><user>.hosts} and {@code .groups}.
+         */
+        static Map<String, String> proxyUser(String prefix, String user) {
             Map<String, String> properties = new LinkedHashMap<>();
-            properties.put("hadoop.proxyuser." + user + ".hosts", "*");
-            properties.put("hadoop.proxyuser." + user + ".groups", "*");
+            properties.put(prefix + user + ".hosts", "*");
+            properties.put(prefix + user + ".groups", "*");
             return Collections.unmodifiableMap(properties);
         }
 
@@ -304,10 +312,12 @@ public interface ClusterStorage {
 
     /**
      * Hue on a cluster's primary node ({@link EmrHue}): the image it runs from, the memory its container gets, the port
-     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), and that {@code
-     * hue-ini} as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}).
+     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), that {@code hue-ini}
+     * as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), and the ports of the
+     * cluster's Livy and Oozie servers on that node, which its Spark notebook and Oozie editor reach, 0 where it runs
+     * none.
      */
-    record Hue(String image, int memoryMb, int port, String clusterIni) {
+    record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, int ooziePort) {
     }
 
     /**

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +33,13 @@ final class EmrHue {
     static final String HOST_LABEL = "emr-hue";
     /** Hue's port, "http://master public DNS:8888", unless the cluster's {@code hue-ini} moves it ({@link #port}). */
     static final int DEFAULT_PORT = 8888;
+    /**
+     * How long Hue may send nothing before Floci gives up a request to it: Hue's own bound, as its server kills a
+     * worker "silent for more than" 900 seconds (Hue 4.11.0's {@code rungunicornserver}), the only one a browser
+     * reaching Hue on the primary node meets on EMR. Hue answers the request that opens a Spark notebook session only
+     * once Livy has the session idle, which it waits about two minutes for.
+     */
+    static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(900);
     /** The section of {@code hue.ini} that holds the server's own settings, and the setting of its port in it. */
     static final String DESKTOP = "desktop";
     static final String HTTP_PORT = "http_port";
@@ -86,9 +94,11 @@ final class EmrHue {
      * cluster's own, in place of the one every container of Hue's image shares; its server on every address of the
      * primary node at {@link #DEFAULT_PORT}; and the cluster's HDFS, its NameNode and WebHDFS, and YARN, its
      * ResourceManager and JobHistory server, on the primary node, {@code host}, and its Spark History Server where
-     * {@code sparkHistory}, at the ports Floci's nodes give them.
+     * {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server, for Hue's Spark notebook, and
+     * its Oozie server, for Hue's Oozie editor, on that node at {@code livyPort} and {@code ooziePort}, each where it
+     * is not 0, as "To use the Hue Notebook for Spark, you must install Hue with Livy and Spark".
      */
-    static String flociIni(String host, String secret, boolean sparkHistory) {
+    static String flociIni(String host, String secret, boolean sparkHistory, int livyPort, int ooziePort) {
         String yarn = "http://" + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         StringBuilder ini = new StringBuilder()
                 .append("[").append(DESKTOP).append("]\n")
@@ -110,6 +120,12 @@ final class EmrHue {
         if (sparkHistory) {
             ini.append("spark_history_server_url=http://").append(host).append(':')
                     .append(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT).append('\n');
+        }
+        if (livyPort > 0) {
+            ini.append("[spark]\nlivy_server_url=http://").append(host).append(':').append(livyPort).append('\n');
+        }
+        if (ooziePort > 0) {
+            ini.append("[liboozie]\noozie_url=http://").append(host).append(':').append(ooziePort).append("/oozie\n");
         }
         return ini.toString();
     }

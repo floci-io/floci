@@ -30,6 +30,9 @@ SOURCES = {
     'services/cur/ParquetEmitterDockerNightlyIntegrationTest': 'import io.floci.aws.services.s3.S3Service;\n',
     'services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
+    'services/emr/EmrHueNightlyIntegrationTest': '',
+    'services/emr/EmrOozieNightlyIntegrationTest': '',
+    'services/emr/EmrZeppelinNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
 }
 E2E = sorted('io/floci/aws/' + name for name in SOURCES if name.endswith('DockerNightlyIntegrationTest'))
@@ -72,13 +75,16 @@ class SelectNightlyChecksTest(unittest.TestCase):
         groups = self.select()
         self.assertEqual(E2E, groups['docker-e2e'])
         self.assertEqual(['io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'], groups['docker-runner'])
+        self.assertEqual(['io/floci/aws/services/emr/EmrHueNightlyIntegrationTest',
+                          'io/floci/aws/services/emr/EmrOozieNightlyIntegrationTest',
+                          'io/floci/aws/services/emr/EmrZeppelinNightlyIntegrationTest'], groups['emr-apps'])
         self.assertEqual(['io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'], groups['standard'])
 
     def test_changingTheSelectorOrItsWorkflowRunsEveryCheck(self):
         for path in ('.github/workflows/nightly-checks.yml', '.github/ci/select-nightly-checks.sh',
                      '.github/ci/test_select_nightly_checks.py'):
             with self.subTest(path=path):
-                self.assertEqual(3, len(self.select({path: '+x'})))
+                self.assertEqual(4, len(self.select({path: '+x'})))
 
     def test_aServiceSelectsItsOwnChecks(self):
         self.assertEqual(['io/floci/aws/services/rds/RdsMysqlDockerNightlyIntegrationTest',

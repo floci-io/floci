@@ -25,6 +25,14 @@ class EmrOozieTest {
     }
 
     @Test
+    void aProxyUserMayActForAnyUserFromAnyHostAsOoziesProxyUserServiceNamesIt() {
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("oozie.service.ProxyUserService.proxyuser.hue.hosts", "*");
+        expected.put("oozie.service.ProxyUserService.proxyuser.hue.groups", "*");
+        assertEquals(expected, EmrOozie.proxyUser("hue"));
+    }
+
+    @Test
     void itRunsOnTheHadoopOfEveryReleaseWithOozieButEmr5s() {
         assertTrue(EmrOozie.takesHadoopOf("emr-7.5.0"));
         assertTrue(EmrOozie.takesHadoopOf("emr-6.14.0"));

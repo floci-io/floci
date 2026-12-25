@@ -205,7 +205,7 @@ starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/py
 # EmrClusterShrinkNightlyIntegrationTest a cluster shrink, EmrTrinoNightlyIntegrationTest a cluster's trino-cli
 # steps, EmrZeppelinNightlyIntegrationTest a cluster's Zeppelin server and its Spark interpreter,
 # EmrOozieNightlyIntegrationTest a cluster's Oozie server, the conversion of its packages and its workflow's actions,
-# and EmrHueNightlyIntegrationTest a cluster's Spark step, which Hue's job browser lists.
+# and EmrHueNightlyIntegrationTest a cluster's Spark step, which Hue's job browser lists, and its Livy server.
 starts EmrDockerRunnerNightlyIntegrationTest EmrHiveStepsNightlyIntegrationTest EmrServerlessCustomImageNightlyIntegrationTest \
     EmrFlociContainerNightlyIntegrationTest EmrPigStepsNightlyIntegrationTest EmrNotebookExecutionNightlyIntegrationTest \
     EmrAppUiNightlyIntegrationTest EmrClusterShrinkNightlyIntegrationTest EmrTrinoNightlyIntegrationTest \
@@ -225,9 +225,9 @@ starts EmrServerlessHiveDockerNightlyIntegrationTest EmrHiveStepsNightlyIntegrat
 # EmrTrinoNightlyIntegrationTest runs a cluster's Trino coordinator from the Trino project's image of emr-7.5.0's
 # Trino, 446, about 1 GB, from Docker Hub.
 starts EmrTrinoNightlyIntegrationTest && pull trinodb/trino:446
-# EmrHueNightlyIntegrationTest runs a cluster's Hue from the Hue project's image of emr-7.5.0's Hue, 4.11.0, about
-# 600 MB, from Docker Hub.
-starts EmrHueNightlyIntegrationTest && pull gethue/hue:4.11.0
+# EmrHueNightlyIntegrationTest and EmrOozieNightlyIntegrationTest run a cluster's Hue from the Hue project's image of
+# emr-7.5.0's Hue, 4.11.0, about 600 MB, from Docker Hub.
+starts EmrHueNightlyIntegrationTest EmrOozieNightlyIntegrationTest && pull gethue/hue:4.11.0
 # The nightly EmrServerlessSparkConnectNightlyIntegrationTest runs a session's Spark Connect server, and its client, in
 # the emr-7.13.0 image, 3.7 GB, the first release with sessions, and EmrServerlessDashboardNightlyIntegrationTest a job
 # run and a session in it, whose dashboards it opens.

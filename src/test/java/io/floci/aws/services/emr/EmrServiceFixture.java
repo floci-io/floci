@@ -676,10 +676,20 @@ final class EmrServiceFixture {
      * A new service on the same storage and clock, with Floci's Hue on at its defaults, and IAM enforcement as given.
      */
     EmrService withHue(boolean iamEnforced) {
+        return withHue(false, false, iamEnforced);
+    }
+
+    /**
+     * A new service on the same storage and clock, with Floci's Hue on at its defaults, Floci's Livy too where {@code
+     * livy}, Floci's Oozie where {@code oozie}, and IAM enforcement as given.
+     */
+    EmrService withHue(boolean livy, boolean oozie, boolean iamEnforced) {
         return withEnabled(iamEnforced, config -> {
             when(config.services().emr().hue().enabled()).thenReturn(true);
             when(config.services().emr().hue().image()).thenReturn("gethue/hue:%s");
             when(config.services().emr().hue().memoryMb()).thenReturn(1024);
+            when(config.services().emr().livy().enabled()).thenReturn(livy);
+            when(config.services().emr().oozie().enabled()).thenReturn(oozie);
         });
     }
 
