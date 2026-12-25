@@ -249,8 +249,10 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
                 + " \"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}}").statusCode(200);
 
         cloudFormation(stack, "UpdateStack",
-                GLOBAL_TABLE_TEMPLATE.replace("\"Resources\"", conditions + "\"Resources\"").formatted(table, omitted,
-                        ",\n\"Other\": {\"Type\": \"AWS::SQS::Queue\"}"));
+                GLOBAL_TABLE_TEMPLATE.replace("\"Resources\"", conditions + "\"Resources\"")
+                        .replace("\"BillingMode\": \"PAY_PER_REQUEST\",",
+                                "\"BillingMode\": \"PAY_PER_REQUEST\", \"Tags\": [{\"Key\": \"k\", \"Value\": \"v\"}],")
+                        .formatted(table, omitted, ""));
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         describeContinuousBackups(table)
             .body("ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus",
