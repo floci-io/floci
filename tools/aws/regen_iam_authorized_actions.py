@@ -345,6 +345,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fetch_tagging_api_permissions
 from regen_partitions import latest_version, resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 import vendored_sources
@@ -387,7 +388,7 @@ API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/AP
 # the service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
 TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
 # The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from.
-BY_RESOURCE_TYPE_SIDES = ("tag", "untag")
+BY_RESOURCE_TYPE_SIDES = fetch_tagging_api_permissions.SIDES
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -6409,19 +6410,20 @@ def tagging_api_per_entry(documents: list[dict], permissions: dict | None) -> di
     resource, so the entry names none: it names the side of src/main/resources/aws/iam-tagging-api-actions.json the
     handler reads for each resource's type (`byResourceType`), the tag side for TagResources and the untag side for
     UntagResources, and the handler answers a denial in that resource's entry of `FailedResourcesMap`. Given where the
-    reference lists the operation in the `tag` namespace and its sentence names the operation's own action."""
+    reference lists the operation in the namespace of the pages' own actions and the sentence names its own action."""
     if not permissions:
         return {}
-    listed = {operation.get("Name") for document in documents if document.get("Name") == "tag"
+    own = fetch_tagging_api_permissions.own_namespace(permissions)
+    listed = {operation.get("Name") for document in documents if document.get("Name") == own
               for operation in document.get("Operations") or []}
     found: dict[str, dict[str, list[dict]]] = {}
     for entry in permissions.get("operations") or []:
         operation = entry.get("operation")
-        if operation not in listed or entry.get("action") != f"tag:{operation}" \
-                or f"the tag:{operation} permission" not in entry.get("sentence", "") \
+        if operation not in listed or entry["action"] != f"{own}:{operation}" \
+                or f"the {entry['action']} permission" not in entry.get("sentence", "") \
                 or entry.get("side") not in BY_RESOURCE_TYPE_SIDES:
             continue
-        found.setdefault("tag", {})[operation] = [{"byResourceType": entry["side"]}]
+        found.setdefault(own, {})[operation] = [{"byResourceType": entry["side"]}]
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
@@ -8129,7 +8131,6 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             tagging_api_permissions = load_tagging_api_permissions()
             if args.source_dir is None and tagging_api_permissions is not None:
-                import fetch_tagging_api_permissions
                 if fetch_tagging_api_permissions.stale(tagging_api_permissions,
                                                        *fetch_tagging_api_permissions.fetch_all()):
                     print(f"error: {TAGGING_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Resource "

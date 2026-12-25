@@ -89,12 +89,12 @@ ARN_FORMATS = {
 }
 
 PERMISSIONS = {"operations": [
-    {"operation": "TagResources", "side": "tag",
+    {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
      "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:TagResources", "ec2:CreateTags"]},
      "also": [{"namespace": "s3", "type": "bucket", "action": "s3:GetBucketTagging",
                "sentence": "For example, to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging "
                            "permission."}]},
-    {"operation": "UntagResources", "side": "untag",
+    {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
      "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:UntagResources", "ec2:DeleteTags"]},
      "also": [{"namespace": "glue", "type": "connection", "action": "glue:GetConnection",
                "sentence": "For example, to untag AWS Glue Connection, you must also have the glue:GetConnection "
@@ -123,7 +123,7 @@ def built() -> dict:
 def example(side: str, permission: str, kind: str) -> dict:
     """A page of the tagging API whose example gives `permission` for its side, on a resource of type `kind`."""
     operation = {"tag": "TagResources", "untag": "UntagResources"}[side]
-    return {"operation": operation, "side": side, "also": [],
+    return {"operation": operation, "action": f"tag:{operation}", "side": side, "also": [],
             "example": {"namespace": permission.split(":", 1)[0], "type": kind,
                         "permissions": [f"tag:{operation}", permission]}}
 
@@ -324,10 +324,16 @@ def test_check_fails_when_the_vendored_source_s_example_no_longer_holds(built):
 def test_the_tagging_api_s_own_namespace_is_no_owning_service(built):
     """An ARN in the tagging API's own namespace names no service the API tags, so the file gives it no entry, and a
     file that does is refused."""
-    assert g.TAGGING_API_NAMESPACE not in built["namespaces"]
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["tag"] = {"*": {"tag": "tag:TagResources", "untag": "tag:UntagResources"}}
-    assert any("tagging API's own namespace" in problem for problem in g.validate(edited))
+    given = inputs()
+    given["arnFormats"]["tag"] = {}
+    documents = [*DOCUMENTS, document("tag", [action("TagResources"), action("UntagResources")])]
+    assert g.build(documents, "test", given)[0]["undecided"] == built["undecided"]
+    problem = "tag is the tagging API's own namespace, which owns no taggable resource"
+    assert problem not in g.derive(built, inputs())
+    for key, entry in (("namespaces", {"tag": "tag:TagResources"}), ("undecided", ["tag:TagResources"])):
+        edited = copy.deepcopy(built)
+        edited[key]["tag"] = {"*": entry}
+        assert problem in g.derive(edited, inputs())
 
 
 def test_validate_refuses_what_the_loader_cannot_use(built):

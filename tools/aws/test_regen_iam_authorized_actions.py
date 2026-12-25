@@ -1235,6 +1235,15 @@ def test_each_tagging_api_write_needs_on_each_entry_the_owning_service_s_action_
         "UntagResources": [{"byResourceType": "untag"}]}}
 
 
+def test_a_tagging_api_write_s_row_has_the_namespace_of_the_action_its_page_names():
+    renamed = json.loads(json.dumps(TAGGING_API_PERMISSIONS).replace("tag:", "tagging:"))
+    reference = service("tagging", {"TagResources": ["tagging:TagResources"],
+                                    "UntagResources": ["tagging:UntagResources"]}, ["TagResources", "UntagResources"])
+    assert r.tagging_api_per_entry([reference], renamed) == {"tagging": {
+        "TagResources": [{"byResourceType": "tag"}], "UntagResources": [{"byResourceType": "untag"}]}}
+    assert r.tagging_api_per_entry([TAGGING_API], renamed) == {}
+
+
 def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_of_the_tagging_api_table():
     vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     baseline = r.validate(vendored, [])

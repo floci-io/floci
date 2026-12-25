@@ -49,6 +49,7 @@ API_PAGE = "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReferenc
 # tagging actions for TagResources and its untagging actions for UntagResources. The side is the operation's own, not a
 # reading of its page's words.
 OPERATIONS = {"TagResources": "tag", "UntagResources": "untag"}
+SIDES = tuple(OPERATIONS.values())
 SOURCES = tuple(API_PAGE.format(operation=operation) for operation in OPERATIONS)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
@@ -161,6 +162,16 @@ def _parse_operation(operation: str, page: str) -> dict:
             "example": {"resource": example.group("resource"), "permissions": following,
                         "sentence": example.group(0)},
             "also": also}
+
+
+def own_namespace(permissions: dict) -> str:
+    """The tagging API's own IAM namespace, the one of the action each page names as its operation's own, from the
+    vendored file (`permissions`): the authorized-actions generator keys the operations' rows by it, and the tagging
+    API actions generator gives it no entry."""
+    found = {entry["action"].split(":", 1)[0] for entry in permissions["operations"]}
+    if len(found) != 1:
+        raise ValueError(f"the pages' operations have actions of their own in {sorted(found)}, not in one namespace")
+    return found.pop()
 
 
 def _namespaces(page: str, operation: str) -> set[str]:

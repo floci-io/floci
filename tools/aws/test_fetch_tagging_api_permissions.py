@@ -105,6 +105,17 @@ def test_a_resource_s_namespace_and_type_come_from_the_service_reference_of_the_
         "ec2", "instance")
 
 
+def test_the_tagging_api_s_own_namespace_is_the_one_of_the_actions_its_pages_name_as_their_operations_own():
+    permissions = f.build(PAGES.__getitem__)
+    assert f.own_namespace(permissions) == "tag"
+    for entry in permissions["operations"]:
+        entry["action"] = entry["action"].replace("tag:", "tagging:")
+    assert f.own_namespace(permissions) == "tagging"
+    permissions["operations"][0]["action"] = "tag:TagResources"
+    with pytest.raises(ValueError, match="not in one namespace"):
+        f.own_namespace(permissions)
+
+
 def test_a_page_without_its_minimum_permissions_is_refused():
     with pytest.raises(ValueError, match="no Minimum permissions section"):
         f.read_operation("TagResources", "<div id=\"main-col-body\"><h2>Request Syntax</h2></div>",

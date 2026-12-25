@@ -72,13 +72,9 @@ REQUEST_KEYS = fetch_tagging_api_request_keys.OUTPUT
 REQUEST_TAG_KEYS = fetch_tagging_api_request_keys.REQUEST_TAG_KEYS
 ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9-]+$")
-SIDES = ("tag", "untag")
+SIDES = fetch_tagging_api_permissions.SIDES
 ANY_TYPE = "*"
 ENTRY_KEYS = {*SIDES, "requestKeys"}
-
-# The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API tags,
-# so the file gives it no entry.
-TAGGING_API_NAMESPACE = "tag"
 
 
 # --------------------------------------------------------------------------- #
@@ -154,11 +150,11 @@ def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dic
     arn_formats = inputs["arnFormats"]
     by_namespace = _documents_by_namespace(documents)
     sides, problems = fetch_tagging_api_request_keys.action_sides(inputs["permissions"])
+    # An ARN of the tagging API's own namespace names a resource of no service the API tags.
+    own = fetch_tagging_api_permissions.own_namespace(inputs["permissions"])
     result: dict[str, dict[str, dict]] = {}
     undecided: dict[str, dict[str, list[str]]] = {}
-    for namespace in sorted(set(arn_formats) & set(by_namespace)):
-        if namespace == TAGGING_API_NAMESPACE:
-            continue
+    for namespace in sorted((set(arn_formats) & set(by_namespace)) - {own}):
         document = by_namespace[namespace]
         by_type, unsided, partly = tagging_actions(namespace, document, sides, set(arn_formats[namespace]))
         problems += partly
@@ -221,9 +217,6 @@ def validate(document: dict) -> list[str]:
     if not isinstance(document.get("undecided"), dict):
         problems.append("the file has no undecided")
     for namespace, entries in document["namespaces"].items():
-        if namespace == TAGGING_API_NAMESPACE:
-            problems.append(f"{namespace} is the tagging API's own namespace, which owns no taggable resource")
-            continue
         if not NAMESPACE_RE.match(namespace) or not isinstance(entries, dict) or not entries:
             problems.append(f"{namespace} is no namespace with types")
             continue
@@ -268,6 +261,9 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
     arn_formats, permissions = inputs["arnFormats"], inputs["permissions"]
     sides, problems = fetch_tagging_api_request_keys.action_sides(permissions)
     namespaces, undecided = document["namespaces"], document["undecided"]
+    own = fetch_tagging_api_permissions.own_namespace(permissions)
+    if own in namespaces or own in undecided:
+        problems.append(f"{own} is the tagging API's own namespace, which owns no taggable resource")
     problems += [f"{namespace}'s tagging actions name no type, so they are checked on no ARN, which an entry does not "
                  f"say" for namespace, kinds in namespaces.items() if ANY_TYPE in kinds]
     problems += [f"{namespace} {kind} is no type the request resources table gives: run make "
