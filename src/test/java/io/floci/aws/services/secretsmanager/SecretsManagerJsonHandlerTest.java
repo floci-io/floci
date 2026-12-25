@@ -459,6 +459,29 @@ class SecretsManagerJsonHandlerTest {
         assertThat(ex.getErrorCode(), is("InvalidParameterException"));
     }
 
+    /**
+     * A JSON null is how a caller sends a key it has none of, and the reader this handler uses answers a
+     * missing or null node as no value, so {@code "Key": null} is the missing key rather than a key whose
+     * name is the word null, which the enum check would have reported as an unlisted value.
+     */
+    @Test
+    void listSecretsRejectsANullFilterKeyAsAMissingOne() {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().putNull("Key").putArray("Values").add("x");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+    }
+
+    /** An empty key is a value the request does carry, and the Filter reference holds no such value. */
+    @Test
+    void listSecretsRejectsAnEmptyFilterKeyAsAnUnlistedOne() {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().put("Key", "").putArray("Values").add("x");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), containsString("Value '' at 'filters.1.member.key'"));
+    }
+
     @Test
     void batchGetSecretValue() {
         ObjectNode createReq1 = MAPPER.createObjectNode();

@@ -548,8 +548,9 @@ public class SecretsManagerJsonHandler {
 
     /**
      * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. A filter
-     * that carries no key is an invalid parameter, whereas a key outside the Filter reference breaks the
-     * shape's own constraint, which is what AWS's validation layer reports.
+     * whose key is absent or {@code null} is an invalid parameter, whereas a key the request does carry, but
+     * which is outside the Filter reference, breaks the shape's own constraint, which is what AWS's
+     * validation layer reports.
      */
     private List<SecretsManagerService.Filter> parseFilters(JsonNode request) {
         List<SecretsManagerService.Filter> filters = new ArrayList<>();
@@ -558,8 +559,8 @@ public class SecretsManagerJsonHandler {
             int position = 0;
             for (JsonNode f : filtersNode) {
                 position++;
-                String key = JsonNodes.asText(f.path("Key"));
-                if (key.isBlank()) {
+                String key = JsonNodes.asText(f.path("Key"), null);
+                if (key == null) {
                     throw new AwsException("InvalidParameterException", "Invalid filter key.", 400);
                 }
                 if (!FILTER_KEYS.contains(key)) {
