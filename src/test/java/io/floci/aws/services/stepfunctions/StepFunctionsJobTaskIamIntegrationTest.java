@@ -722,11 +722,12 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     /**
-     * The service ARN's own cluster is not what {@code UpdateService} reads: the task acts on the service of that name
-     * in the request's cluster. The request names both, so the task needs the action on both, as the direct call does.
+     * A task may name the service of one cluster by its ARN and give another cluster. The request names both services
+     * of that name, so it needs the action on both, as the direct call does, and then finds none: the service whose
+     * ARN it gives is not in the cluster it gives.
      */
     @Test
-    void updateServiceIsEvaluatedOnTheServiceItActsOn() throws Exception {
+    void updateServiceIsEvaluatedOnTheServicesItNamesAndActsOnlyOnAServiceOfItsCluster() throws Exception {
         String family = family();
         String named = ecsCluster();
         String other = ecsCluster();
@@ -739,17 +740,21 @@ class StepFunctionsJobTaskIamIntegrationTest {
         Response refused = terminal(start(machine(task, role(STATES_TRUST, allow(inNamed, "ecs:UpdateService"))), "{}"));
         assertFailed(refused, "Ecs.AccessDeniedException");
         assertTrue(refused.jsonPath().getString("cause").contains(inOther), refused.asString());
-        assertEquals(0, desiredCount(other, name));
 
-        Response onlyActedOn = terminal(start(machine(task, role(STATES_TRUST, allow(inOther, "ecs:UpdateService"))),
+        Response onlyOther = terminal(start(machine(task, role(STATES_TRUST, allow(inOther, "ecs:UpdateService"))), "{}"));
+        assertFailed(onlyOther, "Ecs.AccessDeniedException");
+        assertTrue(onlyOther.jsonPath().getString("cause").contains(inNamed), onlyOther.asString());
+
+        String both = role(STATES_TRUST, policy(List.of(Map.of("Effect", "Allow",
+                "Action", List.of("ecs:UpdateService"), "Resource", List.of(inNamed, inOther)))));
+        assertFailed(terminal(start(machine(task, both), "{}")), "Ecs.ServiceNotFoundException");
+        assertEquals(0, desiredCount(other, name));
+        assertEquals(0, desiredCount(named, name));
+
+        Map<String, Object> matching = task("aws-sdk:ecs:updateService",
+                Map.of("Cluster", other, "Service", inOther, "DesiredCount", 1));
+        Response allowed = terminal(start(machine(matching, role(STATES_TRUST, allow(inOther, "ecs:UpdateService"))),
                 "{}"));
-        assertFailed(onlyActedOn, "Ecs.AccessDeniedException");
-        assertTrue(onlyActedOn.jsonPath().getString("cause").contains(inNamed), onlyActedOn.asString());
-        assertEquals(0, desiredCount(other, name));
-
-        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
-                policy(List.of(Map.of("Effect", "Allow", "Action", List.of("ecs:UpdateService"),
-                        "Resource", List.of(inNamed, inOther)))))), "{}"));
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
         assertEquals(1, desiredCount(other, name));
         assertEquals(0, desiredCount(named, name));

@@ -139,6 +139,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final Logger LOG = Logger.getLogger(EcsService.class);
     private static final ObjectMapper IDENTITY_DOCUMENT_JSON = JacksonConfig.jsonMapper();
     private static final String DEFAULT_CLUSTER = "default";
+    private static final String SERVICE_NOT_FOUND = "Service not found.";
+    /** What DeleteService says of a service that does not exist: AWS leaves the message empty. */
+    private static final String NO_SERVICE_TO_DELETE = "";
 
     private final RegionResolver regionResolver;
     private final EcsContainerManager containerManager;
@@ -3397,7 +3400,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                                                  Map<String, Object> deploymentConfiguration,
                                                                  String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
-        String name = extractServiceName(serviceName);
+        String name = resolveServiceOrThrow(cluster.getClusterName(), serviceName, region).getServiceName();
         String key = serviceKey(region, cluster.getClusterName(), name);
         synchronized (serviceLock(key)) {
             EcsServiceModel svc = services.get(key);
@@ -3419,7 +3422,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public EcsServiceModel updateService(UpdateServiceRequest request, String region) {
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
 
-        String serviceName = extractServiceName(request.getService());
+        String serviceName = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region)
+                .getServiceName();
         boolean forceNewDeployment = request.isForceNewDeployment();
 
         String key = serviceKey(region, cluster.getClusterName(), serviceName);
@@ -3729,17 +3733,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return serviceLocks[Math.floorMod(key.hashCode(), SERVICE_LOCK_STRIPES)];
     }
 
-    public EcsServiceModel deleteService(String clusterRef, String serviceName, boolean force, String region) {
+    public EcsServiceModel deleteService(String clusterRef, String serviceRef, boolean force, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
-
-        serviceName = extractServiceName(serviceName);
-
+        String serviceName = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region, NO_SERVICE_TO_DELETE)
+                .getServiceName();
         String key = serviceKey(region, cluster.getClusterName(), serviceName);
         synchronized (serviceLock(key)) {
             EcsServiceModel svc = services.get(key);
             if (svc == null) {
-                // AWS answers DeleteService on a missing service with an empty message
-                throw new AwsException("ServiceNotFoundException", "", 400);
+                throw serviceNotFound(NO_SERVICE_TO_DELETE);
             }
             if ("INACTIVE".equals(svc.getStatus())) {
                 return svc;
@@ -7037,7 +7039,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static AwsException serviceNotFound() {
-        return new AwsException("ServiceNotFoundException", "Service not found.", 400);
+        return serviceNotFound(SERVICE_NOT_FOUND);
+    }
+
+    private static AwsException serviceNotFound(String message) {
+        return new AwsException("ServiceNotFoundException", message, 400);
     }
 
     private static AwsException taskDefinitionNotFound() {
@@ -7262,9 +7268,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private EcsServiceModel resolveServiceOrThrow(String clusterName, String serviceId, String region) {
+        return resolveServiceOrThrow(clusterName, serviceId, region, SERVICE_NOT_FOUND);
+    }
+
+    private EcsServiceModel resolveServiceOrThrow(String clusterName, String serviceId, String region,
+                                                  String notFoundMessage) {
         EcsServiceModel svc = resolveService(clusterName, serviceId, region);
         if (svc == null) {
-            throw serviceNotFound();
+            throw serviceNotFound(notFoundMessage);
         }
         return svc;
     }
