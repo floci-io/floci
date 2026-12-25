@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,8 +11,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.parameterValue;
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -113,6 +116,61 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
             .body("{\"TableName\":\"" + tableName + "\"}")
         .when().post("/").then().statusCode(400)
             .body("__type", containsString("ResourceNotFoundException"));
+    }
+
+    @Test
+    void aFailedUpdatePutsTheGlobalTableBack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String tableName = "gt-rollback-table-" + suffix;
+        String stackName = "gt-rollback-stack-" + suffix;
+        String timeToLive = """
+                "TimeToLiveSpecification": {"AttributeName": "expires", "Enabled": true},""";
+        String recovery = """
+                , "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}""";
+        try {
+            CfnRequests.deploy("CreateStack", stackName,
+                    rollbackTemplate(tableName, timeToLive, recovery, "us-west-2", ""), CFN_AUTH, "CREATE_COMPLETE");
+
+            CfnRequests.deploy("UpdateStack", stackName,
+                    rollbackTemplate(tableName, "", "", "eu-west-1", """
+                            ,"Broken": {"Type": "AWS::SecretsManager::Secret", "DependsOn": "Orders",
+                              "Properties": {"Name": "gt-rollback-%s", "SecretString": "explicit",
+                                             "GenerateSecretString": {"PasswordLength": 32}}}""".formatted(suffix)),
+                    CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
+
+            String request = "{\"TableName\":\"" + tableName + "\"}";
+            ddb("DescribeTimeToLive", request).statusCode(200)
+                .body("TimeToLiveDescription.TimeToLiveStatus", equalTo("ENABLED"))
+                .body("TimeToLiveDescription.AttributeName", equalTo("expires"));
+            ddb("DescribeContinuousBackups", request).statusCode(200)
+                .body("ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus",
+                        equalTo("ENABLED"));
+            List<String> replicaRegions = describeTable(tableName).jsonPath().getList("Table.Replicas.RegionName");
+            assertEquals(Set.of("us-east-1", "us-west-2"), Set.copyOf(replicaRegions));
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
+    }
+
+    private static String rollbackTemplate(String tableName, String timeToLive, String recovery,
+                                           String replicaRegion, String extraResource) {
+        return """
+                {
+                  "Resources": {
+                    "Orders": {
+                      "Type": "AWS::DynamoDB::GlobalTable",
+                      "Properties": {
+                        "TableName": "%s",
+                        "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                        "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                        "BillingMode": "PAY_PER_REQUEST",
+                        %s
+                        "Replicas": [{"Region": "us-east-1"%s}, {"Region": "%s"}]
+                      }
+                    }%s
+                  }
+                }
+                """.formatted(tableName, timeToLive, recovery, replicaRegion, extraResource);
     }
 
     private void createStack(String stackName, String template) {

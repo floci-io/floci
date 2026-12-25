@@ -83,6 +83,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
     private static final String POINT_IN_TIME_RECOVERY = "PointInTimeRecoverySpecification";
+    private static final String REPLICA_REGIONS = "replicaRegions";
     private static final String DELETION_PROTECTION = "DeletionProtectionEnabled";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
     static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
@@ -358,7 +359,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
                     || desiredPolicy != null
                     && !desiredPolicy.equals(r.getAttributes().get(APPLIED_POLICY_ATTR)));
-            if (inPlaceUpdate && TABLE.equals(r.getResourceType())) {
+            if (inPlaceUpdate) {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
@@ -917,8 +918,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Keeps the tags, stream setting, TTL setting, active Kinesis streaming destinations and the
      * capacity of the table and its indexes the table has before an in-place update changes them, with
-     * the account and region that address it, and its resource policy when the update writes it, so {@link #rollbackUpdate} can put them back. Warm
-     * throughput is not kept, as it cannot be lowered.
+     * the account and region that address it, its resource policy when the update writes it, and the
+     * replica regions of a global table, so {@link #rollbackUpdate} can put them back. Warm throughput is
+     * not kept, as it cannot be lowered.
      */
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
                                              Map<String, String> tags, TimeToLive ttl, boolean kinesisManaged,
@@ -934,6 +936,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("streamViewType", table.getStreamViewType());
         snapshot.put("ttlEnabled", ttl.enabled());
         snapshot.put("ttlAttributeName", ttl.attributeName());
+        if (GLOBAL_TABLE.equals(r.getResourceType())) {
+            ArrayNode replicaRegions = snapshot.putArray(REPLICA_REGIONS);
+            table.getReplicaRegions().forEach(replicaRegions::add);
+        }
         if (recoveryManaged) {
             snapshot.putObject(POINT_IN_TIME_RECOVERY)
                     .put("enabled", table.isPointInTimeRecoveryEnabled())
@@ -1091,6 +1097,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
         }
 
+        if (snapshot.has(REPLICA_REGIONS)) {
+            List<String> priorRegions = new ArrayList<>();
+            snapshot.path(REPLICA_REGIONS).forEach(replicaRegion -> priorRegions.add(JsonNodes.asText(replicaRegion)));
+            reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), priorRegions);
+        }
+
         publishStreamArn(resource, table);
         resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         return true;
@@ -1126,7 +1138,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // declares no other replica: DescribeTable then lists the home region as an ACTIVE replica,
         // the single-region global table AWS reports (and CDK TableV2 emits by default).
         dynamoDb.tables().ensureGlobalTable(scope, tableName);
-        List<String> existing = table.getReplicaRegions();
+        reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), declared);
+    }
+
+    private void reconcileReplicaRegions(Scope scope, String tableName, List<String> existing, List<String> declared) {
         List<String> toAdd = new ArrayList<>();
         for (String replicaRegion : declared) {
             if (!existing.contains(replicaRegion)) {

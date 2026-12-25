@@ -862,6 +862,25 @@ class DynamoDbCfnProvisionerTest {
     }
 
     @Test
+    void rollbackUpdateRestoresTheReplicaRegionsOfAGlobalTable() throws Exception {
+        TableDefinition before = table(false);
+        before.setReplicaRegions(new ArrayList<>(List.of("us-west-2")));
+        existingTable(before);
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"Replicas\":[{\"Region\":\"eu-west-1\"}]}"), updateCtx(TABLE_NAME));
+        TableDefinition after = table(false);
+        after.setReplicaRegions(new ArrayList<>(List.of("eu-west-1")));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(after);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2"), List.of("eu-west-1"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void rollbackUpdateThatFailsKeepsTheSnapshotForTheNextAttempt() throws Exception {
         existingTable(table(false));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
