@@ -9347,8 +9347,9 @@ def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, s
 @functools.cache
 def granted_in_other_accounts(page: Path = LAMBDA_CROSS_ACCOUNT) -> frozenset[str]:
     """The operations the Lambda guide's page on resource-based policies (`LAMBDA_CROSS_ACCOUNT`) lists as what a
-    function's own policy can grant another account, as it stands."""
-    return frozenset(f"lambda:{name}" for name in json.loads(page.read_text(encoding="utf-8"))["operations"])
+    function's own policy can grant another account, as it stands, in the namespace its policies name."""
+    guide = json.loads(page.read_text(encoding="utf-8"))
+    return frozenset(f"{guide['namespace']}:{name}" for name in guide["operations"])
 
 
 def granted_actions(operations: dict[str, dict]) -> frozenset[str]:

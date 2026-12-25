@@ -17,10 +17,15 @@ reference, or an action that is no operation of its own:
     ...
     + [InvokeFunctionUrl](urls-auth.md) (permission only)
 
+The list names each operation without its namespace. The page's example policies name actions with it:
+
+    "Action": "lambda:InvokeFunction"
+
 This script copies the two sentences and the whole list: `operations`, those with a page in the API reference, and
-`permissions`, those the page calls permission only. A page without either sentence, without the section, with no
-operation in its list, or with an item in neither form is refused, so a reworded page fails rather than leaving an
-operation out. Nothing in the output is written by hand.
+`permissions`, those the page calls permission only, with the `namespace` of the policies' actions. A page without
+either sentence, without the section, with no operation in its list, with an item in neither form, or whose policies do
+not name actions of one namespace is refused, so a reworded page fails rather than leaving an operation out. Nothing
+in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_lambda_cross_account_actions.py           # rewrite the vendored file
@@ -41,7 +46,7 @@ SOURCES = (PAGE,)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-cross-account-actions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("grants", "quote", "operations", "permissions")
+FIELDS = ("grants", "namespace", "quote", "operations", "permissions")
 
 GRANTS_RE = re.compile(r"With resource-based permissions policies, you can grant other AWS accounts[^.]*\.")
 SECTION_RE = re.compile(r"^## Supported API actions\n(?P<section>.*?)(?=^## |\Z)", re.S | re.M)
@@ -50,6 +55,19 @@ ITEM_RE = re.compile(r"^\+ (?P<item>.*)$", re.M)
 OPERATION_RE = re.compile(r"\[(?P<name>[A-Z][A-Za-z]+)\]\(https://docs\.aws\.amazon\.com/lambda/latest/api/"
                           r"API_(?P=name)\.html\)")
 PERMISSION_RE = re.compile(r"\[(?P<name>[A-Z][A-Za-z]+)\]\([^)]+\) \(permission only\)")
+# What a policy's statement gives as its action, one or a list of them, and each action in it.
+STATEMENT_ACTION_RE = re.compile(r'"Action"\s*:\s*("[^"]*"|\[[^\]]*\])')
+ACTION_RE = re.compile(r'"([^"]*)"')
+
+
+def namespace(page: str) -> str:
+    """The one namespace of the actions the page's policies name."""
+    actions = {action for given in STATEMENT_ACTION_RE.findall(page) for action in ACTION_RE.findall(given)}
+    found = {action.rpartition(":")[0] for action in actions}
+    if len(found) != 1 or "" in found:
+        raise ValueError(f"{PAGE} has policies naming {sorted(actions)}, not actions of one namespace: its examples "
+                         "changed")
+    return found.pop()
 
 
 def listed(page: str) -> dict:
@@ -86,10 +104,12 @@ def build(fetch) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What the Lambda Developer Guide says a function's resource-based policy can grant another "
-                    "account: the sentence saying it grants other accounts, the one introducing its list, the API "
-                    "operations it lists, and the actions it lists as permission only.",
+                    "account: the sentence saying it grants other accounts, the namespace of the actions its "
+                    "policies name, the sentence introducing its list, the API operations it lists, and the actions "
+                    "it lists as permission only.",
         },
         "grants": grants.group(0),
+        "namespace": namespace(page),
         **listed(page),
     }
 

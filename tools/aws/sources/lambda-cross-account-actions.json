@@ -4,10 +4,11 @@
       "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.md"
     ],
     "fetcher": "tools/aws/fetch_lambda_cross_account_actions.py",
-    "retrieved": "2026-12-23",
-    "note": "What the Lambda Developer Guide says a function's resource-based policy can grant another account: the sentence saying it grants other accounts, the one introducing its list, the API operations it lists, and the actions it lists as permission only."
+    "retrieved": "2026-12-25",
+    "note": "What the Lambda Developer Guide says a function's resource-based policy can grant another account: the sentence saying it grants other accounts, the namespace of the actions its policies name, the sentence introducing its list, the API operations it lists, and the actions it lists as permission only."
   },
   "grants": "With resource-based permissions policies, you can grant other AWS accounts, users, organizations, and AWS services access to your Lambda Event Functions.",
+  "namespace": "lambda",
   "quote": "The following Lambda API actions support resource-based policies",
   "operations": [
     "CreateAlias",
