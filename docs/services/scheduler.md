@@ -63,12 +63,19 @@ and the dead-letter body carry the same event. An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
 overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
-to its first 36 characters, in the configured `Group`. With IAM enforcement on, the schedule's `RoleArn` must
-be allowed the RunTask request as a direct call would be, `ecs:RunTask` and
-`iam:PassRole` on the roles the task runs with. A refusal is an
-`AccessDeniedException` and is not retried. A role that does not trust
+to its first 36 characters, in the configured `Group`. With IAM enforcement on, every templated target is called
+as the schedule's `RoleArn`, which must be allowed the operation the
+[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) says the
+target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
+function its ARN names, qualified by the version or alias it names), `sns:Publish`,
+`states:StartExecution` or `events:PutEvents` (each entry with its own `events:source` and `events:detail-type`) on
+the target. `tools/aws/fetch_scheduler_templated_targets.py` vendors those operations from the guide, with the
+`Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
+among the templated targets of the `events` namespace. An ECS target
+needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access
+denied code, as a universal target's does, and is not retried. A role that does not trust
 `scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
-runs no task and leaves nothing in the dead-letter queue. A Step Functions target starts
+delivers nothing and leaves nothing in the dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
@@ -159,7 +166,10 @@ body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true
 otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
-for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
+for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. With IAM enforcement on, the message
+is sent as the schedule's `RoleArn`, which must be allowed the action the guide's dead-letter queue page gives the
+role, `sqs:SendMessage`, on the queue, by the queue's policy when the queue is another account's; the same fetcher
+vendors that page's policy. Otherwise nothing is sent and the refusal is logged. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
 delivered or exhausted. The body holds the members of the target service's SDK
 request in alphabetical order, as AWS writes it: SQS `MessageBody`,

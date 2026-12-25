@@ -24,6 +24,9 @@ final class UniversalTargetServices {
     private static final Map<String, String> NAMESPACES = namespaces(DATA.path("namespaces"));
     private static final Map<String, Denial> DENIALS = denials(DATA.path("accessDenied"));
     private static final Map<String, List<String>> TEMPLATED = templated(DATA.path("templatedTargets"));
+    private static final Map<String, Map<String, String>> TEMPLATED_PARAMETERS =
+            templatedParameters(DATA.path("templatedParameters"));
+    private static final String DEAD_LETTER = deadLetter(DATA.path("deadLetter"));
 
     private UniversalTargetServices() {
     }
@@ -44,6 +47,27 @@ final class UniversalTargetServices {
             throw new IllegalArgumentException("Not one templated target action for the service " + targetService);
         }
         return actions.get(0);
+    }
+
+    /**
+     * The {@code service:action} of the templated target of an ARN's service, {@code targetService}, whose settings are
+     * in the schedule's Target {@code parametersMember}, such as {@code EventBridgeParameters}: the Scheduler guide
+     * lists that member under the target. It tells apart the templated targets of a service that has several,
+     * {@code eventbridge:putEvents} for an EventBridge bus against {@code eventbridgev2:putEvents} for a custom one.
+     */
+    static String templatedAction(String targetService, String parametersMember) {
+        String action = TEMPLATED_PARAMETERS.getOrDefault(targetService, Map.of()).get(parametersMember);
+        if (action == null) {
+            throw new IllegalArgumentException("No templated target action of the service " + targetService
+                    + " with the parameters " + parametersMember);
+        }
+        return action;
+    }
+
+    /** The IAM action the schedule's execution role needs to send a dead-letter message, {@code sqs:SendMessage}. */
+    static String deadLetterOperation() {
+        int colon = DEAD_LETTER.indexOf(':');
+        return operation(DEAD_LETTER.substring(0, colon), DEAD_LETTER.substring(colon + 1));
     }
 
     /** The error {@code service} refuses a caller with, its message writing the action as that service does. */
@@ -86,6 +110,26 @@ final class UniversalTargetServices {
             templated.put(entry.getKey(), actions);
         }
         return templated;
+    }
+
+    private static Map<String, Map<String, String>> templatedParameters(JsonNode node) {
+        Map<String, Map<String, String>> parameters = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            Map<String, String> actions = new HashMap<>();
+            for (Map.Entry<String, JsonNode> member : entry.getValue().properties()) {
+                actions.put(member.getKey(), member.getValue().asString());
+            }
+            parameters.put(entry.getKey(), actions);
+        }
+        return parameters;
+    }
+
+    private static String deadLetter(JsonNode node) {
+        String action = node.asString();
+        if (action.indexOf(':') < 1) {
+            throw new IllegalStateException("The universal target index gives no dead-letter action: " + action);
+        }
+        return action;
     }
 
     private static Map<String, Denial> denials(JsonNode node) {

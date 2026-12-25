@@ -76,7 +76,9 @@ import java.util.function.Supplier;
  * of a service that speaks an AWS JSON protocol goes to Floci's own endpoint as that service's request.
  * Mirrors the subset handled by
  * {@code EventBridgeInvoker} but using Scheduler's {@link Target} model (raw
- * {@code input} string, no JSONPath/template).
+ * {@code input} string, no JSONPath/template). Every target is called as the schedule's execution role: Scheduler
+ * must be able to assume it, and the role must be allowed the target's call, as the same request made directly
+ * would be ({@link SchedulerExecutionRole}), the operation a templated target calls read from the Scheduler guide.
  */
 @ApplicationScoped
 public class ScheduleInvoker {
@@ -191,6 +193,13 @@ public class ScheduleInvoker {
         TargetKind kind = TargetKind.of(target);
         String payload = templatedPayload(kind, schedule, input, scheduledAt);
         String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
+        // ECS checks its own RunTask request, in the ECS API's form; an unsupported target is refused below.
+        if (kind != TargetKind.UNSUPPORTED && kind != TargetKind.ECS_RUN_TASK) {
+            if (!assumesRole(schedule)) {
+                return templatedTargetRequest(schedule, kind, payload, executionId);
+            }
+            requireTemplated(schedule, kind, checkedRequest(schedule, kind, payload, executionId), targetRegion);
+        }
         switch (kind) {
             case SQS -> {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
@@ -283,9 +292,23 @@ public class ScheduleInvoker {
                 .replace(CONTEXT_ATTEMPT_NUMBER, String.valueOf(attemptNumber));
     }
 
-    /** The templated target types Floci delivers to, in the order their ARNs are recognised. */
+    /**
+     * The templated target types Floci delivers to, in the order their ARNs are recognised, each with the parameters
+     * member of the schedule's Target its delivery reads where its ARN's namespace has several templated targets, which
+     * the Scheduler guide lists under each ({@link UniversalTargetServices#templatedAction(String, String)}).
+     */
     private enum TargetKind {
-        SQS, LAMBDA, SNS, ECS_RUN_TASK, STEP_FUNCTIONS, EVENT_BRIDGE, UNSUPPORTED;
+        SQS, LAMBDA, SNS, ECS_RUN_TASK, STEP_FUNCTIONS, EVENT_BRIDGE(EventBridgeParameters.class), UNSUPPORTED;
+
+        private final Class<?> parameters;
+
+        TargetKind() {
+            this(null);
+        }
+
+        TargetKind(Class<?> parameters) {
+            this.parameters = parameters;
+        }
 
         static TargetKind of(Target target) {
             String arn = target.getArn();
@@ -528,13 +551,59 @@ public class ScheduleInvoker {
     private void requireAllowed(Schedule schedule, String serviceAction, JsonNode request, String region) {
         ServiceAction target = ServiceAction.of(serviceAction);
         String service = target.service();
-        String operation = UniversalTargetServices.operation(service, target.action());
-        // The check finds stored resources, such as a queue or a workgroup, in the account it runs as.
-        Optional<String> refusal = RequestScopes.callAs(schedule.getAccountId(), region,
-                () -> executionRole.refusal(schedule, operation, request, region));
+        requireAllowed(schedule, service, UniversalTargetServices.operation(service, target.action()), request, region);
+    }
+
+    /** {@link #requireAllowed} for a templated target, called with the operation the Scheduler guide gives it. */
+    private void requireTemplated(Schedule schedule, TargetKind kind, JsonNode request, String region) {
+        String namespace = AwsArnUtils.parse(schedule.getTarget().getArn()).service();
+        requireAllowed(schedule, kind.parameters == null
+                ? UniversalTargetServices.templatedAction(namespace)
+                : UniversalTargetServices.templatedAction(namespace, kind.parameters.getSimpleName()), request, region);
+    }
+
+    private void requireAllowed(Schedule schedule, String service, String operation, JsonNode request,
+                                String region) {
+        Optional<String> refusal = refusal(schedule, operation, request, region);
         if (refusal.isPresent()) {
             throw UniversalTargetServices.accessDenied(service, refusal.get());
         }
+    }
+
+    private Optional<String> refusal(Schedule schedule, String operation, JsonNode request, String region) {
+        // The check finds stored resources, such as a queue or a workgroup, in the account it runs as.
+        return RequestScopes.callAs(schedule.getAccountId(), region,
+                () -> executionRole.refusal(schedule, operation, request, region));
+    }
+
+    /**
+     * Why Scheduler may not send a dead-letter message, {@code body}, to the queue at {@code queueUrl} in
+     * {@code region}, or nothing when it may. AWS sends it as the schedule's execution role, as it delivers the
+     * target: Scheduler must be able to assume the role, and the role must be allowed the SendMessage request as
+     * the same request made directly would be, which a queue of another account allows only through its queue policy.
+     */
+    public Optional<String> deadLetterRefusal(Schedule schedule, String queueUrl, String body, String region) {
+        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
+        if (untrusted.isPresent()) {
+            return untrusted;
+        }
+        ObjectNode request = objectMapper.createObjectNode().put("QueueUrl", queueUrl).put("MessageBody", body);
+        return refusal(schedule, UniversalTargetServices.deadLetterOperation(), request, region);
+    }
+
+    /**
+     * The templated target's call as its API names the members, which is how the request it is authorized as is
+     * read: the SDK request Scheduler sends, in the API's own members where they differ (Step Functions'
+     * camelCase), as a universal target's is.
+     */
+    private JsonNode checkedRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
+        JsonNode sent;
+        try {
+            sent = objectMapper.readTree(templatedTargetRequest(schedule, kind, payload, executionId));
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Scheduler built a target request that is not JSON", e);
+        }
+        return kind == TargetKind.STEP_FUNCTIONS ? ApiShapeConverter.convert(sent, SDK_MEMBERS) : sent;
     }
 
     private record ServiceAction(String service, String action) {
