@@ -8,7 +8,7 @@
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
     "retrieved": "2026-12-25",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, and the backup page's example policies with an important note under them, copied as they stand."
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, the backup page's example policies with an important note under them, and the PartiQL and transactions pages' example policies with each statement's condition, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -224,5 +224,266 @@
         ]
       }
     ]
-  }
+  },
+  "examplePolicies": [
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
+      "examples": [
+        {
+          "heading": "Example: Allow all PartiQL for DynamoDB statements (Select/Insert/Update/Delete) on a table",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PartiQLInsert",
+                "dynamodb:PartiQLUpdate",
+                "dynamodb:PartiQLDelete",
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Music"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Allow PartiQL for DynamoDB select statements on a table",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Music"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Allow PartiQL for DynamoDB select statements on an index",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Music/index/index1"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Allow PartiQL for DynamoDB transactional statements only on a table",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PartiQLInsert",
+                "dynamodb:PartiQLUpdate",
+                "dynamodb:PartiQLDelete",
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Music"
+              ],
+              "condition": {
+                "StringEquals": {
+                  "dynamodb:EnclosingOperation": [
+                    "ExecuteTransaction"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "heading": "Example: Allow PartiQL for DynamoDB non-transactional reads and writes and block PartiQL transactional reads and writes transactional statements on a table.",
+          "statements": [
+            {
+              "effect": "Deny",
+              "actions": [
+                "dynamodb:PartiQLInsert",
+                "dynamodb:PartiQLUpdate",
+                "dynamodb:PartiQLDelete",
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Music"
+              ],
+              "condition": {
+                "StringEquals": {
+                  "dynamodb:EnclosingOperation": [
+                    "ExecuteTransaction"
+                  ]
+                }
+              }
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PartiQLInsert",
+                "dynamodb:PartiQLUpdate",
+                "dynamodb:PartiQLDelete",
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Music"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Allow select statements and deny full table scan statements in PartiQL for DynamoDB",
+          "statements": [
+            {
+              "effect": "Deny",
+              "actions": [
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/WatchList"
+              ],
+              "condition": {
+                "Bool": {
+                  "dynamodb:FullTableScan": [
+                    "true"
+                  ]
+                }
+              }
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PartiQLSelect"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/WatchList"
+              ],
+              "condition": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html",
+      "examples": [
+        {
+          "heading": "Example 1: Allow transactional operations",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:ConditionCheckItem",
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem",
+                "dynamodb:DeleteItem",
+                "dynamodb:GetItem"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/table04"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example 2: Allow only transactional operations",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:ConditionCheckItem",
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem",
+                "dynamodb:DeleteItem",
+                "dynamodb:GetItem"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/table04"
+              ],
+              "condition": {
+                "ForAnyValue:StringEquals": {
+                  "dynamodb:EnclosingOperation": [
+                    "TransactWriteItems",
+                    "TransactGetItems"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "heading": "Example 3: Allow nontransactional reads and writes, and block transactional reads and writes",
+          "statements": [
+            {
+              "effect": "Deny",
+              "actions": [
+                "dynamodb:ConditionCheckItem",
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem",
+                "dynamodb:DeleteItem",
+                "dynamodb:GetItem"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/table04"
+              ],
+              "condition": {
+                "ForAnyValue:StringEquals": {
+                  "dynamodb:EnclosingOperation": [
+                    "TransactWriteItems",
+                    "TransactGetItems"
+                  ]
+                }
+              }
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:PutItem",
+                "dynamodb:DeleteItem",
+                "dynamodb:GetItem",
+                "dynamodb:UpdateItem"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/table04"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example 4: Prevent information from being returned on a ConditionCheck failure",
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:ConditionCheckItem",
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem",
+                "dynamodb:DeleteItem",
+                "dynamodb:GetItem"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/table01"
+              ],
+              "condition": {
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": [
+                    "NONE"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

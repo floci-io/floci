@@ -2792,7 +2792,8 @@ class IamConditionContextResolverTest {
 
     /**
      * {@code dynamodb:ReturnConsumedCapacity} holds the {@code ReturnConsumedCapacity} an item operation names, as
-     * given, and is absent where it names none; a batch's is its every table's, and a transaction's is not its items'.
+     * given, and is absent where it names none; a batch's is its every table's, and a transaction's each of its items',
+     * which returns {@code NONE} on a failed condition where it asks for nothing.
      */
     @Test
     void returnConsumedCapacityIsTheMemberAsGivenAndAbsentWithout() {
@@ -2823,8 +2824,8 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> part = resolver.resolvePart("dynamodb", "dynamodb:PutItem",
                 "dynamodb:TransactWriteItems", transaction, body.path("TransactItems").path(0).path("Put"),
                 "us-east-1");
-        assertFalse(part.containsKey("dynamodb:ReturnConsumedCapacity"));
-        assertFalse(part.containsKey("dynamodb:ReturnValues"));
+        assertEquals(List.of("TOTAL"), part.get("dynamodb:ReturnConsumedCapacity"));
+        assertEquals(List.of("NONE"), part.get("dynamodb:ReturnValues"));
     }
 
     /**
@@ -2882,7 +2883,8 @@ class IamConditionContextResolverTest {
                 "arn:aws:dynamodb:us-east-1:111111111111:table/FgacTable", "us-east-1", "111111111111")
                 .getFirst().get("dynamodb:LeadingKeys"));
         assertEquals(List.of("USER_alice"), resolver.jsonPartConditions("dynamodb:PutItem",
-                "dynamodb:TransactWriteItems", json(item), "us-east-1", "111111111111").get("dynamodb:LeadingKeys"));
+                "dynamodb:TransactWriteItems", json(item), json("{\"TransactItems\":[]}"), "us-east-1",
+                "111111111111").get("dynamodb:LeadingKeys"));
     }
 
     /**

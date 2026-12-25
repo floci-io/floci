@@ -11,14 +11,27 @@ PARTIQL = ('<html><body><h1>IAM security policies with PartiQL for DynamoDB</h1>
                f'<li class="listitem"> <p>To {verb} items using PartiQL for DynamoDB, you must have '
                f'<code class="code">dynamodb:PartiQL{action}</code> permission on the table or index.</p> </li>'
                for verb, action in (("read", "Select"), ("insert", "Insert"), ("update", "Update"),
-                                    ("delete", "Delete"))) + '</ul></div><h2>Example</h2></body></html>')
+                                    ("delete", "Delete"))) + '</ul></div><h2>Example</h2>'
+           + '<h2 id="access-policy-example1">Example 1: Allow transactions only</h2> <pre class="programlisting">'
+           '<code class="json ">{ "Version":"2012-10-17", "Statement": [ { "Effect": "Allow", "Action": '
+           '[ "dynamodb:PartiQLInsert", "dynamodb:PartiQLSelect" ], "Resource": "*", "Condition": '
+           '{ "StringEquals": { "dynamodb:EnclosingOperation": "ExecuteTransaction" } } } ] }</code></pre>'
+           + '<h2 id="access-policy-example2">Example 2: Deny full table scans</h2> <pre class="programlisting">'
+           '<code class="json ">{ "Version":"2012-10-17", "Statement": [ { "Effect": "Deny", "Action": '
+           '"dynamodb:PartiQLSelect", "Resource": "*", "Condition": { "Bool": { "dynamodb:FullTableScan": '
+           '[ "true" ] } } } ] }</code></pre></body></html>')
 TRANSACTIONS = ('<html><body><p>You can use AWS Identity and Access Management (IAM) to restrict the actions.</p>'
                 '<p>Permissions for <code class="code">Put</code>, <code class="code">Update</code>, and '
                 '<code class="code">Get</code> actions are governed by the permissions used for the underlying '
                 '<code class="code">PutItem</code>, <code class="code">UpdateItem</code>, and '
                 '<code class="code">GetItem</code> operations. For the <code class="code">ConditionCheck</code> '
                 'action, you can use the <code class="code">dynamodb:ConditionCheckItem</code> permission in IAM '
-                'policies.</p><p>The following are examples.</p></body></html>')
+                'policies.</p><p>The following are examples.</p>'
+                '<h2 id="tx-example1">Example 1: Allow only transactional operations</h2> <pre '
+                'class="programlisting"><code class="json ">{ "Version":"2012-10-17", "Statement": [ { "Sid": "One", '
+                '"Effect": "Allow", "Action": "dynamodb:ConditionCheckItem", "Resource": "arn:aws:dynamodb:*:*:'
+                'table/t", "Condition": { "ForAnyValue:StringEquals": { "dynamodb:EnclosingOperation": '
+                '[ "TransactWriteItems" ] } } } ] }</code></pre></body></html>')
 BULK = ('<html><body><h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h2> <p>Bulk put items requires the '
         'following IAM actions. A minimum policy must include all five. The following table lists these actions.</p> '
         '<div class="table-container"><div class="table-contents"><table id="d0e1"><thead> <tr> <th>Action</th> '
@@ -112,6 +125,32 @@ def test_a_backup_page_whose_examples_changed_is_refused(page, refusal):
         f.read_policy_notes(page)
 
 
+def test_each_example_of_the_partiql_and_transactions_pages_gives_its_statements_as_they_stand():
+    assert f.read_examples(PARTIQL, f.PARTIQL_PAGE) == {"page": f.PARTIQL_PAGE, "examples": [
+        {"heading": "Example 1: Allow transactions only", "statements": [{
+            "effect": "Allow", "actions": ["dynamodb:PartiQLInsert", "dynamodb:PartiQLSelect"], "resources": ["*"],
+            "condition": {"StringEquals": {"dynamodb:EnclosingOperation": ["ExecuteTransaction"]}}}]},
+        {"heading": "Example 2: Deny full table scans", "statements": [{
+            "effect": "Deny", "actions": ["dynamodb:PartiQLSelect"], "resources": ["*"],
+            "condition": {"Bool": {"dynamodb:FullTableScan": ["true"]}}}]}]}
+    assert f.read_examples(TRANSACTIONS, f.TRANSACTIONS_PAGE)["examples"] == [
+        {"heading": "Example 1: Allow only transactional operations", "statements": [{
+            "effect": "Allow", "actions": ["dynamodb:ConditionCheckItem"],
+            "resources": ["arn:aws:dynamodb:*:*:table/t"],
+            "condition": {"ForAnyValue:StringEquals": {"dynamodb:EnclosingOperation": ["TransactWriteItems"]}}}]}]
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (TRANSACTIONS.replace('"Version":"2012-10-17",', '"Version":"2012-10-17"'), "that is not JSON"),
+    (TRANSACTIONS.replace('"Sid": "One",', '"NotAction": "x",'), "not an effect of actions"),
+    (TRANSACTIONS.replace("</code></pre>", '</code></pre><pre class="programlisting">{}</pre>'), "2 policies"),
+    (TRANSACTIONS.replace('<h2 id="tx-example1">', "<h3>"), "no example policy under a heading"),
+])
+def test_an_example_page_whose_examples_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_examples(page, f.TRANSACTIONS_PAGE)
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -127,3 +166,4 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'))
+    assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP)

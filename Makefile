@@ -1178,7 +1178,9 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
-	tools/aws/test_fetch_dynamodb_request_keys.py tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/test_fetch_dynamodb_request_keys.py tools/aws/sources/dynamodb-permissions.json \
+	tools/aws/fetch_dynamodb_permissions.py tools/aws/test_fetch_dynamodb_permissions.py \
+	tools/aws/fetch_ses_sending_conditions.py \
 	tools/aws/fetch_eks_conditions.py tools/aws/request_shapes.py tools/aws/vendored_sources.py \
 	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/test_vendored_sources.py tools/aws/requirements.txt \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py

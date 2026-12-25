@@ -6,6 +6,7 @@
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/indexed_read.rs",
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state.rs",
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/partiql.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/partiql/plans.rs",
       "https://api.github.com/repos/aws/aws-emulator/contents/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/ops"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_request_keys.py",
@@ -133,39 +134,72 @@
       }
     }
   },
+  "enclosing": {
+    "key": "dynamodb:EnclosingOperation",
+    "method": "within",
+    "type": "EnclosingOperation",
+    "names": {
+      "BatchExecuteStatement": "BatchExecuteStatement",
+      "ExecuteTransaction": "ExecuteTransaction",
+      "TransactGetItems": "TransactGetItems",
+      "TransactWriteItems": "TransactWriteItems"
+    }
+  },
+  "fullTableScan": {
+    "key": "dynamodb:FullTableScan",
+    "texts": {
+      "true": "true",
+      "false": "false"
+    },
+    "constructor": "of_statement",
+    "statements": {
+      "Delete": {
+        "scans": "unpinned",
+        "filter": "filter"
+      },
+      "Exists": {
+        "scans": "unpinned",
+        "filter": "filter",
+        "index": "index"
+      },
+      "Insert": {
+        "scans": false
+      },
+      "Select": {
+        "scans": "unpinned",
+        "filter": "filter",
+        "index": "index"
+      },
+      "Update": {
+        "scans": "unpinned",
+        "filter": "filter"
+      }
+    }
+  },
   "handlers": [
     {
       "file": "batch_execute_statement.rs",
       "operation": "BatchExecuteStatement",
-      "calls": [
-        {
-          "method": "returning",
-          "argument": "request.return_values_on_condition_check_failure.as_deref()"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "requested_capacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_statement",
           "statement": "Statement",
-          "parameters": "Parameters"
+          "parameters": "Parameters",
+          "within": "BatchExecuteStatement",
+          "calls": {
+            "returning": {
+              "partMember": "ReturnValuesOnConditionCheckFailure"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         }
       ]
     },
     {
       "file": "batch_get_item.rs",
       "operation": "BatchGetItem",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:BatchGetItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
       "selections": [
         {
           "constructor": "projected",
@@ -178,10 +212,15 @@
           }
         }
       ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:BatchGetItem",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "RequestItems.*.Keys.*"
           ]
@@ -191,18 +230,15 @@
     {
       "file": "batch_write_item.rs",
       "operation": "BatchWriteItem",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:BatchWriteItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:BatchWriteItem",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "RequestItems.*.*.DeleteRequest.Key",
             "RequestItems.*.*.PutRequest.Item"
@@ -213,24 +249,18 @@
     {
       "file": "delete_item.rs",
       "operation": "DeleteItem",
-      "calls": [
-        {
-          "method": "returning",
-          "argument": "input.return_values.as_deref()",
-          "action": "dynamodb:DeleteItem",
-          "member": "ReturnValues"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:DeleteItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:DeleteItem",
+          "calls": {
+            "returning": {
+              "member": "ReturnValues"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "Key"
           ]
@@ -240,67 +270,59 @@
     {
       "file": "execute_statement.rs",
       "operation": "ExecuteStatement",
-      "calls": [
-        {
-          "method": "returning",
-          "argument": "input.return_values_on_condition_check_failure.as_deref()",
-          "member": "ReturnValuesOnConditionCheckFailure"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_statement",
           "statement": "Statement",
-          "parameters": "Parameters"
+          "parameters": "Parameters",
+          "calls": {
+            "returning": {
+              "member": "ReturnValuesOnConditionCheckFailure"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         }
       ]
     },
     {
       "file": "execute_transaction.rs",
       "operation": "ExecuteTransaction",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "requested_capacity"
-        },
-        {
-          "method": "returning",
-          "argument": "entry.return_values_on_condition_check_failure.as_deref()"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "requested_capacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_statement",
           "statement": "Statement",
-          "parameters": "Parameters"
+          "parameters": "Parameters",
+          "kinds": [
+            "Select"
+          ],
+          "within": "ExecuteTransaction",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         },
         {
           "constructor": "of_statement",
           "statement": "Statement",
-          "parameters": "Parameters"
+          "parameters": "Parameters",
+          "within": "ExecuteTransaction",
+          "calls": {
+            "returning": {
+              "partMember": "ReturnValuesOnConditionCheckFailure"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         }
       ]
     },
     {
       "file": "get_item.rs",
       "operation": "GetItem",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:GetItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
       "selections": [
         {
           "constructor": "projected",
@@ -313,10 +335,15 @@
           }
         }
       ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:GetItem",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "Key"
           ]
@@ -326,24 +353,18 @@
     {
       "file": "put_item.rs",
       "operation": "PutItem",
-      "calls": [
-        {
-          "method": "returning",
-          "argument": "input.return_values.as_deref()",
-          "action": "dynamodb:PutItem",
-          "member": "ReturnValues"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:PutItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:PutItem",
+          "calls": {
+            "returning": {
+              "member": "ReturnValues"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "Item"
           ]
@@ -353,14 +374,6 @@
     {
       "file": "query.rs",
       "operation": "Query",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:Query",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
       "selections": [
         {
           "constructor": "selected",
@@ -379,7 +392,7 @@
           }
         }
       ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_values",
           "action": "dynamodb:Query",
@@ -390,6 +403,11 @@
               "ExpressionAttributeValues"
             ],
             "legacy": "KeyConditions"
+          },
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
           }
         }
       ]
@@ -397,14 +415,6 @@
     {
       "file": "scan.rs",
       "operation": "Scan",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:Scan",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
       "selections": [
         {
           "constructor": "selected",
@@ -423,42 +433,36 @@
           }
         }
       ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "whole_table",
-          "action": "dynamodb:Scan"
+          "action": "dynamodb:Scan",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         }
       ]
     },
     {
       "file": "search_vectors.rs",
       "operation": "SearchVectors",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:SearchVectors",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "whole_table",
-          "action": "dynamodb:SearchVectors"
+          "action": "dynamodb:SearchVectors",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         }
       ]
     },
     {
       "file": "transact_get_items.rs",
       "operation": "TransactGetItems",
-      "calls": [
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:GetItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
       "selections": [
         {
           "constructor": "projected",
@@ -470,10 +474,16 @@
           }
         }
       ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:GetItem",
+          "within": "TransactGetItems",
+          "calls": {
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "TransactItems.*.Get.Key"
           ]
@@ -483,17 +493,7 @@
     {
       "file": "transact_write_items.rs",
       "operation": "TransactWriteItems",
-      "calls": [
-        {
-          "method": "returning",
-          "argument": "requested.return_values_on_condition_check_failure()"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "requested_capacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "variants": [
@@ -533,31 +533,34 @@
                 "Key"
               ]
             }
-          ]
+          ],
+          "within": "TransactWriteItems",
+          "calls": {
+            "returning": {
+              "partMember": "ReturnValuesOnConditionCheckFailure"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          }
         }
       ]
     },
     {
       "file": "update_item.rs",
       "operation": "UpdateItem",
-      "calls": [
-        {
-          "method": "returning",
-          "argument": "input.return_values.as_deref()",
-          "action": "dynamodb:UpdateItem",
-          "member": "ReturnValues"
-        },
-        {
-          "method": "reporting_capacity",
-          "argument": "input.return_consumed_capacity.as_deref()",
-          "action": "dynamodb:UpdateItem",
-          "member": "ReturnConsumedCapacity"
-        }
-      ],
-      "addressing": [
+      "authorizations": [
         {
           "constructor": "of_maps",
           "action": "dynamodb:UpdateItem",
+          "calls": {
+            "returning": {
+              "member": "ReturnValues"
+            },
+            "reporting_capacity": {
+              "member": "ReturnConsumedCapacity"
+            }
+          },
           "maps": [
             "Key"
           ]

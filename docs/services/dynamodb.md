@@ -29,11 +29,12 @@ table of that name, the one DynamoDB acts on.
   developer guide's [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
   gives its kind: `Put` as `dynamodb:PutItem`, `Update` as `dynamodb:UpdateItem`, `Delete` as
   `dynamodb:DeleteItem`, `Get` as `dynamodb:GetItem` and `ConditionCheck` as `dynamodb:ConditionCheckItem`, with
-  `dynamodb:EnclosingOperation` naming the transaction.
+  the keys described under [IAM transaction and statement keys](#iam-transaction-and-statement-keys).
 - Each PartiQL statement of an `ExecuteStatement`, `BatchExecuteStatement` or `ExecuteTransaction` is checked as
   the action the [PartiQL IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html)
   gives its verb (`dynamodb:PartiQLSelect`, `PartiQLInsert`, `PartiQLUpdate`, `PartiQLDelete`) on the table or
-  index it names, as DynamoDB parses it; a transaction's with `dynamodb:EnclosingOperation` `ExecuteTransaction`.
+  index it names, as DynamoDB parses it; a batch's or a transaction's with the keys described under
+  [IAM transaction and statement keys](#iam-transaction-and-statement-keys).
   An `EXISTS` statement is checked as the
   [SELECT statement it evaluates](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html),
   and the index of a statement with `?` placeholders is read before they are bound. A request naming nothing is
@@ -56,12 +57,41 @@ table of that name, the one DynamoDB acts on.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB
-  condition key table records it: `ReturnValues` on a `PutItem`, `UpdateItem` or `DeleteItem`, `NONE` when the
-  request leaves it out, and `ReturnConsumedCapacity` on a `GetItem`, `BatchGetItem`, `BatchWriteItem`, `PutItem`,
-  `UpdateItem`, `DeleteItem`, `Query` or `Scan`, absent when the request leaves it out. A single-item write's
-  `ReturnValuesOnConditionCheckFailure` gives neither, and neither does a 2011-12-05 request. The items of a
-  transaction and the statements of a PartiQL request keep the keys described above; the transaction's
-  `ReturnConsumedCapacity` is not given to its items.
+  condition key table records it: `ReturnValues` on a `PutItem`, `UpdateItem` or `DeleteItem`, and on a PartiQL
+  `UPDATE` or `DELETE` its `ReturnValuesOnConditionCheckFailure`, `NONE` when the request leaves it out, and
+  `ReturnConsumedCapacity` on a `GetItem`, `BatchGetItem`, `BatchWriteItem`, `PutItem`, `UpdateItem`, `DeleteItem`,
+  `Query` or `Scan`, absent when the request leaves it out. A single-item write's
+  `ReturnValuesOnConditionCheckFailure` gives neither, and neither does a 2011-12-05 request.
+
+## IAM transaction and statement keys
+
+With IAM enforcement enabled, an item of a transaction and a statement of a batch or a transaction are checked with
+the keys
+[AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
+gives them, for the actions the Service Authorization Reference gives each key, as the generated DynamoDB condition
+key table records it:
+
+- `dynamodb:EnclosingOperation` names the operation it is performed inside: `TransactWriteItems`,
+  `TransactGetItems`, `ExecuteTransaction` or `BatchExecuteStatement`. A request of its own action gives none. The
+  Service Authorization Reference does not give the key to `dynamodb:ConditionCheckItem`; the
+  [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)'s
+  example allowing only transactional operations conditions it on the key, so a check carries it too.
+- An item of a `TransactWriteItems` gives its `ReturnValuesOnConditionCheckFailure` as `dynamodb:ReturnValues`,
+  `NONE` when it leaves it out, as does a PartiQL `UPDATE` or `DELETE` of a batch or a transaction. A
+  `StringEquals` condition on `NONE` therefore admits an item asking for nothing, and a `Null` condition finds the
+  key on every item.
+- An item of a `TransactWriteItems` or `TransactGetItems` gives the transaction's `ReturnConsumedCapacity` as
+  `dynamodb:ReturnConsumedCapacity`, absent when the transaction leaves it out.
+- A `Get` of a `TransactGetItems` gives its `dynamodb:Select` as [IAM selection](#iam-selection) describes.
+
+An item or a statement is read by the members botocore models it with alone; another member it carries is not read.
+
+`dynamodb:FullTableScan` tells whether a PartiQL `SELECT`, or a transaction's `EXISTS`, reads its whole table or
+index, as the emulator decides it: `false` when the top-level `AND` of its `WHERE` clause compares the partition key
+of the table, or of the index it reads, equal to a value, and `true` otherwise. The
+[PartiQL IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html)'s example denying
+full table scans conditions a Deny on `"Bool": {"dynamodb:FullTableScan": "true"}`. A statement on a table Floci does
+not find gives none.
 
 ## Supported Actions
 

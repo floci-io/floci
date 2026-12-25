@@ -26,14 +26,22 @@ authorizes:
     .reporting_capacity(input.return_consumed_capacity.as_deref()),
 
 This script reads the emulator's source, never running it: the methods of `RequestKeys` taking a request's parameter,
-the key `condition_context` gives the value each sets as and the default it sets where the request gives none, and, in
-each handler, every call of one of those methods with what it passes and, where the call is in the keys a handler
-passes the authorization with an action named as a literal, that action. What a call passes is spelled as botocore's
-DynamoDB model names it where it is a member of the handler's request (`input.return_values`, ReturnValues), as the
-emulator's Rust names it in snake case, and is kept as the emulator writes it otherwise (the parameter of a
-transaction's item, `requested.return_values_on_condition_check_failure()`). A source written otherwise than this
-reading reads is refused, so a changed emulator fails rather than giving a reading. Nothing in the output is written by
-hand.
+the key `condition_context` gives the value each sets as and the default it sets where the request gives none, and, at
+each place a handler passes the authorization its keys, the method each value is passed to, with what it passes: a
+member of the handler's request, as botocore's DynamoDB model names it (`input.return_values`, ReturnValues), or of
+the part of the request the place authorizes (a transaction's item,
+`requested.return_values_on_condition_check_failure()`, read through the method of the handler's own type giving each
+variant's field). A name is followed through its `let` binding, or, a parameter of its function, through what every
+call of the function passes it. A source written otherwise than this reading reads is refused, so a changed emulator
+fails rather than giving a reading. Nothing in the output is written by hand.
+
+The guide's PartiQL and transactions pages give `dynamodb:EnclosingOperation` as the operation a call is performed
+inside, and the PartiQL page `dynamodb:FullTableScan` as whether a statement reads its whole table. The emulator gives
+the first by the method of `RequestKeys` setting it (`within`), passed a variant of its own type, which a method of that
+type names (`EnclosingOperation::name`), and the second in the keys of a statement (`of_statement`), as its PartiQL
+planner decides it (`statement_scans_whole_source`: never for an INSERT, otherwise unless its filter pins the partition
+key of the source it reads, the index's own where it names one). This script reads both, and, at each place, the
+operation it is performed inside and the one kind of statement it narrows its statement to, if any.
 
 The guide gives `dynamodb:LeadingKeys` as the partition key values of the items a request reaches; the emulator says
 which, in `AddressedKeys`, the keys a handler passes its authorization:
@@ -48,7 +56,7 @@ each kind of statement reaches by (`addressed_keys`: the map an INSERT stores, t
 conjunction pins). This script reads those, each handler's call of a constructor with the members of its request it
 passes, and, for a handler authorizing each element of a request by its own action, the member each element's variant
 is read from, giving each path as botocore's model names it. The DynamoDB condition key table keeps the actions the
-Service Reference gives the key, each read where the part naming its table starts.
+Service Reference gives the key, a part's paths read from the part.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_dynamodb_request_keys.py           # rewrite the vendored file from the sources
@@ -81,11 +89,13 @@ INDEXED_READ = RAW + "state/indexed_read.rs"
 STATE = RAW + "state.rs"
 # The PartiQL module, with the action each kind of statement performs.
 PARTIQL = RAW + "state/partiql.rs"
+# The module planning a parsed statement, where whether a statement reads its whole source is decided.
+PLANS = RAW + "state/partiql/plans.rs"
 MODEL = Path("dynamodb/2012-08-10")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 # What the sources say, the fields a refresh compares; the date they were read on is no change.
-FIELDS = ("methods", "selections", "addressing", "handlers")
+FIELDS = ("methods", "selections", "addressing", "enclosing", "fullTableScan", "handlers")
 
 # A method of `RequestKeys` taking a parameter of the request, and the two ways it sets a value from it: the value it
 # is given or a default, and the value it is given or none.
@@ -168,9 +178,35 @@ TEXT_ARM_RE = re.compile(r"^\w+::(?P<type>\w+)\((?P<value>\w+)\)=>(?P<expression
 TEXT_FORMS = (re.compile(r"^Some\((?P<value>\w+)\.(?P<function>clone)\(\)\)$"),
               re.compile(r"^(?P<function>\w+)\((?P<value>\w+)\)\.ok\(\)$"),
               re.compile(r"^Some\((?:::)?(?P<function>(?:\w+::)*\w+)\((?P<value>\w+)\)\)$"))
-# An arm of a method of the handler's own giving, by the variant of `self`, a field of what it holds or a literal.
+# An arm of a method of the handler's own giving, by the variant of `self`, a field of what it holds, that field's
+# optional text, or a literal.
 FIELD_ARM_RE = re.compile(r"^Self::(?P<variant>\w+)\((?P<binding>\w+)\)=>&?(?P=binding)\.(?P<field>\w+)$")
+TEXT_FIELD_ARM_RE = re.compile(r"^Self::(?P<variant>\w+)\((?P<binding>\w+)\)=>(?P=binding)\.(?P<field>\w+)"
+                               r"\.as_deref\(\)$")
 LITERAL_ARM_RE = re.compile(r"^(?P<variants>Self::\w+\(_\)(?:\|Self::\w+\(_\))*)=>\"(?P<value>[^\"]+)\"$")
+# The method of `RequestKeys` setting the operation a call is performed inside, passed it whole, how it sets it, how
+# `condition_context` gives it, by a method of the operation's type, and an arm of that method.
+ENCLOSED_RE = re.compile(r"\bpub fn (?P<method>\w+)\(mut self, (?P<parameter>\w+): (?P<type>\w+)\) -> Self\b")
+ENCLOSED_SET_RE = re.compile(r"^self\.(?P<field>\w+)=Some\((?P<parameter>\w+)\);self$")
+ENCLOSED_CONTEXT_RE = re.compile(r"ifletSome\((?P<value>\w+)\)=keys\.(?P<field>\w+)\{context\.push\(\((?P<key>[A-Z_]+)"
+                                 r"\.to_string\(\),(?P=value)\.(?P<name>\w+)\(\)\.to_string\(\),?\)\);\}")
+UNIT_ARM_RE = re.compile(r"^Self::(?P<variant>\w+)=>\"(?P<value>[^\"]+)\"$")
+# How `condition_context` gives a boolean as a key, by the constant text of each answer.
+FLAG_CONTEXT_RE = re.compile(r"ifletSome\((?P<value>\w+)\)=keys\.(?P<field>\w+)\{context\.push\(\((?P<key>[A-Z_]+)"
+                             r"\.to_string\(\),if(?P=value)\{(?P<true>[A-Z_]+)\.to_string\(\)\}else\{(?P<false>[A-Z_]+)"
+                             r"\.to_string\(\)\},?\)\);\}")
+# Whether a statement reads its whole source: by its filter and the index it names, unless the filter pins the
+# partition key of that source, which the source's own function names; and an arm of the `match` on the statement.
+SCANS_RE = re.compile(r"^let(?P<scans>\w+)=\|(?P<filter>\w+):Option<&\w+>,(?P<index>\w+):Option<&str>\|\{letSome\("
+                      r"(?P<partition>\w+)\)=(?P<source>\w+)\((?P<table>\w+),(?P=index)\)else\{returntrue;\};!(?P=filter)"
+                      r"\.is_some_and\(\|(?P<each>\w+)\|(?P<pinning>\w+)\((?P=each)\)\.contains_key\(&(?P=partition)\)\)"
+                      r"\};match(?P<statement>\w+)\{(?P<arms>.*)\}$")
+SCANS_ARM_RE = re.compile(r"^(?P<variants>\w+::\w+\((?P<binding>_|\w+)\)(?:\|\w+::\w+\((?P=binding)\))*)=>\{?(?P<expression>"
+                          r"[^{}]+?)\}?$")
+SOURCE_KEY_RE = re.compile(r"^match(?P<index>\w+)\.and_then\(\|(?P<named>\w+)\|\w+\((?P<table>\w+),(?P=named)\)\)\{"
+                           r"Some\(\((?P<schema>\w+),_\)\)=>(?P=schema)\.iter\(\)\.find\(\|(?P<element>\w+)\|(?P=element)"
+                           r"\.key_type==\"HASH\"\)\.map\(\|(?P=element)\|(?P=element)\.attribute_name\.clone\(\)\),None=>"
+                           r"Some\((?P=table)\.partition_key_name\(\)\.to_string\(\)\),?\}$")
 # The authorization of a call, and how a `Query` passes the partitions its key condition addresses: each value the
 # partition attribute is compared equal to.
 DENIAL_RE = re.compile(r"\bauthorization::denial\w*\(")
@@ -587,6 +623,128 @@ def statement_actions(partiql: str, enum: str) -> dict[str, str]:
     return literal_arms(partiql, code, start, end, PARTIQL)
 
 
+def enclosings(source: str) -> dict:
+    """How the emulator gives the operation a call is performed inside as a key: the method of `RequestKeys` setting
+    it, passed the operation whole, the type of the operation, the key `condition_context` gives it as, and the text
+    each variant of the type gives, as the type's own method names it. Any other form is refused."""
+    code = masked(source)
+    names = constants(source, STRING_CONSTANT_RE)
+    start, end = body(code, r"\bfn condition_context\(", AUTHORIZATION)
+    given = {found.group("field"): found for found in ENCLOSED_CONTEXT_RE.finditer(compact(code[start:end]))}
+    found = []
+    for method in ENCLOSED_RE.finditer(code):
+        opening = code.index("{", method.end())
+        setting = ENCLOSED_SET_RE.match(compact(code[opening + 1:closing(code, opening)]))
+        if setting and setting.group("parameter") == method.group("parameter") and setting.group("field") in given:
+            found.append((method, given[setting.group("field")]))
+    if len(found) != 1 or found[0][1].group("key") not in names:
+        raise ValueError(f"{AUTHORIZATION}: {len(found)} methods of RequestKeys set the operation a call is performed "
+                         f"inside as condition_context gives a key, not one")
+    method, context = found[0]
+    owner = method.group("type")
+    start, end = body(code, rf"\bimpl {owner}\b", AUTHORIZATION)
+    start, end = body(code, rf"\bfn {context.group('name')}\(self\) -> &'static str", AUTHORIZATION, start, end)
+    text = compact(LITERAL_RE.sub(lambda each: each.group(0) if each.group(0)[0] in "\"'" else " ", source[start:end]))
+    texts_ = {}
+    for arm in matched_arms(text, AUTHORIZATION):
+        unit = UNIT_ARM_RE.match(arm)
+        if unit is None:
+            raise ValueError(f"{AUTHORIZATION}: {owner}::{context.group('name')} gives {arm}, which this reading does "
+                             f"not read")
+        texts_[unit.group("variant")] = unit.group("value")
+    start, end = body(code, rf"\benum {owner}\b", AUTHORIZATION)
+    if set(re.findall(r"\b([A-Z]\w*)\b", code[start:end])) != set(texts_):
+        raise ValueError(f"{AUTHORIZATION}: {owner}::{context.group('name')} names other operations than {owner}'s")
+    return {"key": names[context.group("key")], "method": method.group("method"), "type": owner,
+            "names": dict(sorted(texts_.items()))}
+
+
+def block_arms(text: str) -> list[str]:
+    """The arms of a `match` body without its whitespace, an arm ending at a comma or at the brace closing its own
+    block."""
+    arms, depth, start, block = [], 0, 0, False
+    for index, char in enumerate(text):
+        if char in PAIRS:
+            block = block or (depth == 0 and char == "{" and text[index - 2:index] == "=>")
+            depth += 1
+        elif char in PAIRS.values():
+            depth -= 1
+            if depth == 0 and char == "}" and block:
+                arms.append(text[start:index + 1])
+                start, block = index + 1, False
+        elif char == "," and depth == 0:
+            arms.append(text[start:index])
+            start = index + 1
+    arms.append(text[start:])
+    return [arm for arm in arms if arm]
+
+
+def full_table_scan(source: str, plans: str, statements_: dict) -> dict:
+    """How the emulator gives whether a statement reads its whole source as a key: the key, the text each answer
+    gives, the constructor of `RequestKeys` setting it from its own parameters, and, for each kind of statement, whether
+    it never does (`false`) or does unless its filter pins the partition key of its source (`unpinned`), with the
+    members of the statement its filter and the index it names are read from; the source's partition key the index's
+    own where the statement names one, the table's otherwise; and the pinning the same as the partitions a statement
+    addresses are read by. Any other form is refused."""
+    code = masked(source)
+    names = constants(source, STRING_CONSTANT_RE)
+    start, end = body(code, r"\bfn condition_context\(", AUTHORIZATION)
+    flags = {found.group("field"): found for found in FLAG_CONTEXT_RE.finditer(compact(code[start:end]))}
+    setters, pinning = [], set()
+    for constructor in CONSTRUCTOR_RE.finditer(code):
+        opening = code.index("{", constructor.end())
+        text = compact(code[opening + 1:closing(code, opening)])
+        statement_ = STATEMENT_RE.match(text)
+        if statement_:
+            pinning.add(statement_.group("equalities"))
+        for field, flag in flags.items():
+            set_by = re.search(rf"\b{field}:Some\((?P<function>\w+)\((?P<arguments>[^()]*)\)\)", text)
+            if set_by:
+                setters.append((constructor, flag, set_by))
+    if len(setters) != 1 or len(pinning) != 1:
+        raise ValueError(f"{AUTHORIZATION}: {len(setters)} constructors of RequestKeys set a boolean condition_context "
+                         f"gives as a key, not one")
+    constructor, flag, set_by = setters[0]
+    if set_by.group("arguments").split(",") != parameters(constructor.group("parameters")) \
+            or not {flag.group("key"), flag.group("true"), flag.group("false")} <= set(names):
+        raise ValueError(f"{AUTHORIZATION}: RequestKeys::{constructor.group('constructor')} sets the boolean otherwise "
+                         f"than from its own parameters, or condition_context gives it by no constant")
+    planned = masked(plans)
+    start, end = body(planned, rf"\bpub fn {set_by.group('function')}\(", PLANS)
+    scans = SCANS_RE.match(compact(planned[start:end]))
+    if scans is None or scans.group("pinning") != pinning.pop():
+        raise ValueError(f"{PLANS}: {set_by.group('function')} decides it otherwise than this reading reads")
+    start, end = body(planned, rf"\bpub fn {scans.group('source')}\(", PLANS)
+    if SOURCE_KEY_RE.match(compact(LITERAL_RE.sub(lambda each: each.group(0) if each.group(0)[0] in "\"'" else " ",
+                                                   plans[start:end]))) is None:
+        raise ValueError(f"{PLANS}: {scans.group('source')} gives a source's partition key otherwise than this reading "
+                         f"reads")
+    call = re.compile(rf"^{scans.group('scans')}\((?:(?P<given>\w+)\.(?P<filter>\w+)\.as_ref\(\)|Some\(&(?P<stated>\w+)"
+                      rf"\.(?P<required>\w+)\)),(?:(?P<named>\w+)\.(?P<index>\w+)\.as_deref\(\)|None)\)$")
+    found = {}
+    for arm in block_arms(scans.group("arms")):
+        each = SCANS_ARM_RE.match(arm)
+        decided = call.match(each.group("expression")) if each else None
+        binding = each.group("binding") if each else None
+        if each and each.group("expression") == "false":
+            entry = {"scans": False}
+        elif decided and binding in (decided.group("given"), decided.group("stated")) \
+                and decided.group("named") in (None, binding):
+            entry = {"scans": "unpinned", "filter": decided.group("filter") or decided.group("required")}
+            if decided.group("index"):
+                entry["index"] = decided.group("index")
+        else:
+            raise ValueError(f"{PLANS}: {set_by.group('function')} decides {arm}, which this reading does not read")
+        for variant in re.findall(r"::(\w+)\(", each.group("variants")):
+            found[variant] = entry
+    if set(found) != set(statements_):
+        raise ValueError(f"{PLANS}: {set_by.group('function')} decides other kinds of statement than of_statement "
+                         f"addresses")
+    return {"key": names[flag.group("key")], "texts": {"true": names[flag.group("true")],
+                                                       "false": names[flag.group("false")]},
+            "constructor": constructor.group("constructor"), "statements": dict(sorted(found.items()))}
+
+
 def literal_arms(source: str, code: str, start: int, end: int, where: str) -> dict[str, str]:
     """The literal a method of a `match` on `self` gives each variant, the method's body spanning `start` to `end`."""
     text = compact(LITERAL_RE.sub(lambda found: found.group(0) if found.group(0)[0] in "\"'" else " ",
@@ -689,23 +847,29 @@ def key_condition(code: str, fn_code: str, comparisons: str, where: str) -> dict
             "legacy": legacy.group("member")}
 
 
-def handler_addressing(source: str, reading: dict, where: str) -> list[dict]:
-    """Each place a handler passes the authorization the partitions its call addresses: the action it names, as a
-    literal, or each the variants of the value it dispatches on give; the constructor of `AddressedKeys` the keys are
-    built by, the keys or what they are carried from naming it; and what it is passed: the fields its maps are read
-    from, or, for a dispatch, each variant's field and the type it holds; the members a `Query`'s key condition is
-    read from; or the members a statement and its parameters are read from."""
+def handler_addressing(source: str, reading: dict, methods: dict[str, dict], enclosing_: dict,
+                       where: str) -> list[dict]:
+    """Each place a handler passes the authorization the keys of its call: the action it names, as a literal, or each
+    the variants of the value it dispatches on give; the constructor of `AddressedKeys` the keys are built by, the keys
+    or what they are carried from naming it; and what it is passed: the fields its maps are read from, or, for a
+    dispatch, each variant's field and the type it holds; the members a `Query`'s key condition is read from; or the
+    members a statement and its parameters are read from. Also the operation the keys say the call is performed inside,
+    and what each method of `RequestKeys` taking a parameter of the request is passed (`traced`)."""
     code = masked(source)
     constructors, through = reading["constructors"], reading["requestKeys"]
     found = []
     for denial in DENIAL_RE.finditer(code):
-        given = [text for _, text in arguments(source, code, denial.end() - 1)]
+        placed = arguments(source, code, denial.end() - 1)
+        given = [text for _, text in placed]
         if "now" not in given or given.index("now") == 0:
             raise ValueError(f"{where}: an authorization is passed no time behind its action")
         if given.index("now") == len(given) - 1:
             # The authorization of a call passing no keys of its own: none of the partitions its request names.
             continue
         action, keys = given[given.index("now") - 1], given[given.index("now") + 1]
+        keys_at = placed[given.index("now") + 1][0]
+        keys_end = placed[given.index("now") + 2][0] - 1 if given.index("now") + 2 < len(placed) \
+            else closing(code, denial.end() - 1)
         start, end = enclosing(code, denial.start(), where)
         fn_code = code[start:end]
         calls = [(each, text) for text in origins(fn_code, keys) for each in ADDRESSING_RE.finditer(text)
@@ -724,6 +888,12 @@ def handler_addressing(source: str, reading: dict, where: str) -> list[dict]:
             entry.update(statement_members(source, code, where))
             if not re.match(r"^\w+\.action\(\)$", action):
                 raise ValueError(f"{where}: a statement is authorized for {action}, not the action it performs")
+            narrowing = rf"let(?:\w+::)*\w+::(?P<variant>\w+)\(\w+\)={re.escape(argument.lstrip('&'))}else\{{"
+            narrowed = [each.group("variant") for each in re.finditer(narrowing, compact(fn_code))]
+            if narrowed:
+                if len(narrowed) != 1 or narrowed[0] not in reading["statements"]:
+                    raise ValueError(f"{where}: a statement is narrowed to {', '.join(narrowed)}, not one kind")
+                entry["kinds"] = narrowed
         elif spec["addresses"] == "maps" and re.match(r"^\[\w+\.\w+\(\)\]$", argument) and literal is None:
             receiver_method = re.match(r"^\[\w+\.(\w+)\(\)\]$", argument).group(1)
             action_method = re.match(r"^\w+\.(\w+)\(\)$", action)
@@ -747,8 +917,129 @@ def handler_addressing(source: str, reading: dict, where: str) -> list[dict]:
         else:
             raise ValueError(f"{where}: the keys address the partitions by AddressedKeys::{constructor}, which no "
                              f"handler passes")
+        links = {}
+        for span in built_across(code, (start, end), (keys_at, keys_end), where):
+            for method, opening in chained(code, *span, set(methods) | {enclosing_["method"]}, where).items():
+                if links.setdefault(method, opening) != opening:
+                    raise ValueError(f"{where}: the keys of an authorization call RequestKeys::{method} twice")
+        for method, opening in links.items():
+            passed = arguments(source, code, opening)
+            if len(passed) != 1:
+                raise ValueError(f"{where}: RequestKeys::{method} is passed {len(passed)} values, not one")
+            value = traced(source, code, passed[0][1], passed[0][0], where)
+            if method == enclosing_["method"]:
+                if value.get("type") != enclosing_["type"] or value.get("variant") not in enclosing_["names"]:
+                    raise ValueError(f"{where}: RequestKeys::{method} is passed {passed[0][1]}, "
+                                     f"no {enclosing_['type']}")
+                entry["within"] = value["variant"]
+            elif {"request", "part"} & set(value):
+                entry.setdefault("calls", {})[method] = value
+            else:
+                raise ValueError(f"{where}: RequestKeys::{method} is passed {passed[0][1]}, which this reading does "
+                                 f"not read")
         found.append(entry)
     return found
+
+
+def built_across(code: str, fn: tuple[int, int], span: tuple[int, int], where: str) -> list[tuple[int, int]]:
+    """The spans the keys an authorization is passed, from `span`, are built across in the function body `fn`: the
+    expression passed, and the source each name it is a method chain on, or such a source is, is bound from by its one
+    `let`."""
+    start, spans, fn_code = fn[0], [span], code[fn[0]:fn[1]]
+    while receiver := re.match(r"\s*&?\s*(?P<name>[a-z_]\w*)\s*(?:\.|,?\s*$)", code[span[0]:span[1]]):
+        bound = [each for each in CARRYING[0].finditer(fn_code) if each.group("names") == receiver.group("name")]
+        if len(bound) != 1:
+            raise ValueError(f"{where}: the keys of an authorization are carried from {receiver.group('name')}, "
+                             f"bound {len(bound)} times by let, not once")
+        span = (start + bound[0].start("source"), start + bound[0].end("source"))
+        spans.append(span)
+    return spans
+
+
+def chained(code: str, start: int, end: int, names: set[str], where: str) -> dict[str, int]:
+    """The methods among `names` called one after another on the value the code from `start` to `end` gives, outside
+    every bracket of it: each with the place of its opening bracket."""
+    found, depth = {}, 0
+    for index in range(start, end):
+        char = code[index]
+        if char in PAIRS:
+            depth += 1
+        elif char in PAIRS.values():
+            depth -= 1
+        elif char == "." and depth == 0:
+            link = re.match(r"\.\s*(\w+)\s*\(", code[index:end])
+            if link and link.group(1) in names:
+                if link.group(1) in found:
+                    raise ValueError(f"{where}: the keys of an authorization call RequestKeys::{link.group(1)} twice")
+                found[link.group(1)] = index + link.end() - 1
+    return found
+
+
+def function_of(code: str, at: int, where: str) -> tuple[str, list[str]]:
+    """The name of the innermost function `at` is in, and the names of its parameters."""
+    start, _ = enclosing(code, at, where)
+    for header in re.finditer(r"\bfn\s+(?P<name>\w+)\s*", code[:start]):
+        index = header.end()
+        if code[index:index + 1] == "<":
+            depth = 0
+            for index in range(header.end(), start):
+                depth += {"<": 1, ">": -1}.get(code[index], 0) if code[index - 1:index + 1] != "->" else 0
+                if depth == 0:
+                    break
+            index += 1
+        if code[index:index + 1] == "(" and code.index("{", closing(code, index)) == start - 1:
+            return header.group("name"), parameters(code[index + 1:closing(code, index)])
+    raise ValueError(f"{where}: the place {at} is in no function this reading reads")
+
+
+def traced(source: str, code: str, text: str, at: int, where: str, seen: frozenset = frozenset()) -> dict:
+    """What a value written `text` at `at` is: a member of the handler's request, by the emulator's Rust name of it
+    (`request`); a member of the part of the request a value is bound to (`part`), or the one each variant of a type of
+    the handler's own gives by a method of it (`part`, with the type); or a variant of a type named whole. A name is
+    followed through its `let` binding in its function or, a parameter of its function, through what every call of the
+    function passes it, each giving the same. Any other value is refused."""
+    member_ = MEMBER_RE.match(text)
+    whole = re.match(r"^(?:\w+::)*(?P<type>[A-Z]\w*)::(?P<variant>[A-Z]\w*)$", text)
+    field = re.match(r"^(?P<binding>\w+)\.(?P<field>\w+)\.as_deref\(\)$", text)
+    method = re.match(r"^(?P<binding>\w+)\.(?P<method>\w+)\(\)$", text)
+    if member_:
+        return {"request": member_.group("member")}
+    if whole:
+        return {"type": whole.group("type"), "variant": whole.group("variant")}
+    if field:
+        return {"part": field.group("field")}
+    if method:
+        owner, start, end = method_arms(source, code, method.group("method"), where)
+        given = set()
+        for arm in matched_arms(compact(code[start:end]), where):
+            each = TEXT_FIELD_ARM_RE.match(arm)
+            if each is None:
+                raise ValueError(f"{where}: {owner}::{method.group('method')} gives {arm}, which this reading does not "
+                                 f"read")
+            given.add(each.group("field"))
+        if len(given) != 1:
+            raise ValueError(f"{where}: {owner}::{method.group('method')} gives {len(given)} fields, not one")
+        return {"part": given.pop(), "type": owner}
+    if not re.fullmatch(r"[a-z_]\w*", text) or (text, at) in seen:
+        raise ValueError(f"{where}: a value passed as {text} is one this reading does not read")
+    seen = seen | {(text, at)}
+    start, end = enclosing(code, at, where)
+    bound = [each for each in CARRYING[0].finditer(code, start, end) if each.group("names") == text]
+    if len(bound) == 1:
+        return traced(source, code, compact(bound[0].group("source")), bound[0].start("source"), where, seen)
+    name, declared = function_of(code, at, where)
+    if bound or text not in declared:
+        raise ValueError(f"{where}: {text} is bound {len(bound)} times in {name}, and no parameter of it")
+    found = []
+    for call in re.finditer(rf"(?<!fn )\b{name}(?:::<[^>]*>)?\(", code):
+        passed = arguments(source, code, call.end() - 1)
+        if len(passed) != len(declared):
+            raise ValueError(f"{where}: {name} is called with {len(passed)} values, not {len(declared)}")
+        position, value = passed[declared.index(text)]
+        found.append(traced(source, code, value, position, where, seen))
+    if not found or any(each != found[0] for each in found):
+        raise ValueError(f"{where}: the calls of {name} pass {text} {len(found)} values, not one")
+    return found[0]
 
 
 def statement_members(source: str, code: str, where: str) -> dict:
@@ -845,35 +1136,6 @@ def member_within(model: dict, operation: str, rust: str) -> str:
     return named.pop()
 
 
-def handler(source: str, methods: dict[str, dict], where: str) -> list[dict]:
-    """Every call in a handler of a method taking a parameter of the request: the method, what it passes, and the action
-    of the keys it is in where the handler passes them the authorization behind an action named as a literal."""
-    code = masked(source)
-    placed = {}
-    for found in KEYS_RE.finditer(code):
-        given = arguments(source, code, opened(code, found.start()))
-        at = next((index for index, (start, _) in enumerate(given) if start <= found.start()
-                   and (index + 1 == len(given) or given[index + 1][0] > found.start())), None)
-        action = ACTION_RE.match(given[at - 2][1]) if at is not None and at >= 2 and given[at - 1][1] == "now" else None
-        opening = code.index("(", found.end() - 1)
-        for method, link_opening, _ in chain(code, closing(code, opening)):
-            if method in methods:
-                placed[link_opening] = action.group("action") if action else None
-    calls = []
-    for method in methods:
-        for found in re.finditer(rf"\.{method}\(", code):
-            opening = found.end() - 1
-            passed = arguments(source, code, opening)
-            if len(passed) != 1:
-                # Each of the methods takes one value: a call passing another number is of another type's method.
-                continue
-            call = {"method": method, "argument": passed[0][1]}
-            if placed.get(opening):
-                call["action"] = placed[opening]
-            calls.append((opening, call))
-    return [call for _, call in sorted(calls, key=lambda each: each[0])]
-
-
 def attribute_maps(model: dict, shape: str, value: str, prefix: tuple[str, ...] = (),
                    seen: frozenset[str] = frozenset()) -> list[tuple[str, ...]]:
     """Every path from `shape` to a map of `value`s, each step a member's name or `*` for an element or a value; a
@@ -920,6 +1182,32 @@ def resolve_addressing(model: dict, operation: str, value: str, entry: dict, whe
     for field in ("statement", "parameters"):
         if field in entry:
             entry[field] = member_within(model, operation, entry[field])
+    for method, value in entry.get("calls", {}).items():
+        if "request" in value:
+            entry["calls"][method] = {"member": member(model, operation, value["request"])}
+            continue
+        holders = {shape: name for shape, name in carrying(model, input_shape, value["part"]).items()
+                   if shape != input_shape}
+        variants = {variant["shape"] for variant in entry.get("variants", [])}
+        if len(set(holders.values())) != 1 or not variants <= set(holders):
+            raise ValueError(f"{where}: {value['part']}, which {method} is passed, is no member of each part of "
+                             f"{operation}'s request")
+        entry["calls"][method] = {"partMember": next(iter(holders.values()))}
+
+
+def carrying(model: dict, shape: str, rust: str) -> dict[str, str]:
+    """Each shape reached from `shape` with a member the emulator's Rust name `rust` names, with that member's name."""
+    found, pending, seen = {}, [shape], set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        spec = model["shapes"][current]
+        found.update({current: name for name in spec.get("members", {}) if snake(name) == rust})
+        pending += [each["shape"] for each in spec.get("members", {}).values()]
+        pending += [spec[side]["shape"] for side in ("member", "key", "value") if side in spec]
+    return found
 
 
 def handler_files(listing: str) -> list[str]:
@@ -944,7 +1232,7 @@ def read_all(fetch=fetch_url) -> dict[str, str]:
     store's types and the PartiQL module."""
     listing = fetch(LISTING)
     return {LISTING: listing, AUTHORIZATION: fetch(AUTHORIZATION), INDEXED_READ: fetch(INDEXED_READ),
-            STATE: fetch(STATE), PARTIQL: fetch(PARTIQL),
+            STATE: fetch(STATE), PARTIQL: fetch(PARTIQL), PLANS: fetch(PLANS),
             **{RAW + "ops/" + name: fetch(RAW + "ops/" + name) for name in handler_files(listing)}}
 
 
@@ -956,42 +1244,46 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
     selection = selections(fetch(AUTHORIZATION), fetch(INDEXED_READ))
     projection = projection_parameters(fetch(INDEXED_READ))
     reading = addressing(fetch(AUTHORIZATION), fetch(STATE), fetch(PARTIQL))
+    enclosing_ = enclosings(fetch(AUTHORIZATION))
+    scanning = full_table_scan(fetch(AUTHORIZATION), fetch(PLANS), reading["statements"])
     handlers = []
     for file in handler_files(fetch(LISTING)):
         where = RAW + "ops/" + file
-        calls = handler(fetch(where), methods, where)
         selected = handler_selections(fetch(where), selection, projection, where)
-        addressed = handler_addressing(fetch(where), reading, where)
-        if not calls and not selected and not addressed:
+        addressed = handler_addressing(fetch(where), reading, methods, enclosing_, where)
+        if not selected and not addressed:
             continue
         operation = operation_named(model, file)
-        for call in calls:
-            passed = MEMBER_RE.match(call["argument"])
-            if passed:
-                call["member"] = member(model, operation, passed.group("member"))
         for each in selected:
             each["members"] = {parameter: [member_within(model, operation, rust) for rust in rusts]
                                for parameter, rusts in each["members"].items()}
         for each in addressed:
             resolve_addressing(model, operation, reading["item"], each, where)
-        handlers.append({"file": file, "operation": operation, "calls": calls,
+        handlers.append({"file": file, "operation": operation,
                          **({"selections": selected} if selected else {}),
-                         **({"addressing": addressed} if addressed else {})})
+                         **({"authorizations": addressed} if addressed else {})})
     if not handlers:
         raise ValueError(f"no handler of {LISTING} passes a parameter of its request: its layout changed")
+    passed = {method for handler in handlers for site in handler.get("authorizations", [])
+              for method in site.get("calls", {})}
+    if set(methods) - passed:
+        raise ValueError(f"no handler of {LISTING} passes RequestKeys::{', '.join(sorted(set(methods) - passed))}: "
+                         f"its layout changed")
     return {
         "_source": {
             "repository": f"{REPOSITORY}/tree/main/{CRATE}",
-            "files": [AUTHORIZATION, INDEXED_READ, STATE, PARTIQL, LISTING],
+            "files": [AUTHORIZATION, INDEXED_READ, STATE, PARTIQL, PLANS, LISTING],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "botocore": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "license": "CC0-1.0",
             "note": "AWS's emulator of DynamoDB: each method of its request keys taking a parameter of the request, "
                     "with the condition key it gives the value it sets and the default it sets where the request "
-                    "gives none; and, for each operation's handler, every call of one of those methods, with what it "
-                    "passes (the member of the request, as botocore names it, where it is one), and the action the "
-                    "handler authorizes the keys the call is in for, where it names it as a literal. Also how its "
+                    "gives none; and, at each place an operation's handler authorizes its keys, the member of the "
+                    "request, or of the part of it the place authorizes, as botocore names it, each method is passed, "
+                    "and the operation the place says it is performed inside, with the key that is given as and the "
+                    "text each operation gives. Also whether a statement reads its whole source, as its planner "
+                    "decides it for each kind of statement, with the key and the text each answer gives. Also how its "
                     "constructors of request keys set the key whose value is a constant (the selection a read asks "
                     "for), with how a selection is resolved, and, for each handler, the members it builds them from "
                     "for an action named as a literal, by the parameter each is passed for. Also how its constructors "
@@ -1004,6 +1296,8 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
         "methods": methods,
         "selections": selection,
         "addressing": reading,
+        "enclosing": enclosing_,
+        "fullTableScan": scanning,
         "handlers": handlers,
     }
 

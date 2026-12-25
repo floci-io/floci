@@ -11,16 +11,20 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Action coverage and resource types from AWS Service Reference, request member paths from pinned botocore, and the
- * member of a request AWS's emulator of DynamoDB gives a key from, with how it addresses the partitions of a call.
+ * Action coverage and resource types from AWS Service Reference, with the keys the developer guide's example policies
+ * give an action, request member paths from pinned botocore, and the member of a request AWS's emulator of DynamoDB
+ * gives a key from, with how it addresses the partitions of a call, the keys of a part of a request and whether a
+ * statement reads its whole source.
  */
 final class DynamoDbConditionKeyMembers {
+
+    // How a kind of statement reads its whole source unless its filter pins the partition key of that source.
+    private static final String UNPINNED = "unpinned";
 
     // The functions of AWS's emulator of DynamoDB giving a partition key's value its text, which partitionText reads.
     private static final Set<String> TEXTS = Set.of("clone", "canonical_number_text",
@@ -40,6 +44,9 @@ final class DynamoDbConditionKeyMembers {
                         || !document.path("leadingKeys").path("actions").isObject()
                         || document.path("leadingKeys").path("actions").isEmpty()
                         || !readTexts(document.path("leadingKeys").path("texts"))
+                        || !document.path("exampleKeys").isObject()
+                        || !document.path("parts").isObject() || document.path("parts").isEmpty()
+                        || !readScans(document.path("fullTableScan"))
                         || JsonNodes.asInt(document.path("attributesToGetMinimum"), 0) < 1) {
                     throw new IllegalStateException("Malformed DynamoDB IAM condition key table");
                 }
@@ -60,14 +67,34 @@ final class DynamoDbConditionKeyMembers {
         return true;
     }
 
+    /** Whether each kind of statement the full table scan rules name never reads its whole source, or does unpinned. */
+    private static boolean readScans(JsonNode scanning) {
+        if (!scanning.path("key").isString() || !scanning.path("texts").path("true").isString()
+                || !scanning.path("texts").path("false").isString() || !scanning.path("actions").isObject()) {
+            return false;
+        }
+        for (JsonNode kinds : scanning.path("actions")) {
+            for (JsonNode kind : kinds) {
+                JsonNode scans = kind.path("scans");
+                if (!scans.isBoolean() && !UNPINNED.equals(JsonNodes.asText(scans))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     static int attributesToGetMinimum() {
         return JsonNodes.intValue(TABLE.path("attributesToGetMinimum"));
     }
 
+    /** Whether the Service Reference, or one of the developer guide's example policies, gives the action the key. */
     static boolean supports(String action, String key) {
-        for (JsonNode condition : TABLE.path("actions").path(action == null ? "" : action)) {
-            if (key.equals(JsonNodes.asText(condition))) {
-                return true;
+        for (String list : List.of("actions", "exampleKeys")) {
+            for (JsonNode condition : TABLE.path(list).path(action == null ? "" : action)) {
+                if (key.equals(JsonNodes.asText(condition))) {
+                    return true;
+                }
             }
         }
         return false;
@@ -92,14 +119,86 @@ final class DynamoDbConditionKeyMembers {
     static Map<String, String> requestValues(String operation, JsonNode body) {
         Map<String, String> values = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> key : TABLE.path("requestValues").path(operation).properties()) {
-            JsonNode given = body == null ? null : body.get(JsonNodes.asText(key.getValue().path("member")));
-            if (given != null && given.isString()) {
-                values.put(key.getKey(), JsonNodes.asText(given));
-            } else if (key.getValue().hasNonNull("default")) {
-                values.put(key.getKey(), JsonNodes.asText(key.getValue().path("default")));
+            String value = memberValue(key.getValue(), body == null ? null : body.get(
+                    JsonNodes.asText(key.getValue().path("member"))));
+            if (value != null) {
+                values.put(key.getKey(), value);
             }
         }
         return values;
+    }
+
+    /**
+     * Each key the table gives a part of a request for {@code enclosing}, which AWS authorizes as {@code action}, by
+     * name: the enclosing operation's name; a member's value, of the part or of the whole request, or the default the
+     * key takes where it gives none; or the selection the part asks for. A key with none of them is left out.
+     */
+    static Map<String, String> partValues(String enclosing, String action, JsonNode part, JsonNode request) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> key : TABLE.path("parts").path(enclosing).path(action).path("keys")
+                .properties()) {
+            JsonNode rule = key.getValue();
+            String value;
+            if (rule.has("value")) {
+                value = JsonNodes.asText(rule.path("value"));
+            } else if (rule.has("rules")) {
+                value = selected(rule.path("rules"), part);
+            } else if (rule.has("member")) {
+                value = memberValue(rule, part == null ? null : part.get(JsonNodes.asText(rule.path("member"))));
+            } else {
+                value = memberValue(rule, request == null ? null
+                        : request.get(JsonNodes.asText(rule.path("requestMember"))));
+            }
+            if (value != null) {
+                values.put(key.getKey(), value);
+            }
+        }
+        return values;
+    }
+
+    /**
+     * A part of a request for {@code enclosing}, which AWS authorizes as {@code action}, with the members botocore
+     * models it with alone, as DynamoDB reads it; the part itself, left as it was, is not changed.
+     */
+    static JsonNode partMembers(String enclosing, String action, JsonNode part) {
+        if (part == null || !part.isObject()) {
+            return part;
+        }
+        Set<String> members = new HashSet<>();
+        TABLE.path("parts").path(enclosing).path(action).path("members")
+                .forEach(member -> members.add(JsonNodes.asText(member)));
+        return ((ObjectNode) part.deepCopy()).retain(members);
+    }
+
+    private static String memberValue(JsonNode rule, JsonNode given) {
+        if (given != null && given.isString()) {
+            return JsonNodes.asText(given);
+        }
+        return rule.hasNonNull("default") ? JsonNodes.asText(rule.path("default")) : null;
+    }
+
+    /** The key whether a statement reads its whole source is given as. */
+    static String fullTableScanKey() {
+        return JsonNodes.asText(TABLE.path("fullTableScan").path("key"));
+    }
+
+    /**
+     * How each kind of statement a request for the action performs decides whether it reads its whole source, by the
+     * kind's name: never ({@code scans} false), or unless its filter pins the partition key of its source, the index's
+     * own where it names one ({@code index}); empty for an action the key is not given for.
+     */
+    static JsonNode fullTableScan(String action) {
+        return TABLE.path("fullTableScan").path("actions").path(action == null ? "" : action);
+    }
+
+    /** Whether a kind's rule reads its whole source only where its filter leaves the partition key unpinned. */
+    static boolean scansUnpinned(JsonNode kind) {
+        return UNPINNED.equals(JsonNodes.asText(kind.path("scans")));
+    }
+
+    /** The text whether a statement reads its whole source is given as. */
+    static String fullTableScanText(boolean scans) {
+        return JsonNodes.asText(TABLE.path("fullTableScan").path("texts").path(Boolean.toString(scans)));
     }
 
     /** The key the selection a read asks for is given as. */
@@ -113,7 +212,11 @@ final class DynamoDbConditionKeyMembers {
      * names no members; null for an operation the table chooses no selection of.
      */
     static String select(String operation, JsonNode body) {
-        for (JsonNode rule : TABLE.path("select").path("operations").path(operation)) {
+        return selected(TABLE.path("select").path("operations").path(operation), body);
+    }
+
+    private static String selected(JsonNode rules, JsonNode body) {
+        for (JsonNode rule : rules) {
             if (!rule.has("members")) {
                 return JsonNodes.asText(rule.path("value"));
             }
@@ -205,34 +308,6 @@ final class DynamoDbConditionKeyMembers {
             // No value of its type: DynamoDB refuses the request, and no partition is given for it.
             return null;
         }
-    }
-
-    static List<JsonNode> values(String operation, String key, String member, JsonNode body) {
-        List<JsonNode> values = new ArrayList<>();
-        for (JsonNode path : TABLE.path("members").path(operation).path(key)) {
-            String[] steps = JsonNodes.asText(path).split("\\.");
-            if (member.equals(steps[steps.length - 1])) {
-                collect(body, steps, 0, values);
-            }
-        }
-        return values;
-    }
-
-    static JsonNode itemBody(String operation, String prefix, JsonNode body) {
-        if (body == null || !body.isObject()) {
-            return body;
-        }
-        Set<String> members = new LinkedHashSet<>();
-        for (JsonNode paths : TABLE.path("members").path(operation)) {
-            for (JsonNode path : paths) {
-                String value = JsonNodes.asText(path);
-                if (value.startsWith(prefix)) {
-                    members.add(value.substring(prefix.length()).split("\\.", 2)[0]);
-                }
-            }
-        }
-        ObjectNode item = (ObjectNode) body.deepCopy();
-        return item.retain(members);
     }
 
     private static void collect(JsonNode node, String[] steps, int position, List<JsonNode> values) {

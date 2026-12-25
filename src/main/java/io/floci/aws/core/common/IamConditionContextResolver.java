@@ -3238,9 +3238,9 @@ public class IamConditionContextResolver {
     /**
      * The condition keys of one check of an operation whose request's parts each take an action (see
      * {@link RequestResources#targets}): those {@link #resolve} gives the request for {@code action} when the check
-     * is of the request itself ({@code part} null), and otherwise those of the part: a DynamoDB transaction item's
-     * own keys with {@code dynamodb:EnclosingOperation} naming the transaction, or a batch's or transaction's PartiQL
-     * statement's, with {@code dynamodb:EnclosingOperation} for a transaction's. Null when it gives none.
+     * is of the request itself ({@code part} null), and otherwise those of the part, a DynamoDB transaction's item or
+     * a batch's or transaction's PartiQL statement ({@link DynamoDbConditionKeys#partConditionKeys}). Null when it
+     * gives none.
      */
     public Map<String, List<String>> resolvePart(String credentialScope, String action, String operation,
                                                  ContainerRequestContext ctx, JsonNode part, String region) {
@@ -3248,23 +3248,24 @@ public class IamConditionContextResolver {
             return resolve(credentialScope, action, ctx);
         }
         String enclosing = operation.substring(operation.indexOf(':') + 1);
-        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, this::describeTargetTable, region);
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, bufferedJsonBody(ctx),
+                this::describeTargetTable, region);
     }
 
     /**
-     * The condition keys of {@code part}, a part of a JSON request for {@code operation} that AWS authorizes as
-     * {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of a direct
-     * request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region} of
+     * The condition keys of {@code part}, a part of {@code request}, a JSON request for {@code operation}, that AWS
+     * authorizes as {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of
+     * a direct request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region} of
      * {@code accountId}, the caller's. Null for a part of another namespace's request, which no reader here reads keys
      * of.
      */
     public Map<String, List<String>> jsonPartConditions(String action, String operation, JsonNode part,
-                                                        String region, String accountId) {
+                                                        JsonNode request, String region, String accountId) {
         if (part == null || !operation.startsWith("dynamodb:")) {
             return null;
         }
         String enclosing = operation.substring(operation.indexOf(':') + 1);
-        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part,
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, request,
                 name -> describeTable(name, region, accountId), region);
     }
 
