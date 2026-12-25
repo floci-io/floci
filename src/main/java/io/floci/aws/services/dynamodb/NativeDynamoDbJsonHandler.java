@@ -1120,6 +1120,7 @@ public class NativeDynamoDbJsonHandler {
             requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
             DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
             ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
+            checkUnusedEan(exprAttrNames, extractHashTokens(projectionExpression));
         }
 
         DynamoDbTableNames.requireItemCallName(tableName);
@@ -2202,6 +2203,8 @@ public class NativeDynamoDbJsonHandler {
                 DynamoDbExpressionSize.checkRead(JsonNodes.asText(projection), "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(JsonNodes.asText(projection),
                         tableRequest.get("ExpressionAttributeNames"));
+                checkUnusedEan(tableRequest.get("ExpressionAttributeNames"),
+                        extractHashTokens(JsonNodes.asText(projection)));
             }
 
             // DynamoDB looks at each key as sent before it reads the values in the keys.
@@ -3840,6 +3843,7 @@ public class NativeDynamoDbJsonHandler {
                 DynamoDbPlaceholders.requireValid(get.get("ExpressionAttributeNames"), null);
                 DynamoDbExpressionSize.checkRead(projection, "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(projection, get.get("ExpressionAttributeNames"));
+                checkUnusedEan(get.get("ExpressionAttributeNames"), extractHashTokens(projection));
             }
         }
 
