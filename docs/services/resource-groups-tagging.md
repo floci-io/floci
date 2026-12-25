@@ -111,9 +111,8 @@ An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`
 rather than that service's validation error. With IAM enforcement off, or for a
 caller IAM does not evaluate (the default `test` credentials), none of this is
-checked. An account's root is checked even where no service control policy
-limits it: its identity allows every action, and a resource's own policy, such
-as a bucket policy, still refuses it an ARN by an explicit Deny.
+checked. An account's root is checked too: its identity allows every action, but
+a service control policy can still refuse it an ARN.
 
 A service that calls the tagging API as a role is checked the same way, but a
 refused ARN refuses the whole call rather than being reported on its own.

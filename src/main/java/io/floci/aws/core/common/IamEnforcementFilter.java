@@ -2344,8 +2344,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * Whether IAM evaluates the caller of a request this filter has authorized when a handler checks one of its
      * entries ({@link #entryRefusal}): false with enforcement off, for a request naming no credential, and for the
-     * legacy key. An account's root key is evaluated too, even where no service control policy limits it, as a
-     * resource's own policy can still refuse it by an explicit Deny.
+     * legacy key. An account's root key is evaluated too: its identity allows every action, but a service control
+     * policy can still refuse it.
      */
     public boolean checksCaller(String authorizationHeader) {
         if (!enforces() || authorizationHeader == null) {
