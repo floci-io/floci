@@ -67,7 +67,7 @@ public class SesUnsubscribeController {
                 + "<p>Unsubscribe " + Html.escape(address) + " from " + Html.escape(scopeLabel(topic))
                 + " on contact list &#39;" + Html.escape(contactList) + "&#39;?</p>\n"
                 + "<form method=\"post\" action=\""
-                + Html.escape(formAction(accountId, region, contactList, topic, address)) + "\">\n"
+                + Html.escape("?" + linkQuery(accountId, region, contactList, topic, address)) + "\">\n"
                 // RFC 8058 one-click parameter, so the form's POST body matches the advertised
                 // List-Unsubscribe-Post: List-Unsubscribe=One-Click header.
                 + "<input type=\"hidden\" name=\"List-Unsubscribe\" value=\"One-Click\">\n"
@@ -119,9 +119,9 @@ public class SesUnsubscribeController {
         return (topic == null || topic.isBlank()) ? "all topics" : "topic '" + topic + "'";
     }
 
-    private static String formAction(String accountId, String region, String contactList, String topic,
-                                     String address) {
-        StringBuilder sb = new StringBuilder("?region=").append(enc(region))
+    /** The query of an unsubscribe link, shared by the link in a message and the confirmation form. */
+    static String linkQuery(String accountId, String region, String contactList, String topic, String address) {
+        StringBuilder sb = new StringBuilder("region=").append(enc(region))
                 .append("&contactList=").append(enc(contactList))
                 .append("&address=").append(enc(address));
         if (topic != null && !topic.isBlank()) {

@@ -46,8 +46,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -1912,19 +1910,8 @@ public class SesService {
      */
     private String buildUnsubscribeUrl(String region, ListManagementOptions listManagement, String address) {
         String base = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        StringBuilder sb = new StringBuilder(base)
-                .append("/_aws/ses/unsubscribe?region=").append(urlEncode(region))
-                .append("&contactList=").append(urlEncode(listManagement.contactListName()))
-                .append("&address=").append(urlEncode(address));
-        if (listManagement.topicName() != null && !listManagement.topicName().isBlank()) {
-            sb.append("&topic=").append(urlEncode(listManagement.topicName()));
-        }
-        sb.append("&accountId=").append(urlEncode(callerAccountId()));
-        return sb.toString();
-    }
-
-    private static String urlEncode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+        return base + "/_aws/ses/unsubscribe?" + SesUnsubscribeController.linkQuery(callerAccountId(), region,
+                listManagement.contactListName(), listManagement.topicName(), address);
     }
 
     /** Replaces up to the first two {@code {{amazonSESUnsubscribeUrl}}} occurrences, as AWS does. */
