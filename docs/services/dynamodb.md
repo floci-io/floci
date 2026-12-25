@@ -241,10 +241,11 @@ key table records it:
 - A `Scan`, and a statement pinning no partition, give none. A `ForAllValues` condition holds for a request giving
   none, so add `"Null": {"dynamodb:LeadingKeys": "false"}` to require one.
 
-A number is given in the canonical form DynamoDB stores it in, so `12345.0` and `12345` address one partition. A
-binary is given as the standard base64 of its bytes. The developer guide supports only `BinaryEquals` on a binary
-partition key; Floci gives that text to every condition operator. A request one of whose partition values has no such
-text, as a `BOOL`, a missing partition attribute or a number outside the range DynamoDB stores, gives none at all.
+A number is given in the canonical form DynamoDB stores it in, so `12345.0` and `12345` address one partition. A binary
+is given as the standard base64 of its bytes. The developer guide supports only `BinaryEquals` on a binary partition
+key, which compares the bytes each side encodes; Floci gives the string operators that text too. A request one of whose
+partition values has no such text, as a `BOOL`, a missing partition attribute or a number outside the range DynamoDB
+stores, gives none at all.
 
 ## Legacy conditional requests
 

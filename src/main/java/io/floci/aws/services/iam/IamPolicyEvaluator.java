@@ -30,6 +30,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -2043,7 +2045,7 @@ public class IamPolicyEvaluator {
             Map.entry("DateLessThan", true), Map.entry("DateLessThanEquals", true),
             Map.entry("DateGreaterThan", true), Map.entry("DateGreaterThanEquals", true),
             Map.entry("IpAddress", true), Map.entry("NotIpAddress", true),
-            Map.entry("Null", true), Map.entry("BinaryEquals", false));
+            Map.entry("Null", true), Map.entry("BinaryEquals", true));
 
     /**
      * The operators a policy variable may be used with: "Conditions support variables when you
@@ -2234,11 +2236,38 @@ public class IamPolicyEvaluator {
             case "DateGreaterThanEquals"     -> compareDates(ctxValue, condValue, order -> order >= 0);
             case "IpAddress"                 -> matchesIpAddress(condValue, ctxValue);
             case "NotIpAddress"              -> !matchesIpAddress(condValue, ctxValue);
+            case "BinaryEquals"              -> binaryEquals(ctxValue, condValue);
             default -> {
                 LOG.warnv("Unsupported condition operator: {0} — treating as no-match", operator);
                 yield false;
             }
         };
+    }
+
+    /**
+     * IAM's binary comparison, "byte for byte against a base-64 encoded representation of the binary value in the
+     * policy": both sides are read as the bytes they encode, so a side encoding none never matches. What encodes bytes
+     * is their standard base64, padding included, as DynamoDB's guide requires of a binary partition key's value.
+     */
+    private static boolean binaryEquals(String ctxValue, String condValue) {
+        byte[] reached = binary(ctxValue);
+        byte[] stated = binary(condValue);
+        return reached != null && stated != null && Arrays.equals(reached, stated);
+    }
+
+    /** The bytes {@code text} is the standard base64 of, or null when it is no such encoding. */
+    private static byte[] binary(String text) {
+        if (text == null) {
+            return null;
+        }
+        String body = text.trim();
+        try {
+            byte[] bytes = Base64.getDecoder().decode(body);
+            return Base64.getEncoder().encodeToString(bytes).equals(body) ? bytes : null;
+        } catch (IllegalArgumentException ignored) {
+            // Not base64 at all: it encodes nothing, so it matches no binary value.
+            return null;
+        }
     }
 
     /**
