@@ -26,13 +26,10 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import os
 import re
 import sys
 import tarfile
-import urllib.parse
 import urllib.request
-from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
@@ -42,34 +39,6 @@ ARCHIVE = "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main
 COMMIT = "https://api.github.com/repos/aws/api-models-aws/commits/main"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/smithy-required-actions.json"
-
-# The commit is read from api.github.com, which limits an anonymous request per address: a shared runner's address is
-# often over its limit, and the read fails with "403 rate limit exceeded". GITHUB_TOKEN, when the environment has it, is
-# sent to api.github.com over https and to no other host, including a host a redirect names. Its value is never printed.
-GITHUB_API_HOST = "api.github.com"
-
-
-def github_auth_headers(url: str, environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The Authorization header for `url`: the environment's GITHUB_TOKEN, when `url` is an https URL on
-    api.github.com, and nothing otherwise."""
-    token = (os.environ if environ is None else environ).get("GITHUB_TOKEN", "")
-    parts = urllib.parse.urlsplit(url)
-    if not token or parts.scheme != "https" or parts.hostname != GITHUB_API_HOST:
-        return {}
-    return {"Authorization": f"Bearer {token}"}
-
-
-class _DropAuthorizationOnOtherHosts(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect as urllib does, but without the Authorization header when the redirect names another host."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
-            new.remove_header("Authorization")
-        return new
-
-
-_OPENER = urllib.request.build_opener(_DropAuthorizationOnOtherHosts)
 
 # A model in the archive, under its top directory: models/<service>/service/<version>/<service>-<version>.json.
 MODEL_RE = re.compile(r"^[^/]+/models/[^/]+/service/[^/]+/[^/]+\.json$")
@@ -141,8 +110,8 @@ def build(archive: bytes, commit: str) -> dict:
 
 
 def fetch_url(url: str, accept: str | None = None) -> bytes:
-    headers = {"User-Agent": "floci-tools", **({"Accept": accept} if accept else {}), **github_auth_headers(url)}
-    with _OPENER.open(urllib.request.Request(url, headers=headers), timeout=300) as response:
+    headers = {"User-Agent": "floci-tools", **({"Accept": accept} if accept else {})}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as response:
         return response.read()
 
 

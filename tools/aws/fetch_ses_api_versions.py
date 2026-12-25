@@ -66,8 +66,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import fetch_smithy_required_actions
 import vendored_sources
+from fetch_eks_conditions import fetch_url
 
 GUIDE = "https://docs.aws.amazon.com/ses/latest/dg/"
 ACCESS = GUIDE + "control-user-access.html"
@@ -459,12 +459,6 @@ def stale(vendored: dict, access: str, configuration_sets: str, issue: str, meas
     regen_request_condition_keys.py --verify asks of every condition source, which reads `PAGES`."""
     read = {ACCESS: access, CONFIGURATION_SETS: configuration_sets, CAPTURE: issue, MEASURED: measured, PROBE: probe}
     return vendored_sources.stale(vendored, build(read.__getitem__), FIELDS)
-
-
-def fetch_url(url: str) -> str:
-    """The text of `url`. The published measurement comes from api.github.com, so it is read as the Smithy models'
-    commit is: with the environment's GITHUB_TOKEN, which goes to no other host."""
-    return fetch_smithy_required_actions.fetch_url(url).decode("utf-8")
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

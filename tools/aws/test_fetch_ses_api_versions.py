@@ -3,7 +3,6 @@
 GitHub's API serves one, and on a capture and probe in the shape of the published second measurement."""
 from __future__ import annotations
 
-import io
 import json
 
 import pytest
@@ -325,17 +324,3 @@ def test_stale_compares_what_the_pages_give_now():
     assert f.stale(vendored, read[f.ACCESS], reworded, read[f.CAPTURE], *rest)
     remeasured = measured().replace("2026-09-28", "2026-09-29")
     assert f.stale(vendored, read[f.ACCESS], read[f.CONFIGURATION_SETS], read[f.CAPTURE], remeasured, read[f.PROBE])
-
-
-def test_the_token_goes_with_the_measurement_and_with_no_page(monkeypatch):
-    sent = {}
-
-    def answer(request, timeout):
-        sent[request.full_url] = request.get_header("Authorization")
-        return io.BytesIO(b"text")
-
-    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
-    monkeypatch.setattr(f.fetch_smithy_required_actions._OPENER, "open", answer)
-    assert [f.fetch_url(url) for url in f.PAGES] == ["text"] * 5
-    assert sent == {f.ACCESS: None, f.CONFIGURATION_SETS: None, f.CAPTURE: "Bearer t0ken",
-                    f.MEASURED: None, f.PROBE: None}

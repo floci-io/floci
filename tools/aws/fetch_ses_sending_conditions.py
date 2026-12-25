@@ -54,8 +54,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import fetch_smithy_required_actions
 import vendored_sources
+from fetch_eks_conditions import fetch_url
 from regen_partitions import resolve_botocore_data
 from request_shapes import load_model
 
@@ -403,12 +403,6 @@ def measured(check: str) -> dict:
     return {"check": CHECK, "sentence": sentence.group(0), "key": sentence.group("key"), "method": found[0][0],
             "member": found[0][1], "action": refused.group("action"), "type": refused.group("type"),
             "refusal": written}
-
-
-def fetch_url(url: str) -> str:
-    """The text of `url`. The crate's list of handlers comes from api.github.com, so it is read as the Smithy models'
-    commit is: with the environment's GITHUB_TOKEN, which goes to no other host."""
-    return fetch_smithy_required_actions.fetch_url(url).decode("utf-8")
 
 
 def read_all(fetch=fetch_url) -> dict[str, str]:
