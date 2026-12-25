@@ -772,8 +772,8 @@ public final class CfnRollback {
 
     /**
      * The values {@code current} holds for {@code keys}, in the keys' order: the one filter the tag
-     * snapshots and the IAM Role provisioner's failure cleanup all restore from, which keeps a
-     * key's null value as no value rather than the text "null".
+     * snapshots all restore from, which keeps a key's null value as no value rather than the text
+     * "null".
      */
     public static Map<String, String> valuesOf(Map<String, String> current, Collection<String> keys) {
         Map<String, String> values = new LinkedHashMap<>();

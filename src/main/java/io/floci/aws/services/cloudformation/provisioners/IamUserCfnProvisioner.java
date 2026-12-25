@@ -20,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -411,11 +409,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes the changes the update recorded, the grants it added first. A step that fails does not stop
-     * the others, except where the user would get rights it had neither before nor after the update:
-     * <ul>
-     * <li>What the update removed or replaced returns only once the boundary that limited it is back.</li>
-     * <li>The boundary the update set stays while a grant the update made is still there.</li>
-     * </ul>
+     * the others, except where {@link IamUpdateUndo#restoreUnderBoundary} holds them back.
      */
     private void undoUpdate(JsonNode snapshot, IamUser user) {
         String userName = user.getUserName();
@@ -434,8 +428,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 iamService.removeUserFromGroup(currentGroupName(snapshot, groupId), userName));
         Map<String, StoredInlinePolicyChange> inline = MAPPER.convertValue(changes.path("inline"),
                 new TypeReference<LinkedHashMap<String, StoredInlinePolicyChange>>() {});
-        undoInlineChanges(undo, inline, userName, change -> change.before() == null);
-        if (restoreUnderBoundary(undo, snapshot, inline, user)) {
+        Map<String, IamUpdateUndo.InlineChange> inlineChanges = new LinkedHashMap<>();
+        inline.forEach((name, change) ->
+                inlineChanges.put(name, new IamUpdateUndo.InlineChange(change.before(), change.after())));
+        if (undo.restoreUnderBoundary(snapshot.path("boundaryIds"), inlineChanges,
+                boundedUser(undo, inline, userName, userId))) {
             undo.addRemoved("managed", liveArns, policyArn -> {
                 undo.requireSamePolicy(policyArn, "restore it on");
                 iamService.attachUserPolicy(userName, policyArn);
@@ -449,86 +446,47 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         undo.throwFirstFailure();
     }
 
-    /**
-     * Puts back the boundary and the inline policies the update removed or replaced. Returns whether the
-     * other grants the update removed can return too.
-     */
-    private boolean restoreUnderBoundary(IamUpdateUndo undo, JsonNode snapshot,
-                                         Map<String, StoredInlinePolicyChange> inline, IamUser user) {
-        String userName = user.getUserName();
-        JsonNode changes = snapshot.path("changes");
-        String before = changes.has("boundary") ? CfnRollback.snapshotText(snapshot.path("prior"), "boundary") : null;
-        String written = CfnRollback.snapshotText(changes, "boundary");
-        String live = user.getPermissionsBoundaryArn();
-        Map<String, String> liveInline = new HashMap<>(user.getInlinePolicies());
-        Predicate<StoredInlinePolicyChange> addedOnly = change -> change.before() == null;
+    private IamUpdateUndo.BoundedPrincipal boundedUser(IamUpdateUndo undo,
+                                                       Map<String, StoredInlinePolicyChange> inline,
+                                                       String userName, String userId) {
+        return new IamUpdateUndo.BoundedPrincipal() {
+            @Override
+            public String boundary() {
+                return iamService.getUser(userName).getPermissionsBoundaryArn();
+            }
 
-        if (before == null) {
-            // Without a boundary before, or with one the update did not change, no old policy has to wait.
-            undoInlineChanges(undo, inline, userName, addedOnly.negate());
-            return restoreBoundary(undo, snapshot, user, hasGrantOfUpdate(undo, inline, userName, change -> true));
-        }
-        if (!restoreBoundary(undo, snapshot, user, hasGrantOfUpdate(undo, inline, userName, addedOnly))) {
-            return false;
-        }
-        undoInlineChanges(undo, inline, userName, addedOnly.negate());
-        if (written == null || !written.equals(live) || !hasGrantOfUpdate(undo, inline, userName, change -> true)) {
-            return true;
-        }
-        Map<String, String> restored = iamService.getUser(userName).getInlinePolicies();
-        Map<String, StoredInlinePolicyChange> undone = new LinkedHashMap<>();
-        inline.keySet().forEach(name ->
-                undone.put(name, reinstating(user.getUserId(), liveInline.get(name), restored.get(name))));
-        undo.attempt(() -> reinstateUpdate(userName, user.getUserId(), written, undone));
-        return false;
-    }
+            @Override
+            public void applyBoundary(String boundaryArn) {
+                applyPermissionsBoundary(userName, boundaryArn, userId);
+            }
 
-    private boolean restoreBoundary(IamUpdateUndo undo, JsonNode snapshot, IamUser user, boolean grantLeft) {
-        String userName = user.getUserName();
-        return undo.restoreBoundary(grantLeft, () -> iamService.getUser(userName).getPermissionsBoundaryArn(),
-                snapshot.path("boundaryIds"),
-                boundary -> applyPermissionsBoundary(userName, boundary, user.getUserId()));
-    }
+            @Override
+            public Map<String, String> inlinePolicies() {
+                return iamService.getUser(userName).getInlinePolicies();
+            }
 
-    /** Whether the user still has a policy, group or selected inline document the update gave it. */
-    private boolean hasGrantOfUpdate(IamUpdateUndo undo, Map<String, StoredInlinePolicyChange> inline,
-                                     String userName, Predicate<StoredInlinePolicyChange> selected) {
-        IamUser user = iamService.getUser(userName);
-        return !undo.added("managed", user.getAttachedPolicyArns()).isEmpty()
-                || !undo.added("groups", groupIdsOf(userName)).isEmpty()
-                || inline.entrySet().stream().anyMatch(entry -> selected.test(entry.getValue())
-                        && entry.getValue().after() != null
-                        && !entry.getValue().after().equals(entry.getValue().before())
-                        && entry.getValue().after().equals(user.getInlinePolicies().get(entry.getKey())));
-    }
+            @Override
+            public boolean hasOtherGrantOfUpdate() {
+                return !undo.added("managed", iamService.getUser(userName).getAttachedPolicyArns()).isEmpty()
+                        || !undo.added("groups", groupIdsOf(userName)).isEmpty();
+            }
 
-    /**
-     * Takes back the undo of {@code boundary} and of the {@code undone} inline policies, for when another
-     * document of the update could not be undone: the old and the new documents cannot share one boundary.
-     */
-    private void reinstateUpdate(String userName, String userId, String boundary,
-                                 Map<String, StoredInlinePolicyChange> undone) {
-        applyPermissionsBoundary(userName, boundary, userId);
-        undone.forEach((name, change) -> iamService.undoInlinePolicyChange("User", userName, name, change));
-    }
+            @Override
+            public void undoInline(String name) {
+                iamService.undoInlinePolicyChange("User", userName, name, inline.get(name));
+            }
 
-    /** A change back to {@code document}, which the user had a moment ago, so it needs no room in the quota. */
-    private static StoredInlinePolicyChange reinstating(String userId, String document, String current) {
-        return new StoredInlinePolicyChange(userId, document, current, Long.MAX_VALUE, false);
+            @Override
+            public void reinstateInline(String name, String document, String current) {
+                // The user had this document a moment ago, so it needs no room in the quota.
+                iamService.undoInlinePolicyChange("User", userName, name,
+                        new StoredInlinePolicyChange(userId, document, current, Long.MAX_VALUE, false));
+            }
+        };
     }
 
     private List<String> groupIdsOf(String userName) {
         return iamService.listGroupsForUser(userName).stream().map(IamGroup::getGroupId).toList();
-    }
-
-    private void undoInlineChanges(IamUpdateUndo undo, Map<String, StoredInlinePolicyChange> changes, String userName,
-                                   Predicate<StoredInlinePolicyChange> selected) {
-        changes.entrySet().stream()
-                .filter(change -> selected.test(change.getValue()))
-                .sorted(Comparator.comparingLong(change ->
-                        IamUpdateUndo.growth(change.getValue().before(), change.getValue().after())))
-                .forEach(change -> undo.attempt(() -> iamService.undoInlinePolicyChange("User", userName,
-                        change.getKey(), change.getValue())));
     }
 
     /** The name the group has now. One deleted since is not found, also when another took its name. */
