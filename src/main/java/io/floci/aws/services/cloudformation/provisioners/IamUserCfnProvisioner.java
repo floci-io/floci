@@ -257,37 +257,60 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
+            // The order and the exceptions are those of undoUpdate.
+            String boundaryToRestore = boundaryChangedByThisAttempt
+                    ? CfnRollback.snapshotText(snapshot.path("prior"), "boundary") : null;
             // An update removes documents before it writes any, so undoing the writes first is the reverse order.
+            List<InlinePolicyUndo> writes = inlineChanges.stream().filter(change -> change.document() != null).toList();
+            List<InlinePolicyUndo> removals = inlineChanges.stream()
+                    .filter(change -> change.document() == null).toList();
+            // One that wrote over a policy the stack did not have puts that policy back, so it needs the old boundary.
+            List<InlinePolicyUndo> overwrites = boundaryToRestore == null ? List.of() : writes.stream()
+                    .filter(change -> change.change().previousDocument() != null
+                            && !change.change().previousDocument().equals(change.document())).toList();
             List<InlinePolicyUndo> inlineLeft = new ArrayList<>();
             Set<String> refusedInline = new HashSet<>();
             cleanupSucceeded &= undoInline(failure, resolvedUserName,
-                    inlineChanges.stream().filter(change -> change.document() != null).toList(),
-                    inlineLeft, refusedInline);
+                    writes.stream().filter(change -> !overwrites.contains(change)).toList(), inlineLeft, refusedInline);
 
-            // After what this attempt granted is gone, and before anything the boundary limited is back. A
-            // boundary this attempt added stays while a policy written under it is left; rollbackUpdate retries.
-            String boundaryToRestore = boundaryChangedByThisAttempt
-                    ? CfnRollback.snapshotText(snapshot.path("prior"), "boundary") : null;
-            if (boundaryChangedByThisAttempt && (boundaryToRestore != null || inlineLeft.isEmpty())) {
-                if (!CfnRollback.attemptIamCleanup(failure,
+            boolean oldGrantsAllowed = true;
+            if (boundaryChangedByThisAttempt) {
+                boolean boundaryRestored = (permissionsBoundary == null || cleanupSucceeded)
+                        && CfnRollback.attemptIamCleanup(failure,
                         "restore prior permissions boundary on user " + resolvedUserName,
-                        () -> applyPermissionsBoundary(resolvedUserName, boundaryToRestore, userIdToRestore))) {
-                    cleanupSucceeded = false;
+                        () -> applyPermissionsBoundary(resolvedUserName, boundaryToRestore, userIdToRestore));
+                cleanupSucceeded &= boundaryRestored;
+                oldGrantsAllowed = boundaryRestored || boundaryToRestore == null;
+            }
+            if (oldGrantsAllowed && !undoInline(failure, resolvedUserName, overwrites, inlineLeft, refusedInline)) {
+                cleanupSucceeded = false;
+                if (permissionsBoundary != null && overwrites.stream().anyMatch(change ->
+                        inlineLeft.contains(change) && !refusedInline.contains(change.name()))) {
+                    Map<String, StoredInlinePolicyChange> undone = new LinkedHashMap<>();
+                    overwrites.stream().filter(change -> !inlineLeft.contains(change)).forEach(change ->
+                            undone.put(change.name(), reinstating(userId, change.document(),
+                                    change.change().previousDocument())));
+                    CfnRollback.attemptIamCleanup(failure, "keep the permissions boundary of user " + resolvedUserName,
+                            () -> reinstateUpdate(resolvedUserName, userId, permissionsBoundary, undone));
+                    inlineLeft.removeAll(overwrites);
+                    oldGrantsAllowed = false;
                 }
             }
+            if (oldGrantsAllowed) {
+                cleanupSucceeded &= undoInline(failure, resolvedUserName, removals, inlineLeft, refusedInline);
+            } else {
+                inlineLeft.addAll(0, overwrites);
+                inlineLeft.addAll(0, removals);
+            }
 
-            cleanupSucceeded &= undoInline(failure, resolvedUserName,
-                    inlineChanges.stream().filter(change -> change.document() == null).toList(),
-                    inlineLeft, refusedInline);
-
-            for (String groupName : groupsRemovedByThisAttempt.keySet()) {
+            for (String groupName : oldGrantsAllowed ? groupsRemovedByThisAttempt.keySet() : Set.<String>of()) {
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "re-add user " + resolvedUserName + " to group " + groupName,
                         () -> iamService.addUserToGroup(groupName, resolvedUserName))) {
                     cleanupSucceeded = false;
                 }
             }
-            for (String policyArn : detachedByThisAttempt.keySet()) {
+            for (String policyArn : oldGrantsAllowed ? detachedByThisAttempt.keySet() : Set.<String>of()) {
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "reattach policy " + policyArn + " to user " + resolvedUserName,
                         () -> iamService.attachUserPolicy(resolvedUserName, policyArn))) {
@@ -513,9 +536,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes the changes the update recorded. The policies and groups it added go first, and the
-     * boundary is back before anything else is. One the update added goes only once the inline policies
-     * have their old documents, and stays while one still has the document the update wrote under it.
+     * Undoes the changes the update recorded, the grants it added first. A step that fails does not stop
+     * the others, except where the user would get rights it had neither before nor after the update:
+     * <ul>
+     * <li>What the update removed or replaced returns only once the boundary that limited it is back.</li>
+     * <li>The boundary the update set stays while a grant the update made is still there.</li>
+     * </ul>
      */
     private void undoUpdate(JsonNode snapshot, IamUser user) {
         String userName = user.getUserName();
@@ -524,7 +550,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         IamUpdateUndo undo = new IamUpdateUndo(iamService, "user", userName, snapshot.path("prior"), changes,
                 snapshot.path("policyIds"));
         Set<String> liveArns = Set.copyOf(user.getAttachedPolicyArns());
-        List<String> liveGroups = iamService.listGroupsForUser(userName).stream().map(IamGroup::getGroupId).toList();
+        List<String> liveGroups = groupIdsOf(userName);
 
         undo.removeAdded("managed", liveArns, policyArn -> {
             undo.requireSamePolicy(policyArn, "detach it from");
@@ -535,35 +561,94 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Map<String, StoredInlinePolicyChange> inline = MAPPER.convertValue(changes.path("inline"),
                 new TypeReference<LinkedHashMap<String, StoredInlinePolicyChange>>() {});
         undoInlineChanges(undo, inline, userName, change -> change.before() == null);
-        Runnable restoreBoundary = () -> undo.restoreBoundary(user.getPermissionsBoundaryArn(),
-                snapshot.path("boundaryIds"), boundary -> applyPermissionsBoundary(userName, boundary, userId));
-        boolean boundaryAdded = CfnRollback.snapshotText(snapshot.path("prior"), "boundary") == null;
-        if (!boundaryAdded) {
-            restoreBoundary.run();
+        if (restoreUnderBoundary(undo, snapshot, inline, user)) {
+            undo.addRemoved("managed", liveArns, policyArn -> {
+                undo.requireSamePolicy(policyArn, "restore it on");
+                iamService.attachUserPolicy(userName, policyArn);
+            });
+            undo.addRemoved("groups", liveGroups, groupId ->
+                    iamService.addUserToGroup(currentGroupName(snapshot, groupId), userName));
         }
-        undoInlineChanges(undo, inline, userName, change -> change.before() != null);
-        if (boundaryAdded && !hasReplacedDocument(iamService.getUser(userName), inline)) {
-            restoreBoundary.run();
-        }
-        undo.addRemoved("managed", liveArns, policyArn -> {
-            undo.requireSamePolicy(policyArn, "restore it on");
-            iamService.attachUserPolicy(userName, policyArn);
-        });
-        undo.addRemoved("groups", liveGroups, groupId ->
-                iamService.addUserToGroup(currentGroupName(snapshot, groupId), userName));
         undo.restoreValue("path", "path", user.getPath(),
                 path -> iamService.updateUser(userName, null, path, userId));
         restoreTags(undo, snapshot.path("prior").path("tags"), changes.path("tags"), user);
         undo.throwFirstFailure();
     }
 
-    /** Whether an inline policy of {@code user} still has the document the update put in place of another. */
-    private static boolean hasReplacedDocument(IamUser user, Map<String, StoredInlinePolicyChange> inline) {
-        return inline.entrySet().stream().anyMatch(entry -> {
-            StoredInlinePolicyChange change = entry.getValue();
-            return change.before() != null && change.after() != null && !change.after().equals(change.before())
-                    && change.after().equals(user.getInlinePolicies().get(entry.getKey()));
+    /**
+     * Puts back the boundary and the inline policies the update removed or replaced. Returns whether the
+     * other grants the update removed can return too.
+     */
+    private boolean restoreUnderBoundary(IamUpdateUndo undo, JsonNode snapshot,
+                                         Map<String, StoredInlinePolicyChange> inline, IamUser user) {
+        String userName = user.getUserName();
+        JsonNode changes = snapshot.path("changes");
+        String before = changes.has("boundary") ? CfnRollback.snapshotText(snapshot.path("prior"), "boundary") : null;
+        String written = CfnRollback.snapshotText(changes, "boundary");
+        String live = user.getPermissionsBoundaryArn();
+        Map<String, String> liveInline = new HashMap<>(user.getInlinePolicies());
+        Runnable restoreBoundary = () -> undo.restoreBoundary(live, snapshot.path("boundaryIds"),
+                boundary -> applyPermissionsBoundary(userName, boundary, user.getUserId()));
+        Predicate<StoredInlinePolicyChange> addedOnly = change -> change.before() == null;
+
+        if (before == null) {
+            // Without a boundary before, or with one the update did not change, no old policy has to wait.
+            undoInlineChanges(undo, inline, userName, addedOnly.negate());
+            if (!hasGrantOfUpdate(undo, inline, userName, change -> true)) {
+                restoreBoundary.run();
+            }
+            return true;
+        }
+        if (written == null || !hasGrantOfUpdate(undo, inline, userName, addedOnly)) {
+            restoreBoundary.run();
+        }
+        if (!before.equals(iamService.getUser(userName).getPermissionsBoundaryArn())) {
+            return false;
+        }
+        undoInlineChanges(undo, inline, userName, addedOnly.negate());
+        if (written == null || !written.equals(live) || !hasGrantOfUpdate(undo, inline, userName, change -> true)) {
+            return true;
+        }
+        Map<String, String> restored = iamService.getUser(userName).getInlinePolicies();
+        Map<String, StoredInlinePolicyChange> undone = new LinkedHashMap<>();
+        inline.keySet().forEach(name ->
+                undone.put(name, reinstating(user.getUserId(), liveInline.get(name), restored.get(name))));
+        undo.attempt(() -> reinstateUpdate(userName, user.getUserId(), written, undone));
+        return false;
+    }
+
+    /** Whether the user still has a policy, group or selected inline document the update gave it. */
+    private boolean hasGrantOfUpdate(IamUpdateUndo undo, Map<String, StoredInlinePolicyChange> inline,
+                                     String userName, Predicate<StoredInlinePolicyChange> selected) {
+        IamUser user = iamService.getUser(userName);
+        return !undo.added("managed", user.getAttachedPolicyArns()).isEmpty()
+                || !undo.added("groups", groupIdsOf(userName)).isEmpty()
+                || inline.entrySet().stream().anyMatch(entry -> selected.test(entry.getValue())
+                        && entry.getValue().after() != null
+                        && !entry.getValue().after().equals(entry.getValue().before())
+                        && entry.getValue().after().equals(user.getInlinePolicies().get(entry.getKey())));
+    }
+
+    /**
+     * Takes back the undo of {@code boundary} and of the {@code undone} inline policies, for when another
+     * document of the update could not be undone: the old and the new documents cannot share one boundary.
+     */
+    private void reinstateUpdate(String userName, String userId, String boundary,
+                                 Map<String, StoredInlinePolicyChange> undone) {
+        iamService.withVerifiedUser(userName, userId, user -> {
+            applyPermissionsBoundary(userName, boundary, userId);
+            undone.forEach((name, change) -> iamService.undoInlinePolicyChange("User", userName, name, change));
+            return user;
         });
+    }
+
+    /** A change back to {@code document}, which the user had a moment ago, so it needs no room in the quota. */
+    private static StoredInlinePolicyChange reinstating(String userId, String document, String current) {
+        return new StoredInlinePolicyChange(userId, document, current, Long.MAX_VALUE, false);
+    }
+
+    private List<String> groupIdsOf(String userName) {
+        return iamService.listGroupsForUser(userName).stream().map(IamGroup::getGroupId).toList();
     }
 
     private void undoInlineChanges(IamUpdateUndo undo, Map<String, StoredInlinePolicyChange> changes, String userName,

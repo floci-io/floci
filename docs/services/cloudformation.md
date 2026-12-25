@@ -76,8 +76,11 @@ An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Polic
 one that was renamed after the update, and does not add the user to one that was recreated under the
 same name. A tag or path that was changed again after the update stays and fails the rollback, like
 an inline policy. `ContinueUpdateRollback` tries again what could not be restored, such as an inline
-policy or tag that had no room under the IAM quota. A permissions boundary the update added stays
-until the inline policies the update replaced are back.
+policy or tag that had no room under the IAM quota.
+
+One step that fails does not stop the others, except where the user would end up with more rights.
+Policies and groups the update removed or replaced return only once their old permissions boundary is
+back. A boundary the update set stays while a policy or group the update gave the user is still there.
 
 ## Supported Actions
 

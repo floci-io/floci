@@ -94,12 +94,14 @@ final class IamUpdateUndo {
 
     /** Takes out what the update added to the set {@code field} and is still there. */
     void removeAdded(String field, Collection<String> live, Consumer<String> remove) {
+        added(field, live).forEach(member -> attempt(() -> remove.accept(member)));
+    }
+
+    /** What the update added to the set {@code field} and is in {@code live}. */
+    List<String> added(String field, Collection<String> live) {
         Set<String> before = new HashSet<>(texts(prior.path(field)));
-        for (String member : texts(changes.path(field))) {
-            if (live.contains(member) && !before.contains(member)) {
-                attempt(() -> remove.accept(member));
-            }
-        }
+        return texts(changes.path(field)).stream()
+                .filter(member -> live.contains(member) && !before.contains(member)).toList();
     }
 
     /** Puts back what the update took out of the set {@code field} and is still missing. */

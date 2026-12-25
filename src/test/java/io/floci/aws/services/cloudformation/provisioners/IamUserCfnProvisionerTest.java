@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import org.mockito.stubbing.Stubber;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -603,6 +604,16 @@ class IamUserCfnProvisionerTest {
         return realIam.createPolicy(name, "/", null, DOCUMENT, Map.of()).getArn();
     }
 
+    private static final String TEAM = "\"Tags\": [{\"Key\": \"team\", \"Value\": \"%s\"}]";
+
+    private static Stubber failOnce() {
+        return doThrow(new AwsException("ServiceFailure", "failed once", 500)).doCallRealMethod();
+    }
+
+    private static String boundary(String arn) {
+        return "\"PermissionsBoundary\": \"" + arn + "\", ";
+    }
+
     private static String managed(String arn) {
         return "\"ManagedPolicyArns\": [\"" + arn + "\"]";
     }
@@ -892,6 +903,144 @@ class IamUserCfnProvisionerTest {
         assertTrue(owner.rollbackUpdate(r));
         assertEquals(Map.of("app", document(2_000)), realIam.getUser("app-user").getInlinePolicies());
         assertNull(realIam.getUser("app-user").getPermissionsBoundaryArn());
+    }
+
+    /** Without its old boundary the user would have more rights than before. The path and tags do not wait. */
+    @Test
+    void oldGrantsWaitForTheBoundaryThatLimitedThem() {
+        String boundary = createPolicy("boundary");
+        String policy = createPolicy("policy");
+        realIam.createGroup("developers", "/");
+        StackResource r = updated(boundary(boundary) + managed(policy) + ", \"Groups\": [\"developers\"], "
+                        + "\"Path\": \"/before/\", " + TEAM.formatted("before") + ", "
+                        + inline("removed", DOCUMENT, "replaced", document(200)),
+                TEAM.formatted("after") + ", " + inline("replaced", document(300)));
+        failOnce().when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+
+        assertEquals("failed once", refusedRollback(r).getMessage());
+
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+        assertEquals(List.of(), user.getGroupNames());
+        assertEquals(Map.of("replaced", document(300)), user.getInlinePolicies());
+        assertEquals("/before/", user.getPath());
+        assertEquals(Map.of("team", "before"), user.getTags());
+
+        assertTrue(owner.rollbackUpdate(r));
+        user = realIam.getUser("app-user");
+        assertEquals(boundary, user.getPermissionsBoundaryArn());
+        assertEquals(List.of(policy), user.getAttachedPolicyArns());
+        assertEquals(List.of("developers"), user.getGroupNames());
+        assertEquals(Map.of("removed", DOCUMENT, "replaced", document(200)), user.getInlinePolicies());
+    }
+
+    /** The old boundary can allow more than the one the update set for its own grants. */
+    @ParameterizedTest
+    @ValueSource(strings = {"policy", "group", "inline"})
+    void newBoundaryStaysWhileAGrantOfTheUpdateIsLeft(String kind) {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        String old = createPolicy("old");
+        String added = createPolicy("added");
+        realIam.createGroup("developers", "/");
+        StackResource r = updated(boundary(before) + managed(old), boundary(after) + switch (kind) {
+            case "policy" -> managed(added);
+            case "group" -> "\"Groups\": [\"developers\"]";
+            default -> inline("app", DOCUMENT);
+        });
+        switch (kind) {
+            case "policy" -> failOnce().when(realIam).detachUserPolicy("app-user", added);
+            case "group" -> failOnce().when(realIam).removeUserFromGroup("developers", "app-user");
+            default -> failOnce().when(realIam).undoInlinePolicyChange(eq("User"), eq("app-user"), eq("app"), any());
+        }
+
+        assertEquals("failed once", refusedRollback(r).getMessage());
+
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(after, user.getPermissionsBoundaryArn());
+        assertFalse(user.getAttachedPolicyArns().contains(old));
+
+        assertTrue(owner.rollbackUpdate(r));
+        user = realIam.getUser("app-user");
+        assertEquals(before, user.getPermissionsBoundaryArn());
+        assertEquals(List.of(old), user.getAttachedPolicyArns());
+        assertEquals(List.of(), user.getGroupNames());
+        assertEquals(Map.of(), user.getInlinePolicies());
+    }
+
+    /** One old document has no room, and the old and new documents cannot share either boundary. */
+    @Test
+    void changedBoundaryAndReplacedPoliciesReturnTogether() {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        String old = createPolicy("old");
+        StackResource r = updated(
+                boundary(before) + managed(old) + ", " + inline("small", document(300), "large", document(1_500)),
+                boundary(after) + inline("small", document(200), "large", DOCUMENT));
+        realIam.putUserPolicy("app-user", "other", document(300));
+
+        assertEquals("LimitExceeded", refusedRollback(r).getErrorCode());
+
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(after, user.getPermissionsBoundaryArn());
+        assertEquals(Map.of("small", document(200), "large", DOCUMENT, "other", document(300)),
+                user.getInlinePolicies());
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+
+        realIam.deleteUserPolicy("app-user", "other");
+        assertTrue(owner.rollbackUpdate(r));
+        user = realIam.getUser("app-user");
+        assertEquals(before, user.getPermissionsBoundaryArn());
+        assertEquals(Map.of("small", document(300), "large", document(1_500)), user.getInlinePolicies());
+        assertEquals(List.of(old), user.getAttachedPolicyArns());
+    }
+
+    /** The update fails on the user itself, and its own undo cannot put the old boundary back. */
+    @Test
+    void failedUpdateKeepsOldGrantsBackWithoutTheirBoundary() {
+        String boundary = createPolicy("boundary");
+        String old = createPolicy("old");
+        StackResource r = resource();
+        owner.provision(r, appUser(boundary(boundary) + managed(old) + ", " + inline("app", DOCUMENT)), ctx());
+        realIam.putUserPolicy("app-user", "outside", document(200));
+        doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
+        failOnce().when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(TEAM.formatted("after") + ", " + inline("outside", DOCUMENT)), updateCtx("app-user")));
+
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+        assertEquals(Map.of("outside", DOCUMENT), user.getInlinePolicies());
+
+        assertTrue(owner.rollbackUpdate(r));
+        user = realIam.getUser("app-user");
+        assertEquals(boundary, user.getPermissionsBoundaryArn());
+        assertEquals(List.of(old), user.getAttachedPolicyArns());
+        assertEquals(Map.of("app", DOCUMENT, "outside", document(200)), user.getInlinePolicies());
+    }
+
+    @Test
+    void failedUpdateKeepsItsBoundaryWhileItsPolicyIsLeft() {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        String added = createPolicy("added");
+        StackResource r = resource();
+        owner.provision(r, appUser(boundary(before) + inline("app", DOCUMENT)), ctx());
+        doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
+        failOnce().when(realIam).detachUserPolicy("app-user", added);
+
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(after) + managed(added) + ", " + TEAM.formatted("after")), updateCtx("app-user")));
+
+        assertEquals(after, realIam.getUser("app-user").getPermissionsBoundaryArn());
+        assertEquals(Map.of(), realIam.getUser("app-user").getInlinePolicies());
+
+        assertTrue(owner.rollbackUpdate(r));
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(before, user.getPermissionsBoundaryArn());
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+        assertEquals(Map.of("app", DOCUMENT), user.getInlinePolicies());
     }
 
     /** The boundary the update set goes only after what the update granted under it. */
