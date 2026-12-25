@@ -4,8 +4,9 @@ import subprocess
 
 import pytest
 
-from regen_dynamodb_condition_keys import (OUTPUT, action_keys, leading_key_rules, member_paths, part_of,
-                                           request_members, request_values, resource_types, select_rules)
+from regen_dynamodb_condition_keys import (OUTPUT, action_keys, example_keys, full_table_scan_rules,
+                                           leading_key_rules, member_paths, part_of, part_rules, request_members,
+                                           request_values, resource_types, select_rules)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -53,52 +54,156 @@ def test_all_five_select_actions_are_vendored_and_the_four_reads_the_emulator_bu
 
 EMULATOR = {"methods": {"returning": {"key": "dynamodb:ReturnValues", "default": "NONE"},
                         "reporting_capacity": {"key": "dynamodb:ReturnConsumedCapacity"}},
+            "addressing": {"statements": {"Delete": {"action": "dynamodb:PartiQLDelete"},
+                                          "Select": {"action": "dynamodb:PartiQLSelect"}}},
+            "enclosing": {"key": "dynamodb:EnclosingOperation",
+                          "names": {"TransactGetItems": "TransactGetItems",
+                                    "TransactWriteItems": "TransactWriteItems"}},
             "handlers": [
-                {"file": "put_item.rs", "operation": "PutItem", "calls": [
-                    {"method": "returning", "argument": "input.return_values.as_deref()",
-                     "action": "dynamodb:PutItem", "member": "ReturnValues"},
-                    {"method": "reporting_capacity", "argument": "input.return_consumed_capacity.as_deref()",
-                     "action": "dynamodb:PutItem", "member": "ReturnConsumedCapacity"}]},
-                {"file": "transact_get_items.rs", "operation": "TransactGetItems", "calls": [
-                    {"method": "reporting_capacity", "argument": "input.return_consumed_capacity.as_deref()",
-                     "action": "dynamodb:GetItem", "member": "ReturnConsumedCapacity"}]},
-                {"file": "transact_write_items.rs", "operation": "TransactWriteItems", "calls": [
-                    {"method": "returning", "argument": "requested.return_values_on_condition_check_failure()"}]},
-                {"file": "search_vectors.rs", "operation": "SearchVectors", "calls": [
-                    {"method": "reporting_capacity", "argument": "input.return_consumed_capacity.as_deref()",
-                     "action": "dynamodb:SearchVectors", "member": "ReturnConsumedCapacity"}]}]}
+                {"operation": "PutItem", "authorizations": [{"constructor": "of_maps", "action": "dynamodb:PutItem",
+                                                             "maps": ["Item"], "calls": {
+                    "returning": {"member": "ReturnValues"},
+                    "reporting_capacity": {"member": "ReturnConsumedCapacity"}}}]},
+                {"operation": "TransactGetItems", "authorizations": [{
+                    "constructor": "of_maps", "action": "dynamodb:GetItem", "within": "TransactGetItems",
+                    "maps": ["TransactItems.*.Get.Key"],
+                    "calls": {"reporting_capacity": {"member": "ReturnConsumedCapacity"}}}]},
+                {"operation": "TransactWriteItems", "authorizations": [{
+                    "constructor": "of_maps", "within": "TransactWriteItems",
+                    "variants": [{"variant": "Put", "action": "dynamodb:PutItem", "shape": "Put", "maps": ["Item"]}],
+                    "calls": {"returning": {"partMember": "ReturnValuesOnConditionCheckFailure"}}}]},
+                {"operation": "SearchVectors", "authorizations": [{
+                    "constructor": "whole_table", "action": "dynamodb:SearchVectors",
+                    "calls": {"reporting_capacity": {"member": "ReturnConsumedCapacity"}}}]},
+                {"operation": "ExecuteStatement", "authorizations": [{
+                    "constructor": "of_statement", "statement": "Statement", "parameters": "Parameters",
+                    "calls": {"returning": {"member": "ReturnValuesOnConditionCheckFailure"}}}]}]}
 EMULATED_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in
-                                 ("PutItem", "TransactGetItems", "TransactWriteItems", "SearchVectors")},
+                                 ("PutItem", "TransactGetItems", "TransactWriteItems", "SearchVectors",
+                                  "ExecuteStatement")},
                   "shapes": {"PutItemInput": {"members": {"ReturnValues": {}, "ReturnConsumedCapacity": {}}},
-                             "TransactGetItemsInput": {"members": {"ReturnConsumedCapacity": {}}},
-                             "TransactWriteItemsInput": {"members": {}},
-                             "SearchVectorsInput": {"members": {"ReturnConsumedCapacity": {}}}}}
+                             "TransactGetItemsInput": {"members": {"TransactItems": {"shape": "GetItems"},
+                                                                   "ReturnConsumedCapacity": {"shape": "S"}}},
+                             "GetItems": {"type": "list", "member": {"shape": "GetItem"}},
+                             "GetItem": {"type": "structure", "members": {"Get": {"shape": "Get"}}},
+                             "Get": {"type": "structure", "members": {"TableName": {"shape": "S"},
+                                                                      "Key": {"shape": "S"},
+                                                                      "ProjectionExpression": {"shape": "S"}}},
+                             "TransactWriteItemsInput": {"members": {"TransactItems": {"shape": "WriteItems"}}},
+                             "WriteItems": {"type": "list", "member": {"shape": "WriteItem"}},
+                             "WriteItem": {"type": "structure", "members": {"Put": {"shape": "Put"}}},
+                             "Put": {"type": "structure", "members": {
+                                 "TableName": {"shape": "S"}, "Item": {"shape": "S"},
+                                 "ReturnValuesOnConditionCheckFailure": {"shape": "S"}}},
+                             "SearchVectorsInput": {"members": {"ReturnConsumedCapacity": {}}},
+                             "ExecuteStatementInput": {"members": {"Statement": {}, "Parameters": {},
+                                                                   "ReturnValuesOnConditionCheckFailure": {}}},
+                             "S": {"type": "string"}}}
 
 
-def test_a_key_the_emulator_gives_from_a_member_for_the_operations_own_action_is_read_with_its_default():
+def test_a_key_the_emulator_gives_from_a_member_for_the_requests_own_action_is_read_with_its_default():
     keys = {"dynamodb:PutItem": ["dynamodb:ReturnConsumedCapacity", "dynamodb:ReturnValues"],
-            "dynamodb:GetItem": ["dynamodb:ReturnConsumedCapacity"], "dynamodb:SearchVectors": []}
-    assert request_values(EMULATED_MODEL, keys, EMULATOR) == {"PutItem": {
-        "dynamodb:ReturnConsumedCapacity": {"member": "ReturnConsumedCapacity"},
-        "dynamodb:ReturnValues": {"member": "ReturnValues", "default": "NONE"}}}
+            "dynamodb:GetItem": ["dynamodb:ReturnConsumedCapacity"], "dynamodb:SearchVectors": [],
+            "dynamodb:PartiQLDelete": ["dynamodb:ReturnValues"], "dynamodb:PartiQLSelect": []}
+    assert request_values(EMULATED_MODEL, keys, {}, EMULATOR) == {
+        "PartiQLDelete": {"dynamodb:ReturnValues": {"member": "ReturnValuesOnConditionCheckFailure",
+                                                    "default": "NONE"}},
+        "PutItem": {"dynamodb:ReturnConsumedCapacity": {"member": "ReturnConsumedCapacity"},
+                    "dynamodb:ReturnValues": {"member": "ReturnValues", "default": "NONE"}}}
 
 
-def test_a_key_the_service_reference_does_not_give_the_action_is_left_out():
+def test_a_key_neither_the_service_reference_nor_an_example_gives_the_action_is_left_out():
     keys = {"dynamodb:PutItem": ["dynamodb:ReturnValues"]}
-    assert request_values(EMULATED_MODEL, keys, EMULATOR) == {"PutItem": {
+    assert request_values(EMULATED_MODEL, keys, {}, EMULATOR) == {"PutItem": {
         "dynamodb:ReturnValues": {"member": "ReturnValues", "default": "NONE"}}}
+    assert request_values(EMULATED_MODEL, keys, {"dynamodb:SearchVectors": ["dynamodb:ReturnConsumedCapacity"]},
+                          EMULATOR)["SearchVectors"] == {
+        "dynamodb:ReturnConsumedCapacity": {"member": "ReturnConsumedCapacity"}}
 
 
-def test_a_member_the_request_does_not_have_or_a_key_given_twice_is_refused():
+def test_a_member_the_request_does_not_have_or_a_key_given_two_ways_is_refused():
     keys = {"dynamodb:PutItem": ["dynamodb:ReturnValues"]}
     renamed = json.loads(json.dumps(EMULATOR))
-    renamed["handlers"][0]["calls"][0]["member"] = "ReturnMode"
-    with pytest.raises(ValueError, match="no member ReturnMode"):
-        request_values(EMULATED_MODEL, keys, renamed)
+    renamed["handlers"][0]["authorizations"][0]["calls"]["returning"]["member"] = "ReturnMode"
+    with pytest.raises(ValueError, match="PutItem's request has no member the emulator passes dynamodb:ReturnValues"):
+        request_values(EMULATED_MODEL, keys, {}, renamed)
     doubled = json.loads(json.dumps(EMULATOR))
-    doubled["handlers"][0]["calls"].append(doubled["handlers"][0]["calls"][0])
-    with pytest.raises(ValueError, match="two values for dynamodb:ReturnValues"):
-        request_values(EMULATED_MODEL, keys, doubled)
+    doubled["handlers"][0]["authorizations"].append(json.loads(json.dumps(
+        doubled["handlers"][0]["authorizations"][0])))
+    doubled["handlers"][0]["authorizations"][1]["calls"]["returning"]["member"] = "ReturnConsumedCapacity"
+    with pytest.raises(ValueError, match="gives dynamodb:PutItem dynamodb:ReturnValues from two members"):
+        request_values(EMULATED_MODEL, keys, {}, doubled)
+
+
+PART_KEYS = {"dynamodb:PutItem": ["dynamodb:EnclosingOperation", "dynamodb:ReturnValues"],
+             "dynamodb:GetItem": ["dynamodb:EnclosingOperation", "dynamodb:ReturnConsumedCapacity", "dynamodb:Select"]}
+PART_SELECTIONS = {"key": "dynamodb:Select", "constructors": {
+    "projected": {"parameter": "projection", "given": "SPECIFIC_ATTRIBUTES", "otherwise": "ALL_ATTRIBUTES"}}}
+
+
+def test_a_part_carries_its_operation_its_members_keys_the_requests_and_its_selection():
+    source = json.loads(json.dumps(EMULATOR))
+    source["selections"] = PART_SELECTIONS
+    source["handlers"][1]["selections"] = [{"constructor": "projected", "action": "dynamodb:GetItem",
+                                            "members": {"projection": ["ProjectionExpression"]}}]
+    assert part_rules(EMULATED_MODEL, PART_KEYS, {}, source) == {
+        "TransactGetItems": {"dynamodb:GetItem": {"members": ["Key", "ProjectionExpression", "TableName"], "keys": {
+            "dynamodb:EnclosingOperation": {"value": "TransactGetItems"},
+            "dynamodb:ReturnConsumedCapacity": {"requestMember": "ReturnConsumedCapacity"},
+            "dynamodb:Select": {"rules": [{"members": ["ProjectionExpression"], "value": "SPECIFIC_ATTRIBUTES"},
+                                          {"value": "ALL_ATTRIBUTES"}]}}}},
+        "TransactWriteItems": {"dynamodb:PutItem": {
+            "members": ["Item", "ReturnValuesOnConditionCheckFailure", "TableName"], "keys": {
+                "dynamodb:EnclosingOperation": {"value": "TransactWriteItems"},
+                "dynamodb:ReturnValues": {"member": "ReturnValuesOnConditionCheckFailure", "default": "NONE"}}}}}
+
+
+def test_a_part_key_an_example_gives_is_kept_and_one_none_gives_is_left_out():
+    keys = {"dynamodb:PutItem": [], "dynamodb:GetItem": []}
+    parts = part_rules(EMULATED_MODEL, keys, {"dynamodb:PutItem": ["dynamodb:EnclosingOperation"]}, EMULATOR)
+    assert parts["TransactWriteItems"]["dynamodb:PutItem"]["keys"] == {
+        "dynamodb:EnclosingOperation": {"value": "TransactWriteItems"}}
+    assert parts["TransactGetItems"]["dynamodb:GetItem"]["keys"] == {}
+
+
+def test_a_part_key_given_two_ways_is_refused():
+    doubled = json.loads(json.dumps(EMULATOR))
+    second = json.loads(json.dumps(doubled["handlers"][2]["authorizations"][0]))
+    second["calls"]["returning"] = {"member": "ReturnValuesOnConditionCheckFailure"}
+    doubled["handlers"][2]["authorizations"].append(second)
+    with pytest.raises(ValueError, match="gives dynamodb:PutItem inside TransactWriteItems dynamodb:ReturnValues two"):
+        part_rules(EMULATED_MODEL, PART_KEYS, {}, doubled)
+
+
+def example_page(*statements):
+    return {"examplePolicies": [{"page": "https://example.com/tx.html", "examples": [
+        {"heading": "Example", "statements": list(statements)}]}]}
+
+
+def test_each_key_an_example_conditions_an_action_on_beyond_the_service_reference_is_given_it():
+    allowed = {"effect": "Allow", "actions": ["dynamodb:ConditionCheckItem", "dynamodb:PutItem"], "resources": ["*"],
+               "condition": {"ForAnyValue:StringEquals": {"dynamodb:EnclosingOperation": ["TransactWriteItems"]}}}
+    denied = {"effect": "Deny", "actions": ["dynamodb:Scan"], "resources": ["*"],
+              "condition": {"Bool": {"dynamodb:FullTableScan": ["true"]}}}
+    unconditioned = {"effect": "Allow", "actions": ["dynamodb:Query"], "resources": ["*"], "condition": {}}
+    keys = {"dynamodb:PutItem": ["dynamodb:EnclosingOperation"], "dynamodb:ConditionCheckItem": []}
+    assert example_keys(keys, example_page(allowed, denied, unconditioned)) == {
+        "dynamodb:ConditionCheckItem": ["dynamodb:EnclosingOperation"], "dynamodb:Scan": ["dynamodb:FullTableScan"]}
+
+
+def test_a_select_reads_its_whole_source_by_the_rule_of_each_kind_of_statement_performing_it():
+    source = {"addressing": {"statements": {"Insert": {"action": "dynamodb:PartiQLInsert"},
+                                            "Select": {"action": "dynamodb:PartiQLSelect"},
+                                            "Exists": {"action": "dynamodb:PartiQLSelect"}}},
+              "fullTableScan": {"key": "dynamodb:FullTableScan", "texts": {"true": "true", "false": "false"},
+                                "statements": {"Insert": {"scans": False},
+                                               "Select": {"scans": "unpinned", "filter": "filter", "index": "index"},
+                                               "Exists": {"scans": "unpinned", "filter": "filter", "index": "index"}}}}
+    keys = {"dynamodb:PartiQLSelect": ["dynamodb:FullTableScan"], "dynamodb:PartiQLInsert": []}
+    assert full_table_scan_rules(keys, {}, source) == {
+        "key": "dynamodb:FullTableScan", "texts": {"true": "true", "false": "false"}, "actions": {
+            "dynamodb:PartiQLSelect": {"Exists": {"scans": "unpinned", "filter": "filter", "index": "index"},
+                                       "Select": {"scans": "unpinned", "filter": "filter", "index": "index"}}}}
 
 
 SELECTING = {
@@ -164,13 +269,32 @@ def test_a_selection_chosen_two_ways_is_refused():
 def test_the_vendored_table_reads_return_values_and_capacity_from_the_emulators_members():
     values = json.loads(OUTPUT.read_text())["requestValues"]
     assert {operation for operation, keys in values.items() if "dynamodb:ReturnValues" in keys} == {
-        "PutItem", "UpdateItem", "DeleteItem"}
-    assert all(keys["dynamodb:ReturnValues"] == {"member": "ReturnValues", "default": "NONE"}
-               for keys in values.values() if "dynamodb:ReturnValues" in keys)
+        "PutItem", "UpdateItem", "DeleteItem", "PartiQLDelete", "PartiQLUpdate"}
+    assert all(values[operation]["dynamodb:ReturnValues"] == {"member": "ReturnValues", "default": "NONE"}
+               for operation in ("PutItem", "UpdateItem", "DeleteItem"))
+    assert all(values[action]["dynamodb:ReturnValues"] == {"member": "ReturnValuesOnConditionCheckFailure",
+                                                           "default": "NONE"}
+               for action in ("PartiQLDelete", "PartiQLUpdate"))
     assert {operation for operation, keys in values.items() if "dynamodb:ReturnConsumedCapacity" in keys} == {
         "BatchGetItem", "BatchWriteItem", "DeleteItem", "GetItem", "PutItem", "Query", "Scan", "UpdateItem"}
     assert all(keys["dynamodb:ReturnConsumedCapacity"] == {"member": "ReturnConsumedCapacity"}
                for keys in values.values() if "dynamodb:ReturnConsumedCapacity" in keys)
+
+
+def test_the_vendored_table_gives_each_part_its_operation_and_the_transactions_capacity():
+    document = json.loads(OUTPUT.read_text())
+    parts = document["parts"]
+    assert set(parts) == {"BatchExecuteStatement", "ExecuteTransaction", "TransactGetItems", "TransactWriteItems"}
+    assert all(entry["keys"]["dynamodb:EnclosingOperation"] == {"value": operation}
+               for operation, actions in parts.items() for entry in actions.values())
+    assert parts["TransactWriteItems"]["dynamodb:ConditionCheckItem"]["keys"] == {
+        "dynamodb:EnclosingOperation": {"value": "TransactWriteItems"},
+        "dynamodb:ReturnConsumedCapacity": {"requestMember": "ReturnConsumedCapacity"},
+        "dynamodb:ReturnValues": {"member": "ReturnValuesOnConditionCheckFailure", "default": "NONE"}}
+    assert document["exampleKeys"]["dynamodb:ConditionCheckItem"] == ["dynamodb:EnclosingOperation"]
+    assert set(document["fullTableScan"]["actions"]) == {"dynamodb:PartiQLSelect"}
+    assert all(not paths for keys in document["members"].values() for key, paths in keys.items()
+               if key == document["fullTableScan"]["key"])
 
 
 ADDRESSING_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in
@@ -201,27 +325,28 @@ ADDRESSING = {
                                     "whole_table": {"addresses": "none"}, "unknown": {"addresses": "unknown"}},
                    "statements": STATEMENTS},
     "handlers": [
-        {"operation": "GetItem", "addressing": [{"constructor": "of_maps", "action": "dynamodb:GetItem",
+        {"operation": "GetItem", "authorizations": [{"constructor": "of_maps", "action": "dynamodb:GetItem",
                                                  "maps": ["Key"]}]},
-        {"operation": "BatchGetItem", "addressing": [{"constructor": "of_maps", "action": "dynamodb:BatchGetItem",
+        {"operation": "BatchGetItem", "authorizations": [{"constructor": "of_maps", "action": "dynamodb:BatchGetItem",
                                                       "maps": ["RequestItems.*.Keys.*"]}]},
-        {"operation": "TransactGetItems", "addressing": [{"constructor": "of_maps", "action": "dynamodb:GetItem",
-                                                          "maps": ["TransactItems.*.Get.Key"]}]},
-        {"operation": "Query", "addressing": [{"constructor": "of_values", "action": "dynamodb:Query",
+        {"operation": "TransactGetItems", "authorizations": [{"constructor": "of_maps", "action": "dynamodb:GetItem",
+                                                              "within": "TransactGetItems",
+                                                              "maps": ["TransactItems.*.Get.Key"]}]},
+        {"operation": "Query", "authorizations": [{"constructor": "of_values", "action": "dynamodb:Query",
                                                "keyCondition": {"expression": "KeyConditionExpression"}}]},
-        {"operation": "Scan", "addressing": [{"constructor": "whole_table", "action": "dynamodb:Scan"}]},
-        {"operation": "ExecuteStatement", "addressing": [{"constructor": "of_statement", "statement": "Statement",
+        {"operation": "Scan", "authorizations": [{"constructor": "whole_table", "action": "dynamodb:Scan"}]},
+        {"operation": "ExecuteStatement", "authorizations": [{"constructor": "of_statement", "statement": "Statement",
                                                           "parameters": "Parameters"}]}]}
 LEADING = {action: ["dynamodb:LeadingKeys"] for action in (
     "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert")}
 
 
-@pytest.mark.parametrize("shape, path, part", [
-    ("GetItemInput", "Key", "Key"),
-    ("TransactGetItemsInput", "TransactItems.*.Get.Key", "Key"),
-    ("BatchGetItemInput", "RequestItems.*.Keys.*", "RequestItems.*.Keys.*")])
-def test_a_path_is_read_from_the_part_naming_its_table(shape, path, part):
-    assert part_of(ADDRESSING_MODEL, shape, path) == part
+@pytest.mark.parametrize("shape, path, part, read", [
+    ("GetItemInput", "Key", "GetItemInput", "Key"),
+    ("TransactGetItemsInput", "TransactItems.*.Get.Key", "Get", "Key"),
+    ("BatchGetItemInput", "RequestItems.*.Keys.*", "BatchGetItemInput", "RequestItems.*.Keys.*")])
+def test_a_path_is_read_from_the_part_it_reaches(shape, path, part, read):
+    assert part_of(ADDRESSING_MODEL, shape, path, part) == read
 
 
 def test_each_action_the_reference_gives_the_key_is_addressed_as_the_emulator_reads_it():
@@ -244,14 +369,14 @@ def test_an_action_the_reference_gives_the_key_with_no_reading_is_refused():
 
 def test_an_action_addressed_two_ways_is_refused():
     doubled = json.loads(json.dumps(ADDRESSING))
-    doubled["handlers"][2]["addressing"][0]["maps"] = ["TransactItems.*.Get"]
+    doubled["handlers"][2]["authorizations"][0]["maps"] = ["TransactItems.*.Get"]
     with pytest.raises(ValueError, match="addresses dynamodb:GetItem's partitions two ways"):
         leading_key_rules(ADDRESSING_MODEL, LEADING, doubled)
 
 
 def test_statements_read_from_two_members_are_refused():
     doubled = json.loads(json.dumps(ADDRESSING))
-    doubled["handlers"].append({"operation": "ExecuteStatement", "addressing": [
+    doubled["handlers"].append({"operation": "ExecuteStatement", "authorizations": [
         {"constructor": "of_statement", "statement": "Text", "parameters": "Parameters"}]})
     with pytest.raises(ValueError, match="reads dynamodb:PartiQL\\w+'s statements from two members"):
         leading_key_rules(ADDRESSING_MODEL, LEADING, doubled)

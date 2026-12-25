@@ -310,12 +310,13 @@ class TaskPermissionsTest {
                 .getFirst().conditionKeys().get("dynamodb:LeadingKeys"));
     }
 
-    /** A transaction's item offers its own keys beside the enclosing operation. */
+    /** A transaction's item offers its own keys beside the enclosing operation and what it returns on a failure. */
     @Test
     void aTransactionItemOffersItsOwnKeys() throws Exception {
         assertEquals(List.of(new Permission("dynamodb:PutItem", table("orders"), Map.of(
                         "dynamodb:EnclosingOperation", List.of("TransactWriteItems"),
-                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk")))),
+                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk"),
+                        "dynamodb:ReturnValues", List.of("NONE")))),
                 dynamoDbPermissions("aws-sdk:dynamodb:transactWriteItems", """
                         {"TransactItems":[{"Put":{"TableName":"orders","Item":{"pk":{"S":"o-1"}}}}]}"""));
     }
@@ -402,11 +403,12 @@ class TaskPermissionsTest {
                 sdkPermissions("executeStatement", "{\"Statement\":\"INSERT INTO \\\"a\\\" VALUE {'pk':'x'}\"}"));
     }
 
-    /** Each statement of a batch or a transaction is checked apart, a transaction's as enclosed by it. */
+    /** Each statement of a batch or a transaction is checked apart, as enclosed by the batch or the transaction. */
     @Test
     void eachStatementOfABatchIsAuthorizedByWhatItDoesOnWhatItNames() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName"),
-                new Permission("dynamodb:PartiQLDelete", table("b"))),
+        Map<String, List<String>> batch = Map.of("dynamodb:EnclosingOperation", List.of("BatchExecuteStatement"));
+        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName", batch),
+                new Permission("dynamodb:PartiQLDelete", table("b"), batch)),
                 sdkPermissions("batchExecuteStatement", """
                         {"Statements":[{"Statement":"DELETE FROM \\"b\\" WHERE pk = 'x'"},
                          {"Statement":"SELECT * FROM \\"a\\".\\"byName\\" WHERE pk = 'x'"}]}"""));

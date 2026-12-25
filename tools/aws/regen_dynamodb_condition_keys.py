@@ -2,16 +2,31 @@
 """Generate DynamoDB IAM condition action, resource type and request-member tables.
 
 AWS Service Reference supplies every action's condition keys and resource types. Pinned
-botocore supplies request paths; semantic condition keys (Attributes, FullTableScan) are
-derived from the corresponding request members rather than a member named after the key.
-A key AWS's emulator of DynamoDB gives from one member of an operation's request, for the
-action the operation is authorized as, is read from that member (`requestValues`), the
-member's value, or the default the emulator gives it where the request names none
-(tools/aws/fetch_dynamodb_request_keys.py vendors which: `dynamodb:ReturnValues` from
-PutItem's, UpdateItem's and DeleteItem's `ReturnValues`, `NONE` where it is left out, and
+botocore supplies request paths; the semantic condition key Attributes is derived from the
+corresponding request members rather than a member named after the key.
+The developer guide's PartiQL and transactions pages give example policies, which condition
+actions on keys the Service Reference does not give them (`exampleKeys`,
+tools/aws/fetch_dynamodb_permissions.py vendors them): Example 2's "Allow only transactional
+operations" conditions ConditionCheckItem on `dynamodb:EnclosingOperation`. A key is read for
+an action the Service Reference, or an example, conditions on it; its value comes from the
+emulator alone.
+A key AWS's emulator of DynamoDB gives from one member of a request, at an authorization of
+a request performing an action of its own, is read from that member (`requestValues`, by the
+name of the action), the member's value, or the default the emulator gives it where the
+request names none (tools/aws/fetch_dynamodb_request_keys.py vendors which:
+`dynamodb:ReturnValues` from PutItem's, UpdateItem's and DeleteItem's `ReturnValues` and a
+statement's `ReturnValuesOnConditionCheckFailure`, `NONE` where it is left out, and
 `dynamodb:ReturnConsumedCapacity` from each item operation's `ReturnConsumedCapacity`), for
-a key the Service Reference gives that action. A member the emulator passes for an action
-of another name (a transaction's item) is not read here.
+a key the Service Reference, or an example, gives that action.
+An authorization of a part of a request, performed inside the operation it names
+(`within`), gives its part's keys (`parts`, by that operation's name and the part's action):
+`dynamodb:EnclosingOperation`, the operation's name; and each key read from a member of the
+part (`member`, with its default) or of the whole request (`requestMember`), so each item of
+a transaction carries the transaction's `ReturnConsumedCapacity`. A handler whose every
+authorization is of a part reads its parts' selection (a transactional Get's), each path
+read from the part. Whether a statement reads its whole source (`fullTableScan`) is read as
+the emulator decides it: never for an INSERT, otherwise unless its filter pins the partition
+key of the source it reads, the index's own where it names one.
 The selection a read asks for (`select`) is read the same way, from how the emulator's
 request keys choose it: for each operation, in order, the members it is chosen by and the
 value each gives once given (none: the member's own value), the last the value of a read
@@ -20,12 +35,13 @@ Select it states, its projection and whether it reads an index.
 The partitions a call addresses (`leadingKeys`) are read as the emulator's authorization
 addresses them, for each action the Service Reference gives the key: the partition attribute
 of the maps of attribute values a request reads (`Key`, `Item`, a batch's keys and items),
-each path read from the part of the request naming its table, so a transaction's item is read
-as the request of its action; the partition equality of a Query's key condition; the item an
+a part's paths read from the part an authorization performed inside another operation is of,
+so a transaction's item is read as the request of its action; the partition equality of a Query's key condition; the item an
 INSERT statement stores, or the partition a statement's filter pins; or nothing, a walk.
 --check re-derives members offline; --verify compares the complete action/key and
-action/resource type mappings with AWS, including newly added keys, and the vendored
-emulator reading with the emulator. --source permits a saved reference document.
+action/resource type mappings with AWS, including newly added keys, the vendored
+emulator reading with the emulator, and the vendored guide pages with the guide. --source
+permits a saved reference document.
 """
 from __future__ import annotations
 
@@ -35,6 +51,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import fetch_dynamodb_permissions
 import fetch_dynamodb_request_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
@@ -42,13 +59,13 @@ from regen_query_services import latest_model_dir, load_model
 OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/dynamodb-condition-keys.json"
 URL = "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json"
 REQUEST_KEYS = fetch_dynamodb_request_keys.OUTPUT
+PERMISSIONS = fetch_dynamodb_permissions.OUTPUT
 # These keys describe values derived from request structures, not scalar members.
 DERIVED = {
     "Attributes": {"Key", "Keys", "Item", "AttributesToGet", "ProjectionExpression",
                    "ExpressionAttributeNames", "KeyConditions", "QueryFilter", "ScanFilter",
                    "AttributeUpdates", "Expected", "KeyConditionExpression", "FilterExpression",
                    "ConditionExpression", "UpdateExpression", "Statement"},
-    "FullTableScan": {"Statement"},
 }
 
 
@@ -94,29 +111,134 @@ def request_members(model, keys):
     return result
 
 
-def request_values(model, keys, source):
-    """Each key of each operation the vendored emulator reading gives from a member of its request for the action
-    named as the operation: the member, and the default the key takes where the request names none."""
+def example_keys(keys, permissions):
+    """The keys the developer guide's example policies condition an action on that the Service Reference does not give
+    it: each key a statement's condition names, for each action the statement names."""
+    found = {}
+    for page in permissions["examplePolicies"]:
+        for example in page["examples"]:
+            for statement in example["statements"]:
+                for conditions in statement["condition"].values():
+                    for action in statement["actions"]:
+                        found.setdefault(action, set()).update(key for key in conditions
+                                                               if key not in keys.get(action, []))
+    return {action: sorted(given) for action, given in sorted(found.items()) if given}
+
+
+def supports(keys, examples, action, key):
+    return key in keys.get(action, []) or key in examples.get(action, [])
+
+
+def site_actions(source, site):
+    """The actions an authorization is of: the one it names, each its variants give, or each its statement's kinds,
+    or the one kind it narrows its statement to, perform."""
+    if "variants" in site:
+        return sorted({variant["action"] for variant in site["variants"]})
+    if "statement" in site:
+        statements = source["addressing"]["statements"]
+        return sorted({statements[kind]["action"] for kind in site.get("kinds", statements)})
+    return [site["action"]]
+
+
+def request_values(model, keys, examples, source):
+    """Each key the vendored emulator reading gives from a member of a request at an authorization of a request
+    performing an action of its own, by the name of the action, for a key the Service Reference or an example gives it:
+    the member, and the default the key takes where the request names none."""
     values = {}
     for handler in source["handlers"]:
-        operation = handler["operation"]
-        members = model["shapes"][model["operations"][operation]["input"]["shape"]]["members"]
-        for call in handler["calls"]:
-            if call.get("action") != f"dynamodb:{operation}" or "member" not in call:
+        members = model["shapes"][model["operations"][handler["operation"]]["input"]["shape"]]["members"]
+        for site in handler.get("authorizations", []):
+            if "within" in site:
                 continue
-            method = source["methods"][call["method"]]
-            if method["key"] not in keys.get(call["action"], []):
+            for method, passed in site.get("calls", {}).items():
+                spec = source["methods"][method]
+                if "member" not in passed or passed["member"] not in members:
+                    raise ValueError(f"{handler['operation']}'s request has no member the emulator passes "
+                                     f"{spec['key']} from")
+                entry = {"member": passed["member"], **({"default": spec["default"]} if "default" in spec else {})}
+                for action in site_actions(source, site):
+                    if not supports(keys, examples, action, spec["key"]):
+                        continue
+                    if values.setdefault(action.split(":", 1)[1], {}).setdefault(spec["key"], entry) != entry:
+                        raise ValueError(f"the emulator gives {action} {spec['key']} from two members")
+    return {name: dict(sorted(entries.items())) for name, entries in sorted(values.items()) if entries}
+
+
+def selection_rules(model, selection, each, shape):
+    """The rules the selection of one handler's place of it is chosen by, the member paths read from `shape`."""
+    def paths(parameter):
+        return sorted({path for name in each["members"][parameter] for path in member_paths(model, shape, {name})})
+
+    constructor = selection["constructors"][each["constructor"]]
+    if "variants" in constructor:
+        resolution = selection["resolution"]
+        found = [{"members": paths(resolution["stated"])}]
+        found += [{"members": paths(rule["when"]), "value": constructor["variants"][rule["variant"]]}
+                  if "when" in rule else {"value": constructor["variants"][rule["variant"]]}
+                  for rule in resolution["unstated"]]
+    else:
+        found = [{"members": paths(constructor["parameter"]), "value": constructor["given"]},
+                 {"value": constructor["otherwise"]}]
+    if any("members" in rule and not rule["members"] for rule in found):
+        raise ValueError(f"{each['action']}'s request has no member the emulator chooses its selection by")
+    return found
+
+
+def part_rules(model, keys, examples, source):
+    """For each operation the vendored emulator reading authorizes parts of a request inside (`within`), by its name,
+    and each part's action: the members botocore models the part with, which alone it is read by, and the keys the part
+    carries, for a key the Service Reference or an example gives the action: the operation's name; each read from a
+    member of the part (with its default) or of the whole request; and, for a handler whose every authorization is of
+    a part, the selection its parts ask for, read from the part."""
+    enclosing, parts = source["enclosing"], {}
+
+    def put(operation, action, key, rule):
+        if not supports(keys, examples, action, key):
+            return
+        if parts[operation][action]["keys"].setdefault(key, rule) != rule:
+            raise ValueError(f"the emulator gives {action} inside {operation} {key} two ways")
+
+    for handler in source["handlers"]:
+        sites = handler.get("authorizations", [])
+        inside = {site.get("within") for site in sites}
+        shapes = {}
+        for site in sites:
+            if "within" not in site:
                 continue
-            if call["member"] not in members:
-                raise ValueError(f"{operation}'s request has no member {call['member']}, which the emulator passes "
-                                 f"for {method['key']}")
-            if method["key"] in values.get(operation, {}):
-                raise ValueError(f"the emulator passes {operation} two values for {method['key']}")
-            entry = {"member": call["member"]}
-            if "default" in method:
-                entry["default"] = method["default"]
-            values.setdefault(operation, {})[method["key"]] = entry
-    return {operation: dict(sorted(entries.items())) for operation, entries in sorted(values.items())}
+            operation = enclosing["names"][site["within"]]
+            for action in site_actions(source, site):
+                shapes[action] = part_shape(model, handler["operation"], site, action)
+                members = sorted(model["shapes"][shapes[action]]["members"])
+                entry = parts.setdefault(operation, {}).setdefault(action, {"members": members, "keys": {}})
+                if entry["members"] != members:
+                    raise ValueError(f"{operation}'s parts {action} is authorized for are of two shapes")
+                put(operation, action, enclosing["key"], {"value": operation})
+                for method, passed in site.get("calls", {}).items():
+                    spec = source["methods"][method]
+                    rule = {"member": passed["partMember"]} if "partMember" in passed \
+                        else {"requestMember": passed["member"]}
+                    put(operation, action, spec["key"], {**rule, **({"default": spec["default"]}
+                                                                    if "default" in spec else {})})
+        if len(inside) == 1 and None not in inside:
+            operation = enclosing["names"][inside.pop()]
+            for each in handler.get("selections", []):
+                put(operation, each["action"], source["selections"]["key"],
+                    {"rules": selection_rules(model, source["selections"], each, shapes[each["action"]])})
+    return {operation: {action: {"members": entry["members"], "keys": dict(sorted(entry["keys"].items()))}
+                        for action, entry in sorted(actions.items())}
+            for operation, actions in sorted(parts.items())}
+
+
+def full_table_scan_rules(keys, examples, source):
+    """For each action a kind of statement performs that the Service Reference or an example gives the key, how each
+    such kind decides whether it reads its whole source, with the text each answer gives."""
+    scanning = source["fullTableScan"]
+    actions = {}
+    for kind, spec in source["addressing"]["statements"].items():
+        if supports(keys, examples, spec["action"], scanning["key"]):
+            actions.setdefault(spec["action"], {})[kind] = scanning["statements"][kind]
+    return {"key": scanning["key"], "texts": scanning["texts"],
+            "actions": {action: dict(sorted(kinds.items())) for action, kinds in sorted(actions.items())}}
 
 
 def select_rules(model, keys, source):
@@ -131,47 +253,69 @@ def select_rules(model, keys, source):
         for each in handler.get("selections", []):
             if each["action"] != f"dynamodb:{operation}" or selection["key"] not in keys.get(each["action"], []):
                 continue
-
-            def paths(parameter):
-                return sorted({path for name in each["members"][parameter]
-                               for path in member_paths(model, shape, {name})})
-
-            constructor = selection["constructors"][each["constructor"]]
-            if "variants" in constructor:
-                resolution = selection["resolution"]
-                found = [{"members": paths(resolution["stated"])}]
-                found += [{"members": paths(rule["when"]), "value": constructor["variants"][rule["variant"]]}
-                          if "when" in rule else {"value": constructor["variants"][rule["variant"]]}
-                          for rule in resolution["unstated"]]
-            else:
-                found = [{"members": paths(constructor["parameter"]), "value": constructor["given"]},
-                         {"value": constructor["otherwise"]}]
-            if any("members" in rule and not rule["members"] for rule in found):
-                raise ValueError(f"{operation}'s request has no member the emulator chooses its selection by")
+            found = selection_rules(model, selection, each, shape)
             if rules.get(operation, found) != found:
                 raise ValueError(f"the emulator chooses {operation}'s selection two ways")
             rules[operation] = found
     return {"key": selection["key"], "operations": dict(sorted(rules.items()))}
 
 
-def part_of(model, shape, path):
-    """`path`, steps from `shape`, from the deepest shape along it naming its table by a `TableName` member: the part of
-    a request read on its own (a transaction's item, authorized for its own action) names its table as a whole request
-    does, so a path is read from the same place in both."""
-    steps, current, cut = path.split("."), shape, 0
-    for index, step in enumerate(steps):
+def shapes_along(model, shape, path):
+    """The shapes `path`'s steps reach from `shape`: `shape`, then the one each step reaches."""
+    found, current = [shape], shape
+    for step in path.split("."):
         spec = model["shapes"][current]
-        if "TableName" in spec.get("members", {}):
-            cut = index
         current = (spec["members"][step] if step != "*" else spec["member" if spec["type"] == "list" else "value"])[
             "shape"]
-    return ".".join(steps[cut:])
+        found.append(current)
+    return found
+
+
+def part_of(model, shape, path, part):
+    """`path`, steps from `shape`, from where it last reaches `part`: the part of a request read on its own (a
+    transaction's item, authorized for its own action) is read as a whole request of that action is."""
+    along = shapes_along(model, shape, path)[:-1]
+    if part not in along:
+        raise ValueError(f"{path} of {shape} does not reach {part}")
+    return ".".join(path.split(".")[max(index for index, each in enumerate(along) if each == part):])
+
+
+def holders(model, shape, member):
+    """Each shape reached from `shape`, itself aside, with a member named `member`."""
+    found, pending, seen = set(), [shape], set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        spec = model["shapes"][current]
+        if current != shape and member in spec.get("members", {}):
+            found.add(current)
+        pending += [each["shape"] for each in spec.get("members", {}).values()]
+        pending += [spec[side]["shape"] for side in ("member", "key", "value") if side in spec]
+    return found
+
+
+def part_shape(model, operation, site, action):
+    """The shape of the part of `operation`'s request an authorization performed inside it is of, for `action`: the
+    variant's own, the structure holding each map it addresses, or the one holding its statement."""
+    shape = model["operations"][operation]["input"]["shape"]
+    if "variants" in site:
+        return next(variant["shape"] for variant in site["variants"] if variant["action"] == action)
+    if "maps" in site:
+        found = {[each for each in shapes_along(model, shape, path)[:-1]
+                  if model["shapes"][each].get("type") == "structure"][-1] for path in site["maps"]}
+    else:
+        found = holders(model, shape, site.get("statement", ""))
+    if len(found) != 1 or shape in found:
+        raise ValueError(f"{operation}'s authorization of {action} is of {len(found)} parts of its request, not one")
+    return found.pop()
 
 
 def leading_key_rules(model, keys, source):
     """For each action the Service Reference gives the key the vendored emulator reading gives the partitions a call
     addresses as, how a request for it, or the part of one authorized for it, addresses them: the paths of the maps
-    whose partition attribute it names, read from the part naming its table; the members of the key condition whose
+    whose partition attribute it names, a part's read from the part; the members of the key condition whose
     partition equality it names; the members of the statement and its parameters, with what each kind of statement
     performing the action addresses; or nothing of its own (`{}`, a walk). Also the function each type of value gives
     its text by."""
@@ -184,19 +328,22 @@ def leading_key_rules(model, keys, source):
 
     for handler in source["handlers"]:
         shape = model["operations"][handler["operation"]]["input"]["shape"]
-        for each in handler.get("addressing", []):
+        for each in handler.get("authorizations", []):
             addresses = reading["constructors"][each["constructor"]]["addresses"]
-            if addresses == "maps":
-                for variant in each.get("variants") or [{"action": each["action"], "shape": shape,
-                                                         "maps": each["maps"]}]:
-                    put(variant["action"], {"maps": sorted({part_of(model, variant["shape"], path)
-                                                            for path in variant["maps"]})})
+            if addresses == "maps" and "variants" in each:
+                for variant in each["variants"]:
+                    put(variant["action"], {"maps": sorted(variant["maps"])})
+            elif addresses == "maps":
+                part = part_shape(model, handler["operation"], each, each["action"]) if "within" in each else shape
+                put(each["action"], {"maps": sorted({part_of(model, shape, path, part) for path in each["maps"]})})
             elif addresses == "values":
                 put(each["action"], {"keyCondition": each["keyCondition"]})
             elif addresses == "none":
                 put(each["action"], {})
             elif addresses == "statement":
                 for variant, spec in reading["statements"].items():
+                    if variant not in each.get("kinds", reading["statements"]):
+                        continue
                     rule = rules.setdefault(spec["action"], {"statement": each["statement"],
                                                              "parameters": each["parameters"], "statements": {}})
                     if (rule.get("statement"), rule.get("parameters")) != (each["statement"], each["parameters"]):
@@ -228,8 +375,15 @@ def main(argv=None):
                 or document["attributesToGetMinimum"] != model["shapes"]["AttributeNameList"]["min"]):
             raise ValueError("DynamoDB condition request members differ from pinned botocore")
         source = json.loads(REQUEST_KEYS.read_text())
-        if document["requestValues"] != request_values(model, document["actions"], source):
+        examples = example_keys(document["actions"], json.loads(PERMISSIONS.read_text()))
+        if document["exampleKeys"] != examples:
+            raise ValueError("DynamoDB example keys differ from the vendored developer guide examples")
+        if document["requestValues"] != request_values(model, document["actions"], examples, source):
             raise ValueError("DynamoDB condition request values differ from the vendored emulator reading")
+        if document["parts"] != part_rules(model, document["actions"], examples, source):
+            raise ValueError("DynamoDB parts' keys differ from the vendored emulator reading")
+        if document["fullTableScan"] != full_table_scan_rules(document["actions"], examples, source):
+            raise ValueError("DynamoDB full table scans differ from the vendored emulator reading")
         if document["select"] != select_rules(model, document["actions"], source):
             raise ValueError("DynamoDB selections differ from the vendored emulator reading")
         if document["leadingKeys"] != leading_key_rules(model, document["actions"], source):
@@ -249,14 +403,22 @@ def main(argv=None):
             if fetch_dynamodb_request_keys.stale(json.loads(REQUEST_KEYS.read_text()),
                                                  fetch_dynamodb_request_keys.read_all()):
                 raise ValueError("tools/aws/sources/dynamodb-request-keys.json differs from AWS's emulator of DynamoDB")
+            if fetch_dynamodb_permissions.stale(json.loads(PERMISSIONS.read_text()),
+                                                *fetch_dynamodb_permissions.fetch_all()):
+                raise ValueError("tools/aws/sources/dynamodb-permissions.json differs from the DynamoDB developer guide")
         else:
             data, provenance = resolve_botocore_data(args.botocore_data)
             model = load_model(latest_model_dir(data, "dynamodb"))
+            source = json.loads(REQUEST_KEYS.read_text())
+            examples = example_keys(keys, json.loads(PERMISSIONS.read_text()))
             document = {"source": URL, "botocore": provenance, "actions": keys, "resourceTypes": types,
+                        "exampleKeys": examples,
                         "members": request_members(model, keys),
-                        "requestValues": request_values(model, keys, json.loads(REQUEST_KEYS.read_text())),
-                        "select": select_rules(model, keys, json.loads(REQUEST_KEYS.read_text())),
-                        "leadingKeys": leading_key_rules(model, keys, json.loads(REQUEST_KEYS.read_text())),
+                        "requestValues": request_values(model, keys, examples, source),
+                        "parts": part_rules(model, keys, examples, source),
+                        "select": select_rules(model, keys, source),
+                        "leadingKeys": leading_key_rules(model, keys, source),
+                        "fullTableScan": full_table_scan_rules(keys, examples, source),
                         "attributesToGetMinimum": model["shapes"]["AttributeNameList"]["min"]}
             OUTPUT.write_text(json.dumps(document, indent=2) + "\n")
     return 0

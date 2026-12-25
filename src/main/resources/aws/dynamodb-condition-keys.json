@@ -522,6 +522,14 @@
       "table"
     ]
   },
+  "exampleKeys": {
+    "dynamodb:ConditionCheckItem": [
+      "dynamodb:EnclosingOperation"
+    ],
+    "dynamodb:GetItem": [
+      "dynamodb:ReturnValues"
+    ]
+  },
   "members": {
     "BatchExecuteStatement": {
       "dynamodb:Attributes": [
@@ -530,9 +538,7 @@
       "dynamodb:EnclosingOperation": [],
       "dynamodb:FisActionId": [],
       "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [
-        "Statements.*.Statement"
-      ],
+      "dynamodb:FullTableScan": [],
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [
         "ReturnConsumedCapacity"
@@ -856,9 +862,7 @@
       "dynamodb:EnclosingOperation": [],
       "dynamodb:FisActionId": [],
       "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [
-        "Statement"
-      ],
+      "dynamodb:FullTableScan": [],
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [
         "ReturnConsumedCapacity"
@@ -873,9 +877,7 @@
       "dynamodb:EnclosingOperation": [],
       "dynamodb:FisActionId": [],
       "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [
-        "TransactStatements.*.Statement"
-      ],
+      "dynamodb:FullTableScan": [],
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [
         "ReturnConsumedCapacity"
@@ -1355,6 +1357,18 @@
         "member": "ReturnConsumedCapacity"
       }
     },
+    "PartiQLDelete": {
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValuesOnConditionCheckFailure",
+        "default": "NONE"
+      }
+    },
+    "PartiQLUpdate": {
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValuesOnConditionCheckFailure",
+        "default": "NONE"
+      }
+    },
     "PutItem": {
       "dynamodb:ReturnConsumedCapacity": {
         "member": "ReturnConsumedCapacity"
@@ -1381,6 +1395,250 @@
       "dynamodb:ReturnValues": {
         "member": "ReturnValues",
         "default": "NONE"
+      }
+    }
+  },
+  "parts": {
+    "BatchExecuteStatement": {
+      "dynamodb:PartiQLDelete": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:PartiQLInsert": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          }
+        }
+      },
+      "dynamodb:PartiQLSelect": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          }
+        }
+      },
+      "dynamodb:PartiQLUpdate": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      }
+    },
+    "ExecuteTransaction": {
+      "dynamodb:PartiQLDelete": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:PartiQLInsert": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          }
+        }
+      },
+      "dynamodb:PartiQLSelect": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          }
+        }
+      },
+      "dynamodb:PartiQLUpdate": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      }
+    },
+    "TransactGetItems": {
+      "dynamodb:GetItem": {
+        "members": [
+          "ExpressionAttributeNames",
+          "Key",
+          "ProjectionExpression",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactGetItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:Select": {
+            "rules": [
+              {
+                "members": [
+                  "ProjectionExpression"
+                ],
+                "value": "SPECIFIC_ATTRIBUTES"
+              },
+              {
+                "value": "ALL_ATTRIBUTES"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "TransactWriteItems": {
+      "dynamodb:ConditionCheckItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Key",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:DeleteItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Key",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:PutItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Item",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:UpdateItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Key",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName",
+          "UpdateExpression"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
       }
     }
   },
@@ -1557,6 +1815,27 @@
         "maps": [
           "Key"
         ]
+      }
+    }
+  },
+  "fullTableScan": {
+    "key": "dynamodb:FullTableScan",
+    "texts": {
+      "true": "true",
+      "false": "false"
+    },
+    "actions": {
+      "dynamodb:PartiQLSelect": {
+        "Exists": {
+          "scans": "unpinned",
+          "filter": "filter",
+          "index": "index"
+        },
+        "Select": {
+          "scans": "unpinned",
+          "filter": "filter",
+          "index": "index"
+        }
       }
     }
   },

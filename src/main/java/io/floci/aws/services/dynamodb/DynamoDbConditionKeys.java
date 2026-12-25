@@ -122,9 +122,13 @@ public final class DynamoDbConditionKeys {
         addAttributeNames(attributes, body.get("Expected"));
         addAttributeNames(attributes, body.get("ScanFilter"));
 
-        return result(action, leadingKeys, attributes, effectiveSelect(action, body),
-                DynamoDbConditionKeyMembers.requestValues(
-                        action == null ? "" : action.substring(action.indexOf(':') + 1), body));
+        Map<String, String> values = new LinkedHashMap<>(DynamoDbConditionKeyMembers.requestValues(
+                action == null ? "" : action.substring(action.indexOf(':') + 1), body));
+        String scan = fullTableScan(action, body, table);
+        if (scan != null) {
+            values.put(DynamoDbConditionKeyMembers.fullTableScanKey(), scan);
+        }
+        return result(action, leadingKeys, attributes, effectiveSelect(action, body), values);
     }
 
     /**
@@ -185,12 +189,6 @@ public final class DynamoDbConditionKeys {
         return DynamoDbConditionKeyMembers.selectKey();
     }
 
-    /** Transaction Get uses its modeled member paths while IAM authorizes the GetItem action. */
-    public static Result extractTransactionGet(JsonNode body, TableDefinition table) {
-        return extract("dynamodb:GetItem", DynamoDbConditionKeyMembers.itemBody(
-                "TransactGetItems", "TransactItems.*.Get.", body), table);
-    }
-
     /**
      * The table a request for {@code action} acts on: the one its statement names, where the generated table reads the
      * partitions it addresses from a statement, whatever else the request carries, as DynamoDB executes the statement;
@@ -207,13 +205,6 @@ public final class DynamoDbConditionKeys {
         }
         String tableName = textOrNull(body.get("TableName"));
         return tableName == null || tableName.isBlank() ? null : tableName.trim();
-    }
-
-    /** The statement text of one PartiQL request, or {@code null} when it has none. */
-    public static String partiQLStatement(JsonNode request) {
-        return DynamoDbConditionKeyMembers.values("ExecuteStatement", "dynamodb:Attributes", "Statement", request)
-                .stream().map(DynamoDbConditionKeys::textOrNull).filter(value -> value != null)
-                .findFirst().orElse(null);
     }
 
     /**
@@ -283,14 +274,46 @@ public final class DynamoDbConditionKeys {
             }
         } else if (kind.has("filter")) {
             String partition = partitionKeyName(table, statementIndex(statement));
-            if (partition != null) {
-                conjunction(statement.where()).stream()
-                        .filter(cond -> cond instanceof DynamoDbPartiQLParser.Cond.Eq eq && eq.val().isLiteral()
-                                && eq.bareAttribute().filter(partition::equals).isPresent())
-                        .findFirst()
-                        .ifPresent(cond -> values.add(attributeValue(((DynamoDbPartiQLParser.Cond.Eq) cond).val())));
+            DynamoDbPartiQLParser.PVal pinned = partition == null ? null : pinnedValue(statement, partition);
+            if (pinned != null) {
+                values.add(attributeValue(pinned));
             }
         }
+    }
+
+    /** The value the leftmost equality of a statement's filter's top-level conjunction pins {@code partition} to. */
+    private static DynamoDbPartiQLParser.PVal pinnedValue(DynamoDbPartiQLParser.Stmt statement, String partition) {
+        return conjunction(statement.where()).stream()
+                .filter(cond -> cond instanceof DynamoDbPartiQLParser.Cond.Eq eq && eq.val().isLiteral()
+                        && eq.bareAttribute().filter(partition::equals).isPresent())
+                .map(cond -> ((DynamoDbPartiQLParser.Cond.Eq) cond).val())
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * Whether a statement request for {@code action}, or the statement part of one, reads its whole source, as the
+     * generated table decides it for the statement's kind: never, or unless its filter's top-level conjunction pins
+     * the partition key of the source it reads, the index's own where the kind's rule reads the index it names. Null
+     * for an action the key is not given for, a statement that does not parse, or a table not found.
+     */
+    private static String fullTableScan(String action, JsonNode body, TableDefinition table) {
+        JsonNode kinds = DynamoDbConditionKeyMembers.fullTableScan(action);
+        JsonNode rule = DynamoDbConditionKeyMembers.addressing(action);
+        if (kinds.isEmpty() || table == null || !rule.has("statement")) {
+            return null;
+        }
+        DynamoDbPartiQLParser.Stmt statement = parsedStatement(body,
+                JsonNodes.asText(rule.path("statement")), JsonNodes.asText(rule.path("parameters")));
+        JsonNode kind = statement == null ? null : kinds.get(statement.getClass().getSimpleName());
+        if (kind == null) {
+            return null;
+        }
+        if (!DynamoDbConditionKeyMembers.scansUnpinned(kind)) {
+            return DynamoDbConditionKeyMembers.fullTableScanText(kind.path("scans").booleanValue());
+        }
+        String partition = partitionKeyName(table, kind.has("index") ? statementIndex(statement) : null);
+        return DynamoDbConditionKeyMembers.fullTableScanText(partition == null
+                || pinnedValue(statement, partition) == null);
     }
 
     private static DynamoDbPartiQLParser.Stmt parsedStatement(JsonNode body, String statementMember,
@@ -353,7 +376,7 @@ public final class DynamoDbConditionKeys {
         if (!"dynamodb:PartiQLSelect".equals(action)) {
             return;
         }
-        DynamoDbPartiQLParser.Stmt.Select select = partiQLSelect(body);
+        DynamoDbPartiQLParser.Stmt.Select select = partiQLSelect(action, body);
         if (select != null) {
             select.columns().forEach(path -> attributes.add(path.root()));
             select.where().stream().flatMap(DynamoDbPartiQLParser::leaves)
@@ -363,21 +386,11 @@ public final class DynamoDbConditionKeys {
         }
     }
 
-    private static DynamoDbPartiQLParser.Stmt.Select partiQLSelect(JsonNode body) {
-        String statement = partiQLStatement(body);
-        if (statement == null) {
-            return null;
-        }
-        try {
-            List<JsonNode> parameters = new ArrayList<>();
-            body.path("Parameters").forEach(parameter ->
-                    parameters.add(DynamoDbAttributeValueValidator.dropNullMembers(parameter.deepCopy())));
-            return DynamoDbPartiQLParser.parse(statement, parameters)
-                    instanceof DynamoDbPartiQLParser.Stmt.Select select ? select : null;
-        } catch (RuntimeException ignored) {
-            // Execution reports an invalid statement; do not invent condition values.
-            return null;
-        }
+    private static DynamoDbPartiQLParser.Stmt.Select partiQLSelect(String action, JsonNode body) {
+        JsonNode rule = DynamoDbConditionKeyMembers.addressing(action);
+        return rule.has("statement") && parsedStatement(body, JsonNodes.asText(rule.path("statement")),
+                JsonNodes.asText(rule.path("parameters"))) instanceof DynamoDbPartiQLParser.Stmt.Select select
+                ? select : null;
     }
 
     private static String legacySelect(String action, JsonNode body) {
@@ -412,7 +425,8 @@ public final class DynamoDbConditionKeys {
      * The extracted keys. {@code leadingKeys} holds partition-key values in request order
      * (duplicates preserved), {@code attributes} holds attribute names in first-seen order
      * with duplicates removed, {@code select} includes Query/Scan defaults, and is otherwise the raw value or {@code null},
-     * and {@code requestValues} the keys the generated table reads from one member of the request, by name.
+     * and {@code requestValues} the keys the generated table reads from one member of the request, or a part's keys,
+     * with whether a statement reads its whole source, by name.
      */
     public record Result(List<String> leadingKeys, List<String> attributes, String select,
                          Map<String, String> requestValues) {
@@ -434,11 +448,6 @@ public final class DynamoDbConditionKeys {
             }
             requestValues.forEach((key, value) -> conditions.put(key, List.of(value)));
             return conditions;
-        }
-
-        /** The keys of a part of another request, which has no members of the operation's own request to read. */
-        public Result ofPart() {
-            return new Result(leadingKeys, attributes, select, Map.of());
         }
     }
 
@@ -469,43 +478,43 @@ public final class DynamoDbConditionKeys {
     }
 
     /**
-     * The condition keys of one part of a request {@code enclosing} names, which AWS authorizes as {@code action}: a
-     * PartiQL statement's, with {@code dynamodb:EnclosingOperation} for a transaction's, or a transaction item's with
-     * {@code dynamodb:EnclosingOperation} and a write's {@code dynamodb:ReturnValues} on a failed condition.
+     * The condition keys of one part of a request {@code enclosing} names, which AWS authorizes as {@code action} (a
+     * transaction's item, a batch's or transaction's PartiQL statement): the partitions and attributes it addresses,
+     * whether its statement reads its whole source, and the keys the generated table gives such a part, read from the
+     * part or from {@code request}, the whole request. The part is read by the members botocore models it with alone.
      *
      * @param tables the table of a name, for its partition key; null when it has none
      * @param region the Region of the request, which a table's ARN must name
      */
     public static Map<String, List<String>> partConditionKeys(String action, String enclosing, JsonNode part,
+                                                              JsonNode request,
                                                               Function<String, TableDefinition> tables,
                                                               String region) {
-        Map<String, List<String>> context = new LinkedHashMap<>();
-        if (part.has("Statement")) {
-            String statement = partiQLStatement(part);
-            if ("ExecuteTransaction".equals(enclosing)) {
-                context.put("dynamodb:EnclosingOperation", List.of(enclosing));
-            }
-            context.putAll(extract(action, part, tables.apply(DynamoDbPartiQLParser.extractTable(statement)))
-                    .ofPart().conditionKeys());
-            return context;
+        JsonNode modeled = DynamoDbConditionKeyMembers.partMembers(enclosing, action, part);
+        TableDefinition table = partTable(action, modeled, tables, region);
+        Result own = extract(action, modeled, table);
+        Map<String, String> values = new LinkedHashMap<>(DynamoDbConditionKeyMembers.partValues(enclosing, action,
+                modeled, request));
+        String scan = fullTableScan(action, modeled, table);
+        if (scan != null) {
+            values.put(DynamoDbConditionKeyMembers.fullTableScanKey(), scan);
         }
-        boolean read = "TransactGetItems".equals(enclosing);
-        String tableName = part.hasNonNull("TableName") ? JsonNodes.asText(part.get("TableName")).trim() : "";
-        TableDefinition table;
+        return new Result(own.leadingKeys(), own.attributes(), null, values).conditionKeys();
+    }
+
+    /** The table a part acts on: its statement's, or the one its {@code TableName} names in {@code region}. */
+    private static TableDefinition partTable(String action, JsonNode part, Function<String, TableDefinition> tables,
+                                             String region) {
+        String name = requestTable(action, part);
+        if (name == null || DynamoDbConditionKeyMembers.addressing(action).has("statement")) {
+            return name == null ? null : tables.apply(name);
+        }
         try {
-            table = tableName.isEmpty() ? null
-                    : tables.apply(DynamoDbTableNames.resolveWithRegion(tableName, region).name());
+            return tables.apply(DynamoDbTableNames.resolveWithRegion(name, region).name());
         } catch (AwsException e) {
             // DynamoDB refuses the item itself; without a table its leading key is left out.
-            table = null;
+            return null;
         }
-        context.put("dynamodb:EnclosingOperation", List.of(enclosing));
-        context.putAll((read ? extractTransactionGet(part, table) : extract(action, part, table)).ofPart()
-                .conditionKeys());
-        if (!read && part.hasNonNull("ReturnValuesOnConditionCheckFailure")) {
-            context.put("dynamodb:ReturnValues", List.of(JsonNodes.asText(part.path("ReturnValuesOnConditionCheckFailure"))));
-        }
-        return context;
     }
 
     // -- Helpers -----------------------------------------------------------------

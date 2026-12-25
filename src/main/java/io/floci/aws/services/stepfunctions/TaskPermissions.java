@@ -416,7 +416,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     /**
      * The check a direct request of the operation gets, as the request-resources table reads it: one whose request's
      * parts each take an action (a transaction's items, each PartiQL statement) by each part's action on what it names,
-     * a transaction's with {@code dynamodb:EnclosingOperation}, and anything else by its action on the resources it
+     * with the keys the generated table gives such a part, and anything else by its action on the resources it
      * names, every table of a batch. A request whose parts name nothing, or a value that is not an ARN where the
      * request names a resource by one, reaches nothing, so DynamoDB answers it. Each check offers the condition keys
      * the same direct request's does: a part's its own, a batch's each table's its entry gives, and any other
@@ -434,7 +434,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 Map<String, List<String>> context = target.element() == null
                         ? Map.copyOf(dynamoDbConditionKeys(target.action(), input, owner.region(), lookups).getFirst())
                         : Map.copyOf(DynamoDbConditionKeys.partConditionKeys(target.action(), operation,
-                                target.element(), lookups::table, owner.region()));
+                                target.element(), input, lookups::table, owner.region()));
                 target.resources().stream()
                         .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
                         .forEach(resource -> permissions.add(new Permission(target.action(), resource, context)));
