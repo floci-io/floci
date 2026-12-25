@@ -7,20 +7,18 @@ import java.util.function.Predicate;
 
 final class S3AclPublicAccessEvaluator {
 
-    static final String ALL_USERS_GROUP_URI = S3AclPolicy.ALL_USERS_GROUP_URI;
-
     private static final Logger LOG = Logger.getLogger(S3AclPublicAccessEvaluator.class);
 
     private S3AclPublicAccessEvaluator() {
     }
 
     /**
-     * Whether this ACL, of a bucket ({@code onBucket}) or of an object, grants the AllUsers group a permission the S3
-     * user guide's ACL overview maps to {@code action}: READ on a bucket admits listing it, READ_ACP on an object
-     * reading its ACL.
+     * Whether this ACL, of a bucket ({@code onBucket}) or of an object, grants a predefined group admitting unsigned
+     * requests (the AllUsers group) a permission the S3 user guide's ACL overview maps to {@code action}: READ on a
+     * bucket admits listing it, READ_ACP on an object reading its ACL.
      */
     static boolean aclAdmitsPublic(String acl, boolean onBucket, String action) {
-        return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::isAllUsersGroup);
+        return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::admitsUnsigned);
     }
 
     /**

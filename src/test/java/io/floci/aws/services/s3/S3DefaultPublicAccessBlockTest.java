@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class S3DefaultPublicAccessBlockTest {
 
+    private static final String ALL_USERS_GROUP_URI = S3AclPolicyTest.ALL_USERS_GROUP_URI;
     private static final String OBJECT_WRITER =
             "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>";
 
@@ -181,7 +182,7 @@ class S3DefaultPublicAccessBlockTest {
         s3Service.deletePublicAccessBlock("copied");
         s3Service.copyObject("copied", "source.txt", "copied", "public.txt",
                 new CopyObjectOptions().withAcl("public-read"));
-        assertTrue(s3Service.getObjectAcl("copied", "public.txt", null).contains(S3AclPolicy.ALL_USERS_GROUP_URI));
+        assertTrue(s3Service.getObjectAcl("copied", "public.txt", null).contains(ALL_USERS_GROUP_URI));
     }
 
     /**
@@ -199,13 +200,13 @@ class S3DefaultPublicAccessBlockTest {
 
         s3Service.putPublicAccessBlock("ignored", "<PublicAccessBlockConfiguration><IgnorePublicAcls>true"
                 + "</IgnorePublicAcls></PublicAccessBlockConfiguration>");
-        assertFalse(s3Service.getBucketAcl("ignored").contains(S3AclPolicy.ALL_USERS_GROUP_URI));
-        assertFalse(s3Service.getObjectAcl("ignored", "public.txt", null).contains(S3AclPolicy.ALL_USERS_GROUP_URI));
+        assertFalse(s3Service.getBucketAcl("ignored").contains(ALL_USERS_GROUP_URI));
+        assertFalse(s3Service.getObjectAcl("ignored", "public.txt", null).contains(ALL_USERS_GROUP_URI));
 
         s3Service.putPublicAccessBlock("ignored", "<PublicAccessBlockConfiguration><IgnorePublicAcls>false"
                 + "</IgnorePublicAcls></PublicAccessBlockConfiguration>");
-        assertTrue(s3Service.getBucketAcl("ignored").contains(S3AclPolicy.ALL_USERS_GROUP_URI));
-        assertTrue(s3Service.getObjectAcl("ignored", "public.txt", null).contains(S3AclPolicy.ALL_USERS_GROUP_URI));
+        assertTrue(s3Service.getBucketAcl("ignored").contains(ALL_USERS_GROUP_URI));
+        assertTrue(s3Service.getObjectAcl("ignored", "public.txt", null).contains(ALL_USERS_GROUP_URI));
     }
 
     private static String publicPolicy(String bucket) {
