@@ -429,9 +429,14 @@ final class GuardrailSemanticVerdict {
         return new AwsException("InternalServerException", "The semantic guardrail check failed: " + reason, 500);
     }
 
+    /** Whether a detected denied topic blocks. */
+    boolean topicBlocked() {
+        return topics.values().stream().anyMatch(topic -> topic.detected && "BLOCKED".equals(topic.action));
+    }
+
     /** Whether a detected topic, content filter or low contextual grounding score blocks. */
     boolean blocked() {
-        return topics.values().stream().anyMatch(topic -> topic.detected && "BLOCKED".equals(topic.action))
+        return topicBlocked()
                 || filters.values().stream().anyMatch(filter -> "BLOCKED".equals(filter.reportedAction()))
                 || groundings.values().stream().anyMatch(grounding -> "BLOCKED".equals(grounding.reportedAction()));
     }
