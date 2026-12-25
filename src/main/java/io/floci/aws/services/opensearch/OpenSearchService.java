@@ -525,14 +525,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return domainManager.clientEndpoint(domain);
     }
 
-    /**
-     * Whether the domain's node runs the Security plugin, or will once it starts: decided, as its start decides it,
-     * from what the domain kept at creation, so it is known while its image still downloads.
-     */
-    public static boolean runsSecurityPlugin(Domain domain) {
-        return Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) || OpenSearchSecurityPlugin.appliesTo(domain);
-    }
-
     /** The domain an ARN names in the caller's account, empty when there is none. */
     public Optional<Domain> findDomainByArn(String arn) {
         return findDomainForAccount(regionResolver.getAccountId(), arn);

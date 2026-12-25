@@ -582,6 +582,34 @@ class ScraperCollectorManagerTest {
         verify(openSearch, Mockito.times(4)).findDomainForAccount("000000000000", DOMAIN_ARN);
     }
 
+    // Catches: a domain with fine-grained access control left unresolved, or its exporter given anything but the node's
+    // address and no credentials: AWS's collector reads it unsigned like any other domain, and the plugin refuses it.
+    @Test
+    void aDomainWithFineGrainedAccessControlIsResolvedAndItsNodeReadUnsigned() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.resolveContainerNetworkIp("os-1", null)).thenReturn("172.17.0.5");
+        Domain guarded = domain(1, "os-1");
+        guarded.setSecurityPluginEnabled(true);
+        OpenSearchService openSearch = Mockito.mock(OpenSearchService.class);
+        when(openSearch.findDomainForAccount("000000000000", DOMAIN_ARN)).thenReturn(Optional.of(guarded));
+        Scraper scraper = openSearchScraper();
+        ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
+                Clock.fixed(MINTED, ZoneOffset.UTC), scraper, null, null, openSearch);
+
+        assertEquals(Optional.empty(),
+                manager.resolveDomain("000000000000", scraper, ManagedExporter.of(scraper.getExporters())));
+        assertEquals(created(1), scraper.getOpenSearchDomainCreatedAt());
+        manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
+                new ScraperCollectorManager.ExporterRun("opensearch-exporter-image",
+                        List.of("--es.uri=http://172.17.0.5:9200", "--es.all", "--es.indices", "--es.indices_settings",
+                                "--es.shards", "--collector.clustersettings"), null, Map.of()));
+        manager.refresh();
+
+        assertTrue(manager.runs(scraper.getArn()), "the exporter reading the node unsigned is the one it wants");
+        verify(docker, never()).stopAndConfirmRemoved(anyString(), Mockito.any(), Mockito.anyInt(),
+                Mockito.anyBoolean());
+    }
+
     @Test
     void withoutADockerDaemonACollectorDockerDidNotRemoveWaits() {
         ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);

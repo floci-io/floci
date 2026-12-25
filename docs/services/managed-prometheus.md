@@ -633,15 +633,28 @@ absent, as OpenSearch reports no device I/O in a container. The tables are "repr
 - **Restarts.** A domain whose node does not run yet leaves the collector running alone, and the
   next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
   stopped, or whose domain's node came back at another address, is restarted the same way.
-- **Not yet.** A domain whose node runs the Security plugin, or will once its image downloads
-  (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), fails the scraper, as Floci does
-  not sign the exporter's requests. A domain of another account than the scraper's fails the scraper:
-  the guide's cross-account setup keeps the domain in the scraper's account, with only the workspace
-  in another, which the scraper writes to as its target role (see Collectors). The domain is not
-  placed in its VPC, so the exporter reads its node on Floci's network whatever subnets the scraper
-  names, even a domain in another VPC or Region that AWS's collector could not reach, and the
-  domain's security groups do not filter that traffic. The exporter's own log lines are not sent to the scraper's log
-  group.
+- **Unsigned reads.** The exporter signs nothing and sends no credentials, as AWS's collector is
+  given none: the guides ask only for a domain with VPC access and a security group that lets the
+  collector reach it on 443, and the scraper's service-linked role holds no `es:` action. The
+  OpenSearch Service developer guide's "About access policies on VPC domains" has such a domain
+  accept "unsigned HTTP requests from any traffic that the security group permits" under an open
+  access policy, and with fine-grained access control a request "must be signed with valid
+  credentials". So a domain whose node runs the Security plugin, or will once its image downloads
+  (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), answers the exporter `401`: the
+  scraper stays `ACTIVE` and the exporter keeps running, but none of the domain's metrics reach the
+  destination, and the exporter's `opensearch_clusterinfo_up` is `0`. The guides check the
+  integration by querying the domain's metrics, and don't say what the scraper does when the domain
+  refuses it.
+- **Not yet.** A domain of another account than the scraper's fails the scraper: the guide's
+  cross-account setup keeps the domain in the scraper's account, with only the workspace in another,
+  which the scraper writes to as its target role (see Collectors). The domain is not placed in its
+  VPC, so the exporter reads its node on Floci's network whatever subnets the scraper names, even a
+  domain in another VPC or Region that AWS's collector could not reach, and the domain's security
+  groups do not filter that traffic. A domain's access policy is not evaluated on its node (see
+  [OpenSearch](opensearch.md)), so a policy naming IAM principals, under which AWS's domain wants
+  every request signed, lets the exporter's unsigned requests through. A domain that turns
+  fine-grained access control on with `UpdateDomainConfig` keeps running without the plugin, so the
+  exporter keeps reading it. The exporter's own log lines are not sent to the scraper's log group.
 
 ### CloudWatch destination
 
@@ -699,6 +712,9 @@ actions from what the guide documents of them.
   [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter) describes.
   The role's AWS managed policy allows no `kafka-cluster` action, so the cluster's policy is what
   grants them.
+- A scraper's managed OpenSearch exporter reads the domain unsigned, as no role, as
+  [The managed OpenSearch exporter](#the-managed-opensearch-exporter) describes: the service-linked
+  role's AWS managed policy allows no `es:` action, and the guides ask the domain for no grant.
 - A scraper takes its roles as AMP does. The role it discovers with, `sourceRoleArn`, has to trust
   AMP's scraper principal `scraper.aps.amazonaws.com` for the scraper, with `aws:SourceArn` the
   scraper's ARN and `aws:SourceAccount` its account, as the trust policies of the guide's
