@@ -131,12 +131,15 @@ class RedshiftMlDdlPreparationTest {
         assertEquals(DEFAULT_ROLE, saved.iamRoleArn());
         assertEquals("alice", saved.owner());
         assertTrue(executedSql.stream().anyMatch(s -> s.contains("v_result::jsonb::pg_catalog.super")));
-        assertTrue(executedSql.stream().anyMatch(s -> s.contains("floci_internal.upsert_ml_model")));
+        assertTrue(executedSql.stream().anyMatch(s -> s.contains("floci_internal.upsert_ml_model")
+                && s.contains("'READY', 'READY', 0")));
 
         String showAll = preparation.rewriteShowModel("SHOW MODEL ALL", session, backend).orElseThrow();
         assertTrue(showAll.contains("E'public', E'churn'"));
 
         String showOne = preparation.rewriteShowModel("SHOW MODEL churn", session, backend).orElseThrow();
+        assertTrue(showOne.contains("E'Schema Name', E'public'"));
+        assertTrue(showOne.contains("E'Model State', E'READY'"));
         assertTrue(showOne.contains("E'SageMaker Endpoint', E'churn-ep'"));
         assertTrue(showOne.contains("E'Inference Type', E'Remote'"));
 
@@ -262,27 +265,22 @@ class RedshiftMlDdlPreparationTest {
     }
 
     @Test
-    void metadataWriterDoesNotSwallowUndefinedMlHelpers() {
-        BackendSql missingHelper = new BackendSql() {
-            @Override
-            public void execute(String sql) {
-                throw new SpectrumReadException("42883", "function does not exist");
-            }
+    void storesAndDisplaysMultiModelEndpointName() {
+        String createSql = """
+                CREATE MODEL fraud
+                FUNCTION score_fraud (int)
+                RETURNS int
+                SAGEMAKER 'multi-ep':'fraud.tar.gz'
+                IAM_ROLE default
+                """;
+        assertTrue(preparation.prepare(createSql, session, backend));
 
-            @Override
-            public long copyIn(String copySql, InputStream data) {
-                return 0L;
-            }
-        };
-        ModelBinding binding = new ModelBinding("000000000000", "c1", "dev", "public", "m1", "f1",
-                List.of("integer"), "integer", "ep", DEFAULT_ROLE, 1, "alice", "2026-12-24 00:00:00");
-        SpectrumReadException upsertErr = assertThrows(SpectrumReadException.class,
-                () -> metadata.upsertMlModel(missingHelper, binding));
-        assertEquals("42883", upsertErr.sqlState());
+        ModelBinding saved = models.findModel(session, "public", "fraud").orElseThrow();
+        assertEquals("multi-ep", saved.endpointName());
+        assertEquals("fraud.tar.gz", saved.endpointModelName());
 
-        SpectrumReadException deleteErr = assertThrows(SpectrumReadException.class,
-                () -> metadata.deleteMlModel(missingHelper, "public", "m1"));
-        assertEquals("42883", deleteErr.sqlState());
+        String showOne = preparation.rewriteShowModel("SHOW MODEL fraud", session, backend).orElseThrow();
+        assertTrue(showOne.contains("E'SageMaker Endpoint', E'multi-ep:fraud.tar.gz'"));
     }
 
     @Test

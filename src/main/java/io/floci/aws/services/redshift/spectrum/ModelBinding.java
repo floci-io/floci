@@ -12,8 +12,8 @@ import java.util.List;
 @RegisterForReflection
 public record ModelBinding(String accountId, String clusterKey, String databaseName, String schemaName,
                            String modelName, String functionName, List<String> argumentTypes, String returnType,
-                           String endpointName, String iamRoleArn, int maxBatchRows, String owner,
-                           String createdAt) implements SchemaBinding {
+                           String endpointName, String endpointModelName, String iamRoleArn, int maxBatchRows,
+                           String owner, String createdAt) implements SchemaBinding {
 
     public ModelBinding {
         SchemaBinding.require(accountId, "accountId");
@@ -54,6 +54,7 @@ public record ModelBinding(String accountId, String clusterKey, String databaseN
 
     public ModelBinding withDatabaseName(String newDatabaseName) {
         return new ModelBinding(accountId, clusterKey, newDatabaseName, schemaName, modelName, functionName,
-                argumentTypes, returnType, endpointName, iamRoleArn, maxBatchRows, owner, createdAt);
+                argumentTypes, returnType, endpointName, endpointModelName, iamRoleArn, maxBatchRows, owner,
+                createdAt);
     }
 }

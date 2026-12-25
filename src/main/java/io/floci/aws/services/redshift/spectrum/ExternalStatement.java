@@ -92,13 +92,15 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
     /** {@code ALTER DATABASE <from> RENAME TO <to>}: the bindings of the database's external schemas follow it. */
     record RenameDatabase(String from, String to) implements ExternalStatement { }
     /**
-     * {@code CREATE MODEL ... FUNCTION ... RETURNS ... SAGEMAKER '...' IAM_ROLE { default | '...' }
+     * {@code CREATE MODEL ... FUNCTION ... RETURNS ... SAGEMAKER '...' [: '...'] IAM_ROLE { default | '...' }
      * [SETTINGS (MAX_BATCH_ROWS n)]}. {@code schemaName} is null when the model name is unqualified.
+     * {@code endpointModelName} is null for a single-model endpoint.
      * {@code iamRoleArn} is null when {@code defaultIamRole} is true.
      */
     record CreateModel(String schemaName, String modelName, String functionName, List<String> argumentTypes,
-                       String returnType, String endpointName, String iamRoleArn, boolean defaultIamRole,
-                       int maxBatchRows, boolean maxBatchRowsSpecified) implements ExternalStatement {
+                       String returnType, String endpointName, String endpointModelName, String iamRoleArn,
+                       boolean defaultIamRole, int maxBatchRows, boolean maxBatchRowsSpecified)
+            implements ExternalStatement {
         public CreateModel {
             argumentTypes = List.copyOf(argumentTypes);
         }

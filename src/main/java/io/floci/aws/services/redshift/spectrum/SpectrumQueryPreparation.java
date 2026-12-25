@@ -1175,7 +1175,8 @@ public class SpectrumQueryPreparation {
             String createdAt = MODEL_CREATED_FORMAT.format(Instant.now());
             ModelBinding binding = new ModelBinding(session.accountId(), session.clusterKey(), session.databaseName(),
                     schema, model.modelName(), model.functionName(), model.argumentTypes(), model.returnType(),
-                    model.endpointName(), iamRoleArn, model.maxBatchRows(), owner, createdAt);
+                    model.endpointName(), model.endpointModelName(), iamRoleArn, model.maxBatchRows(), owner,
+                    createdAt);
             backend.execute(LambdaUdfEvaluator.stubSql(schema, model.functionName(), model.argumentTypes(),
                     model.returnType(), false) + "; " + metadata.upsertMlModelSql(binding));
             try {
@@ -1292,18 +1293,21 @@ public class SpectrumQueryPreparation {
         if (backend != null && !"t".equals(usage.orElse(null))) {
             throw new SpectrumSqlException("42501", "permission denied for schema " + schema);
         }
+        String sageMakerEndpoint = model.endpointModelName() == null
+                ? model.endpointName()
+                : model.endpointName() + ":" + model.endpointModelName();
         List<String[]> rows = List.of(
                 new String[]{"Model Name", model.modelName()},
-                new String[]{"Schema", model.schemaName()},
+                new String[]{"Schema Name", model.schemaName()},
                 new String[]{"Owner", model.owner()},
                 new String[]{"Creation Time", model.createdAt()},
-                new String[]{"Status", "READY"},
+                new String[]{"Model State", "READY"},
                 new String[]{"Model Type", "byom"},
                 new String[]{"Function Name", model.functionName()},
                 new String[]{"Function Parameter Types", String.join(" ", model.argumentTypes())},
                 new String[]{"Returns", model.returnType()},
                 new String[]{"Inference Type", "Remote"},
-                new String[]{"SageMaker Endpoint", model.endpointName()},
+                new String[]{"SageMaker Endpoint", sageMakerEndpoint},
                 new String[]{"IAM Role", model.iamRoleArn()},
                 new String[]{"Max Batch Rows", String.valueOf(model.maxBatchRows())});
         return Optional.of(twoColumnValuesSelect("Key", "Value", rows));

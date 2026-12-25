@@ -672,6 +672,7 @@ public class ExternalStatementParser {
         }
         String returnType = ExternalFunctionTypes.declared(returnTypeText.toString(), true);
         String endpointName = null;
+        String endpointModelName = null;
         String iamRoleArn = null;
         boolean defaultIamRole = false;
         Long maxBatchRows = null;
@@ -696,6 +697,14 @@ public class ExternalStatementParser {
                     pos = slice.end();
                     endpointName = requireQuotedLiteral(slice.text(),
                             "SAGEMAKER must be a single quoted endpoint name");
+                    pos = skipWhitespace(tail, pos);
+                    if (pos < tail.length() && tail.charAt(pos) == ':') {
+                        pos = skipWhitespace(tail, pos + 1);
+                        TokenSlice modelSlice = readValueToken(tail, pos, "SAGEMAKER");
+                        pos = modelSlice.end();
+                        endpointModelName = requireQuotedLiteral(modelSlice.text(),
+                                "SAGEMAKER model name must be a single quoted literal");
+                    }
                 }
                 case "IAM_ROLE" -> {
                     if (iamRoleArn != null || defaultIamRole) {
@@ -764,15 +773,25 @@ public class ExternalStatementParser {
         if (!defaultIamRole && iamRoleArn == null) {
             throw new SpectrumSqlException("42601", "CREATE MODEL requires IAM_ROLE");
         }
-        boolean allSuperInput = !argumentTypes.isEmpty()
-                && argumentTypes.stream().allMatch("pg_catalog.super"::equals);
-        if (allSuperInput && "pg_catalog.super".equals(returnType) && maxBatchRows == null) {
-            throw new SpectrumSqlException("42601",
-                    "MAX_BATCH_ROWS is required in SETTINGS when input and return types are SUPER");
+        boolean hasSuperInput = argumentTypes.stream().anyMatch("pg_catalog.super"::equals);
+        if (hasSuperInput) {
+            if (argumentTypes.size() != 1) {
+                throw new SpectrumSqlException("42601",
+                        "A model with a SUPER input parameter accepts exactly one argument");
+            }
+            if (!"pg_catalog.super".equals(returnType)) {
+                throw new SpectrumSqlException("42601",
+                        "A model with a SUPER input parameter must return SUPER");
+            }
+            if (maxBatchRows == null) {
+                throw new SpectrumSqlException("42601",
+                        "MAX_BATCH_ROWS is required in SETTINGS when input and return types are SUPER");
+            }
         }
         return new ExternalStatement.CreateModel(qualifier(head.group(1), head.group(2)),
                 objectName(head.group(1), head.group(2)), functionName, argumentTypes, returnType, endpointName,
-                iamRoleArn, defaultIamRole, maxBatchRows == null ? Integer.MAX_VALUE : maxBatchRows.intValue(),
+                endpointModelName, iamRoleArn, defaultIamRole,
+                maxBatchRows == null ? Integer.MAX_VALUE : maxBatchRows.intValue(),
                 maxBatchRows != null);
     }
 

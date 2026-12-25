@@ -31,6 +31,7 @@ class RedshiftMlStatementParserTest {
         assertEquals(List.of("character varying", "integer", "real", "double precision"), model.argumentTypes());
         assertEquals("integer", model.returnType());
         assertEquals("churn-endpoint", model.endpointName());
+        assertNull(model.endpointModelName());
         assertTrue(model.defaultIamRole());
         assertNull(model.iamRoleArn());
         assertEquals(Integer.MAX_VALUE, model.maxBatchRows());
@@ -57,6 +58,44 @@ class RedshiftMlStatementParserTest {
         assertEquals("arn:aws:iam::000000000000:role/ml-role", model.iamRoleArn());
         assertEquals(1, model.maxBatchRows());
         assertTrue(model.maxBatchRowsSpecified());
+    }
+
+    @Test
+    void parsesMultiModelSageMakerEndpointAndRejectsInvalidModelNames() {
+        for (String clause : List.of(
+                "SAGEMAKER 'multi-ep' : 'model.tar.gz'",
+                "SAGEMAKER 'multi-ep':'model.tar.gz'",
+                "SAGEMAKER 'multi-ep' :'model.tar.gz'",
+                "SAGEMAKER 'multi-ep': 'model.tar.gz'")) {
+            ExternalStatement.CreateModel model = (ExternalStatement.CreateModel) parser.parse(
+                    "CREATE MODEL m FUNCTION f(int) RETURNS int " + clause + " IAM_ROLE default").orElseThrow();
+            assertEquals("multi-ep", model.endpointName());
+            assertEquals("model.tar.gz", model.endpointModelName());
+        }
+
+        for (String badClause : List.of(
+                "SAGEMAKER 'multi-ep' :",
+                "SAGEMAKER 'multi-ep' : ''",
+                "SAGEMAKER 'multi-ep' : unquoted")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
+                    "CREATE MODEL m FUNCTION f(int) RETURNS int " + badClause + " IAM_ROLE default"));
+            assertEquals("42601", error.sqlState());
+        }
+    }
+
+    @Test
+    void rejectsMultipleArgumentsOrNonSuperReturnForSuperInput() {
+        for (String sql : List.of(
+                "CREATE MODEL m FUNCTION f(super, super) RETURNS super SAGEMAKER 'ep' IAM_ROLE default"
+                        + " SETTINGS (MAX_BATCH_ROWS 1)",
+                "CREATE MODEL m FUNCTION f(super, int) RETURNS super SAGEMAKER 'ep' IAM_ROLE default"
+                        + " SETTINGS (MAX_BATCH_ROWS 1)",
+                "CREATE MODEL m FUNCTION f(super) RETURNS int SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(super) RETURNS int SAGEMAKER 'ep' IAM_ROLE default"
+                        + " SETTINGS (MAX_BATCH_ROWS 1)")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(sql));
+            assertEquals("42601", error.sqlState(), "Expected 42601 for: " + sql);
+        }
     }
 
     @Test

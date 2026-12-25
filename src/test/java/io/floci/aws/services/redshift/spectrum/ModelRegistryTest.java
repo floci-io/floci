@@ -19,7 +19,7 @@ class ModelRegistryTest {
         ModelRegistry registry = new ModelRegistry(AccountAwareStorageBackend.inMemory("000000000000"));
         SpectrumSession session = new SpectrumSession("000000000000", "c1", "dev", List.of(), false);
         ModelBinding model = new ModelBinding("000000000000", "c1", "dev", "public", "churn",
-                "predict_churn", List.of("integer"), "double precision", "ep-1",
+                "predict_churn", List.of("integer"), "double precision", "ep-1", "model-a.tar.gz",
                 "arn:aws:iam::000000000000:role/ml", 10, "admin", "2026-12-23 00:00:00");
 
         registry.bind(model);
@@ -31,7 +31,9 @@ class ModelRegistryTest {
         registry.renameDatabase("000000000000", "c1", "dev", "analytics", List.of());
         SpectrumSession renamed = new SpectrumSession("000000000000", "c1", "analytics", List.of(), false);
         assertTrue(registry.findModel(session, "public", "churn").isEmpty());
-        assertEquals("analytics", registry.findModel(renamed, "public", "churn").orElseThrow().databaseName());
+        ModelBinding renamedModel = registry.findModel(renamed, "public", "churn").orElseThrow();
+        assertEquals("analytics", renamedModel.databaseName());
+        assertEquals("model-a.tar.gz", renamedModel.endpointModelName());
 
         registry.unbindModel(model.withDatabaseName("analytics"));
         assertTrue(registry.findModel(renamed, "public", "churn").isEmpty());
