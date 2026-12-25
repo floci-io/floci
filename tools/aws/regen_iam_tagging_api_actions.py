@@ -63,7 +63,7 @@ from typing import Callable
 
 import fetch_tagging_api_permissions
 import fetch_tagging_api_request_keys
-from regen_iam_authorized_actions import fetch_references
+from regen_iam_authorized_actions import _shown, fetch_references
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json"
@@ -350,13 +350,6 @@ def verify_against(vendored: dict, upstream: dict) -> tuple[list[str], list[str]
                 elif f"{namespace} {kind}" not in added:
                     added.append(f"{namespace} {kind}")
     return untrue, added
-
-
-def _shown(path: Path) -> Path:
-    try:
-        return path.resolve().relative_to(REPO_ROOT)
-    except ValueError:
-        return path
 
 
 def _counted(document: dict) -> str:

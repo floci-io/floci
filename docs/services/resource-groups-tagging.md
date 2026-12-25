@@ -65,10 +65,14 @@ resource"):
 
   | Resource | To tag | To untag |
   |---|---|---|
-  | Any Amazon EC2 type | `ec2:CreateTags` | `ec2:DeleteTags` |
-  | Any CloudWatch type, such as an alarm or a dashboard | `cloudwatch:TagResource` | - |
+  | An Amazon EC2 type that lists the two actions, such as an instance | `ec2:CreateTags` | `ec2:DeleteTags` |
+  | A CloudWatch type that lists the action, such as an alarm or a dashboard | `cloudwatch:TagResource` | - |
   | S3 bucket | `s3:GetBucketTagging` | - |
   | Glue connection | - | `glue:GetConnection` |
+
+  AWS's Service Reference says which types list an action, and not every type of
+  the two services does. A side marked `-` is written with the `tag:`
+  permission alone.
 
 An ARN the caller may not tag is reported in `FailedResourcesMap` with
 `AccessDeniedException`, status 403 and IAM's own message, and nothing is
