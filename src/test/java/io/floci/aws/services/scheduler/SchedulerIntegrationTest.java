@@ -1359,18 +1359,18 @@ class SchedulerIntegrationTest {
                            "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
                            "Input":"{\\"StateMachineArn\\":\\"arn:aws:states:us-east-1:000000000000:stateMachine:m\\"}"}}
                 """;
-        given().contentType("application/json").body(body.formatted("startSyncExecution"))
-                .when().post("/schedules/sync-execution")
-                .then().statusCode(400)
-                .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo(
-                        "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
-        given().when().get("/schedules/sync-execution").then().statusCode(404);
-
-        given().contentType("application/json").body(body.formatted("startExecution"))
-                .when().post("/schedules/sync-execution")
-                .then().statusCode(200);
         try {
+            given().contentType("application/json").body(body.formatted("startSyncExecution"))
+                    .when().post("/schedules/sync-execution")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo(
+                            "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
+            given().when().get("/schedules/sync-execution").then().statusCode(404);
+
+            given().contentType("application/json").body(body.formatted("startExecution"))
+                    .when().post("/schedules/sync-execution")
+                    .then().statusCode(200);
             given().contentType("application/json").body(body.formatted("startSyncExecution"))
                     .when().put("/schedules/sync-execution")
                     .then().statusCode(400)
