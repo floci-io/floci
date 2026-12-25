@@ -968,8 +968,9 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     // An empty list suspends all processes. The reconciler honors Launch and Terminate
-    // for desired-capacity adjustments and owned refresh replacements. Other names remain
-    // stored state; InstanceRefresh also pauses its owned replacement work.
+    // for desired-capacity adjustments and owned refresh replacements, and ReplaceUnhealthy
+    // and Terminate for members marked Unhealthy. Other names remain stored state;
+    // InstanceRefresh also pauses its owned replacement work.
     private static final List<String> ALL_SCALING_PROCESSES = List.of(
             "Launch", "Terminate", "AddToLoadBalancer", "AlarmNotification", "AZRebalance",
             "HealthCheck", "InstanceRefresh", "ReplaceUnhealthy", "ScheduledActions");
@@ -1062,10 +1063,9 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /**
-     * {@code shouldRespectGracePeriod} is parsed and accepted for wire fidelity (2011-01-01 model)
-     * but not yet enforced — floci does not currently track instance launch time against
-     * {@link AutoScalingGroup#getHealthCheckGracePeriod()}, so the health status change below always
-     * applies immediately regardless of the flag.
+     * Marks an instance healthy or unhealthy. The reconciler replaces an InService member marked Unhealthy, whatever
+     * its scale-in protection. With {@code shouldRespectGracePeriod}, marking a member Unhealthy during the group's
+     * health check grace period changes nothing.
      */
     public void setInstanceHealth(String region, String instanceId, String healthStatus,
                                    boolean shouldRespectGracePeriod) {
@@ -1081,8 +1081,18 @@ public class AutoScalingService implements PassedRoleLookup {
             asg.getInstances().stream()
                     .filter(instance -> instanceId.equals(instance.getInstanceId()))
                     .findFirst()
+                    .filter(instance -> "Healthy".equals(healthStatus) || !shouldRespectGracePeriod
+                            || !inHealthCheckGracePeriod(asg, instance))
                     .ifPresent(instance -> instance.setHealthStatus(healthStatus));
         });
+    }
+
+    /**
+     * The grace period starts when a member enters InService. A member stored without that time counts as past it.
+     */
+    private static boolean inHealthCheckGracePeriod(AutoScalingGroup asg, AsgInstance instance) {
+        Instant since = instance.getInServiceSince();
+        return since != null && Instant.now().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
     }
 
     /** The group of {@code region} that holds {@code instanceId} as a member, if any. */
@@ -1183,6 +1193,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     AsgInstance inst = new AsgInstance();
                     inst.setInstanceId(id);
                     inst.setLifecycleState("InService");
+                    inst.setInServiceSince(Instant.now());
                     inst.setHealthStatus("Healthy");
                     inst.setAvailabilityZone(
                             asg.getAvailabilityZones().isEmpty() ? AvailabilityZones.first(region) : asg.getAvailabilityZones().get(0));

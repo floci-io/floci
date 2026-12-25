@@ -2,15 +2,11 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.services.ec2.model.Instance;
-import io.floci.aws.services.ec2.model.InstanceState;
-import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.testing.StorageFactories;
@@ -26,6 +22,7 @@ import tools.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -105,6 +102,11 @@ class AutoScalingStandbyStorageTest {
                         .noneMatch(description -> description.startsWith("Launching a new EC2 instance")),
                 "The restored member is recognised as returning from standby, not as a launch");
         assertEquals(2, group(service).getDesiredCapacity());
+
+        Instant inServiceSince = group(service).getInstances().getFirst().getInServiceSince();
+        assertNotNull(inServiceSince, "The return to service starts the health check grace period");
+        service = restart(mode);
+        assertEquals(inServiceSince, group(service).getInstances().getFirst().getInServiceSince());
     }
 
     @ParameterizedTest
@@ -140,20 +142,7 @@ class AutoScalingStandbyStorageTest {
     /** One reconcile pass in which EC2 reports every instance running, except {@code stopped}. */
     private Ec2Service reconcile(AutoScalingService service, Set<String> stopped) {
         Ec2Service ec2 = mock(Ec2Service.class);
-        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation ->
-                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING : ContainerLiveness.RUNNING);
-        when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
-            List<Instance> found = new ArrayList<>();
-            for (String id : invocation.<List<String>>getArgument(1)) {
-                Instance instance = new Instance();
-                instance.setInstanceId(id);
-                instance.setState(stopped.contains(id) ? InstanceState.stopped() : InstanceState.running());
-                found.add(instance);
-            }
-            Reservation reservation = new Reservation();
-            reservation.setInstances(found);
-            return List.of(reservation);
-        });
+        AutoScalingGroupFixtures.reportRunningExcept(ec2, stopped);
         service.ec2Service = ec2;
         AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class),
                 mock(ElbClassicService.class), null);
