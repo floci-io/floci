@@ -1966,20 +1966,26 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return Optional.empty();
     }
 
-    /**
-     * Whether the workspace {@code workspaceArn} names exists, read in the account and Region the ARN names, outside a
-     * request of that account: a scraper's collector checks its destination by it.
-     */
+    /** Whether the workspace {@code workspaceArn} names exists, as {@link #workspaceAt} reads it. */
     public boolean workspaceExists(String workspaceArn) {
+        return workspaceAt(workspaceArn).isPresent();
+    }
+
+    /**
+     * The workspace {@code workspaceArn} names, read in the account and Region the ARN names, outside a request of that
+     * account: a scraper's collector checks its destination by it.
+     */
+    Optional<PrometheusWorkspace> workspaceAt(String workspaceArn) {
         if (!AwsArnUtils.isArnFor(workspaceArn, "aps")) {
-            return false;
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
         List<String> ids = resourceIds(parsed.resource());
-        return ids.size() == 1 && AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
-                        key(parsed.region(), ids.get(0)))
-                .filter(workspace -> workspaceArn.equals(workspace.getArn()))
-                .isPresent();
+        if (ids.size() != 1) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(), key(parsed.region(), ids.get(0)))
+                .filter(workspace -> workspaceArn.equals(workspace.getArn()));
     }
 
     /** The workspace of {@code accountId} in {@code region}, read outside a request of the account. */
