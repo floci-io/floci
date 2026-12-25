@@ -35,20 +35,52 @@ class SageMakerRuntimeControllerTest {
         SageMakerService service = mock(SageMakerService.class);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.resolveRegion(any())).thenReturn("us-east-1");
+        when(regionResolver.getAccountId()).thenReturn("000000000000");
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "gone";
         endpoint.endpointStatus = "InService";
         endpoint.invokeHost = "127.0.0.1";
         endpoint.invokePort = closedPort();
-        when(service.endpoint("us-east-1", "gone")).thenReturn(Optional.of(endpoint));
+        when(service.endpoint("000000000000", "us-east-1", "gone")).thenReturn(Optional.of(endpoint));
 
-        Response response = new SageMakerRuntimeController(service, regionResolver).invoke("gone", "text/plain", null,
-                mock(HttpHeaders.class), "hello".getBytes(StandardCharsets.UTF_8));
+        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver)
+                .invoke("gone", "text/plain", null, null, mock(HttpHeaders.class),
+                        "hello".getBytes(StandardCharsets.UTF_8));
 
         assertEquals(424, response.getStatus());
         Map<String, Object> body = (Map<String, Object>) response.getEntity();
         assertEquals("ModelError", body.get("__type"));
         assertNotNull(body.get("message"));
+    }
+
+    @Test
+    void aContainerServerErrorKeepsItsStatusAndMessage() {
+        SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
+        when(invoker.invoke(any(), any(), any(), any())).thenThrow(new SageMakerModelErrorException(500, "boom"));
+
+        Response response = new SageMakerRuntimeController(invoker, mock(RegionResolver.class))
+                .invoke("broken", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
+
+        assertEquals(424, response.getStatus());
+        assertEquals(Map.of("__type", "ModelError",
+                "Message", "Received server error (500) from primary with message \"boom\"",
+                "OriginalStatusCode", 500, "OriginalMessage", "boom"), response.getEntity());
+    }
+
+    @Test
+    void anUnknownEndpointAnswersValidationError() {
+        SageMakerService service = mock(SageMakerService.class);
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.resolveRegion(any())).thenReturn("us-east-1");
+        when(regionResolver.getAccountId()).thenReturn("000000000000");
+        when(service.endpoint("000000000000", "us-east-1", "missing")).thenReturn(Optional.empty());
+
+        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver)
+                .invoke("missing", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
+
+        assertEquals(400, response.getStatus());
+        assertEquals(Map.of("__type", "ValidationError",
+                "message", "Endpoint missing of account 000000000000 not found."), response.getEntity());
     }
 
     private static int closedPort() throws IOException {

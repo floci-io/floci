@@ -528,6 +528,11 @@ public class SageMakerService {
         return endpointStore.get(regionKey(region, name));
     }
 
+    /** The endpoint of an account named outright, for a caller outside any request, as a Redshift session is. */
+    public Optional<EndpointResource> endpoint(String accountId, String region, String name) {
+        return getInAccount(endpointStore, accountId, regionKey(region, name));
+    }
+
     Optional<TrainingJobResource> trainingJob(String region, String name) {
         return trainingJobStore.get(regionKey(region, name));
     }
