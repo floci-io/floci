@@ -8,6 +8,7 @@ import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -678,6 +679,13 @@ public final class EnforcementFixtures {
     public static String statement(String effect, String action, String resource) {
         return JsonNodeFactory.instance.objectNode().put("Effect", effect).put("Action", action)
                 .put("Resource", resource).toPrettyString();
+    }
+
+    /** A single-resource IAM statement of several actions, ready to place in a policy's Statement array. */
+    public static String statement(String effect, List<String> actions, String resource) {
+        ObjectNode statement = JsonNodeFactory.instance.objectNode().put("Effect", effect);
+        actions.forEach(statement.putArray("Action")::add);
+        return statement.put("Resource", resource).toPrettyString();
     }
 
     private static RequestSpecification s3(int port, String authorization) {

@@ -19,6 +19,34 @@ TRANSACTIONS = ('<html><body><p>You can use AWS Identity and Access Management (
                 '<code class="code">GetItem</code> operations. For the <code class="code">ConditionCheck</code> '
                 'action, you can use the <code class="code">dynamodb:ConditionCheckItem</code> permission in IAM '
                 'policies.</p><p>The following are examples.</p></body></html>')
+BULK = ('<html><body><h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h2> <p>Bulk put items requires the '
+        'following IAM actions. A minimum policy must include all five. The following table lists these actions.</p> '
+        '<div class="table-container"><div class="table-contents"><table id="d0e1"><thead> <tr> <th>Action</th> '
+        '<th>Scope</th> <th>Description</th> </tr> </thead> <tr> <td tabindex="-1"><code class="code">'
+        'dynamodb:StartBulkOperation</code></td> <td tabindex="-1"><code class="code">bulk-operation/*</code></td> '
+        '<td tabindex="-1">Required to start a bulk put items operation.</td> </tr> <tr> <td tabindex="-1">'
+        '<code class="code">dynamodb:BulkPutItems</code></td> <td tabindex="-1">The target table</td> '
+        '<td tabindex="-1">Required to write items to the target table during a bulk put items operation.</td> </tr> '
+        '</table></div></div> <p>In addition to the DynamoDB actions, the caller needs Amazon S3 permissions.</p>'
+        '</body></html>')
+
+
+def example(number: int, lead: str, policy: str, note: str = "") -> str:
+    return (f'<h2 id="access-policy-example{number}">Example {number}: {lead}</h2> <p>The following IAM policy allows '
+            f'the <code class="code">{lead}</code> action:</p> <pre class="programlisting"><code class="json ">'
+            f'<code class="userinput"><span>{{</span> "Version":"2012-10-17", "Statement": [ {policy} ] }}</code>'
+            f'</code></pre>' + (f' <div class="awsdocs-note awsdocs-important"><div class="awsdocs-note-title">'
+                                f'Important</div><div class="awsdocs-note-text">{note}</div></div>' if note else ""))
+
+
+RESTORE_STATEMENT = ('{ "Effect": "Allow", "Action": [ "dynamodb:RestoreTableFromBackup", "dynamodb:PutItem", '
+                     '"dynamodb:GetItem" ], "Resource": "*" }')
+RESTORE_NOTE = ('<p> DynamoDB RestoreTableFromBackup permissions are necessary on the source backup, and DynamoDB read '
+                'and write permissions on the target table are necessary for restore functionality.</p>')
+BACKUP = ('<html><body><h1>Using IAM with backup and restore</h1><p>The following are examples.</p>'
+          + example(1, "RestoreTableFromBackup", RESTORE_STATEMENT, RESTORE_NOTE)
+          + example(2, "ListBackups", '{ "Effect": "Allow", "Action": "dynamodb:ListBackups", "Resource": "*" }')
+          + '</body></html>')
 
 
 def test_the_partiql_page_gives_each_required_permission_with_its_action():
@@ -40,6 +68,50 @@ def test_the_transactions_page_gives_each_sentence_with_its_kinds_and_actions():
                  "policies.", "code": ["ConditionCheck", "dynamodb:ConditionCheckItem"]}]
 
 
+def test_the_bulk_page_gives_each_action_with_its_scope_and_description():
+    assert f.read_action_table(BULK) == {
+        "page": f.BULK_PAGE, "lead": "Bulk put items requires the following IAM actions.",
+        "rows": [{"action": "dynamodb:StartBulkOperation", "scope": "bulk-operation/*",
+                  "description": "Required to start a bulk put items operation."},
+                 {"action": "dynamodb:BulkPutItems", "scope": "The target table",
+                  "description": "Required to write items to the target table during a bulk put items operation."}]}
+
+
+def test_the_backup_page_gives_each_example_policy_with_an_important_note_under_it():
+    assert f.read_policy_notes(BACKUP) == {"page": f.BACKUP_PAGE, "examples": [{
+        "heading": "Example 1: RestoreTableFromBackup",
+        "lead": {"text": "The following IAM policy allows the RestoreTableFromBackup action:",
+                 "code": ["RestoreTableFromBackup"]},
+        "statements": [{"effect": "Allow", "actions": ["dynamodb:RestoreTableFromBackup", "dynamodb:PutItem",
+                                                       "dynamodb:GetItem"], "resources": ["*"]}],
+        "notes": [{"text": "DynamoDB RestoreTableFromBackup permissions are necessary on the source backup, and "
+                           "DynamoDB read and write permissions on the target table are necessary for restore "
+                           "functionality.", "code": []}]}]}
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (BULK.replace("<th>Scope</th>", "<th>Resource</th>"), "one action, scope and description"),
+    (BULK.replace('<code class="code">dynamodb:BulkPutItems</code>', "BulkPutItems"),
+     "one action, scope and description"),
+    (BULK.replace("<table", "<p>A table follows.</p><table"), "no table after"),
+    (BULK.replace("requires the following IAM actions", "requires these actions"), "no table after"),
+])
+def test_a_bulk_page_whose_table_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_action_table(page)
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (BACKUP.replace('"Version":"2012-10-17",', '"Version":"2012-10-17"'), "not JSON"),
+    (BACKUP.replace('"Resource": "*" }', '"Resource": "*", "Condition": {} }', 1), "not an effect of actions"),
+    (BACKUP.replace("</code></pre> <div", '</code></pre><pre class="programlisting">{}</pre> <div'), "2 policies"),
+    (BACKUP.replace("awsdocs-important", "awsdocs-tip"), "no example policy"),
+])
+def test_a_backup_page_whose_examples_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_policy_notes(page)
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -50,6 +122,8 @@ def test_a_page_whose_layout_changed_is_refused():
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    vendored = f.build(PARTIQL, TRANSACTIONS)
-    assert not f.stale(vendored, PARTIQL, TRANSACTIONS)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"))
+    vendored = f.build(PARTIQL, TRANSACTIONS, BULK, BACKUP)
+    assert not f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'))

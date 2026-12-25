@@ -2,11 +2,13 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
-    "retrieved": "2026-11-22",
-    "note": "The PartiQL page's list of required permissions and the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, copied as they stand."
+    "retrieved": "2026-12-25",
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, and the backup page's example policies with an important note under them, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -59,6 +61,166 @@
         "code": [
           "ConditionCheck",
           "dynamodb:ConditionCheckItem"
+        ]
+      }
+    ]
+  },
+  "actionTable": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+    "lead": "Bulk put items requires the following IAM actions.",
+    "rows": [
+      {
+        "action": "dynamodb:StartBulkOperation",
+        "scope": "bulk-operation/*",
+        "description": "Required to start a bulk put items operation. The start call also evaluates the target table's tags and resource-based policy."
+      },
+      {
+        "action": "dynamodb:BulkPutItems",
+        "scope": "The target table",
+        "description": "Required to write items to the target table during a bulk put items operation."
+      },
+      {
+        "action": "dynamodb:DescribeBulkOperation",
+        "scope": "The operation ARN",
+        "description": "Required to monitor an operation."
+      },
+      {
+        "action": "dynamodb:CancelBulkOperation",
+        "scope": "The operation ARN",
+        "description": "Required to cancel an operation."
+      },
+      {
+        "action": "dynamodb:ListBulkOperations",
+        "scope": "bulk-operation/*",
+        "description": "Required to list operations."
+      }
+    ]
+  },
+  "policyNotes": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html",
+    "examples": [
+      {
+        "heading": "Example 1: Allow the CreateBackup and RestoreTableFromBackup actions",
+        "lead": {
+          "text": "The following IAM policy grants permissions to allow the CreateBackup and RestoreTableFromBackup DynamoDB actions on all tables:",
+          "code": [
+            "CreateBackup",
+            "RestoreTableFromBackup"
+          ]
+        },
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:CreateBackup",
+              "dynamodb:RestoreTableFromBackup",
+              "dynamodb:PutItem",
+              "dynamodb:UpdateItem",
+              "dynamodb:DeleteItem",
+              "dynamodb:GetItem",
+              "dynamodb:Query",
+              "dynamodb:Scan",
+              "dynamodb:BatchWriteItem"
+            ],
+            "resources": [
+              "*"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "text": "DynamoDB RestoreTableFromBackup permissions are necessary on the source backup, and DynamoDB read and write permissions on the target table are necessary for restore functionality.",
+            "code": []
+          },
+          {
+            "text": "DynamoDB RestoreTableToPointInTime permissions are necessary on the source table, and DynamoDB read and write permissions on the target table are necessary for restore functionality.",
+            "code": []
+          }
+        ]
+      },
+      {
+        "heading": "Example 5: Allow RestoreTableFromBackup and DescribeBackup for all resources and deny DeleteBackup for a specific backup",
+        "lead": {
+          "text": "The following IAM policy grants permissions for the RestoreTableFromBackup and DescribeBackup actions and denies the DeleteBackup action for a specific backup resource:",
+          "code": [
+            "RestoreTableFromBackup",
+            "DescribeBackup",
+            "DeleteBackup"
+          ]
+        },
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:DescribeBackup",
+              "dynamodb:RestoreTableFromBackup"
+            ],
+            "resources": [
+              "arn:aws:dynamodb:us-east-1:123456789012:table/Music/backup/01489173575360-b308cd7d"
+            ]
+          },
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:PutItem",
+              "dynamodb:UpdateItem",
+              "dynamodb:DeleteItem",
+              "dynamodb:GetItem",
+              "dynamodb:Query",
+              "dynamodb:Scan",
+              "dynamodb:BatchWriteItem"
+            ],
+            "resources": [
+              "*"
+            ]
+          },
+          {
+            "effect": "Deny",
+            "actions": [
+              "dynamodb:DeleteBackup"
+            ],
+            "resources": [
+              "arn:aws:dynamodb:us-east-1:123456789012:table/Music/backup/01489173575360-b308cd7d"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "text": "DynamoDB RestoreTableFromBackup permissions are necessary on the source backup, and DynamoDB read and write permissions on the target table are necessary for restore functionality.",
+            "code": []
+          },
+          {
+            "text": "DynamoDB RestoreTableToPointInTime permissions are necessary on the source table, and DynamoDB read and write permissions on the target table are necessary for restore functionality.",
+            "code": []
+          }
+        ]
+      },
+      {
+        "heading": "Example 7: Allow ListBackups",
+        "lead": {
+          "text": "The following IAM policy grants permissions for the ListBackups action:",
+          "code": [
+            "ListBackups"
+          ]
+        },
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:ListBackups"
+            ],
+            "resources": [
+              "*"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "text": "You can't grant permissions for the ListBackups action on a specific table.",
+            "code": [
+              "ListBackups"
+            ]
+          }
         ]
       }
     ]

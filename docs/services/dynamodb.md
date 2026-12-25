@@ -43,6 +43,16 @@ table of that name, the one DynamoDB acts on.
   says a replica to be added needs there: `dynamodb:CreateTableReplica`, which botocore says the request invokes in
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
   `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region.
+- A `StartBulkPutItems` is checked as each action the
+  [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
+  lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on
+  the table its `TableName` names. No action named `StartBulkPutItems` is checked, as none exists. The page also
+  says the start call evaluates the target table's tags and resource-based policy; Floci does not apply those to
+  `dynamodb:StartBulkOperation`.
+- A `RestoreTableFromBackup` or `RestoreTableToPointInTime` is also checked on the table its `TargetTableName` names
+  as each read and write action the
+  [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)
+  allow beside it: `dynamodb:PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `Scan` and `BatchWriteItem`.
 
 ## Supported Actions
 
