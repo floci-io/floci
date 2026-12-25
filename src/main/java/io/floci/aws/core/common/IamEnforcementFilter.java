@@ -1793,7 +1793,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         Map<String, List<String>> entryContext = targetContext == null
                                 ? new HashMap<>() : new HashMap<>(targetContext);
                         entryContext.remove(DynamoDbConditionKeys.leadingKeysKey());
-                        entryContext.remove("dynamodb:Attributes");
+                        entryContext.remove(DynamoDbConditionKeys.attributesKey());
                         entryContext.remove(DynamoDbConditionKeys.selectKey());
                         entryContext.putAll(batchContext);
                         resourceContexts.add(entryContext);

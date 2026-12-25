@@ -295,6 +295,51 @@ class DynamoDbFgacEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * Under a policy naming the attributes a session may touch, the key a Scan continues from and the attributes a
+     * PartiQL UPDATE writes are attributes the request names, so naming another is denied. (A Query of a table with no
+     * sort key cannot be restarted, so it takes no start key.)
+     */
+    @Test
+    void attributesScopedSessionIsDeniedAnAttributeItsStartKeyOrStatementNames() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tableName = "fgac-attributes-" + suffix;
+        String roleName = "FgacAttributesRole" + suffix;
+
+        createTable(tableName);
+        try {
+            putItem(tableName, "USER_alice");
+            createRole(roleName);
+            putBroadDynamoDbRolePolicy(roleName);
+            String accessKeyId = assumeRoleWithSessionPolicy(roleName, """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":["dynamodb:Scan","dynamodb:PartiQLUpdate"],"Resource":"*",
+                       "Condition":{"ForAllValues:StringEquals":{"dynamodb:Attributes":["PK","email"]}}}]}
+                    """);
+            String scan = """
+                    {"TableName":"%s","ProjectionExpression":"PK","ExclusiveStartKey":%s}""";
+
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.Scan").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(scan.formatted(tableName, "{\"PK\":{\"S\":\"USER_alice\"}}"))
+                    .post("/").then().statusCode(200);
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.Scan").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(scan.formatted(tableName, "{\"PK\":{\"S\":\"USER_alice\"},\"secret\":{\"S\":\"x\"}}"))
+                    .post("/").then().statusCode(400).body(containsString("AccessDeniedException"));
+            executeStatement(accessKeyId,
+                    "UPDATE \"" + tableName + "\" SET email = 'a@b.c' WHERE PK = 'USER_alice'", null)
+                    .statusCode(200);
+            executeStatement(accessKeyId,
+                    "UPDATE \"" + tableName + "\" SET secret = 'x' WHERE PK = 'USER_alice'", null)
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        } finally {
+            deleteRole(roleName);
+            deleteTable(tableName);
+        }
+    }
+
     @Test
     void requestThatCannotProveItsLeadingKeyIsDenied() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);

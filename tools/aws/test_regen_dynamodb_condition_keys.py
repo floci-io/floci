@@ -4,9 +4,10 @@ import subprocess
 
 import pytest
 
-from regen_dynamodb_condition_keys import (OUTPUT, action_keys, example_keys, full_table_scan_rules,
-                                           leading_key_rules, member_paths, part_of, part_rules, request_members,
-                                           request_values, resource_types, select_rules)
+from regen_dynamodb_condition_keys import (OUTPUT, action_keys, attribute_rules, example_keys,
+                                           full_table_scan_rules, leading_key_rules, member_paths, named_paths,
+                                           names_shape, part_of, part_rules, request_values, resource_types,
+                                           select_rules)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -31,8 +32,6 @@ def test_nested_batch_member_paths_and_recursive_shapes():
         "Request": {"members": {"ProjectionExpression": {"shape": "String"},
                                 "Recursive": {"shape": "Request"}}}, "String": {}}}
     assert member_paths(model, "Input", {"ProjectionExpression"}) == ["RequestItems.*.ProjectionExpression"]
-    assert request_members(model, {"dynamodb:BatchGetItem": ["dynamodb:Attributes"]}) == {
-        "BatchGetItem": {"dynamodb:Attributes": ["RequestItems.*.ProjectionExpression"]}}
 
 
 def test_all_five_select_actions_are_vendored_and_the_four_reads_the_emulator_builds_choose_theirs():
@@ -293,8 +292,7 @@ def test_the_vendored_table_gives_each_part_its_operation_and_the_transactions_c
         "dynamodb:ReturnValues": {"member": "ReturnValuesOnConditionCheckFailure", "default": "NONE"}}
     assert document["exampleKeys"]["dynamodb:ConditionCheckItem"] == ["dynamodb:EnclosingOperation"]
     assert set(document["fullTableScan"]["actions"]) == {"dynamodb:PartiQLSelect"}
-    assert all(not paths for keys in document["members"].values() for key, paths in keys.items()
-               if key == document["fullTableScan"]["key"])
+    assert "members" not in document
 
 
 ADDRESSING_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in
@@ -395,8 +393,139 @@ def test_the_vendored_table_addresses_the_partitions_of_each_action_the_referenc
         "maps": ["RequestItems.*.*.DeleteRequest.Key", "RequestItems.*.*.PutRequest.Item"]}
     assert leading["actions"]["dynamodb:Query"]["keyCondition"]["legacy"] == "KeyConditions"
     assert leading["actions"]["dynamodb:PartiQLInsert"]["statements"] == {"Insert": {"map": "item"}}
-    assert all(not paths for keys in document["members"].values() for key, paths in keys.items()
-               if key == leading["key"])
+
+
+ATTRIBUTE_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in
+                                  ("GetItem", "BatchGetItem", "TransactWriteItems", "ExecuteStatement")},
+                   "shapes": {
+                       "GetItemInput": {"type": "structure", "members": {
+                           "TableName": {"shape": "S"}, "Key": {"shape": "Key"},
+                           "AttributesToGet": {"shape": "AttributeNameList"},
+                           "ProjectionExpression": {"shape": "S"}, "ExpressionAttributeNames": {"shape": "Names"},
+                           "ExpressionAttributeValues": {"shape": "Values"}}},
+                       "BatchGetItemInput": {"type": "structure", "members": {"RequestItems": {"shape": "Tables"}}},
+                       "Tables": {"type": "map", "key": {"shape": "S"}, "value": {"shape": "KeysAndAttributes"}},
+                       "KeysAndAttributes": {"type": "structure", "members": {
+                           "Keys": {"shape": "KeyList"}, "ProjectionExpression": {"shape": "S"},
+                           "ExpressionAttributeNames": {"shape": "Names"}}},
+                       "KeyList": {"type": "list", "member": {"shape": "Key"}},
+                       "TransactWriteItemsInput": {"type": "structure", "members": {
+                           "TransactItems": {"shape": "WriteItems"}}},
+                       "WriteItems": {"type": "list", "member": {"shape": "WriteItem"}},
+                       "WriteItem": {"type": "structure", "members": {"ConditionCheck": {"shape": "Check"}}},
+                       "Check": {"type": "structure", "members": {
+                           "TableName": {"shape": "S"}, "Key": {"shape": "Key"},
+                           "ConditionExpression": {"shape": "S"}, "ExpressionAttributeNames": {"shape": "Names"}}},
+                       "ExecuteStatementInput": {"type": "structure", "members": {
+                           "Statement": {"shape": "S"}, "Parameters": {"shape": "ValueList"}}},
+                       "ValueList": {"type": "list", "member": {"shape": "AttributeValue"}},
+                       "Key": {"type": "map", "key": {"shape": "AttributeName"}, "value": {"shape": "AttributeValue"}},
+                       "AttributeNameList": {"type": "list", "member": {"shape": "AttributeName"}},
+                       "Names": {"type": "map", "key": {"shape": "S"}, "value": {"shape": "AttributeName"}},
+                       "Values": {"type": "map", "key": {"shape": "S"}, "value": {"shape": "AttributeValue"}},
+                       "AttributeValue": {"type": "structure", "members": {
+                           "S": {"shape": "S"}, "M": {"shape": "MapValue"}}},
+                       "MapValue": {"type": "map", "key": {"shape": "AttributeName"},
+                                    "value": {"shape": "AttributeValue"}},
+                       "AttributeName": {"type": "string"}, "S": {"type": "string"}}}
+ATTRIBUTE_SOURCE = {
+    "attributes": {"key": "dynamodb:Attributes", "names": "ExpressionAttributeNames",
+                   "grammars": {"ProjectionExpression": "projection", "ConditionExpression": "condition"}},
+    "addressing": {"statements": {"Select": {"action": "dynamodb:PartiQLSelect"}}},
+    "enclosing": {"key": "dynamodb:EnclosingOperation", "names": {"TransactWriteItems": "TransactWriteItems"}},
+    "handlers": [
+        {"operation": "GetItem", "expressions": ["ProjectionExpression"], "authorizations": [
+            {"constructor": "of_maps", "action": "dynamodb:GetItem", "maps": ["Key"]}]},
+        {"operation": "BatchGetItem", "expressions": ["ProjectionExpression"], "authorizations": [
+            {"constructor": "of_maps", "action": "dynamodb:BatchGetItem", "maps": ["RequestItems.*.Keys.*"]}]},
+        {"operation": "TransactWriteItems", "expressions": ["ConditionExpression"], "authorizations": [
+            {"constructor": "of_maps", "within": "TransactWriteItems", "variants": [
+                {"variant": "Check", "action": "dynamodb:ConditionCheckItem", "shape": "Check", "maps": ["Key"]}]}]},
+        {"operation": "ExecuteStatement", "authorizations": [
+            {"constructor": "of_statement", "statement": "Statement", "parameters": "Parameters"}]}]}
+ATTRIBUTE_KEYS = {action: ["dynamodb:Attributes"] for action in (
+    "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:ConditionCheckItem", "dynamodb:PartiQLSelect")}
+
+
+def test_the_members_typed_as_attribute_names_are_read_by_form_not_inside_an_attribute_value():
+    itself = {"AttributeValue", "MapValue"}
+    assert named_paths(ATTRIBUTE_MODEL, "GetItemInput", "AttributeName", itself) == [
+        {"path": "AttributesToGet", "form": "members"}, {"path": "ExpressionAttributeNames", "form": "values"},
+        {"path": "Key", "form": "keys"}]
+    assert named_paths(ATTRIBUTE_MODEL, "BatchGetItemInput", "AttributeName", itself) == [
+        {"path": "RequestItems.*.ExpressionAttributeNames", "form": "values"},
+        {"path": "RequestItems.*.Keys.*", "form": "keys"}]
+    assert names_shape(ATTRIBUTE_MODEL, "ExpressionAttributeNames") == "AttributeName"
+
+
+def test_a_member_that_is_one_attribute_name_is_read_as_a_name():
+    model = json.loads(json.dumps(ATTRIBUTE_MODEL))
+    model["shapes"]["Check"]["members"]["SortAttribute"] = {"shape": "AttributeName"}
+    assert {"path": "SortAttribute", "form": "name"} in named_paths(model, "Check", "AttributeName",
+                                                                    {"AttributeValue", "MapValue"})
+
+
+def test_a_names_member_of_two_shapes_is_refused():
+    model = json.loads(json.dumps(ATTRIBUTE_MODEL))
+    model["shapes"]["Check"]["members"]["ExpressionAttributeNames"] = {"shape": "Values"}
+    with pytest.raises(ValueError, match="hold ExpressionAttributeNames as 2 maps of names, not one"):
+        names_shape(model, "ExpressionAttributeNames")
+
+
+def test_each_action_and_part_names_its_attributes_by_its_names_and_its_expressions_grammars():
+    assert attribute_rules(ATTRIBUTE_MODEL, ATTRIBUTE_KEYS, {}, ATTRIBUTE_SOURCE) == {
+        "key": "dynamodb:Attributes", "tokens": "ExpressionAttributeNames",
+        "actions": {
+            "dynamodb:BatchGetItem": {"names": [
+                {"path": "RequestItems.*.ExpressionAttributeNames", "form": "values"},
+                {"path": "RequestItems.*.Keys.*", "form": "keys"}],
+                "expressions": {"projection": ["RequestItems.*.ProjectionExpression"]}},
+            "dynamodb:GetItem": {"names": [
+                {"path": "AttributesToGet", "form": "members"}, {"path": "ExpressionAttributeNames", "form": "values"},
+                {"path": "Key", "form": "keys"}], "expressions": {"projection": ["ProjectionExpression"]}},
+            "dynamodb:PartiQLSelect": {"statement": "Statement", "parameters": "Parameters"}},
+        "parts": {"TransactWriteItems": {"dynamodb:ConditionCheckItem": {"names": [
+            {"path": "ExpressionAttributeNames", "form": "values"}, {"path": "Key", "form": "keys"}],
+            "expressions": {"condition": ["ConditionExpression"]}}}}}
+
+
+def test_an_action_not_given_the_key_names_no_attributes():
+    keys = {**ATTRIBUTE_KEYS, "dynamodb:GetItem": []}
+    assert "dynamodb:GetItem" not in attribute_rules(ATTRIBUTE_MODEL, keys, {}, ATTRIBUTE_SOURCE)["actions"]
+
+
+def test_an_expression_with_no_names_beside_it_or_an_action_authorized_nowhere_is_refused():
+    model = json.loads(json.dumps(ATTRIBUTE_MODEL))
+    del model["shapes"]["Check"]["members"]["ExpressionAttributeNames"]
+    with pytest.raises(ValueError, match="TransactWriteItems's ConditionExpression has no ExpressionAttributeNames"):
+        attribute_rules(model, ATTRIBUTE_KEYS, {}, ATTRIBUTE_SOURCE)
+    keys = {**ATTRIBUTE_KEYS, "dynamodb:Scan": ["dynamodb:Attributes"]}
+    with pytest.raises(ValueError, match="authorizes dynamodb:Scan nowhere"):
+        attribute_rules(ATTRIBUTE_MODEL, keys, {}, ATTRIBUTE_SOURCE)
+
+
+def test_an_action_whose_attributes_are_named_two_ways_is_refused():
+    source = json.loads(json.dumps(ATTRIBUTE_SOURCE))
+    source["handlers"].append({"operation": "BatchGetItem", "authorizations": [
+        {"constructor": "of_maps", "action": "dynamodb:GetItem", "maps": ["RequestItems.*.Keys.*"]}]})
+    with pytest.raises(ValueError, match="names dynamodb:GetItem's attributes two ways"):
+        attribute_rules(ATTRIBUTE_MODEL, ATTRIBUTE_KEYS, {}, source)
+
+
+def test_the_vendored_table_names_the_attributes_a_continued_read_and_every_statement_carry():
+    attributes = json.loads(OUTPUT.read_text())["attributes"]
+    for read in ("dynamodb:Query", "dynamodb:Scan"):
+        assert {"path": "ExclusiveStartKey", "form": "keys"} in attributes["actions"][read]["names"]
+    assert attributes["actions"]["dynamodb:Query"]["expressions"] == {
+        "condition": ["FilterExpression"], "keyCondition": ["KeyConditionExpression"],
+        "projection": ["ProjectionExpression"]}
+    for kind in ("Delete", "Insert", "Select", "Update"):
+        assert attributes["actions"][f"dynamodb:PartiQL{kind}"] == {"statement": "Statement",
+                                                                     "parameters": "Parameters"}
+    assert attributes["parts"]["TransactWriteItems"]["dynamodb:UpdateItem"]["expressions"] == {
+        "condition": ["ConditionExpression"], "update": ["UpdateExpression"]}
+    assert not any(path["path"].startswith("ExpressionAttributeValues")
+                   for rule in attributes["actions"].values() for path in rule.get("names", []))
 
 
 @pytest.mark.parametrize("changed", [

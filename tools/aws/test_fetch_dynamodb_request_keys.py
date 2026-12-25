@@ -11,6 +11,7 @@ import fetch_dynamodb_request_keys as f
 
 AUTHORIZATION = '''//! A call that carries such a parameter answers for this key with the value it asked for.
 
+const ATTRIBUTES_CONDITION_KEY: &str = "dynamodb:Attributes";
 const SELECT_CONDITION_KEY: &str = "dynamodb:Select";
 const SPECIFIC_ATTRIBUTES_SELECT: &str = "SPECIFIC_ATTRIBUTES";
 const ALL_ATTRIBUTES_SELECT: &str = "ALL_ATTRIBUTES";
@@ -116,6 +117,7 @@ enum RequestedCapacityReport {
 }
 
 pub struct RequestKeys {
+    attributes: Option<Vec<String>>,
     select: Option<&'static str>,
     return_values: Option<String>,
     capacity_report: RequestedCapacityReport,
@@ -211,6 +213,12 @@ fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String
         .flatten()
         .map(|value| (LEADING_KEYS_CONDITION_KEY.to_string(), value.clone()))
         .collect();
+    context.extend(
+        keys.attributes
+            .iter()
+            .flatten()
+            .map(|name| (ATTRIBUTES_CONDITION_KEY.to_string(), name.clone())),
+    );
     if let Some(select) = keys.select {
         context.push((SELECT_CONDITION_KEY.to_string(), select.to_string()));
     }
@@ -276,6 +284,8 @@ pub fn statement_scans_whole_source(table: &Table, statement: &PartiqlStatement)
 
 PUT_ITEM = '''pub async fn put_item(input: PutItemInput) -> Result<PutItemOutput, Error> {
     // A comment naming `.returning(input.other)` is not a call.
+    crate::state::Substitutions::new(input.expression_attribute_names.as_ref(), None)
+        .check_all_referenced(&[("ConditionExpression", input.condition_expression.as_deref())])?;
     if let Some(denial) = crate::state::authorization::denial_keys(
         &caller,
         table,
@@ -325,6 +335,10 @@ impl<'a> Requested<'a> {
 }
 
 pub async fn transact_write_items(input: TransactWriteItemsInput) -> Result<TransactWriteItemsOutput, Error> {
+    for check in &checks {
+        crate::state::Substitutions::new(check.expression_attribute_names.as_ref(), None)
+            .check_all_referenced_in_element(&[(CONDITION_EXPRESSION, check.condition_expression.as_deref())])?;
+    }
     for requested in &elements {
         if let Some(denial) = deny(requested, input.return_consumed_capacity.as_deref()) {
             return Err(denied(denial));
@@ -332,6 +346,8 @@ pub async fn transact_write_items(input: TransactWriteItemsInput) -> Result<Tran
     }
     Ok(output)
 }
+
+const CONDITION_EXPRESSION: &str = "ConditionExpression";
 
 fn deny(requested: &Requested, requested_capacity: Option<&str>) -> Option<Denial> {
     let addressed =
@@ -390,7 +406,14 @@ pub fn requested_projection(
 }
 '''
 
-GET_ITEM = '''pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
+GET_ITEM = '''const PROJECTION_EXPRESSION: &str = "ProjectionExpression";
+
+pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
+    crate::state::Substitutions::new(input.expression_attribute_names.as_ref(), None)
+        .check_all_referenced(&[(
+            PROJECTION_EXPRESSION,
+            input.projection_expression.as_deref(),
+        )])?;
     let projected = crate::state::requested_projection(
         PROJECTION_EXPRESSION,
         input.projection_expression.as_deref(),
@@ -413,7 +436,15 @@ GET_ITEM = '''pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput
 }
 '''
 
-QUERY = '''pub async fn query(input: QueryInput) -> Result<QueryOutput, Error> {
+QUERY = '''const PROJECTION_EXPRESSION: &str = "ProjectionExpression";
+
+pub async fn query(input: QueryInput) -> Result<QueryOutput, Error> {
+    crate::state::Substitutions::new(input.expression_attribute_names.as_ref(), None)
+        .check_all_referenced(&[
+            ("KeyConditionExpression", input.key_condition_expression.as_deref()),
+            ("FilterExpression", input.filter_expression.as_deref()),
+            (PROJECTION_EXPRESSION, input.projection_expression.as_deref()),
+        ])?;
     let comparisons = key_comparisons(&input)?;
     let requested = crate::state::requested_projection(
         PROJECTION_EXPRESSION,
@@ -490,6 +521,21 @@ EXECUTE_STATEMENT = '''pub async fn execute_statement(input: ExecuteStatementInp
 }
 '''
 
+READ_FILTER = '''const FILTER_EXPRESSION: &str = "FilterExpression";
+
+impl ReadFilter {
+    pub fn parse(expression: Option<&str>, substitutions: &Substitutions) -> Result<Self, RequestError> {
+        // A comment naming ParsedCondition::parse("Other", expression) is not read.
+        Ok(Self::Expression(ParsedCondition::parse(FILTER_EXPRESSION, expression, substitutions)?))
+    }
+}
+'''
+
+CONDITIONS = '''pub fn condition_holds(expression: &str, substitutions: &Substitutions) -> Result<bool, RequestError> {
+    ParsedCondition::parse("ConditionExpression", expression, substitutions)?.evaluate(item)
+}
+'''
+
 STATE = '''/// A comment naming `pub type Item = HashMap<String, Other>;` is not read.
 pub type Item = HashMap<String, AttributeValue>;
 '''
@@ -527,19 +573,22 @@ MODEL = {"operations": {
         "TableName", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}}},
     "QueryInput": {"type": "structure", "members": {name: {"shape": "String"} for name in (
         "TableName", "IndexName", "Select", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames",
-        "KeyConditionExpression", "ExpressionAttributeValues", "KeyConditions")}},
+        "KeyConditionExpression", "ExpressionAttributeValues", "KeyConditions", "FilterExpression")}},
     "String": {"type": "string"},
     "Key": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "AttributeValue"}},
     "AttributeValue": {"type": "structure", "members": {"S": {"shape": "String"}, "M": {"shape": "Key"}}},
     "PutItemInput": {"type": "structure", "members": {"Item": {"shape": "Key"}, **{name: {"shape": "String"} for name in (
-        "TableName", "ReturnValues", "ReturnConsumedCapacity", "ReturnValuesOnConditionCheckFailure")}}},
+        "TableName", "ReturnValues", "ReturnConsumedCapacity", "ReturnValuesOnConditionCheckFailure",
+        "ConditionExpression", "ExpressionAttributeNames")}}},
     "TransactWriteItemsInput": {"type": "structure", "members": {
         "TransactItems": {"shape": "TransactWriteItemList"}, "ReturnConsumedCapacity": {"shape": "String"}}},
     "TransactWriteItemList": {"type": "list", "member": {"shape": "TransactWriteItem"}},
     "TransactWriteItem": {"type": "structure", "members": {
         "ConditionCheck": {"shape": "ConditionCheck"}, "Put": {"shape": "Put"}}},
     "ConditionCheck": {"type": "structure", "members": {"TableName": {"shape": "String"}, "Key": {"shape": "Key"},
-                                                         "ReturnValuesOnConditionCheckFailure": {"shape": "String"}}},
+                                                         "ReturnValuesOnConditionCheckFailure": {"shape": "String"},
+                                                         "ConditionExpression": {"shape": "String"},
+                                                         "ExpressionAttributeNames": {"shape": "String"}}},
     "Put": {"type": "structure", "members": {"TableName": {"shape": "String"}, "Item": {"shape": "Key"},
                                               "ReturnValuesOnConditionCheckFailure": {"shape": "String"}}},
     "ExecuteTransactionInput": {"type": "structure", "members": {"TransactStatements": {"shape": "String"}}},
@@ -560,10 +609,12 @@ def served(**handlers: str):
     state = files.pop("state.rs", STATE)
     partiql = files.pop("partiql.rs", PARTIQL)
     plans = files.pop("plans.rs", PLANS)
+    read_filter = files.pop("read_filter.rs", READ_FILTER)
+    conditions = files.pop("legacy_conditions.rs", CONDITIONS)
     pages = {f.LISTING: json.dumps([{"type": "file", "name": name} for name in files]
                                    + [{"type": "dir", "name": "nested"}]),
              f.AUTHORIZATION: authorization, f.INDEXED_READ: indexed_read, f.STATE: state, f.PARTIQL: partiql,
-             f.PLANS: plans}
+             f.PLANS: plans, f.READ_FILTER: read_filter, f.CONDITIONS: conditions}
     pages.update({f.RAW + "ops/" + name: code for name, code in files.items()})
     return pages.__getitem__
 
@@ -583,7 +634,8 @@ def test_each_authorization_gives_the_member_of_the_request_each_method_is_passe
     assert handlers["PutItem"] == {"file": "put_item.rs", "operation": "PutItem", "authorizations": [
         {"constructor": "of_maps", "action": "dynamodb:PutItem", "maps": ["Item"],
          "calls": {"returning": {"member": "ReturnValues"},
-                   "reporting_capacity": {"member": "ReturnConsumedCapacity"}}}]}
+                   "reporting_capacity": {"member": "ReturnConsumedCapacity"}}}],
+        "expressions": ["ConditionExpression"]}
 
 
 def test_an_authorization_of_a_part_gives_its_operation_the_parts_member_and_a_parameter_traced_to_its_calls():
@@ -856,7 +908,7 @@ def test_a_selection_passed_an_index_otherwise_than_whether_it_is_given_is_refus
 
 def test_a_handler_projecting_twice_is_refused():
     changed = GET_ITEM.replace("    if let Some(denial)",
-                               "    let again = crate::state::requested_projection(a, b, c, d)?;\n"
+                               "    let again = crate::state::requested_projection(PROJECTION_EXPRESSION, b, c, d)?;\n"
                                "    if let Some(denial)", 1)
     with pytest.raises(ValueError, match="2 calls of requested_projection"):
         built(served(get_item__rs=changed))
@@ -951,6 +1003,53 @@ def test_an_addressing_written_otherwise_than_this_reading_reads_is_refused(file
         built(served(**{file.replace(".", "__"): sources[file].replace(old, new)}))
 
 
+def test_the_attributes_are_the_key_each_name_is_given_as_the_names_member_and_each_expressions_grammar():
+    assert built(served())["attributes"] == {
+        "key": "dynamodb:Attributes", "names": "ExpressionAttributeNames",
+        "grammars": {"ConditionExpression": "condition", "FilterExpression": "condition",
+                     "KeyConditionExpression": "keyCondition", "ProjectionExpression": "projection"}}
+
+
+def test_each_handler_gives_the_expressions_it_checks_its_requests_names_against():
+    handlers = {handler["operation"]: handler for handler in built(served())["handlers"]}
+    assert handlers["Query"]["expressions"] == ["FilterExpression", "KeyConditionExpression", "ProjectionExpression"]
+    assert handlers["GetItem"]["expressions"] == ["ProjectionExpression"]
+    assert handlers["TransactWriteItems"]["expressions"] == ["ConditionExpression"]
+    assert "expressions" not in handlers["ExecuteStatement"]
+
+
+@pytest.mark.parametrize("file, old, new, refusal", [
+    ("authorization.rs", "            .map(|name| (ATTRIBUTES_CONDITION_KEY.to_string(), name.clone())),\n",
+     "            .map(|name| (ATTRIBUTES_CONDITION_KEY.to_string(), name.to_uppercase())),\n",
+     "gives 0 keys of each name a field holds"),
+    ("authorization.rs", "    attributes: Option<Vec<String>>,", "    attributes: Vec<String>,",
+     "RequestKeys::attributes holds no names"),
+    ("read_filter.rs", "ParsedCondition::parse(FILTER_EXPRESSION,", "ParsedCondition::parse(\"ProjectionExpression\",",
+     "ProjectionExpression is parsed as a condition and as a projection"),
+    ("put_item.rs", '("ConditionExpression", input.condition_expression.as_deref())',
+     '("UpdateExpression", input.condition_expression.as_deref())',
+     "check UpdateExpression, which no call this reading reads parses"),
+    ("transact_write_items.rs", "Substitutions::new(check.expression_attribute_names.as_ref(), None)",
+     "Substitutions::new(check.return_values_on_condition_check_failure.as_deref(), None)",
+     "from 2 members, not one"),
+    ("put_item.rs", '.check_all_referenced(&[("ConditionExpression", input.condition_expression.as_deref())])',
+     ".check_all_referenced(expressions)", "is passed expressions, no array of the expressions"),
+    ("put_item.rs", '.check_all_referenced(&[("ConditionExpression", input.condition_expression.as_deref())])',
+     '.check_all_referenced(&[("ConditionExpression", input.condition_expression.as_deref()), '
+     '(member_name(), input.other.as_deref())])',
+     "names an expression otherwise than by a literal or a constant"),
+    ("get_item.rs", "            PROJECTION_EXPRESSION,\n            input.projection_expression",
+     "            OTHER_EXPRESSION,\n            input.projection_expression",
+     "an expression is named by OTHER_EXPRESSION"),
+])
+def test_attributes_written_otherwise_than_this_reading_reads_are_refused(file, old, new, refusal):
+    originals = {"authorization.rs": AUTHORIZATION, "read_filter.rs": READ_FILTER, "put_item.rs": PUT_ITEM,
+                 "transact_write_items.rs": TRANSACT_WRITE_ITEMS, "get_item.rs": GET_ITEM}
+    assert originals[file].count(old) == 1
+    with pytest.raises(ValueError, match=refusal):
+        built(served(**{file.replace(".", "__"): originals[file].replace(old, new)}))
+
+
 def test_a_listing_that_is_no_list_of_files_is_refused():
     with pytest.raises(ValueError):
         f.handler_files(json.dumps({"message": "API rate limit exceeded"}))
@@ -1041,3 +1140,17 @@ def test_the_vendored_file_gives_how_each_item_operation_addresses_its_partition
     assert maps["BatchGetItem"] == ["RequestItems.*.Keys.*"]
     assert maps["BatchWriteItem"] == ["RequestItems.*.*.DeleteRequest.Key", "RequestItems.*.*.PutRequest.Item"]
     assert vendored["addressing"]["statements"]["Insert"] == {"action": "dynamodb:PartiQLInsert", "map": "item"}
+
+
+def test_the_vendored_file_gives_the_attributes_and_each_handlers_checked_expressions():
+    vendored = json.loads(f.OUTPUT.read_text())
+    assert vendored["attributes"] == {
+        "key": "dynamodb:Attributes", "names": "ExpressionAttributeNames",
+        "grammars": {"ConditionExpression": "condition", "FilterExpression": "condition",
+                     "KeyConditionExpression": "keyCondition", "ProjectionExpression": "projection",
+                     "SearchConditionExpression": "condition", "UpdateExpression": "update"}}
+    expressions = {handler["operation"]: handler["expressions"] for handler in vendored["handlers"]
+                   if "expressions" in handler}
+    assert expressions["UpdateItem"] == ["ConditionExpression", "UpdateExpression"]
+    assert expressions["Scan"] == ["FilterExpression", "ProjectionExpression"]
+    assert not {"BatchWriteItem", "ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction"} & set(expressions)
