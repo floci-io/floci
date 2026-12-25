@@ -27,6 +27,9 @@ final class DynamoDbConditionKeyMembers {
                         || !document.path("resourceTypes").isObject() || document.path("resourceTypes").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()
                         || !document.path("requestValues").isObject() || document.path("requestValues").isEmpty()
+                        || !document.path("select").path("key").isString()
+                        || !document.path("select").path("operations").isObject()
+                        || document.path("select").path("operations").isEmpty()
                         || JsonNodes.asInt(document.path("attributesToGetMinimum"), 0) < 1) {
                     throw new IllegalStateException("Malformed DynamoDB IAM condition key table");
                 }
@@ -75,6 +78,35 @@ final class DynamoDbConditionKeyMembers {
             }
         }
         return values;
+    }
+
+    /** The key the selection a read asks for is given as. */
+    static String selectKey() {
+        return JsonNodes.asText(TABLE.path("select").path("key"));
+    }
+
+    /**
+     * The selection a request of the operation asks for, by the table's rules in order: the value of the first rule
+     * whose members the request gives, a member's own value for a rule naming none, or that of the last rule, which
+     * names no members; null for an operation the table chooses no selection of.
+     */
+    static String select(String operation, JsonNode body) {
+        for (JsonNode rule : TABLE.path("select").path("operations").path(operation)) {
+            if (!rule.has("members")) {
+                return JsonNodes.asText(rule.path("value"));
+            }
+            for (JsonNode path : rule.path("members")) {
+                List<JsonNode> given = new ArrayList<>();
+                collect(body, JsonNodes.asText(path).split("\\."), 0, given);
+                for (JsonNode value : given) {
+                    if (value.isString() && !JsonNodes.asText(value).isBlank()
+                            || (value.isArray() || value.isObject()) && !value.isEmpty()) {
+                        return rule.has("value") ? JsonNodes.asText(rule.path("value")) : JsonNodes.asText(value);
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     static List<JsonNode> values(String operation, String key, String member, JsonNode body) {

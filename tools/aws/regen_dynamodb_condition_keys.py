@@ -12,6 +12,11 @@ PutItem's, UpdateItem's and DeleteItem's `ReturnValues`, `NONE` where it is left
 `dynamodb:ReturnConsumedCapacity` from each item operation's `ReturnConsumedCapacity`), for
 a key the Service Reference gives that action. A member the emulator passes for an action
 of another name (a transaction's item) is not read here.
+The selection a read asks for (`select`) is read the same way, from how the emulator's
+request keys choose it: for each operation, in order, the members it is chosen by and the
+value each gives once given (none: the member's own value), the last the value of a read
+giving none of them; a key-addressed read by its projection, and a Query or Scan by the
+Select it states, its projection and whether it reads an index.
 --check re-derives members offline; --verify compares the complete action/key and
 action/resource type mappings with AWS, including newly added keys, and the vendored
 emulator reading with the emulator. --source permits a saved reference document.
@@ -38,7 +43,6 @@ DERIVED = {
                    "AttributeUpdates", "Expected", "KeyConditionExpression", "FilterExpression",
                    "ConditionExpression", "UpdateExpression", "Statement"},
     "LeadingKeys": {"Key", "Keys", "Item", "KeyConditions", "KeyConditionExpression", "Statement"},
-    "Select": {"Select", "ProjectionExpression", "AttributesToGet", "IndexName", "Statement"},
     "FullTableScan": {"Statement"},
 }
 
@@ -110,6 +114,41 @@ def request_values(model, keys, source):
     return {operation: dict(sorted(entries.items())) for operation, entries in sorted(values.items())}
 
 
+def select_rules(model, keys, source):
+    """For each operation the vendored emulator reading builds the selection of for the action named as the operation,
+    for the key the Service Reference gives that action: in order, the member paths it is chosen by and the value each
+    gives once given, none for a member giving its own value, the last the value of a read giving none of them."""
+    selection = source["selections"]
+    rules = {}
+    for handler in source["handlers"]:
+        operation = handler["operation"]
+        shape = model["operations"][operation]["input"]["shape"]
+        for each in handler.get("selections", []):
+            if each["action"] != f"dynamodb:{operation}" or selection["key"] not in keys.get(each["action"], []):
+                continue
+
+            def paths(parameter):
+                return sorted({path for name in each["members"][parameter]
+                               for path in member_paths(model, shape, {name})})
+
+            constructor = selection["constructors"][each["constructor"]]
+            if "variants" in constructor:
+                resolution = selection["resolution"]
+                found = [{"members": paths(resolution["stated"])}]
+                found += [{"members": paths(rule["when"]), "value": constructor["variants"][rule["variant"]]}
+                          if "when" in rule else {"value": constructor["variants"][rule["variant"]]}
+                          for rule in resolution["unstated"]]
+            else:
+                found = [{"members": paths(constructor["parameter"]), "value": constructor["given"]},
+                         {"value": constructor["otherwise"]}]
+            if any("members" in rule and not rule["members"] for rule in found):
+                raise ValueError(f"{operation}'s request has no member the emulator chooses its selection by")
+            if rules.get(operation, found) != found:
+                raise ValueError(f"the emulator chooses {operation}'s selection two ways")
+            rules[operation] = found
+    return {"key": selection["key"], "operations": dict(sorted(rules.items()))}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -127,6 +166,8 @@ def main(argv=None):
         source = json.loads(REQUEST_KEYS.read_text())
         if document["requestValues"] != request_values(model, document["actions"], source):
             raise ValueError("DynamoDB condition request values differ from the vendored emulator reading")
+        if document["select"] != select_rules(model, document["actions"], source):
+            raise ValueError("DynamoDB selections differ from the vendored emulator reading")
     else:
         if args.source:
             reference = json.loads(args.source.read_text())
@@ -148,6 +189,7 @@ def main(argv=None):
             document = {"source": URL, "botocore": provenance, "actions": keys, "resourceTypes": types,
                         "members": request_members(model, keys),
                         "requestValues": request_values(model, keys, json.loads(REQUEST_KEYS.read_text())),
+                        "select": select_rules(model, keys, json.loads(REQUEST_KEYS.read_text())),
                         "attributesToGetMinimum": model["shapes"]["AttributeNameList"]["min"]}
             OUTPUT.write_text(json.dumps(document, indent=2) + "\n")
     return 0

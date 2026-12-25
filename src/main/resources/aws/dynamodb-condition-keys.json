@@ -540,9 +540,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "Statements.*.Statement"
-      ]
+      "dynamodb:Select": []
     },
     "BatchGetItem": {
       "dynamodb:Attributes": [
@@ -562,10 +560,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "RequestItems.*.AttributesToGet",
-        "RequestItems.*.ProjectionExpression"
-      ]
+      "dynamodb:Select": []
     },
     "BatchWriteItem": {
       "dynamodb:Attributes": [
@@ -632,11 +627,7 @@
       ],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexes.*.IndexName",
-        "LocalSecondaryIndexes.*.IndexName",
-        "VectorIndexes.*.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "DeleteBackup": {
       "dynamodb:Attributes": [],
@@ -735,9 +726,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "DescribeEndpoints": {
       "dynamodb:Attributes": [],
@@ -888,9 +877,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "Statement"
-      ]
+      "dynamodb:Select": []
     },
     "ExecuteTransaction": {
       "dynamodb:Attributes": [
@@ -909,9 +896,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "TransactStatements.*.Statement"
-      ]
+      "dynamodb:Select": []
     },
     "ExportTableToPointInTime": {
       "dynamodb:Attributes": [
@@ -929,9 +914,7 @@
       ],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "FilterSpecification.ProjectionExpression"
-      ]
+      "dynamodb:Select": []
     },
     "GetItem": {
       "dynamodb:Attributes": [
@@ -951,10 +934,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "AttributesToGet",
-        "ProjectionExpression"
-      ]
+      "dynamodb:Select": []
     },
     "GetResourcePolicy": {
       "dynamodb:Attributes": [],
@@ -976,10 +956,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "TableCreationParameters.GlobalSecondaryIndexes.*.IndexName",
-        "TableCreationParameters.VectorIndexes.*.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "ListBackups": {
       "dynamodb:Attributes": [],
@@ -1125,9 +1102,6 @@
       ],
       "dynamodb:ReturnValues": [],
       "dynamodb:Select": [
-        "AttributesToGet",
-        "IndexName",
-        "ProjectionExpression",
         "Select"
       ]
     },
@@ -1140,11 +1114,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexOverride.*.IndexName",
-        "LocalSecondaryIndexOverride.*.IndexName",
-        "VectorIndexOverride.*.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "RestoreTableToPointInTime": {
       "dynamodb:Attributes": [],
@@ -1155,11 +1125,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexOverride.*.IndexName",
-        "LocalSecondaryIndexOverride.*.IndexName",
-        "VectorIndexOverride.*.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "Scan": {
       "dynamodb:Attributes": [
@@ -1179,9 +1145,6 @@
       ],
       "dynamodb:ReturnValues": [],
       "dynamodb:Select": [
-        "AttributesToGet",
-        "IndexName",
-        "ProjectionExpression",
         "Select"
       ]
     },
@@ -1199,10 +1162,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "IndexName",
-        "ProjectionExpression"
-      ]
+      "dynamodb:Select": []
     },
     "StartBulkPutItems": {
       "dynamodb:Attributes": [],
@@ -1247,9 +1207,7 @@
         "ReturnConsumedCapacity"
       ],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "TransactItems.*.Get.ProjectionExpression"
-      ]
+      "dynamodb:Select": []
     },
     "TransactWriteItems": {
       "dynamodb:Attributes": [
@@ -1314,9 +1272,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "UpdateGlobalTable": {
       "dynamodb:Attributes": [],
@@ -1338,10 +1294,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalTableGlobalSecondaryIndexSettingsUpdate.*.IndexName",
-        "ReplicaSettingsUpdate.*.ReplicaGlobalSecondaryIndexSettingsUpdate.*.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "UpdateItem": {
       "dynamodb:Attributes": [
@@ -1387,15 +1340,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexUpdates.*.Create.IndexName",
-        "GlobalSecondaryIndexUpdates.*.Delete.IndexName",
-        "GlobalSecondaryIndexUpdates.*.Update.IndexName",
-        "ReplicaUpdates.*.Create.GlobalSecondaryIndexes.*.IndexName",
-        "ReplicaUpdates.*.Update.GlobalSecondaryIndexes.*.IndexName",
-        "VectorIndexUpdates.*.Create.IndexName",
-        "VectorIndexUpdates.*.Delete.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "UpdateTableReplicaAutoScaling": {
       "dynamodb:Attributes": [],
@@ -1406,10 +1351,7 @@
       "dynamodb:LeadingKeys": [],
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexUpdates.*.IndexName",
-        "ReplicaUpdates.*.ReplicaGlobalSecondaryIndexUpdates.*.IndexName"
-      ]
+      "dynamodb:Select": []
     },
     "UpdateTimeToLive": {
       "dynamodb:Attributes": [],
@@ -1475,6 +1417,81 @@
         "member": "ReturnValues",
         "default": "NONE"
       }
+    }
+  },
+  "select": {
+    "key": "dynamodb:Select",
+    "operations": {
+      "BatchGetItem": [
+        {
+          "members": [
+            "RequestItems.*.AttributesToGet",
+            "RequestItems.*.ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ],
+      "GetItem": [
+        {
+          "members": [
+            "AttributesToGet",
+            "ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ],
+      "Query": [
+        {
+          "members": [
+            "Select"
+          ]
+        },
+        {
+          "members": [
+            "AttributesToGet",
+            "ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "members": [
+            "IndexName"
+          ],
+          "value": "ALL_PROJECTED_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ],
+      "Scan": [
+        {
+          "members": [
+            "Select"
+          ]
+        },
+        {
+          "members": [
+            "AttributesToGet",
+            "ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "members": [
+            "IndexName"
+          ],
+          "value": "ALL_PROJECTED_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ]
     }
   },
   "attributesToGetMinimum": 1
