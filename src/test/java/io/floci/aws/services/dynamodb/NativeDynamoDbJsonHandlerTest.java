@@ -4584,6 +4584,19 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{\"#a\":\"b\"}", "{\"a\":\"b\"}", "{}"})
+    void transactGetItemsIgnoresTheNamesOfAGetWithoutAProjection(String names) throws Exception {
+        JsonNode request = mapper.readTree("""
+                {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ExpressionAttributeNames":%s}}]}
+                """.formatted(names));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("TransactGetItems", request, "eu-west-1"));
+
+        assertEquals("ResourceNotFoundException", ex.getErrorCode(), ex.getMessage());
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             DescribeTable | {}                                                                 | pattern
             UpdateTable   | {"BillingMode":"PAY_PER_REQUEST"}                                  | pattern
