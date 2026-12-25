@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.ByteArrayOutputStream;
+import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -98,6 +99,17 @@ class Ec2MetadataUserDataTest {
         HttpResponse<byte[]> response = getUserData(null);
         assertEquals(200, response.statusCode());
         assertArrayEquals(data, response.body());
+    }
+
+    /** The fixture's client offers an HTTP/2 upgrade with its first request, as the JDK's does by default. */
+    @Test
+    void userDataIsSentOverHttp11ToAClientThatOffersHttp2() throws Exception {
+        instance.setUserData("#!/bin/sh\n");
+
+        HttpResponse<byte[]> response = getUserData(null);
+
+        assertEquals(200, response.statusCode());
+        assertEquals(HttpClient.Version.HTTP_1_1, response.version());
     }
 
     @Test
