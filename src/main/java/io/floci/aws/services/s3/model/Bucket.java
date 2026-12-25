@@ -33,9 +33,6 @@ public class Bucket {
     private String ownershipControlsConfiguration; // XML string
     @JsonIgnore
     private boolean ownershipEnforced;
-    /** Set once the purge of the owning account has deleted the bucket, for a request that still holds it. */
-    @JsonIgnore
-    private boolean purged;
     private String requestPaymentPayer; // "BucketOwner" (default) or "Requester"; null until first PUT
     private String accelerateStatus; // "Enabled" or "Suspended"; null until first PUT
     private String abacStatus; // "Enabled" or "Disabled"; null until the first PutBucketAbac, read as "Disabled"
@@ -61,11 +58,6 @@ public class Bucket {
         this.creationDate = Instant.now();
         this.tags = new HashMap<>();
     }
-
-    @JsonIgnore
-    public boolean isPurged() { return purged; }
-    @JsonIgnore
-    public void setPurged(boolean purged) { this.purged = purged; }
 
     public boolean isServiceOwned() { return serviceOwned; }
     public void setServiceOwned(boolean serviceOwned) { this.serviceOwned = serviceOwned; }
