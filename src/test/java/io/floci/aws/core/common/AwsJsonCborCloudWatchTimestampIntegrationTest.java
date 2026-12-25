@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchTestRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
@@ -9,6 +10,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -86,29 +89,27 @@ class AwsJsonCborCloudWatchTimestampIntegrationTest {
     @Test
     void getMetricDataAnswersInTheOrderOfScanBy() throws Exception {
         String namespace = "CborRpcV2ScanBy-" + System.nanoTime();
-        long older = Instant.now().getEpochSecond() / 60 * 60 - 600;
-        long newer = older + 60;
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minusSeconds(600);
+        Instant newer = older.plusSeconds(60);
         ObjectNode putRequest = JSON.createObjectNode();
         putRequest.put("Namespace", namespace);
         ArrayNode metricData = putRequest.putArray("MetricData");
-        metricData.addObject().put("MetricName", "Depth").put("Value", 1.0).put("Timestamp", older);
-        metricData.addObject().put("MetricName", "Depth").put("Value", 2.0).put("Timestamp", newer);
+        metricData.addObject().put("MetricName", "Depth").put("Value", 1.0).put("Timestamp", older.getEpochSecond());
+        metricData.addObject().put("MetricName", "Depth").put("Value", 2.0).put("Timestamp", newer.getEpochSecond());
         rpcV2Call("PutMetricData", putRequest);
 
-        ObjectNode dataRequest = JSON.createObjectNode();
-        dataRequest.put("StartTime", older);
-        dataRequest.put("EndTime", newer + 60);
-        ObjectNode metricStat = dataRequest.putArray("MetricDataQueries").addObject().put("Id", "depth")
-                .putObject("MetricStat").put("Period", 60).put("Stat", "Sum");
-        metricStat.putObject("Metric").put("Namespace", namespace).put("MetricName", "Depth");
-        JsonNode newestFirst = rpcV2Call("GetMetricData", dataRequest).path("MetricDataResults").get(0);
-        JsonNode oldestFirst = rpcV2Call("GetMetricData", dataRequest.put("ScanBy", "TimestampAscending"))
-                .path("MetricDataResults").get(0);
+        assertDatapoints(List.of(newer, older), List.of(2.0, 1.0), rpcV2Call("GetMetricData",
+                CloudWatchTestRequests.getMetricData(namespace, "Depth", older, newer.plusSeconds(60), null, "Sum")));
+        assertDatapoints(List.of(older, newer), List.of(1.0, 2.0), rpcV2Call("GetMetricData",
+                CloudWatchTestRequests.getMetricData(namespace, "Depth", older, newer.plusSeconds(60),
+                        "TimestampAscending", "Sum")));
+    }
 
-        assertEquals(newer, newestFirst.path("Timestamps").get(0).asLong(), newestFirst.toString());
-        assertEquals(2.0, newestFirst.path("Values").get(0).asDouble(), newestFirst.toString());
-        assertEquals(older, oldestFirst.path("Timestamps").get(0).asLong(), oldestFirst.toString());
-        assertEquals(1.0, oldestFirst.path("Values").get(0).asDouble(), oldestFirst.toString());
+    private static void assertDatapoints(List<Instant> timestamps, List<Double> values, JsonNode response) {
+        JsonNode result = response.path("MetricDataResults").get(0);
+        assertEquals(timestamps, result.path("Timestamps").valueStream()
+                .map(time -> Instant.ofEpochSecond(time.asLong())).toList(), response.toString());
+        assertEquals(values, result.path("Values").valueStream().map(JsonNode::asDouble).toList(), response.toString());
     }
 
     // CloudWatch is awsQueryCompatible: the header keeps the Query code while the body names

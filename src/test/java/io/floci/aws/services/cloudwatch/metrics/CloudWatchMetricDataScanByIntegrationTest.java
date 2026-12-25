@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,14 +12,11 @@ import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.MetricDataResult;
 import software.amazon.awssdk.services.cloudwatch.model.MetricDatum;
 import software.amazon.awssdk.services.cloudwatch.model.ScanBy;
-import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,22 +86,8 @@ class CloudWatchMetricDataScanByIntegrationTest {
     }
 
     private Response getMetricData(boolean json, String scanBy) {
-        Map<String, Object> body = new HashMap<>(Map.of(
-                "StartTime", json ? first.getEpochSecond() : first.toString(),
-                "EndTime", json ? third.getEpochSecond() + 60 : third.plusSeconds(60).toString(),
-                "MetricDataQueries", List.of(Map.of("Id", "depth", "MetricStat", Map.of(
-                        "Metric", Map.of("Namespace", namespace, "MetricName", "Depth"),
-                        "Period", 60, "Stat", "Sum")))));
-        if (scanBy != null) {
-            body.put("ScanBy", scanBy);
-        }
-        if (json) {
-            return CloudWatchTestRequests.call(endpoint, SCOPE, true, "GetMetricData", body);
-        }
-        JsonNode members = JacksonConfig.jsonMapper().valueToTree(body);
-        Map<String, String> parameters = new HashMap<>();
-        CloudWatchTestRequests.toQuery(members).forEach((name, values) -> parameters.put(name, values.getFirst()));
-        return CloudWatchTestRequests.call(endpoint, SCOPE, false, "GetMetricData", parameters);
+        return CloudWatchTestRequests.call(endpoint, SCOPE, json, "GetMetricData", CloudWatchTestRequests.getMetricData(
+                namespace, "Depth", first, third.plusSeconds(60), scanBy, "Sum"));
     }
 
     private static List<Double> values(boolean json, Response response) {

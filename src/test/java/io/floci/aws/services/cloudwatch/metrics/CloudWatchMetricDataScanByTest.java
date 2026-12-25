@@ -74,6 +74,7 @@ class CloudWatchMetricDataScanByTest {
 
         for (Result result : jsonResults(request)) {
             assertEquals(List.of(THIRD, SECOND, FIRST), result.timestamps(), result.id());
+            assertEquals(List.of(1.0, 5.0, 9.0), result.values(), result.id());
         }
     }
 
@@ -136,21 +137,8 @@ class CloudWatchMetricDataScanByTest {
 
     /** A sum and a percentile of the same metric, which the service reads in two different ways. */
     private static ObjectNode request(String scanBy) {
-        ObjectNode request = MAPPER.createObjectNode();
-        request.put("StartTime", FIRST.toString());
-        request.put("EndTime", THIRD.plusSeconds(60).toString());
-        if (scanBy != null) {
-            request.put("ScanBy", scanBy);
-        }
-        request.putArray("MetricDataQueries").add(metricQuery("sum", "Sum")).add(metricQuery("p90", "p90"));
-        return request;
-    }
-
-    private static ObjectNode metricQuery(String id, String stat) {
-        ObjectNode metricQuery = MAPPER.createObjectNode().put("Id", id);
-        ObjectNode metricStat = metricQuery.putObject("MetricStat").put("Period", 60).put("Stat", stat);
-        metricStat.putObject("Metric").put("Namespace", NAMESPACE).put("MetricName", "Depth");
-        return metricQuery;
+        return CloudWatchTestRequests.getMetricData(NAMESPACE, "Depth", FIRST, THIRD.plusSeconds(60), scanBy,
+                "Sum", "p90");
     }
 
     private static MetricDatum datum(Instant time, double value) {
