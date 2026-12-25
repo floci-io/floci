@@ -164,8 +164,7 @@ class SesMessageThreadingV2IntegrationTest {
         String foreign = threading(FULL.replace("us-east-1", "us-west-2"));
 
         create(foreign).statusCode(400).body("message", equalTo(OTHER_REGION));
-        post(SETS, "{\"ConfigurationSetName\":\"" + SET + "\",\"TrackingOptions\":" + foreign
-                + "," + missingList() + "}").statusCode(400).body("message", equalTo(OTHER_REGION));
+        createWith(foreign, missingList()).statusCode(400).body("message", equalTo(OTHER_REGION));
     }
 
     @Test

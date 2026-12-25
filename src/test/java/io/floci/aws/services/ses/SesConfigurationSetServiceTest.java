@@ -11,6 +11,7 @@ import io.floci.aws.services.ses.model.MessageThreading;
 import io.floci.aws.services.ses.model.SigningScheme;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -357,20 +359,15 @@ class SesConfigurationSetServiceTest {
         options.setMessageThreading(new MessageThreading("DISABLED", null, null, null));
 
         service.update("my-cs", null, new ContactListOptions(true, null), options, REGION, domain -> false,
-                unused -> startAndAwaitBlockedOrDone(put));
+                unused -> {
+                    put.start();
+                    ThreadStates.awaitBlockedOrTerminated(put, Duration.ofSeconds(10), "the tracking options PUT");
+                });
         put.join(10_000);
 
         TrackingOptions stored = service.get("my-cs", REGION).getTrackingOptions();
         assertEquals("t.example.com", stored.getCustomRedirectDomain());
         assertEquals("DISABLED", stored.getMessageThreading().status());
-    }
-
-    private static void startAndAwaitBlockedOrDone(Thread thread) {
-        thread.start();
-        long deadline = System.nanoTime() + 10_000_000_000L;
-        while (thread.getState() != Thread.State.BLOCKED && thread.isAlive() && System.nanoTime() < deadline) {
-            Thread.onSpinWait();
-        }
     }
 
     private static ConfigurationSet threadingSet(MessageThreading threading, String domain, String httpsPolicy) {
