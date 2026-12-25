@@ -53,7 +53,9 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
             // User and LogGroup both change, then Dup collides with the group created outside the stack.
-            // Neither type rolls an update back, so both are left UPDATE_FAILED with their physical ids.
+            // The rollback refuses to restore the user's inline policy, which Overlap wrote over after the
+            // update, and a log group's update is not rolled back, so both are left UPDATE_FAILED with
+            // their physical ids.
             cfn("UpdateStack", stackName, template(userName, logGroup, outsideGroup)).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
             Map<String, String> statuses = resourceStatuses(stackName);
@@ -115,16 +117,27 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
         return XmlParser.extractPairs(body, "StackResources", "LogicalResourceId", "ResourceStatus");
     }
 
-    /** The user and log group, changed and joined by a colliding log group when outsideGroup is set. */
+    /**
+     * The user and log group, changed and joined by a second writer of the user's inline policy and a
+     * colliding log group when outsideGroup is set.
+     */
     private static String template(String userName, String logGroup, String outsideGroup) {
-        String userExtra = outsideGroup == null ? ""
-                : ", \"ManagedPolicyArns\": [\"arn:aws:iam::aws:policy/ReadOnlyAccess\"]";
+        String action = outsideGroup == null ? "s3:GetObject" : "s3:PutObject";
         String groupExtra = outsideGroup == null ? "" : ", \"RetentionInDays\": 7";
         String dup = outsideGroup == null ? "" : """
                 ,
+                "Overlap": {
+                  "Type": "AWS::IAM::Policy",
+                  "Properties": {
+                    "PolicyName": "app",
+                    "PolicyDocument": {"Version": "2012-10-17",
+                      "Statement": [{"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "*"}]},
+                    "Users": [{"Ref": "User"}]
+                  }
+                },
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
-                  "DependsOn": ["User", "LogGroup"],
+                  "DependsOn": ["Overlap", "LogGroup"],
                   "Properties": {"LogGroupName": "%s"}
                 }""".formatted(outsideGroup);
         return """
@@ -133,7 +146,9 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                     "User": {
                       "Type": "AWS::IAM::User",
                       "Properties": {
-                        "UserName": "%s"%s
+                        "UserName": "%s",
+                        "Policies": [{"PolicyName": "app", "PolicyDocument": {"Version": "2012-10-17",
+                          "Statement": [{"Effect": "Allow", "Action": "%s", "Resource": "*"}]}}]
                       }
                     },
                     "LogGroup": {
@@ -142,7 +157,7 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                     }%s
                   }
                 }
-                """.formatted(userName, userExtra, logGroup, groupExtra, dup);
+                """.formatted(userName, action, logGroup, groupExtra, dup);
     }
 
     private static Response cfn(String action, String stackName, String templateBody) {

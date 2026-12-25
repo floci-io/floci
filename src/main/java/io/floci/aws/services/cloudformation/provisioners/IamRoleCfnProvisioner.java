@@ -409,12 +409,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("id", role.getRoleId());
         snapshot.put("duration", role.getMaxSessionDuration());
         snapshot.set("otherConfiguration", otherConfiguration(role));
-        ObjectNode policyIds = snapshot.putObject("policyIds");
-        Set<String> policyArns = new TreeSet<>(role.getAttachedPolicyArns());
-        if (role.getPermissionsBoundaryArn() != null) {
-            policyArns.add(role.getPermissionsBoundaryArn());
-        }
-        policyArns.forEach(arn -> iamService.customerPolicyId(arn).ifPresent(id -> policyIds.put(arn, id)));
+        IamUpdateUndo.putPolicyIds(snapshot.putObject("policyIds"), iamService, role.getAttachedPolicyArns(),
+                role.getPermissionsBoundaryArn());
         CfnRollback.putTagSnapshot(snapshot, managedTagKeys, currentTags);
         snapshot.set("attributes", MAPPER.valueToTree(resource.getAttributes()));
         resource.getAttributes().put(DURATION_SNAPSHOT_ATTR, snapshot.toString());
@@ -473,7 +469,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreDescription(String roleName, String prior, String written, String roleId) {
         iamService.withVerifiedRole(roleName, roleId, role -> {
-            if (needsRestore("description", roleName, prior, written,
+            if (IamUpdateUndo.needsRestore("role", roleName, "description", prior, written,
                     Objects.requireNonNullElse(role.getDescription(), ""))) {
                 iamService.updateRole(roleName, prior, 0, roleId);
             }
@@ -541,25 +537,20 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         String roleName = JsonNodes.asText(snapshot.path("name"));
         String roleId = JsonNodes.asText(snapshot.path("id"));
         boolean restored = iamService.withVerifiedRole(roleName, roleId, role -> {
-            // One step that is refused does not keep the others from running: the first failure is
-            // thrown at the end.
-            List<AwsException> failures = new ArrayList<>();
-            attempt(failures, () -> iamService.updateRole(roleName, null,
+            IamUpdateUndo undo = new IamUpdateUndo(iamService, "role", roleName, snapshot.path("otherConfiguration"),
+                    snapshot.path("changes"), snapshot.path("policyIds"));
+            undo.attempt(() -> iamService.updateRole(roleName, null,
                     JsonNodes.asInt(snapshot.path("duration"), 0), roleId));
             if (snapshot.path("changes").has("description")) {
-                attempt(failures, () -> restoreDescription(roleName, CfnRollback.snapshotText(snapshot, "description"),
+                undo.attempt(() -> restoreDescription(roleName, CfnRollback.snapshotText(snapshot, "description"),
                         CfnRollback.snapshotText(snapshot.path("changes"), "description"), roleId));
             }
             // Tags are put back from the snapshot the update took, like the duration: the touched keys
             // that the role had get their prior value again, and one the update added is removed.
-            attempt(failures, () -> reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot),
+            undo.attempt(() -> reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot),
                     CfnRollback.snapshotTags(snapshot)));
-            restoreOtherConfiguration(failures, snapshot, role);
-            if (!failures.isEmpty()) {
-                AwsException first = failures.removeFirst();
-                failures.forEach(first::addSuppressed);
-                throw first;
-            }
+            restoreOtherConfiguration(undo, snapshot, role);
+            undo.throwFirstFailure();
             // A snapshot without the update's changes cannot tell them from a later edit, so any
             // difference that is left may be a change the rollback did not undo.
             return snapshot.has("changes") || snapshot.path("otherConfiguration").equals(otherConfiguration(role));
@@ -575,68 +566,37 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes the changes the update recorded to the trust policy, managed policies, boundary and
-     * inline policies. Each is compared with the live role, so a retry continues where an earlier
-     * rollback stopped. One that cannot be undone is added to {@code failures}.
+     * inline policies. The boundary is back before any policy is.
      */
-    private void restoreOtherConfiguration(List<AwsException> failures, JsonNode snapshot, IamRole role) {
+    private void restoreOtherConfiguration(IamUpdateUndo undo, JsonNode snapshot, IamRole role) {
         String roleName = role.getRoleName();
         String roleId = role.getRoleId();
-        JsonNode prior = snapshot.path("otherConfiguration");
-        JsonNode changes = snapshot.path("changes");
-
-        if (changes.has("trust")) {
-            attempt(failures, () -> {
-                String trust = CfnRollback.snapshotText(prior, "trust");
-                if (needsRestore("trust policy", roleName, trust, CfnRollback.snapshotText(changes, "trust"),
-                        role.getAssumeRolePolicyDocument())) {
-                    iamService.restoreAssumeRolePolicy(roleName, trust, roleId);
-                }
-            });
-        }
-
-        Set<String> priorArns = new HashSet<>();
-        prior.path("managed").forEach(arn -> priorArns.add(JsonNodes.asText(arn)));
         Set<String> liveArns = Set.copyOf(role.getAttachedPolicyArns());
-        List<String> changedArns = new ArrayList<>();
-        changes.path("managed").forEach(arn -> changedArns.add(JsonNodes.asText(arn)));
-        for (String policyArn : changedArns) {
-            if (liveArns.contains(policyArn) && !priorArns.contains(policyArn)) {
-                attempt(failures, () -> iamService.detachRolePolicy(roleName, policyArn));
-            }
-        }
-        if (changes.has("boundary")) {
-            attempt(failures, () -> {
-                String boundary = CfnRollback.snapshotText(prior, "boundary");
-                if (needsRestore("permissions boundary", roleName, boundary,
-                        CfnRollback.snapshotText(changes, "boundary"), role.getPermissionsBoundaryArn())) {
-                    requireSamePolicy(snapshot, boundary, roleName);
-                    applyPermissionsBoundary(roleName, boundary, roleId);
-                }
-            });
-        }
-        restoreInlinePolicies(failures, prior.path("inline"), changes.path("inline"), role);
-        for (String policyArn : changedArns) {
-            if (!liveArns.contains(policyArn) && priorArns.contains(policyArn)) {
-                attempt(failures, () -> {
-                    requireSamePolicy(snapshot, policyArn, roleName);
-                    iamService.attachRolePolicy(roleName, policyArn);
-                });
-            }
-        }
+
+        undo.restoreValue("trust", "trust policy", role.getAssumeRolePolicyDocument(),
+                trust -> iamService.restoreAssumeRolePolicy(roleName, trust, roleId));
+        undo.removeAdded("managed", liveArns, policyArn -> iamService.detachRolePolicy(roleName, policyArn));
+        undo.restoreBoundary(role.getPermissionsBoundaryArn(), snapshot.path("policyIds"),
+                boundary -> applyPermissionsBoundary(roleName, boundary, roleId));
+        restoreInlinePolicies(undo, snapshot.path("otherConfiguration").path("inline"),
+                snapshot.path("changes").path("inline"), role);
+        undo.addRemoved("managed", liveArns, policyArn -> {
+            undo.requireSamePolicy(policyArn, "restore it on");
+            iamService.attachRolePolicy(roleName, policyArn);
+        });
     }
 
-    private void restoreInlinePolicies(List<AwsException> failures, JsonNode prior, JsonNode changes, IamRole role) {
+    private void restoreInlinePolicies(IamUpdateUndo undo, JsonNode prior, JsonNode changes, IamRole role) {
         String roleName = role.getRoleName();
         Map<String, String> live = Map.copyOf(role.getInlinePolicies());
-        // The documents that shrink go first, so the role stays within its inline policy quota.
         List<String> names = changes.propertyNames().stream()
                 .sorted(Comparator.comparingLong(name ->
-                        documentSize(CfnRollback.snapshotText(prior, name)) - documentSize(live.get(name))))
+                        IamUpdateUndo.growth(CfnRollback.snapshotText(prior, name), live.get(name))))
                 .toList();
         for (String name : names) {
-            attempt(failures, () -> {
+            undo.attempt(() -> {
                 String document = CfnRollback.snapshotText(prior, name);
-                if (!needsRestore("inline policy " + name, roleName, document,
+                if (!undo.needsRestore("inline policy " + name, document,
                         CfnRollback.snapshotText(changes, name), live.get(name))) {
                     return;
                 }
@@ -647,50 +607,6 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             });
         }
-    }
-
-    /** The size IAM counts towards the inline policy quota, which leaves out white space. */
-    private static long documentSize(String document) {
-        return document == null ? 0 : document.chars().filter(c -> !Character.isWhitespace(c)).count();
-    }
-
-    private static void attempt(List<AwsException> failures, Runnable step) {
-        try {
-            step.run();
-        } catch (AwsException e) {
-            failures.add(e);
-        }
-    }
-
-    /**
-     * Whether a value the update wrote still has to be put back. One that is neither what the update
-     * wrote nor what it replaced was changed by someone else since, and is not overwritten.
-     */
-    private static boolean needsRestore(String what, String roleName, String prior, String written, String live) {
-        if (Objects.equals(live, prior)) {
-            return false;
-        }
-        if (!Objects.equals(live, written)) {
-            throw new AwsException("ConcurrentModification", "Cannot restore the " + what + " of role " + roleName
-                    + " because it was changed after the update.", 409);
-        }
-        return true;
-    }
-
-    /**
-     * Refuses to put back a policy that was deleted and recreated under its ARN since the snapshot:
-     * the new one can grant what the role never had. A snapshot stored without IDs is not checked.
-     */
-    private void requireSamePolicy(JsonNode snapshot, String policyArn, String roleName) {
-        String priorId = policyArn == null ? null : CfnRollback.snapshotText(snapshot.path("policyIds"), policyArn);
-        if (priorId == null) {
-            return;
-        }
-        iamService.customerPolicyId(policyArn).filter(id -> !id.equals(priorId)).ifPresent(id -> {
-            throw new AwsException("EntityAlreadyExists", "Policy " + policyArn
-                    + " was replaced by a different policy of the same ARN; refusing to restore it on role "
-                    + roleName + ".", 409);
-        });
     }
 
     private void applyPermissionsBoundary(String roleName, String boundaryArn, String roleId) {

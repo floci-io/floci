@@ -156,7 +156,7 @@ AWS::IAM::ManagedPolicy	own
 AWS::IAM::Policy	own
 AWS::IAM::Role	own
 AWS::IAM::ServiceLinkedRole	own
-AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::User	own
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
 AWS::IoT::Policy	replay

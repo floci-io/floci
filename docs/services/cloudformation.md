@@ -69,6 +69,19 @@ policy, the trust policy or the boundary that the update changed was changed aga
 later change stays. An edit to anything the update did not change also stays, and does not fail the
 rollback.
 
+## IAM user update rollback
+
+An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
+`PermissionsBoundary`, `Groups`, `Path` and `Tags`. The rollback finds a group by its ID: it follows
+one that was renamed after the update, and does not add the user to one that was recreated under the
+same name. A tag or path that was changed again after the update stays and fails the rollback, like
+an inline policy. `ContinueUpdateRollback` tries again what could not be restored, such as an inline
+policy or tag that had no room under the IAM quota.
+
+One step that fails does not stop the others, except where the user would end up with more rights.
+Policies and groups the update removed or replaced return only once their old permissions boundary is
+back. A boundary the update set stays while a policy or group the update gave the user is still there.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -282,7 +295,7 @@ cross-resource references.
 | DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
-| IAM | `Role`, `User` (template `LoginProfile` and `PermissionsBoundary` are ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile`, `ServiceLinkedRole` |
+| IAM | `Role`, `User` (template `LoginProfile` is ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile`, `ServiceLinkedRole` |
 | Organizations | `Organization`, `OrganizationalUnit`, `Account`, `Policy`, `ResourcePolicy` |
 | IAM Identity Center | `Instance` |
 | SSM | `Parameter` |

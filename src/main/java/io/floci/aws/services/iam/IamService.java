@@ -1404,6 +1404,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /**
+     * Runs several changes to one user as one step, as {@link #withVerifiedRole} does for a role. A
+     * group cannot be recreated and the user's tags cannot change in between either.
+     */
+    public <T> T withVerifiedUser(String userName, String expectedUserId, Function<IamUser, T> operation) {
+        synchronized (resourceNameLock) {
+            synchronized (tagLock) {
+                IamUser user = getUser(userName);
+                requireSameUser(user, userName, expectedUserId);
+                return operation.apply(user);
+            }
+        }
+    }
+
     public void tagUser(String userName, Map<String, String> newTags) {
         synchronized (tagLock) {
             IamUser user = getUser(userName);
@@ -1445,9 +1459,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public IamGroup getGroup(String groupName) {
-        return groups.get(groupName)
-                .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The group with name " + groupName + " cannot be found.", 404));
+        return groups.get(groupName).orElseThrow(() -> groupNotFound(groupName));
+    }
+
+    /**
+     * The group with this ID, whatever its name is now. {@code groupName} is the name it was known by, for
+     * the error when it is gone; another group that took that name since is not returned.
+     */
+    public IamGroup getGroupById(String groupId, String groupName) {
+        return groups.scan(k -> true).stream().filter(group -> group.getGroupId().equals(groupId))
+                .findFirst().orElseThrow(() -> groupNotFound(groupName));
+    }
+
+    private static AwsException groupNotFound(String groupName) {
+        return new AwsException("NoSuchEntity", "The group with name " + groupName + " cannot be found.", 404);
     }
 
     /**
@@ -1531,25 +1556,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void addUserToGroup(String groupName, String userName) {
-        IamGroup group = getGroup(groupName);
-        IamUser user = getUser(userName);
-        if (!group.getUserNames().contains(userName)) {
-            group.getUserNames().add(userName);
-            groups.put(groupName, group);
-        }
-        if (!user.getGroupNames().contains(groupName)) {
-            user.getGroupNames().add(groupName);
-            users.put(userName, user);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            IamUser user = getUser(userName);
+            if (!group.getUserNames().contains(userName)) {
+                group.getUserNames().add(userName);
+                groups.put(groupName, group);
+            }
+            if (!user.getGroupNames().contains(groupName)) {
+                user.getGroupNames().add(groupName);
+                users.put(userName, user);
+            }
         }
     }
 
     public void removeUserFromGroup(String groupName, String userName) {
-        IamGroup group = getGroup(groupName);
-        IamUser user = getUser(userName);
-        group.getUserNames().remove(userName);
-        groups.put(groupName, group);
-        user.getGroupNames().remove(groupName);
-        users.put(userName, user);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            IamUser user = getUser(userName);
+            group.getUserNames().remove(userName);
+            groups.put(groupName, group);
+            user.getGroupNames().remove(groupName);
+            users.put(userName, user);
+        }
     }
 
     public List<IamGroup> listGroupsForUser(String userName) {
@@ -8877,7 +8906,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 for (Map.Entry<String, String> entry : newTags.entrySet()) {
                     String newKey = entry.getKey();
                     String newValue = entry.getValue();
-                    String existingKey = findKeyIgnoreCase(merged, newKey);
+                    String existingKey = storedTagKey(merged, newKey).orElse(null);
                     if (existingKey != null) {
                         merged.keySet().removeIf(k -> k.equalsIgnoreCase(newKey) && !k.equals(existingKey));
                         merged.put(existingKey, newValue);
@@ -8896,13 +8925,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return merged;
     }
 
-    private static String findKeyIgnoreCase(Map<String, String> map, String targetKey) {
-        for (String key : map.keySet()) {
-            if (key.equalsIgnoreCase(targetKey)) {
-                return key;
-            }
-        }
-        return null;
+    /**
+     * The key {@code tags} holds {@code key} under. A user or a role has one tag per key whatever its
+     * case, which is how {@link #tagUser} and {@link #untagUser} find it too.
+     */
+    public static Optional<String> storedTagKey(Map<String, String> tags, String key) {
+        return tags.keySet().stream().filter(stored -> stored.equalsIgnoreCase(key)).findFirst();
     }
 
     private static void removeTagsCaseInsensitive(Map<String, String> tags, List<String> tagKeys) {
