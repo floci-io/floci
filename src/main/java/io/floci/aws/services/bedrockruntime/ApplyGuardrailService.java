@@ -13,11 +13,13 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * Answers {@code ApplyGuardrail} against the guardrails the Bedrock control plane stores. Only custom words, regexes
- * and the PII entities whose format can be checked are evaluated; see {@code docs/services/bedrock-runtime.md}.
+ * and the PII entities whose format can be checked are evaluated, and with the semantic checks on denied topics,
+ * content filters, contextual grounding and the PII that needs context; see {@code docs/services/bedrock-runtime.md}.
  */
 @ApplicationScoped
 public class ApplyGuardrailService {
@@ -35,10 +37,20 @@ public class ApplyGuardrailService {
     private static final long REGEX_BUDGET_NANOS = 1_000_000_000L;
 
     private final BedrockService bedrockService;
+    private final GuardrailSemanticChecks semanticChecks;
+    private final long regexBudgetNanos;
 
     @Inject
-    public ApplyGuardrailService(BedrockService bedrockService) {
+    public ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks) {
+        this(bedrockService, semanticChecks, REGEX_BUDGET_NANOS);
+    }
+
+    /** {@code regexBudgetNanos} is how long the regexes of one request may run, once the classifier has answered. */
+    ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks,
+            long regexBudgetNanos) {
         this.bedrockService = bedrockService;
+        this.semanticChecks = semanticChecks;
+        this.regexBudgetNanos = regexBudgetNanos;
     }
 
     /**
@@ -67,34 +79,29 @@ public class ApplyGuardrailService {
         boolean full = "FULL".equals(request.path("outputScope").stringValue(null));
 
         ObjectNode assessment = JSON.objectNode();
-        List<String> guarded = new ArrayList<>();
-        int total = 0;
+        Content content = collect(request.path("content"));
+        List<String> guarded = content.guarded();
         List<String> masked = new ArrayList<>();
+        Optional<GuardrailSemanticVerdict> verdict = semanticChecks.assess(guardrail, source, content);
         GuardrailTextMatcher matcher = new GuardrailTextMatcher(guardrail.getWordPolicy(),
-                guardrail.getSensitiveInformationPolicy(), source, full, started + REGEX_BUDGET_NANOS);
-        for (JsonNode block : request.path("content")) {
-            String text = block.path("text").path("text").stringValue(null);
-            if (text == null) {
-                continue;
-            }
-            total += characters(text);
-            if (!guardedBlock(block.path("text").path("qualifiers"))) {
-                continue;
-            }
-            guarded.add(text);
+                guardrail.getSensitiveInformationPolicy(), source, full, System.nanoTime() + regexBudgetNanos);
+        verdict.ifPresent(checked -> matcher.addContextPii(checked.piiMatches()));
+        for (String text : guarded) {
             masked.add(matcher.match(text));
         }
         matcher.report(assessment);
-        if (full) {
+        if (verdict.isPresent()) {
+            verdict.get().report(assessment, full);
+        } else if (full) {
             reportTopics(guardrail.getTopicPolicy(), source, assessment);
         }
-        boolean blocked = matcher.blocked();
+        boolean blocked = matcher.blocked() || verdict.map(GuardrailSemanticVerdict::blocked).orElse(false);
         boolean anonymized = matcher.anonymized();
 
         ObjectNode usage = usage(guardrail, source, guarded, matcher);
         ObjectNode coverage = JSON.objectNode();
         int guardedCharacters = guarded.stream().mapToInt(ApplyGuardrailService::characters).sum();
-        coverage.putObject("textCharacters").put("guarded", guardedCharacters).put("total", total);
+        coverage.putObject("textCharacters").put("guarded", guardedCharacters).put("total", content.characters());
 
         ObjectNode response = JSON.objectNode();
         response.set("usage", usage);
@@ -147,6 +154,40 @@ public class ApplyGuardrailService {
             throw new AwsException(VALIDATION, MISSING, 400);
         }
         return guardrail;
+    }
+
+    /**
+     * The text of an ApplyGuardrail request's blocks: what is guarded, what is qualified {@code grounding_source} or
+     * {@code query}, and the characters of all of it.
+     */
+    record Content(List<String> guarded, List<String> groundingSources, List<String> queries, int characters) {
+    }
+
+    /** Sorts the text blocks of {@code content}; a block with several qualifiers goes to each list that fits. */
+    static Content collect(JsonNode content) {
+        List<String> guarded = new ArrayList<>();
+        List<String> sources = new ArrayList<>();
+        List<String> queries = new ArrayList<>();
+        int characters = 0;
+        for (JsonNode block : content) {
+            String text = block.path("text").path("text").stringValue(null);
+            if (text == null) {
+                continue;
+            }
+            characters += characters(text);
+            JsonNode qualifiers = block.path("text").path("qualifiers");
+            if (guardedBlock(qualifiers)) {
+                guarded.add(text);
+            }
+            for (JsonNode qualifier : qualifiers) {
+                switch (qualifier.stringValue("")) {
+                    case "grounding_source" -> sources.add(text);
+                    case "query" -> queries.add(text);
+                    default -> { }
+                }
+            }
+        }
+        return new Content(guarded, sources, queries, characters);
     }
 
     /** A block with no qualifier, or qualified {@code guard_content}, is guarded; grounding sources and queries are not. */
@@ -256,7 +297,7 @@ public class ApplyGuardrailService {
                 || modalities.valueStream().anyMatch(modality -> "TEXT".equals(modality.stringValue(""))));
     }
 
-    /** Topics are not evaluated, so under {@code FULL} each one enabled for {@code source} is reported not detected. */
+    /** With the semantic checks off, {@code FULL} reports each topic enabled for {@code source} as not detected. */
     private static void reportTopics(JsonNode topicPolicy, String source, ObjectNode assessment) {
         String enabled = "INPUT".equals(source) ? "inputEnabled" : "outputEnabled";
         ArrayNode topics = JSON.arrayNode();
