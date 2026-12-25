@@ -465,6 +465,13 @@ scheduler-unsupported-actions-fetch: ## Read the API action prefixes EventBridge
 scheduler-unsupported-actions-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-unsupported-actions.json does (network)
 	$(PYTHON) tools/aws/fetch_scheduler_unsupported_actions.py --verify
 
+.PHONY: lambda-cross-account-actions-fetch lambda-cross-account-actions-verify
+lambda-cross-account-actions-fetch: ## Read the Lambda guide's list of what a function's policy can grant other accounts into tools/aws/sources/lambda-cross-account-actions.json (network; commit the result, then make iam-request-resources-sync)
+	$(PYTHON) tools/aws/fetch_lambda_cross_account_actions.py
+
+lambda-cross-account-actions-verify: ## Fail when the Lambda guide no longer says what tools/aws/sources/lambda-cross-account-actions.json does (network)
+	$(PYTHON) tools/aws/fetch_lambda_cross_account_actions.py --verify
+
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
 
@@ -1319,6 +1326,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ses_override_permissions.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/lambda-cross-account-actions.json tools/aws/fetch_lambda_cross_account_actions.py \
+	tools/aws/test_fetch_lambda_cross_account_actions.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
 	tools/aws/sources/verifiedpermissions-alias-permissions.json \
@@ -1477,12 +1486,15 @@ SCHEDULER_TEMPLATED_TARGETS_PATHS := tools/aws/sources/scheduler-templated-targe
 SCHEDULER_UNSUPPORTED_ACTIONS_PATHS := tools/aws/sources/scheduler-unsupported-actions.json \
 	tools/aws/fetch_scheduler_unsupported_actions.py tools/aws/test_fetch_scheduler_unsupported_actions.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS := tools/aws/sources/lambda-cross-account-actions.json \
+	tools/aws/fetch_lambda_cross_account_actions.py tools/aws/test_fetch_lambda_cross_account_actions.py \
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; lambdacrossaccount=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1624,6 +1636,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(SNS_DEFAULT_TOPIC_POLICY_PATHS)" "the policy SNS gives a new topic"; then \
 		$(MAKE) --no-print-directory sns-default-topic-policy-verify || snsdefaultpolicy=$$?; \
 	fi; \
+	if covers "$(LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS)" "the actions the Lambda guide grants other accounts"; then \
+		$(MAKE) --no-print-directory lambda-cross-account-actions-verify || lambdacrossaccount=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1636,7 +1651,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
-			|| [ $$snsdefaultpolicy -ne 0 ]; then \
+			|| [ $$snsdefaultpolicy -ne 0 ] \
+			|| [ $$lambdacrossaccount -ne 0 ]; then \
 		echo ""; \
 		echo "error: verification failed for the following vendored IAM data:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1695,6 +1711,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$snssourceowner -ne 0 ]; then echo "       the source keys a service publishing to an SNS topic sets, see its message above"; fi; \
 		if [ $$lambdaconditions -ne 0 ]; then echo "       the conditions Lambda writes for AddPermission, see its message above"; fi; \
 		if [ $$snsdefaultpolicy -ne 0 ]; then echo "       the policy SNS gives a new topic, see its message above"; fi; \
+		if [ $$lambdacrossaccount -ne 0 ]; then echo "       the actions the Lambda guide grants other accounts, see its message above"; fi; \
 		exit 1; \
 	fi
 

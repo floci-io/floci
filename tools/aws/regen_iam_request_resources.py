@@ -1128,6 +1128,13 @@ QUALIFIER_RE = re.compile(r":\$\{\w+}")
 # version number or alias name", "The alias name", "The function version to filter executions by".
 DOC_QUALIFIER = (r"^(?:specify )?(?:a |an |the )?(?:[a-z]+ )?(?P<first>{words})(?: number| name)?"
                  r"(?: or (?:a |an |the )?(?P<second>{words})(?: number| name)?)?(?P<rest>(?: .*)?)$")
+# What the Lambda Developer Guide says other accounts can be granted on a function, which
+# tools/aws/fetch_lambda_cross_account_actions.py vendors: "With resource-based permissions policies, you can grant
+# other AWS accounts, users, organizations, and AWS services access to your Lambda Event Functions", and its list,
+# "The following Lambda API actions support resource-based policies"
+# (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html): the Lambda operations acting on a
+# function in the account its ARN names (`with_in_its_account`).
+LAMBDA_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/lambda-cross-account-actions.json"
 # An operation documented as acting on a thing of its service's own inside a resource of a type: "Sends a successful
 # completion response for a callback operation in a durable execution".
 DOC_THING_IN_RE = re.compile(r"\bfor an? (?P<thing>[a-z][a-z -]*?) in an? (?P<phrase>[a-z][a-z -]*?)(?:[.,;]|$)")
@@ -9337,6 +9344,76 @@ def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, s
     return found
 
 
+@functools.cache
+def granted_in_other_accounts(page: Path = LAMBDA_CROSS_ACCOUNT) -> frozenset[str]:
+    """The operations the Lambda guide's page on resource-based policies (`LAMBDA_CROSS_ACCOUNT`) lists as what a
+    function's own policy can grant another account, as it stands."""
+    return frozenset(f"lambda:{name}" for name in json.loads(page.read_text(encoding="utf-8"))["operations"])
+
+
+def granted_actions(operations: dict[str, dict]) -> frozenset[str]:
+    """The actions the operations of the guide's list (`granted_in_other_accounts`) are authorized as, each as its
+    entry gives it: the guide lists Invoke, which is authorized as lambda:InvokeFunction, as
+    InvokeWithResponseStream is."""
+    return frozenset(operations[operation]["action"]
+                     for operation in granted_in_other_accounts() & set(operations))
+
+
+def function_member() -> str:
+    """The member the vendored policies page's paragraph says a request names a version or alias in by its ARN
+    (`qualifiedBy`, tools/aws/fetch_lambda_permissions.py), the one naming the function: "passing a version ARN or alias
+    ARN in the GetFunction FunctionName parameter"."""
+    return load_permission_source("lambda")["qualifiedBy"]["named"]
+
+
+def function_kind(formats: dict[str, str]) -> str | None:
+    """The type the member naming the function (`function_member`) names, by the reference's formats: the one with
+    qualified types (`qualified_kinds`) whose format ends in that member's variable, `function:${FunctionName}`."""
+    named = "${" + function_member() + "}"
+    return next((kind for kind in qualified_kinds(formats) if formats[kind].endswith(named)), None)
+
+
+def with_in_its_account(entry: dict | None, granted: frozenset[str], formats: dict[str, str]) -> dict | None:
+    """The operation's entry, the function it acts on read in the account its ARN names (`inItsAccount`) where the
+    operation's action is one the Lambda guide says another account can be granted (`granted_actions`): the
+    function's own policy then decides, as AWS decides a call on another account's function. The function is each
+    function, version or alias the member the guide names one by gives (`function_member`), or, for an operation
+    without one, the function (`function_kind`) among the types its one ARN member may be of (TagResource's
+    `Resource`), read apart from those other types. The other resources, and every operation of an action the guide
+    does not list, stay checked as the caller's resource of that name too.
+    tools/aws/test_regen_iam_request_resources.py's `FOREIGN_ARN_PINS` names the tests showing the handler of each
+    operation marked serves that account."""
+    if not entry or entry.get("action") not in granted:
+        return entry
+    member, function = function_member(), function_kind(formats)
+    resources = entry.get("resources") or []
+    named = [member in (resource.get("arn"), *(resource.get("fill") or {}).values()) for resource in resources]
+    found = []
+    for resource, by_member in zip(resources, named):
+        if by_member:
+            found.append(_with_before(resource, "inItsAccount", True, "apis"))
+        elif not any(named) and "arn" in resource and function in resource["types"]:
+            found.append(_with_before({**resource, "types": [function]}, "inItsAccount", True, "apis"))
+            others = [kind for kind in resource["types"] if kind != function]
+            if others:
+                found.append({**resource, "types": others})
+        else:
+            found.append(resource)
+    return {**entry, "resources": found}
+
+
+def _with_before(resource: dict, key: str, value: object, before: str) -> dict:
+    """`resource` with `key` set to `value`, placed before `before` where the resource has it."""
+    found = {}
+    for name, given in resource.items():
+        if name == before:
+            found[key] = value
+        if name != key:
+            found[name] = given
+    found.setdefault(key, value)
+    return found
+
+
 def partial_arn_members(models: dict[str, dict], operation: str, formats: dict[str, str]) -> dict[str, set[str]]:
     """The top-level members of the operation's request whose botocore pattern takes an ARN of a type with its leading
     parts left out, its account and resource (`123456789012:function:my-function`), each with those types: the pattern
@@ -10029,6 +10106,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
+    granted = granted_actions(operations)
+    operations = {operation: with_in_its_account(entry, granted, formats.get(namespace_of(operation), {}))
+                  for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
@@ -11259,7 +11339,8 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                 or len(kinds) != 1 or not all(kind in types and kind in formats for kind in kinds):
             return [f"{operation} names {resource!r}, which is no type its action acts on signed for"]
         return _conditions_problems(operation, kinds, resource)
-    if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint"}
+    if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint",
+                                                                                    "inItsAccount"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
                                                                                             "endpoint", "described"}
                                               or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
@@ -11267,7 +11348,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames", "catalog", "used",
-                                                                                       "route", "oneOf"}):
+                                                                                       "route", "oneOf", "inItsAccount"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
     if "route" in resource and (not isinstance(resource["route"], str)
                                 or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
@@ -11276,6 +11357,9 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
                                        or not resource.get("fill") or resource.get("find")):
         return [f"{operation} names {resource!r} with accountOnly, not true beside an account and filled variables"]
+    if "inItsAccount" in resource and (resource["inItsAccount"] is not True
+                                       or not (resource.get("fill") or resource.get("arn"))):
+        return [f"{operation} names {resource!r} with inItsAccount, not true for a type its members fill or name"]
     for key in ("whenDefault", "unlessDefault"):
         pair = resource.get(key)
         if key in resource and (not isinstance(pair, dict) or len(pair) != 1
@@ -11548,14 +11632,20 @@ def derive(document: dict, data: Path) -> list[str]:
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
     except ValueError as e:
         return problems + [str(e)]
+    try:
+        granted = granted_actions(document["operations"])
+    except ValueError as e:
+        return problems + [str(e)]
     for operation, entry in document["operations"].items():
         namespace = namespace_of(operation)
         models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
         if operation in routes_read and not any(operation.split(":", 1)[1] in model.get("operations", {})
                                                 for model in models.values()):
-            if routes_read[operation] != entry:
+            routed_entry = with_in_its_account(routes_read[operation], granted,
+                                               document["arnFormats"].get(namespace, {}))
+            if routed_entry != entry:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
-                                f"endpoint give {json.dumps(routes_read[operation])}")
+                                f"endpoint give {json.dumps(routed_entry)}")
             continue
         expected = with_read_apis(entry_for(
             operation, {"action": entry["action"], "types": entry["types"],
@@ -11568,6 +11658,7 @@ def derive(document: dict, data: Path) -> list[str]:
         except ValueError as e:
             problems.append(str(e))
             continue
+        expected = with_in_its_account(expected, granted, document["arnFormats"].get(namespace, {}))
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:

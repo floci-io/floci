@@ -148,15 +148,32 @@ part in authorizing calls to the function:
 - An SNS topic invokes a subscribed function only when the function policy allows
   `sns.amazonaws.com` for the topic, as `AddPermission --principal sns.amazonaws.com --source-arn
   <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
-- `GetFunction`, `GetFunctionConfiguration` and `ListDurableExecutionsByFunction`, given a full ARN
-  with a version or alias, read the function in the account in the ARN, and need its function
-  policy to allow the caller in the same way.
-- Provisioned-concurrency configuration operations also act in the account named by the function
-  reference. Cross-account access requires that function's policy to allow the caller.
+- Each operation the guide lists under
+  ["Supported API actions"](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
+  of a resource-based policy, given a full or partial ARN of another account's function, acts on that
+  function and is checked on it alone: its function policy has to allow the caller beside the
+  caller's own policy, and the caller's function of that name counts for nothing. A function missing
+  in the ARN's account is not found. They are `Invoke` (and `InvokeWithResponseStream`, authorized as
+  the same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
+  `DeleteFunction`, `GetPolicy`, `PublishVersion`, `ListVersionsByFunction`, the alias operations,
+  and those on reserved concurrency, provisioned concurrency and event-invoke configurations.
+  A version or alias the name ends in is the one a request is checked on, and where botocore documents
+  the `FunctionName` as taking one, the one it acts on: `DeleteFunction` of a version's ARN deletes that
+  version, and the event-invoke configuration operations act on that version's configuration. The guide's
+  table of operations limited to a version does not list the others, which act on the whole function:
+  given another account's function, they refuse a name ending in a version or alias.
+  `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
+  the same for a function; the Resource Groups Tagging API acts in the caller's account only.
+  `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
+- `ListDurableExecutionsByFunction`, given a full ARN with a version or alias, and
+  `GetFunctionUrlConfig`, given a full or partial ARN, read the function in the account in the ARN
+  too, and need its function policy to allow the caller. The guide does not list them, so they are
+  also authorized against the caller's own function of that name.
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
-  function of that name. Floci does not serve them on another account's function, which AWS allows
-  through a function policy.
+  function of that name.
+- A function ARN naming another partition than the request's is also authorized as the function of
+  its account and name in the request's partition, and as the caller's of that name.
 - Within one account, a statement naming the caller grants on its own. One naming only the
   account, as `AddPermission --principal <account-id>` writes it, delegates to the account, so the
   caller's identity policy has to allow the call too.
@@ -733,8 +750,10 @@ caller's, as Lambda never substitutes one.
 **GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
 `lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
 have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
-denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
-of AWS's error for that case gives its code and message.
+denied `lambda:ListTags`, reads the function without them. For another account's function,
+`lambda:ListTags` is checked on that function, which its policy decides as it does the read, not on
+the caller's function of that name. `TagsError` is not set, as no recording of AWS's error for that
+case gives its code and message.
 
 ## Provisioned concurrency
 

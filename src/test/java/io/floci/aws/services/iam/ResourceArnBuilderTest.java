@@ -2458,19 +2458,31 @@ class ResourceArnBuilderTest {
         return from.buildResources("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
-    /** A function is named by its name, its ARN or a partial ARN, and a whole or partial ARN keeps its account. */
+    /**
+     * A function is named by its name, its ARN or a partial ARN, and a whole or partial ARN keeps its account. An
+     * invocation of another account's or Region's function, a {@code GetFunction} of it and every other operation the
+     * Lambda guide lists as what a function's policy can grant another account are checked on that function alone.
+     * {@code GetRuntimeManagementConfig}, which the list does not have, is also checked as the caller's function of
+     * that name (see {@code docs/services/lambda.md}).
+     */
     @Test
     void aFunctionIsNamedByItsNameOrItsWholeOrPartialArn() {
         assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions/my-function/invocations", "Invoke"));
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST",
-                "/2015-03-31/functions/" + OTHER_FUNCTION + "/invocations", "Invoke")));
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST",
-                "/2015-03-31/functions/111122223333:function:my-function/invocations", "Invoke")));
+        assertEquals(List.of(OTHER_FUNCTION), lambda("POST",
+                "/2015-03-31/functions/" + OTHER_FUNCTION + "/invocations", "Invoke"));
+        assertEquals(List.of(OTHER_FUNCTION), lambda("POST",
+                "/2015-03-31/functions/111122223333:function:my-function/invocations", "Invoke"));
+        String path = "/2015-03-31/functions/eu-west-1:111122223333:function:my-function";
+        assertEquals(List.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function"),
+                lambda("GET", path, "GetFunction"));
+        assertEquals(List.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function"),
+                lambda("GET", path + "/configuration", "GetFunctionConfiguration"));
+        // An operation the guide does not list keeps checking the caller's function of that name, in its Region.
         assertEquals(Set.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function",
                         "arn:aws:lambda:eu-west-1:000000000000:function:my-function",
                         "arn:aws:lambda:us-east-1:111122223333:function:my-function", FUNCTION),
-                Set.copyOf(lambda("GET", "/2015-03-31/functions/eu-west-1:111122223333:function:my-function",
-                        "GetFunction")));
+                Set.copyOf(lambda("GET", path.replace("2015-03-31", "2021-07-20") + "/runtime-management-config",
+                        "GetRuntimeManagementConfig")));
         // Code-signing attachment names its function by Lambda's broader shape, the resource part alone included.
         assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:protected"),
                 lambda("GET", "/2020-06-30/functions/function:protected/code-signing-config",
@@ -2489,8 +2501,8 @@ class ResourceArnBuilderTest {
     void aQualifierInTheNameIsPartOfTheFunctionItNames() {
         assertEquals(List.of(FUNCTION + ":1"), lambda("DELETE", "/2015-03-31/functions/my-function:1",
                 "DeleteFunction"));
-        assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("POST",
-                "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke")));
+        assertEquals(List.of(OTHER_FUNCTION + ":live"), lambda("POST",
+                "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke"));
         queryParams.putSingle("Qualifier", "1");
         assertEquals(List.of(FUNCTION + ":1"), lambda("POST", "/2015-03-31/functions/my-function/invocations",
                 "Invoke"));
@@ -2552,9 +2564,9 @@ class ResourceArnBuilderTest {
         queryParams.putSingle("Qualifier", "live");
         assertEquals(List.of(FUNCTION + ":live"), lambda("GET",
                 "/2019-09-30/functions/my-function/provisioned-concurrency", "GetProvisionedConcurrencyConfig"));
-        assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("GET",
+        assertEquals(List.of(OTHER_FUNCTION + ":live"), lambda("GET",
                 "/2019-09-30/functions/" + OTHER_FUNCTION + "/provisioned-concurrency",
-                "GetProvisionedConcurrencyConfig")));
+                "GetProvisionedConcurrencyConfig"));
     }
 
     /**

@@ -28,7 +28,8 @@ import java.util.Map;
  * UntagResource: DELETE /2017-03-31/tags/{ARN}?tagKeys=...
  *
  * MicroVM-family ARNs share this route with classic Lambda resources; {@link LambdaTagHandler}
- * dispatches between them.
+ * dispatches between them. A function's ARN is acted on in the account it names
+ * ({@link LambdaService#inTaggedFunctionsAccount}).
  */
 @Path("/2017-03-31")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -36,11 +37,14 @@ import java.util.Map;
 public class LambdaTagController {
 
     private final LambdaTagHandler tagHandler;
+    private final LambdaService lambdaService;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public LambdaTagController(@TaggingApiOnly LambdaTagHandler tagHandler, ObjectMapper objectMapper) {
+    public LambdaTagController(@TaggingApiOnly LambdaTagHandler tagHandler, LambdaService lambdaService,
+                               ObjectMapper objectMapper) {
         this.tagHandler = tagHandler;
+        this.lambdaService = lambdaService;
         this.objectMapper = objectMapper;
     }
 
@@ -49,7 +53,7 @@ public class LambdaTagController {
     public Response listTags(@PathParam("arn") String arn) {
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode tagsNode = root.putObject("Tags");
-        tagHandler.listTags(null, arn).forEach(tagsNode::put);
+        lambdaService.inTaggedFunctionsAccount(arn, () -> tagHandler.listTags(null, arn)).forEach(tagsNode::put);
         return Response.ok(root).build();
     }
 
@@ -63,7 +67,10 @@ public class LambdaTagController {
             if (tags == null) {
                 throw new AwsException("InvalidParameterValueException", "Tags is required", 400);
             }
-            tagHandler.tagResource(null, arn, tags);
+            lambdaService.inTaggedFunctionsAccount(arn, () -> {
+                tagHandler.tagResource(null, arn, tags);
+                return null;
+            });
             return Response.noContent().build();
         } catch (AwsException e) {
             throw e;
@@ -76,7 +83,10 @@ public class LambdaTagController {
     @Path("/tags/{arn}")
     public Response untagResource(@PathParam("arn") String arn,
                                   @QueryParam("tagKeys") List<String> tagKeys) {
-        tagHandler.untagResource(null, arn, tagKeys);
+        lambdaService.inTaggedFunctionsAccount(arn, () -> {
+            tagHandler.untagResource(null, arn, tagKeys);
+            return null;
+        });
         return Response.noContent().build();
     }
 }

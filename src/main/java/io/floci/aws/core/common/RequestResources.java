@@ -1368,7 +1368,7 @@ public final class RequestResources {
                     resource.types().stream().map(formats::get).filter(format -> format.pattern().matcher(named).matches())
                             .min(Comparator.comparing(format -> !format.awsOwned()))
                             .ifPresent(format -> addNamed(arns, format.checked(named), format.awsOwned(),
-                                    partition, region, accountId, stored));
+                                    resource.inItsAccount(), partition, region, accountId, stored));
                 }
             } else if (resource.statement() != null) {
                 statement(arns, resource, formats, form, body, partition, region, accountId, stored);
@@ -2355,8 +2355,8 @@ public final class RequestResources {
             given = true;
             List<String> asArns = fromRequest != null ? List.of() : values.stream()
                     .filter(value -> !isArnOf(named, value) && format.pattern().matcher(value).matches()).toList();
-            asArns.forEach(value -> addNamed(arns, format.checked(value), format.awsOwned(), partition, region,
-                    accountId, stored));
+            asArns.forEach(value -> addNamed(arns, format.checked(value), format.awsOwned(), resource.inItsAccount(),
+                    partition, region, accountId, stored));
             if (resource.fill().size() == 1) {
                 values = values.stream().filter(value -> !asArns.contains(value)).toList();
                 if (values.isEmpty()) {
@@ -2401,13 +2401,13 @@ public final class RequestResources {
                 // that account and as the caller's of that name, whichever its handler acts on.
                 addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), partition, region,
                         account)), format, resource.types().getFirst(), filling.variables(), null, region),
-                        format.awsOwned(), partition, region, accountId, stored);
+                        format.awsOwned(), resource.inItsAccount(), partition, region, accountId, stored);
             } else {
                 addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), from.partition(),
                         from.region().isEmpty() ? region : from.region(),
                         from.accountId().isEmpty() ? accountId : from.accountId())), format,
-                        resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(), partition,
-                        region, accountId, stored);
+                        resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(),
+                        resource.inItsAccount(), partition, region, accountId, stored);
             }
         }
     }
@@ -2918,6 +2918,19 @@ public final class RequestResources {
      */
     private static void addNamed(Set<String> arns, String arn, boolean awsOwned, String partition, String region,
                                  String accountId, StoredResourceArns stored) {
+        addNamed(arns, arn, awsOwned, false, partition, region, accountId, stored);
+    }
+
+    /**
+     * {@link #addNamed}, for a resource its service acts on in the account and Region its ARN names where
+     * {@code inItsAccount} ({@code inItsAccount} in the table): an ARN of another account or Region names that
+     * resource alone, never also the caller's of that name, and whether the caller may use it is that resource's
+     * policy's to say beside the caller's own. One naming another partition than the request's names no resource its
+     * service reaches there, and a handler reading its account and name alone acts on the one in the request's, so it
+     * is checked as that too.
+     */
+    private static void addNamed(Set<String> arns, String arn, boolean awsOwned, boolean inItsAccount,
+                                 String partition, String region, String accountId, StoredResourceArns stored) {
         if (stored != null) {
             Optional<String> resolved = stored.resolveStoredArn(arn);
             if (resolved.isPresent()) {
@@ -2930,6 +2943,9 @@ public final class RequestResources {
             return;
         }
         AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        if (inItsAccount && named.partition().equals(partition)) {
+            return;
+        }
         if (!awsOwned && stored != null && !named.accountId().isEmpty() && !named.accountId().equals(accountId)
                 && stored.reachedInItsAccount(arn, accountId)) {
             return;

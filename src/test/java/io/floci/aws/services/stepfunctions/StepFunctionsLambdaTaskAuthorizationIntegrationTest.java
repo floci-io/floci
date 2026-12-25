@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.services.lambda.LambdaExecutorService;
+import io.floci.aws.services.lambda.LambdaRestFixtures;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -19,7 +20,6 @@ import org.mockito.ArgumentMatcher;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -89,7 +89,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
     void aGrantToTheExecutionRoleLetsTheTaskInvokeTheFunction() {
         String roleArn = createRole("sfn-exec-" + suffix(), INVOKE_ANYTHING);
         String functionArn = createFunction(FUNCTION_ACCOUNT, "worker-" + suffix());
-        addPermission(functionArn, null, Map.of("Principal", roleArn));
+        LambdaRestFixtures.addPermission(FUNCTION_ACCOUNT, functionArn, null, Map.of("Principal", roleArn));
 
         runTask(roleArn, functionArn)
                 .body("status", equalTo("SUCCEEDED"))
@@ -120,7 +120,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""");
         String functionArn = createFunction(FUNCTION_ACCOUNT, "worker-" + suffix());
-        addPermission(functionArn, null, Map.of("Principal", roleArn));
+        LambdaRestFixtures.addPermission(FUNCTION_ACCOUNT, functionArn, null, Map.of("Principal", roleArn));
 
         runTask(roleArn, functionArn)
                 .body("status", equalTo("FAILED"))
@@ -135,8 +135,8 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         String roleArn = createRole("sfn-exec-" + suffix(), INVOKE_ANYTHING);
         String name = "worker-" + suffix();
         String functionArn = createFunction(FUNCTION_ACCOUNT, name);
-        publishVersionAndAlias(name, "live");
-        addPermission(functionArn, "live", Map.of("Principal", SFN_ACCOUNT));
+        LambdaRestFixtures.publishVersionAndAlias(FUNCTION_ACCOUNT, name, "live");
+        LambdaRestFixtures.addPermission(FUNCTION_ACCOUNT, functionArn, "live", Map.of("Principal", SFN_ACCOUNT));
 
         runTask(roleArn, functionArn + ":live").body("status", equalTo("SUCCEEDED"));
         verify(executor).invoke(argThat(isFunction(functionArn + ":1")), any(), any(), eq(0), eq("live"));
@@ -150,8 +150,8 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         String roleArn = createRole("sfn-exec-" + suffix(), INVOKE_ANYTHING);
         String name = "worker-" + suffix();
         String functionArn = createFunction(FUNCTION_ACCOUNT, name);
-        publishVersionAndAlias(name, "live");
-        addPermission(functionArn, "live", Map.of("Principal", SFN_ACCOUNT));
+        LambdaRestFixtures.publishVersionAndAlias(FUNCTION_ACCOUNT, name, "live");
+        LambdaRestFixtures.addPermission(FUNCTION_ACCOUNT, functionArn, "live", Map.of("Principal", SFN_ACCOUNT));
 
         run(roleArn, "explicit-alias-" + suffix(), """
                 {"StartAt":"Call","States":{"Call":{"Type":"Task",
@@ -313,44 +313,10 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
     }
 
     private String createFunction(String account, String name) {
-        lambda(account)
-                .body("""
-                        {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
-        .when()
-                .post("/2015-03-31/functions")
-        .then()
-                .statusCode(201);
-        cleanup.push(() -> lambda(account).delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
-        return "arn:aws:lambda:" + REGION + ":" + account + ":function:" + name;
-    }
-
-    private static void publishVersionAndAlias(String name, String alias) {
-        lambda(FUNCTION_ACCOUNT).body("{}").post("/2015-03-31/functions/{name}/versions", name).then().statusCode(201);
-        lambda(FUNCTION_ACCOUNT)
-                .body("{\"Name\":\"" + alias + "\",\"FunctionVersion\":\"1\"}")
-                .post("/2015-03-31/functions/{name}/aliases", name)
-        .then()
-                .statusCode(201);
-    }
-
-    private static void addPermission(String functionArn, String qualifier, Map<String, Object> grant) {
-        String account = functionArn.split(":")[4];
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("StatementId", "s-" + suffix());
-        request.put("Action", "lambda:InvokeFunction");
-        request.putAll(grant);
-        RequestSpecification spec = lambda(account).body(request);
-        if (qualifier != null) {
-            spec.queryParam("Qualifier", qualifier);
-        }
-        spec.post("/2015-03-31/functions/{name}/policy", functionArn).then().statusCode(201);
-    }
-
-    private static RequestSpecification lambda(String account) {
-        return given()
-                .header("Authorization", authorization(account, "lambda"))
-                .contentType("application/json");
+        String functionArn = LambdaRestFixtures.createFunction(account, name);
+        cleanup.push(() -> LambdaRestFixtures.lambda(account)
+                .delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
+        return functionArn;
     }
 
     /** An execution role, which Step Functions assumes. */
