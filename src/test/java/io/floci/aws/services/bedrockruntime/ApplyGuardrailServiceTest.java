@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -425,7 +426,7 @@ class ApplyGuardrailServiceTest {
 
     @Test
     void aSlowClassifierDoesNotUseUpTheRegexBudget() {
-        long budget = 200_000_000L;
+        long budget = 60_000_000_000L;
         ObjectNode regexes = mapper.createObjectNode();
         regexes.putArray("regexes").addObject().put("name", "cue").put("pattern", "y").put("action", "BLOCK");
         String id = stored(guardrail -> {
@@ -433,14 +434,13 @@ class ApplyGuardrailServiceTest {
                     mapper.createArrayNode().add(topic("Cooking", "BLOCK"))));
             guardrail.setSensitiveInformationPolicy(regexes);
         });
+        // The clock starts two budgets behind and catches up while the classifier answers.
+        AtomicLong lag = new AtomicLong(2 * budget);
         ApplyGuardrailService slow = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge",
                 (model, request) -> {
-                    long asked = System.nanoTime();
-                    while (System.nanoTime() - asked < 2 * budget) {
-                        Thread.onSpinWait();
-                    }
+                    lag.set(0);
                     return classifierAnswer("{\"topics\":[{\"name\":\"Cooking\",\"detected\":false}]}");
-                }), budget);
+                }), budget, () -> System.nanoTime() - lag.get());
 
         JsonNode response = slow.apply(REGION, id, "DRAFT", request("INPUT", "say yes"));
 
@@ -945,7 +945,7 @@ class ApplyGuardrailServiceTest {
     void classifierTextsAreSearchedUnderTheRegexDeadline() {
         String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK")));
         ApplyGuardrailService semantic = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge",
-                (model, request) -> classifierAnswer(piiAnswer("NAME=Mary"))), 1L);
+                (model, request) -> classifierAnswer(piiAnswer("NAME=Mary"))), 1L, System::nanoTime);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> semantic.apply(REGION, id, "DRAFT", request("OUTPUT", "Nobody is here.")));
