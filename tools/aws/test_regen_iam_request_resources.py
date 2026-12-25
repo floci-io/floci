@@ -9159,11 +9159,6 @@ def test_the_actions_granted_are_those_the_listed_operations_are_authorized_as()
 
 GRANTED = frozenset({"lambda:GetFunction", "lambda:InvokeFunction", "lambda:ListAliases", "lambda:TagResource",
                      "lambda:UpdateFunctionCode"})
-LAMBDA_FUNCTION = "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
-LAMBDA_FORMATS = {"layer": "arn:${Partition}:lambda:${Region}:${Account}:layer:${LayerName}",
-                  "layer version": "arn:${Partition}:lambda:${Region}:${Account}:layer:${LayerName}:${LayerVersion}",
-                  "function": LAMBDA_FUNCTION, "function alias": LAMBDA_FUNCTION + ":${Alias}",
-                  "function version": LAMBDA_FUNCTION + ":${Version}"}
 
 
 def test_the_function_member_is_the_one_the_guide_s_paragraph_names_a_version_or_alias_in(monkeypatch):
@@ -9172,42 +9167,50 @@ def test_the_function_member_is_the_one_the_guide_s_paragraph_names_a_version_or
     assert r.function_member() == "Function"
 
 
-def test_the_function_s_type_is_the_qualified_one_its_format_ends_in_the_function_member_of():
-    assert r.function_kind(LAMBDA_FORMATS) == "function"
-    renamed = {kind.replace("function", "routine"): arn for kind, arn in LAMBDA_FORMATS.items()}
-    assert r.function_kind(renamed) == "routine"
-    assert r.function_kind({"function": LAMBDA_FUNCTION}) is None
+def test_the_function_s_type_is_the_one_its_member_fills_alone():
+    def entries(kind):
+        return {"lambda:GetFunction": {"resources": [{"type": kind, "fill": {"FunctionName": "FunctionName"}}]},
+                "lambda:Invoke": {"resources": [{"type": f"{kind} alias",
+                                                 "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"}}]},
+                "lambda:TagResource": {"resources": [{"types": [kind, "layer"], "arn": "Resource"}]}}
+    assert r.function_kind(entries("function")) == "function"
+    assert r.function_kind(entries("routine")) == "routine"
+    assert r.function_kind({"lambda:TagResource": entries("function")["lambda:TagResource"]}) is None
+    # An operation the guide does not list says nothing of the function.
+    assert r.function_kind({"lambda:PutThing": entries("function")["lambda:GetFunction"]}) is None
+    with pytest.raises(ValueError, match="not one type"):
+        r.function_kind({**entries("function"), "lambda:GetAlias": entries("routine")["lambda:GetFunction"]})
 
 
 def test_a_function_its_function_member_names_is_read_in_its_account_for_an_action_another_account_is_granted():
     aliases = {"action": "lambda:ListAliases", "types": ["function"],
                "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]}
-    assert r.with_in_its_account(aliases, GRANTED, LAMBDA_FORMATS)["resources"] == [
+    assert r.with_in_its_account(aliases, GRANTED, "function")["resources"] == [
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "inItsAccount": True}]
     # An invocation's alias and version, which its Qualifier names beside the function, are that function's.
     invoke = {"action": "lambda:InvokeFunction", "types": ["function"],
               "resources": [{"type": "function alias", "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"},
                              "arnOf": {"FunctionName": "function"}, "apis": ["rest"]}]}
-    assert r.with_in_its_account(invoke, GRANTED, LAMBDA_FORMATS)["resources"] == [
+    assert r.with_in_its_account(invoke, GRANTED, "function")["resources"] == [
         {"type": "function alias", "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"},
          "arnOf": {"FunctionName": "function"}, "inItsAccount": True, "apis": ["rest"]}]
     read = {"action": "lambda:GetFunction", "types": ["function"],
             "resources": [{"types": ["function"], "arn": "FunctionName", "apis": ["rest"]}]}
-    assert r.with_in_its_account(read, GRANTED, LAMBDA_FORMATS)["resources"] == [
+    assert r.with_in_its_account(read, GRANTED, "function")["resources"] == [
         {"types": ["function"], "arn": "FunctionName", "inItsAccount": True, "apis": ["rest"]}]
 
 
 def test_the_function_an_arn_of_several_types_may_name_is_read_in_its_account_apart_from_the_others():
     tag = {"action": "lambda:TagResource", "types": ["function", "layer"],
            "resources": [{"types": ["function", "layer"], "arn": "Resource", "apis": ["rest"]}]}
-    assert r.with_in_its_account(tag, GRANTED, LAMBDA_FORMATS)["resources"] == [
+    assert r.with_in_its_account(tag, GRANTED, "function")["resources"] == [
         {"types": ["function"], "arn": "Resource", "inItsAccount": True, "apis": ["rest"]},
         {"types": ["layer"], "arn": "Resource", "apis": ["rest"]}]
     # Beside the function its own member names, an ARN of another member is no function the call acts on.
     code = {"action": "lambda:UpdateFunctionCode", "types": ["function"],
             "resources": [{"types": ["function"], "arn": "SourceKMSKeyArn"},
                           {"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
-    assert r.with_in_its_account(code, GRANTED, LAMBDA_FORMATS)["resources"] == [
+    assert r.with_in_its_account(code, GRANTED, "function")["resources"] == [
         {"types": ["function"], "arn": "SourceKMSKeyArn"},
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "inItsAccount": True}]
 
@@ -9215,15 +9218,15 @@ def test_the_function_an_arn_of_several_types_may_name_is_read_in_its_account_ap
 def test_a_resource_of_an_action_the_guide_lists_not_or_of_another_member_is_as_it_was():
     versions = {"action": "lambda:UpdateFunctionConfiguration", "types": ["function"],
                 "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
-    assert r.with_in_its_account(versions, GRANTED, LAMBDA_FORMATS) == versions
+    assert r.with_in_its_account(versions, GRANTED, "function") == versions
     # A topic is checked as the caller's of its name too: no vendored page says which member names it.
     publish = {"action": "sns:Publish", "types": ["topic"], "resources": [{"types": ["topic"], "arn": "TopicArn"}]}
-    assert r.with_in_its_account(publish, GRANTED, LAMBDA_FORMATS) == publish
+    assert r.with_in_its_account(publish, GRANTED, "function") == publish
     # Another member of a granted action names nothing.
     other = {"action": "lambda:GetFunction", "types": ["function"],
              "resources": [{"type": "function", "fill": {"FunctionName": "Name"}}]}
-    assert r.with_in_its_account(other, GRANTED, LAMBDA_FORMATS) == other
-    assert r.with_in_its_account(None, GRANTED, LAMBDA_FORMATS) is None
+    assert r.with_in_its_account(other, GRANTED, "function") == other
+    assert r.with_in_its_account(None, GRANTED, "function") is None
 
 
 # Each operation the generated table reads in the account its resource's ARN names (`inItsAccount`), with the test
