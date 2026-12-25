@@ -428,6 +428,44 @@ class SchedulerServiceTest {
     }
 
     @Test
+    void aRoleOfAnotherAccountIsRefusedBeforeTheOtherChecks() {
+        String role = "arn:aws:iam::111122223333:role/r";
+        String universal = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
+        String message = "{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}";
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+        List<ScheduleRequest> requests = List.of(
+                newRequest("cross", null, "rate(1 hour)", window, new Target(universal, role, message, null)),
+                newRequest("cross", null, "rate(0 days)", window, new Target(universal, role, message, null)),
+                newRequest("cross", "no-such-group", "rate(1 hour)", window, new Target(universal, role, message, null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target(universal, role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target(universal, role, "{", null)),
+                newRequest("cross", null, "rate(1 hour)", window,
+                        new Target("arn:aws:scheduler:::aws-sdk:sqs:noSuch", role, "{}", null)),
+                newRequest("cross", null, "rate(1 hour)", window,
+                        new Target("arn:aws:sqs:us-east-1:000000000000:q", role, null, null)));
+        for (ScheduleRequest request : requests) {
+            AwsException error = assertThrows(AwsException.class, () -> service.createSchedule(request, REGION));
+            assertEquals("AccessDeniedException", error.getErrorCode());
+            assertEquals(403, error.getHttpStatus());
+            assertEquals("Cross-account pass role is not allowed.", error.getMessage());
+        }
+    }
+
+    @Test
+    void anUpdateToARoleOfAnotherAccountIsRefusedAndLeavesTheSchedule() {
+        Schedule created = createRateSchedule(service, "existing");
+        ScheduleRequest update = newRequest("existing", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                new Target("arn:t", "arn:aws:iam::111122223333:role/r", null, null));
+
+        AwsException error = assertThrows(AwsException.class, () -> service.updateSchedule(update, REGION));
+
+        assertEquals("AccessDeniedException", error.getErrorCode());
+        assertEquals("Cross-account pass role is not allowed.", error.getMessage());
+        assertEquals(created.getTarget().getRoleArn(),
+                service.getSchedule("existing", null, REGION).getTarget().getRoleArn());
+    }
+
+    @Test
     void createAcceptsValidAtRateAndSixFieldCron() {
         Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);

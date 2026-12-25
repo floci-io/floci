@@ -133,7 +133,8 @@ class SchedulerEcsIntegrationTest {
         String scheduleName = uniqueName("ecs-account");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         requestEcsSchedule(given().header("Authorization", auth(owner, REGION, "scheduler")), scheduleName, fireAt,
-                EcsRequests.clusterArn(account, REGION, cluster), taskDefinitionArn, null, null).statusCode(200);
+                EcsRequests.clusterArn(account, REGION, cluster), taskDefinitionArn, null, null,
+                ROLE_ARN.replace(DEFAULT_ACCOUNT, owner)).statusCode(200);
         cleanup.register(() -> RequestScopes.runAs(owner, REGION,
                 () -> schedulerService.deleteSchedule(scheduleName, null, REGION)));
         RequestScopes.callAs(owner, REGION, () -> harness.dispatcherFor(scheduleName)).tick(fireAt);
@@ -144,7 +145,7 @@ class SchedulerEcsIntegrationTest {
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
 
         requestEcsSchedule(given(), uniqueName("ecs-bad-input"), fireAt, "arn:aws:ecs:us-east-1:000000000000:cluster/c",
-                "arn:aws:ecs:us-east-1:000000000000:task-definition/t", null, "{\"Cpu\":\"256\"}")
+                "arn:aws:ecs:us-east-1:000000000000:task-definition/t", null, "{\"Cpu\":\"256\"}", ROLE_ARN)
                 .statusCode(400)
                 .body("__type", equalTo("ValidationException"))
                 .body("message", equalTo("Unable to convert target input to TaskOverride, JSON syntax error in input: "
@@ -155,19 +156,19 @@ class SchedulerEcsIntegrationTest {
     private void createEcsSchedule(String name, Instant fireAt, String cluster, String taskDefinitionArn,
                                    String group, String input) {
         requestEcsSchedule(given(), name, fireAt, EcsRequests.clusterArn(DEFAULT_ACCOUNT, REGION, cluster),
-                taskDefinitionArn, group, input).statusCode(200);
+                taskDefinitionArn, group, input, ROLE_ARN).statusCode(200);
         harness.trackSchedule(name);
     }
 
     private static ValidatableResponse requestEcsSchedule(RequestSpecification caller, String name, Instant fireAt,
                                                           String clusterArn, String taskDefinitionArn, String group,
-                                                          String input) {
+                                                          String input, String roleArn) {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
         request.put("ScheduleExpression", atExpression(fireAt));
         request.putObject("FlexibleTimeWindow").put("Mode", "OFF");
         ObjectNode target = request.putObject("Target");
         target.put("Arn", clusterArn);
-        target.put("RoleArn", ROLE_ARN);
+        target.put("RoleArn", roleArn);
         if (input != null) {
             target.put("Input", input);
         }

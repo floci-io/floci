@@ -511,6 +511,9 @@ public class SchedulerService implements StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.lengthTooShort("target.input", input, 1));
         }
+        if (!regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
+            throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
+        }
         String targetArn = req.getTarget().getArn();
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
             UniversalTargetInput.requireValid(targetArn, input);
