@@ -4342,7 +4342,28 @@ same name". Creating a directory bucket or one of its access points with tags al
 the guide's pages on tagging them say "To allow tagging during the CreateBucket API operation, you must create a policy
 that includes both the s3express:TagResource and s3express:CreateBucket actions". A vendored source,
 `tools/aws/sources/s3express-permissions.json`, written by `tools/aws/fetch_s3express_permissions.py`, copies those
-pages, and refuses a sentence naming an action in words it does not read. An
+pages, and refuses a sentence naming an action in words it does not read. S3 Object Lambda's `s3-object-lambda` lists
+no operation either, while the Service Reference's `s3` document lists most S3 object operations as authorized by an
+`s3-object-lambda` action beside their `s3` ones (HeadObject by `s3-object-lambda:GetObject`). The S3 user guide says
+those are the operations a request through an Object Lambda access point makes: "Making requests through Amazon S3
+Object Lambda Access Points works the same as making requests through other access points". So the generators read
+them as `s3-object-lambda` operations, with the operation of each S3 API reference page the Service Authorization
+Reference links one of its actions to that the `s3` document pairs with none (`ListObjectVersions` with
+`s3-object-lambda:ListBucketVersions`, `WriteGetObjectResponse` with `s3-object-lambda:WriteGetObjectResponse`);
+`tools/aws/fetch_s3_object_lambda.py` copies that sentence and those links into
+`tools/aws/sources/s3-object-lambda.json`. A namespace a served client signs one of its operations for is read as
+served too (botocore signs S3's `WriteGetObjectResponse` for `s3-object-lambda`), so the request resources,
+tag-on-create and passed-roles tables read `s3-object-lambda` as well. The action an Object Lambda access point's
+request is checked as when it names a version (`s3-object-lambda:GetObjectVersion`) is not read: no page says a
+`versionId` chooses it, as the S3 required permissions page does for S3's own. What such a request has S3 ask as the
+caller is read too: the user guide says "S3 either invokes Lambda on your behalf, or it delegates the request to the
+supporting access point, depending upon the S3 Object Lambda configuration", and its example policy grants both under
+`aws:CalledVia` `s3-object-lambda.amazonaws.com`, so the request resources table's `recordForwarded` gives each
+operation whose S3 request may be made through an access point (all but WriteGetObjectResponse, the function's answer)
+`lambda:InvokeFunction` on the function the access point's configuration (S3 Control's
+GetAccessPointConfigurationForObjectLambda) names for it, where a transformation names the operation (GetObject,
+HeadObject, ListObjects, ListObjectsV2), and otherwise the operation's own request through the supporting access point
+it names. Floci stores no Object Lambda access point, so nothing checks them yet. An
 operation the Service Reference authorizes as its own name under another namespace is checked as that namespace's
 operation: the IoT Jobs Data plane's `StartCommandExecution` is `iot:StartCommandExecution`, on the command and the
 thing its request names, and Glue's `GetCatalogDiscovery` and `PutCatalogDiscovery` are `aws-catalog:` actions.

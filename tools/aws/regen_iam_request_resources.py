@@ -298,6 +298,13 @@ one the reference lists for the operation, which a rule would read instead: a Re
 Redshift Serverless restore asks KMS to decrypt with the snapshot's key. `forwardedActions` records what the
 reference gives each such action, the type it acts on, that type's ARN format and the `ViaService` key, which
 `--verify` checks against AWS.
+A namespace whose requests have its service ask, as the caller, for what the record of their resource holds, as a
+request through an S3 Object Lambda access point either invokes the function the access point's configuration names
+for the operation or is delegated to its supporting access point, is read from the vendored pages saying so
+(`RECORD_FORWARDED_SOURCES`, `recordForwarded`): the record is the output botocore gives of the operation authorized
+on the namespace's type that holds a member matching each resource the pages' example policy grants under
+`aws:CalledVia`, and the operations a forwarded request is for are those the record's list in the same element names.
+Floci stores no Object Lambda access point, so nothing reads it yet.
 An operation whose request carries a statement its service runs against another service as the caller (Athena's
 `StartQueryExecution`, whose DDL statements Athena runs against the Glue Data Catalog with the caller's identity) is
 also checked, when its service runs the statement, as the requests that statement makes (`statements`). Neither
@@ -465,6 +472,7 @@ import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_access_points
 import fetch_s3express_access_points
+import fetch_s3_object_lambda
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
 import fetch_secretsmanager_required_permissions
@@ -9670,6 +9678,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
     tag_keys = resource_tag_keys(documents, formats)
+    points = access_points(formats, operations, data, namespaces)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -9694,7 +9703,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
         "routes": inference_routes(formats, operations, data, namespaces),
-        "accessPoints": access_points(formats, operations, data, namespaces),
+        "accessPoints": points,
+        "recordForwarded": record_forwarded(documents, operations, namespaces, data, points),
         "unqualified": unqualified,
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
@@ -9712,6 +9722,139 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "operations": operations,
         "unreadActions": unread_actions(documents, operations, *unread_tables()),
     }
+
+
+# RECORD_FORWARDED_SOURCES: namespaces whose requests have their service ask, as the caller, for what the record of the
+# resource they act on holds, each with the vendored pages saying so, read by `record_forwarded`: S3 Object Lambda's
+# (tools/aws/fetch_s3_object_lambda.py).
+RECORD_FORWARDED_SOURCES = {"s3-object-lambda": fetch_s3_object_lambda.OUTPUT}
+RECORD_FORWARDED_FETCHERS = {"s3-object-lambda": fetch_s3_object_lambda}
+
+
+def output_members(model: dict, shape: str, path: str = "", seen: tuple[str, ...] = ()) -> Iterator[tuple[str, dict]]:
+    """Each member of the shape, at any depth, with its path (`Configuration.TransformationConfigurations[].Actions`)
+    and its shape, a list's element after `[]`."""
+    node = model["shapes"][shape]
+    if shape in seen:
+        return
+    if node.get("type") == "list":
+        element = node["member"]["shape"]
+        yield path + "[]", model["shapes"][element]
+        yield from output_members(model, element, path + "[]", seen + (shape,))
+    elif node.get("type") == "structure":
+        for name, member in node.get("members", {}).items():
+            at = f"{path}.{name}" if path else name
+            yield at, model["shapes"][member["shape"]]
+            if model["shapes"][member["shape"]].get("type") in ("structure", "list"):
+                yield from output_members(model, member["shape"], at, seen + (shape,))
+
+
+def record_forwarded(documents: list[dict], operations: dict[str, dict], namespaces: dict[str, list[str]],
+                     data: Path, points: dict[str, dict]) -> dict[str, dict]:
+    """What a request of a namespace in `RECORD_FORWARDED_SOURCES` has its service ask, as the caller, for what the
+    record of the one type the namespace's actions act on (`of`) holds, by operation. The vendored security page says
+    "When you make a request to an Object Lambda Access Point, S3 either invokes Lambda on your behalf, or it delegates
+    the request to the supporting access point, depending upon the S3 Object Lambda configuration", and the policies
+    page grants each of those requests in a statement conditioned on `aws:CalledVia` naming one service, the
+    namespace's (`calledVia`). A request made to one is an operation of the namespace whose own, of the service its
+    requests are delegated to, may be made through an access point (`points`, the table's `accessPoints`): the use
+    page says "Making requests through Amazon S3 Object Lambda Access Points works the same as making requests through
+    other access points", and S3's WriteGetObjectResponse, the function's answer, is made to none.
+    The record is the output of the one operation the Service Reference authorizes as an
+    action on that type whose botocore output has, for each such statement, one member whose pattern the statement's
+    resource matches
+    (`record`, `<client>:<operation>`: S3 Control's GetAccessPointConfigurationForObjectLambda, its
+    `Configuration.SupportingAccessPoint` and each transformation's `ContentTransformation.AwsLambda.FunctionArn`). A
+    statement on a resource of the service the operations are requests of names what the request is delegated through
+    (`delegated`, the operation's own request on it); one on another service's resource names actions the service asks
+    on it (`forwarded`: each action, the one type the reference gives it and the member), only for the operations the
+    list of enum values in the same element of the record names, all of them operations of the namespace (`for`: a
+    transformation's `Actions`), the request being delegated for any other. A statement conditioned on another
+    service than the others, a resource no member or several match, an action the reference does not list or of
+    another namespace than its resource's, and a forwarded member with no one such list fail rather than dropping a
+    request."""
+    by_name = {document["Name"]: document for document in documents}
+    listed = {(sdk["Name"], operation["Name"]): {f"{action['Service']}:{action['Name']}"
+                                                 for action in operation.get("AuthorizedActions") or []}
+              for document in documents for operation in document.get("Operations", [])
+              for sdk in operation.get("SDK") or []}
+    acts = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
+            for document in documents for action in document.get("Actions", [])}
+    found = {}
+    for namespace, source in sorted(RECORD_FORWARDED_SOURCES.items()):
+        own = sorted(operation for operation in operations if namespace_of(operation) == namespace)
+        if namespace not in by_name or not own:
+            continue
+        vendored = json.loads(source.read_text(encoding="utf-8"))
+        services = {tuple(statement["calledVia"]) for statement in vendored["calledVia"]}
+        if not vendored.get("delegation") or len(services) != 1 or len(next(iter(services))) != 1:
+            raise ValueError(f"{source} gives no sentence on what {namespace}'s requests ask as the caller, or its "
+                             f"statements condition aws:CalledVia on {sorted(services)}, not one service")
+        called_via = next(iter(services))[0]
+        kinds = {kind for action in by_name[namespace]["Actions"] for kind in acts[f"{namespace}:{action['Name']}"]}
+        if len(kinds) != 1:
+            raise ValueError(f"{namespace}'s actions act on {sorted(kinds)}, not one type whose record holds what "
+                             f"its requests ask for")
+        of = next(iter(kinds))
+        clients = set(namespaces.get(namespace, []))
+        prefixes = {model["metadata"]["endpointPrefix"] for model in load_models(data, clients).values()}
+        records = []
+        for (client, name), actions in sorted(listed.items()):
+            if not actions or any(acts.get(action) != [of] for action in actions):
+                continue
+            model = load_models(data, {client}).get(client)
+            output = ((model or {}).get("operations", {}).get(name) or {}).get("output")
+            if output is None:
+                continue
+            members = list(output_members(model, output["shape"]))
+            matched = [[path for path, shape in members if shape.get("type") == "string" and shape.get("pattern")
+                        and re.fullmatch(shape["pattern"], statement["resource"])]
+                       for statement in vendored["calledVia"]]
+            if all(len(paths) == 1 for paths in matched):
+                records.append((f"{client}:{name}", members, [paths[0] for paths in matched]))
+        if len(records) != 1:
+            raise ValueError(f"{[record for record, _, _ in records]} are the operations authorized on {of} whose "
+                             f"output holds one member for each resource {source} names, not one")
+        record, members, held = records[0]
+        delegating = {statement["resource"].split(":")[2] for statement in vendored["calledVia"]} & prefixes
+        if len(delegating) != 1:
+            raise ValueError(f"{source} delegates {namespace}'s requests to {sorted(delegating)}, not one service")
+        through = {f"{namespace}:{operation.split(':', 1)[1]}"
+                   for operation in points.get(next(iter(delegating)), {}).get("operations", {})}
+        own = [operation for operation in own if operation in through]
+        delegated, uses = None, []
+        for statement, member in zip(vendored["calledVia"], held):
+            service = statement["resource"].split(":")[2]
+            if service in prefixes:
+                if any(namespace_of(action) != service for action in statement["actions"]) or delegated:
+                    raise ValueError(f"{source} delegates through {statement['resource']} with "
+                                     f"{statement['actions']}, not one statement of its own service's actions")
+                delegated = member
+                continue
+            within = member.rsplit("[]", 1)[0] + "[]" if "[]" in member else None
+            lists = [path for path, shape in members if within and path.startswith(within + ".")
+                     and path.endswith("[]") and shape.get("enum")
+                     and {f"{namespace}:{value}" for value in shape["enum"]} <= set(own)]
+            if len(lists) != 1:
+                raise ValueError(f"{record}'s {member} is in no one list of {namespace}'s operations naming those it "
+                                 f"is used for: {lists}")
+            for action in statement["actions"]:
+                if namespace_of(action) != service or len(acts.get(action, [])) != 1:
+                    raise ValueError(f"{source} has {namespace}'s service ask {action} on {statement['resource']}, "
+                                     f"no action the Service Reference lists on one type of that service")
+                enum = members[[path for path, _ in members].index(lists[0])][1]["enum"]
+                uses.append(({f"{namespace}:{value}" for value in enum},
+                             {"action": action, "type": acts[action][0], "member": member,
+                              "for": lists[0].removesuffix("[]")}))
+        for operation in own:
+            entry = {"of": of, "record": record, "calledVia": called_via}
+            applying = [use for named, use in uses if operation in named]
+            if applying:
+                entry["forwarded"] = applying
+            if delegated:
+                entry["delegated"] = delegated
+            found[operation] = entry
+    return found
 
 
 def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[str]],
@@ -10259,6 +10402,7 @@ def render(document: dict) -> str:
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "accessPoints",
+                "recordForwarded",
                 "unqualified",
                 "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
@@ -11128,17 +11272,21 @@ def verify_path_sources() -> list[str]:
 
 
 def verify_sources(sources: dict[str, Path], fetchers: dict) -> list[str]:
-    """A vendored source whose pages AWS has changed."""
+    """A vendored source whose pages AWS has changed. A fetcher's `fetch_all` gives its pages in the order its `stale`
+    takes them, or by URL, which its `stale` takes whole (`vendored_sources`); a source names its pages as `pages`, or
+    as its `page` and those it `also` reads."""
     untrue: list[str] = []
     for namespace, path in sorted(sources.items()):
         source = json.loads(path.read_text(encoding="utf-8"))
         fetcher = fetchers[namespace]
+        named = source["_source"].get("pages") or [source["_source"]["page"], *source["_source"].get("also", [])]
         try:
-            changed = fetcher.stale(source, *fetcher.fetch_all())
+            pages = fetcher.fetch_all()
+            changed = fetcher.stale(source, pages) if isinstance(pages, dict) else fetcher.stale(source, *pages)
         except (OSError, ValueError) as e:
-            raise OSError(f"could not read {' and '.join(source['_source']['pages'])} ({e})") from e
+            raise OSError(f"could not read {' and '.join(named)} ({e})") from e
         if changed:
-            untrue.append(f"{' and '.join(source['_source']['pages'])} and the pages they link to no longer give what "
+            untrue.append(f"{' and '.join(named)} and the pages they link to no longer give what "
                           f"{path.name} holds for {namespace}: run {source['_source']['fetcher']}")
     return untrue
 
@@ -11262,6 +11410,13 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("inheritedAs differs from AWS Service Reference and the vendored action rows")
         untrue += verify_route_keys(document, documents)
         untrue += verify_forwarded(document, documents)
+        try:
+            if document.get("recordForwarded", {}) != record_forwarded(documents, document["operations"],
+                                                                        document["namespaces"], botocore_data,
+                                                                        document.get("accessPoints", {})):
+                untrue.append("recordForwarded differs from AWS Service Reference, botocore and the vendored pages")
+        except ValueError as e:
+            untrue.append(str(e))
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)
         untrue += verify_api_actions(document, documents)
@@ -11286,6 +11441,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(ATTACHED_TAG_KEY_SOURCES, {"rds": fetch_rds_conditions})
             # A call of its own: S3 has a tag inheritance source too.
             untrue += verify_sources(ACCESS_POINT_SOURCES, ACCESS_POINT_FETCHERS)
+            untrue += verify_sources(RECORD_FORWARDED_SOURCES, RECORD_FORWARDED_FETCHERS)
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(VALUE_SOURCES, VALUE_FETCHERS)
