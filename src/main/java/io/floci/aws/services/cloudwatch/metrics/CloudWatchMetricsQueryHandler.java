@@ -225,7 +225,7 @@ public class CloudWatchMetricsQueryHandler {
         List<CloudWatchMetricsService.MetricDataQuery> queries = parseMetricDataQueries(params);
 
         List<CloudWatchMetricsService.MetricDataResult> results =
-                metricsService.getMetricData(queries, startTime, endTime, region);
+                metricsService.getMetricData(queries, startTime, endTime, params.getFirst("ScanBy"), region);
 
         DateTimeFormatter fmt = DateTimeFormatter.ISO_INSTANT;
         XmlBuilder xml = new XmlBuilder().start("MetricDataResults");

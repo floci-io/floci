@@ -83,6 +83,34 @@ class AwsJsonCborCloudWatchTimestampIntegrationTest {
                         + driftSeconds + "s): " + datapoint);
     }
 
+    @Test
+    void getMetricDataAnswersInTheOrderOfScanBy() throws Exception {
+        String namespace = "CborRpcV2ScanBy-" + System.nanoTime();
+        long older = Instant.now().getEpochSecond() / 60 * 60 - 600;
+        long newer = older + 60;
+        ObjectNode putRequest = JSON.createObjectNode();
+        putRequest.put("Namespace", namespace);
+        ArrayNode metricData = putRequest.putArray("MetricData");
+        metricData.addObject().put("MetricName", "Depth").put("Value", 1.0).put("Timestamp", older);
+        metricData.addObject().put("MetricName", "Depth").put("Value", 2.0).put("Timestamp", newer);
+        rpcV2Call("PutMetricData", putRequest);
+
+        ObjectNode dataRequest = JSON.createObjectNode();
+        dataRequest.put("StartTime", older);
+        dataRequest.put("EndTime", newer + 60);
+        ObjectNode metricStat = dataRequest.putArray("MetricDataQueries").addObject().put("Id", "depth")
+                .putObject("MetricStat").put("Period", 60).put("Stat", "Sum");
+        metricStat.putObject("Metric").put("Namespace", namespace).put("MetricName", "Depth");
+        JsonNode newestFirst = rpcV2Call("GetMetricData", dataRequest).path("MetricDataResults").get(0);
+        JsonNode oldestFirst = rpcV2Call("GetMetricData", dataRequest.put("ScanBy", "TimestampAscending"))
+                .path("MetricDataResults").get(0);
+
+        assertEquals(newer, newestFirst.path("Timestamps").get(0).asLong(), newestFirst.toString());
+        assertEquals(2.0, newestFirst.path("Values").get(0).asDouble(), newestFirst.toString());
+        assertEquals(older, oldestFirst.path("Timestamps").get(0).asLong(), oldestFirst.toString());
+        assertEquals(1.0, oldestFirst.path("Values").get(0).asDouble(), oldestFirst.toString());
+    }
+
     // CloudWatch is awsQueryCompatible: the header keeps the Query code while the body names
     // the model shape, which is what the AWS SDK v2 uses to pick the typed exception.
     @Test

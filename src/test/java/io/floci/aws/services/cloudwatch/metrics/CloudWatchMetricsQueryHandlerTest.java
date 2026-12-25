@@ -687,7 +687,7 @@ class CloudWatchMetricsQueryHandlerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<CloudWatchMetricsService.MetricDataQuery>> captor = ArgumentCaptor.forClass(List.class);
-        verify(metricsService).getMetricData(captor.capture(), any(), any(), eq(REGION));
+        verify(metricsService).getMetricData(captor.capture(), any(), any(), isNull(), eq(REGION));
         assertEquals(List.of("q1", "q3"),
                 captor.getValue().stream().map(CloudWatchMetricsService.MetricDataQuery::id).toList());
         assertEquals(List.of(new Dimension("Queue", "orders")),

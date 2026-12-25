@@ -476,6 +476,9 @@ aws logs put-retention-policy \
 adjacent query windows do not count their shared boundary twice. A whole-second sample
 before a fractional-second `EndTime` remains included.
 
+`GetMetricData` returns the `Timestamps` and `Values` of each result newest first, or oldest
+first when `ScanBy` is `TimestampAscending`.
+
 The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json` or
 `application/x-protobuf`, optionally gzip-compressed. Requests are stored separately from classic
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
