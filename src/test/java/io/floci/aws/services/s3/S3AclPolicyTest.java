@@ -8,23 +8,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class S3AclPolicyTest {
 
+    /** The URI the ACL overview represents the All Users group by, which the other ACL tests share. */
+    static final String ALL_USERS_GROUP_URI = "http://acs.amazonaws.com/groups/global/AllUsers";
     private static final String AUTHENTICATED_USERS_GROUP_URI =
             "http://acs.amazonaws.com/groups/global/AuthenticatedUsers";
 
     @Test
     void parsesGrantFromAccessControlList() {
-        S3AclPolicy policy = parse(acl(groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "READ")));
+        S3AclPolicy policy = parse(acl(groupGrant(ALL_USERS_GROUP_URI, "READ")));
 
         assertEquals(1, policy.grants().size());
         S3AclPolicy.Grant grant = policy.grants().getFirst();
-        assertEquals(S3AclPolicy.ALL_USERS_GROUP_URI, grant.grantee().uri());
+        assertEquals(ALL_USERS_GROUP_URI, grant.grantee().uri());
         assertEquals(S3AclPolicy.Permission.READ, grant.permission());
         assertTrue(grant.admits(false, "s3:GetObject"));
     }
 
     @Test
     void parsesNamespacedAcl() {
-        String grant = groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "FULL_CONTROL");
+        String grant = groupGrant(ALL_USERS_GROUP_URI, "FULL_CONTROL");
         S3AclPolicy policy = parse("""
                 <AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
                   <AccessControlList>
@@ -58,7 +60,7 @@ class S3AclPolicyTest {
 
     @Test
     void ignoresGrantOutsideAccessControlList() {
-        String grant = groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "READ");
+        String grant = groupGrant(ALL_USERS_GROUP_URI, "READ");
         S3AclPolicy policy = parse("""
                 <AccessControlPolicy>
                   <AccessControlList/>
@@ -79,7 +81,7 @@ class S3AclPolicyTest {
 
     @Test
     void mapsUnknownPermission() {
-        S3AclPolicy policy = parse(acl(groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "DELETE")));
+        S3AclPolicy policy = parse(acl(groupGrant(ALL_USERS_GROUP_URI, "DELETE")));
 
         assertEquals(S3AclPolicy.Permission.UNKNOWN, policy.grants().getFirst().permission());
     }
@@ -117,7 +119,7 @@ class S3AclPolicyTest {
     @Test
     void theGrantsToThePublicGroupsAreLeftOutOfTheEnforcedAcl() {
         String owner = canonicalUserGrant("owner-id", "FULL_CONTROL");
-        String acl = acl(owner, groupGrant(S3AclPolicy.ALL_USERS_GROUP_URI, "READ"),
+        String acl = acl(owner, groupGrant(ALL_USERS_GROUP_URI, "READ"),
                 groupGrant(AUTHENTICATED_USERS_GROUP_URI, "WRITE"));
 
         S3AclPolicy enforced = parse(S3AclPolicy.withoutPublicGroupGrants(acl));

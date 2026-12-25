@@ -253,11 +253,42 @@ public final class IamAuthorizedActions {
      * ({@code object}), those its grantee may take only to create a new object ({@code newObjectsOnly}), the
      * overview's WRITE on a bucket allowing "deletions and overwrites" only to "the bucket and object owners of
      * existing objects", and those of the deletions it allows them ({@code ownersOnly}), which the API reference's
-     * DeleteObject page says every deletion of an object needs.
+     * DeleteObject page says every deletion of an object needs; the grants of the ACL S3 creates with a resource
+     * ({@code defaultAcl}), each canned ACL's ({@code canned}), and the predefined groups a grant to which admits an
+     * unsigned request ({@code unsignedGroups}).
      */
     record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly,
-                     Set<String> ownersOnly) {
-        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of(), Set.of());
+                     Set<String> ownersOnly, List<AclGrant> defaultAcl, Map<String, CannedAcl> canned,
+                     Set<String> unsignedGroups) {
+        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of(), Set.of(), List.of(), Map.of(),
+                Set.of());
+    }
+
+    /**
+     * A grant the S3 user guide's ACL overview gives a default or canned ACL: to the predefined group whose URI is
+     * {@code value} ({@code kind} "group"), to an owner ("owner": of the resource itself where {@code value} is empty,
+     * else of the bucket or of the object it names), or to a grantee the page names and gives no ID for ("named":
+     * "Amazon EC2"), with the ACL permissions it gets.
+     */
+    public record AclGrant(String kind, String value, List<String> permissions) {
+        public boolean toGroup() {
+            return "group".equals(kind);
+        }
+
+        public boolean toOwner() {
+            return "owner".equals(kind);
+        }
+
+        public boolean toBucketOwner() {
+            return toOwner() && "bucket".equals(value);
+        }
+    }
+
+    /**
+     * A canned ACL of the S3 user guide's ACL overview: the grants it adds to the default ACL, and the kinds of
+     * resource ("bucket", "object") whose creation the overview says S3 ignores it for.
+     */
+    public record CannedAcl(List<AclGrant> grants, Set<String> ignoredCreating) {
     }
 
     /**
@@ -1256,6 +1287,54 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The grants of the ACL S3 creates with a resource, as the S3 user guide's ACL overview says: "a default ACL that
+     * grants the resource owner full control over the resource".
+     */
+    public static List<AclGrant> defaultAclGrants() {
+        return Holder.TABLE.aclGrants().defaultAcl();
+    }
+
+    /**
+     * The canned ACL {@code name} of the S3 user guide's ACL overview, whose grants S3 adds to the default ACL ("it
+     * adds the predefined grants to the ACL of the resource"); none for a name the overview does not give.
+     */
+    public static Optional<CannedAcl> cannedAcl(String name) {
+        return name == null ? Optional.empty() : Optional.ofNullable(Holder.TABLE.aclGrants().canned().get(name));
+    }
+
+    /**
+     * Whether a grant to the predefined group whose URI is {@code uri} admits an unsigned request, as the S3 user
+     * guide's ACL overview describes the group: the All Users group's "The requests can be signed (authenticated) or
+     * unsigned (anonymous)", not the Authenticated Users group's "However, all requests must be signed
+     * (authenticated)".
+     */
+    public static boolean aclGroupAdmitsUnsigned(String uri) {
+        return uri != null && Holder.TABLE.aclGrants().unsignedGroups().contains(uri);
+    }
+
+    /**
+     * Whether a grant of the ACL permission {@code held} admits all a grant of {@code permission} does, on a bucket and
+     * on an object, as the S3 user guide's ACL overview maps both to access policy permissions: FULL_CONTROL holds
+     * READ's.
+     */
+    public static boolean aclPermissionCovers(String held, String permission) {
+        AclGrants grants = Holder.TABLE.aclGrants();
+        return grants.bucket().containsKey(held) && grants.bucket().containsKey(permission)
+                && grants.bucket().get(held).containsAll(grants.bucket().get(permission))
+                && grants.object().getOrDefault(held, Set.of()).containsAll(
+                        grants.object().getOrDefault(permission, Set.of()));
+    }
+
+    /**
+     * Whether a grant on an object admits {@code action} for some ACL permission, as the S3 user guide's ACL overview
+     * maps the permissions to access policy permissions: {@code s3:GetObject} of READ, {@code s3:PutObjectAcl} of
+     * WRITE_ACP; not {@code s3:DeleteObject}, which only a grant on the bucket admits.
+     */
+    public static boolean aclObjectGrantAdmits(String action) {
+        return Holder.TABLE.aclGrants().object().values().stream().anyMatch(actions -> actions.contains(action));
+    }
+
+    /**
      * Whether an ACL grant admits its grantee to {@code action} only on an object already stored that it owns, as the
      * bucket's owner or the object's: {@code s3:DeleteObject}, which the API reference's DeleteObject page says every
      * deletion of an object needs ("you must always have the s3:DeleteObject permission"), of the grant the ACL
@@ -2155,7 +2234,41 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, no action a grant "
                     + "admits to create new objects only, or none it admits only to the owners of an object");
         }
-        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly, ownersOnly);
+        Set<String> groups = new HashSet<>();
+        Set<String> unsignedGroups = new HashSet<>();
+        grants.path("groups").properties().forEach(group -> {
+            groups.add(group.getKey());
+            if (group.getValue().path("unsigned").asBoolean(false)) {
+                unsignedGroups.add(group.getKey());
+            }
+        });
+        List<AclGrant> defaultAcl = aclGrantList(grants.path("defaultAcl"), bucket.keySet(), groups);
+        Map<String, CannedAcl> canned = new LinkedHashMap<>();
+        grants.path("canned").properties().forEach(acl -> canned.put(acl.getKey(), new CannedAcl(
+                aclGrantList(acl.getValue().path("grants"), bucket.keySet(), groups),
+                Set.copyOf(texts(acl.getValue().path("ignoredCreating"))))));
+        if (defaultAcl.isEmpty() || canned.isEmpty()
+                || canned.values().stream().anyMatch(acl -> acl.grants().isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no grant of the default ACL, no canned ACL, or a "
+                    + "canned ACL adding no grant");
+        }
+        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly, ownersOnly, defaultAcl,
+                Map.copyOf(canned), Set.copyOf(unsignedGroups));
+    }
+
+    private static List<AclGrant> aclGrantList(JsonNode grants, Set<String> permissions, Set<String> groups) {
+        List<AclGrant> found = new ArrayList<>();
+        grants.forEach(grant -> {
+            List<String> given = texts(grant.path("permissions"));
+            List<String> kinds = Stream.of("group", "owner", "named").filter(grant::has).toList();
+            if (kinds.size() != 1 || given.isEmpty() || !permissions.containsAll(given)
+                    || grant.has("group") && !groups.contains(JsonNodes.asText(grant.path("group"), ""))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives an ACL grant to " + kinds + " of " + given
+                        + ", not one grantee given permissions the ACL overview maps");
+            }
+            found.add(new AclGrant(kinds.get(0), JsonNodes.asText(grant.path(kinds.get(0)), ""), given));
+        });
+        return List.copyOf(found);
     }
 
     private static List<String> postObject(JsonNode actions) {

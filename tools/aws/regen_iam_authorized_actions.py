@@ -1389,12 +1389,44 @@ def post_object_tagging_header(source: dict | None) -> str | None:
     return tagging.get("header") if tagging else None
 
 
+def _acl_grant_well_formed(grant, permissions: dict, groups: dict) -> bool:
+    """Whether `grant` gives one grantee, a predefined group of `groups`, an owner or a named one, permissions of
+    `permissions`."""
+    if not isinstance(grant, dict) or len(set(grant) & {"group", "owner", "named"}) != 1 \
+            or not set(grant) <= {"group", "owner", "named", "permissions"}:
+        return False
+    given = grant.get("permissions")
+    return isinstance(given, list) and bool(given) and all(permission in permissions for permission in given) \
+        and ("group" not in grant or grant["group"] in groups) \
+        and ("owner" not in grant or grant["owner"] in {"", "bucket", "object"}) \
+        and ("named" not in grant or isinstance(grant["named"], str) and bool(grant["named"]))
+
+
 def _acl_grants_well_formed(grants) -> bool:
     """Whether `grants` is each ACL permission's actions on a bucket and on an object, a non-empty list of actions
     that create new objects only, every action one of the permissions maps to, and a non-empty list of actions the
-    grant creating new objects admits only to the owners of an existing object."""
-    if not isinstance(grants, dict) or set(grants) != {"permissions", "newObjectsOnly", "ownersOnly"}:
+    grant creating new objects admits only to the owners of an existing object; the default ACL's grants, each canned
+    ACL's kinds and grants, and what a grant to each predefined group admits."""
+    if not isinstance(grants, dict) or set(grants) != {"permissions", "newObjectsOnly", "ownersOnly", "defaultAcl",
+                                                       "canned", "groups"}:
         return False
+    groups, permissions, canned = grants["groups"], grants["permissions"], grants["canned"]
+    if not isinstance(groups, dict) or not isinstance(permissions, dict) or not all(
+            isinstance(said, dict) and set(said) <= {"unsigned"} and isinstance(said.get("unsigned", False), bool)
+            for said in groups.values()):
+        return False
+    if not isinstance(grants["defaultAcl"], list) or not grants["defaultAcl"] or not all(
+            _acl_grant_well_formed(grant, permissions, groups) for grant in grants["defaultAcl"]) \
+            or not isinstance(canned, dict) or not canned:
+        return False
+    for acl in canned.values():
+        if not isinstance(acl, dict) or not set(acl) <= {"on", "grants", "ignoredCreating"} \
+                or not isinstance(acl.get("on"), list) or not acl["on"] \
+                or not isinstance(acl.get("ignoredCreating", []), list) \
+                or not all(kind in {"bucket", "object"} for kind in acl["on"] + acl.get("ignoredCreating", [])) \
+                or not isinstance(acl.get("grants"), list) or not acl["grants"] \
+                or not all(_acl_grant_well_formed(grant, permissions, groups) for grant in acl["grants"]):
+            return False
     permissions, new_objects_only = grants["permissions"], grants["newObjectsOnly"]
     owners_only = grants["ownersOnly"]
     if not isinstance(permissions, dict) or not permissions or not isinstance(new_objects_only, list) \
@@ -1413,6 +1445,100 @@ def _acl_grants_well_formed(grants) -> bool:
     return all(action in mapped for action in new_objects_only)
 
 
+# A sentence of the canned ACL table's "Permissions added to ACL" giving a grantee permissions: "Owner gets
+# FULL_CONTROL", "The LogDelivery group gets WRITE and READ_ACP permissions on the bucket", "Both the object owner and
+# the bucket owner get FULL_CONTROL over the object".
+CANNED_GRANT_RE = re.compile(r"^(?P<grantee>.+?) gets? (?P<permissions>[A-Z][A-Z_]*(?:(?:,| and) [A-Z][A-Z_]*)*)"
+                             r"(?![A-Za-z_])")
+# A grantee the table names as a predefined group, by the last part of the URI it is represented by: "The AllUsers
+# group (see Who is a grantee?)".
+CANNED_GROUP_RE = re.compile(r"^The (?P<group>[A-Za-z]+) group\b")
+# An owner the table names, of the resource or of the kind of resource the word before it names: "Owner", "Object
+# owner", "the bucket owner".
+CANNED_OWNER_RE = re.compile(r"\b(?:(?P<kind>[A-Za-z]+) )?owner\b", re.IGNORECASE)
+# A sentence of a canned ACL's row saying S3 ignores it where a kind of resource is created with it.
+CANNED_IGNORED_RE = re.compile(r"^If you specify this canned ACL when creating an? (?P<kind>[a-z]+), Amazon S3 "
+                               r"ignores it\.$")
+# What a predefined group's sentences say of the requests a grant to it admits: "However, all requests must be signed
+# (authenticated)", "The requests can be signed (authenticated) or unsigned (anonymous)".
+GROUP_SIGNED_RE = re.compile(r"\brequests (?P<modal>must|can) be signed \(authenticated\)"
+                             r"(?P<unsigned> or unsigned \(anonymous\))?")
+
+
+def acl_groups(source: dict) -> dict[str, dict]:
+    """By the URI of each predefined group of the S3 user guide's ACL overview, whether a grant to the group admits an
+    unsigned request (`unsigned`), as the sentences describing it say: the Authenticated Users group's "However, all
+    requests must be signed (authenticated)", the All Users group's "The requests can be signed (authenticated) or
+    unsigned (anonymous)"; nothing for a group they say neither of (the Log Delivery group). A group they say it of
+    twice fails the generation, and so do groups of which none is said to admit unsigned requests, or none to need
+    them signed: a reworded sentence would otherwise read as saying nothing of its group."""
+    found = {}
+    for group in source["groups"]:
+        said = [match for sentence in group["sentences"] if (match := GROUP_SIGNED_RE.search(sentence))]
+        if len(said) > 1:
+            raise ValueError(f"the S3 ACL overview says {len(said)} times what requests a grant to the "
+                             f"{group['group']} admits, not once")
+        found[group["uri"]] = ({"unsigned": said[0].group("modal") == "can" and bool(said[0].group("unsigned"))}
+                               if said else {})
+    for unsigned in (True, False):
+        if not any(said.get("unsigned") is unsigned for said in found.values()):
+            raise ValueError(f"the S3 ACL overview says of no predefined group that a grant to it admits "
+                             f"{'unsigned' if unsigned else 'only signed'} requests: its wording changed")
+    return dict(sorted(found.items()))
+
+
+def canned_acls(source: dict, permissions: set[str], kinds: list[str], groups: dict[str, dict]) -> dict[str, dict]:
+    """Each canned ACL of the S3 user guide's ACL overview: the kinds of resource its row says it applies to (`on`, of
+    those the mapping table has a column for), the grants of its "Permissions added to ACL" (`grants`), each to a
+    predefined group, by the URI whose last part the row names the group by (`group`), to an owner (`owner`: of the
+    kind of resource the row names before "owner", or of the resource itself, ""), or to a grantee the row names and
+    the page gives no ID for (`named`: "Amazon EC2"), with the permissions of the mapping table it gets; and the kinds
+    of resource whose creation it says S3 ignores it for (`ignoredCreating`). The page says "When Amazon S3 receives a
+    request with a canned ACL in the request, it adds the predefined grants to the ACL of the resource", the default
+    ACL (`defaultAcl`). A permission the mapping table does not map, a group no URI is represented by, a sentence
+    naming a permission it maps that reads as no grant, and a row applying to no kind or adding no grant fail the
+    generation."""
+    found = {}
+    for row in source["rows"]:
+        on = [kind for kind in kinds if re.search(rf"\b{kind}\b", row["appliesTo"], re.IGNORECASE)]
+        grants, ignored = [], []
+        for sentence in row["permissions"]:
+            ignoring = CANNED_IGNORED_RE.match(sentence)
+            if ignoring is not None and ignoring.group("kind") in kinds:
+                ignored.append(ignoring.group("kind"))
+                continue
+            granted = CANNED_GRANT_RE.match(sentence)
+            if granted is None:
+                named = sorted(set(re.findall(r"[A-Z][A-Z_]*", sentence)) & permissions)
+                if named:
+                    raise ValueError(f"the S3 ACL overview's {row['acl']} canned ACL names {named} in "
+                                     f"{sentence!r}, which reads as no grant: its wording changed")
+                continue
+            given = re.findall(r"[A-Z][A-Z_]*", granted.group("permissions"))
+            if any(permission not in permissions for permission in given):
+                raise ValueError(f"the S3 ACL overview's {row['acl']} canned ACL grants {given}, which its mapping "
+                                 f"table does not map to access policy permissions")
+            grantee = granted.group("grantee")
+            group = CANNED_GROUP_RE.match(grantee)
+            owners = [match.group("kind") or "" for match in CANNED_OWNER_RE.finditer(grantee)]
+            if group is not None:
+                uris = [uri for uri in groups if uri.rsplit("/", 1)[-1] == group.group("group")]
+                if len(uris) != 1:
+                    raise ValueError(f"the S3 ACL overview's {row['acl']} canned ACL grants the "
+                                     f"{group.group('group')} group, which {len(uris)} predefined groups' URIs name")
+                grants.append({"group": uris[0], "permissions": given})
+            elif owners:
+                grants += [{"owner": kind.lower() if kind.lower() in kinds else "", "permissions": given}
+                           for kind in owners]
+            else:
+                grants.append({"named": grantee, "permissions": given})
+        if not on or not grants:
+            raise ValueError(f"the S3 ACL overview's {row['acl']} canned ACL applies to {on} and adds {grants}, not a "
+                             f"grant to a kind of resource")
+        found[row["acl"]] = {"on": on, "grants": grants, **({"ignoredCreating": ignored} if ignored else {})}
+    return found
+
+
 def acl_grants(documents: list[dict], source: dict | None) -> dict:
     """What an ACL grant admits its grantee to, from the S3 user guide's ACL overview: the actions each ACL permission
     maps to when granted on a bucket and on an object (`permissions`), spelled as the reference lists them, and those
@@ -1421,8 +1547,11 @@ def acl_grants(documents: list[dict], source: dict | None) -> dict:
     allows deletions and overwrites of those objects" (WRITE on a bucket), and those the grant admits only to the
     owners of an existing object (`ownersOnly`): the actions of its deletions, which the DeleteObject page says every
     deletion of an object needs ("you must always have the s3:DeleteObject permission"), its overwrites being the
-    creating actions again. Empty where the reference gives no document of their namespace; an action the reference
-    does not list fails the generation, and so does a create-only grant mapped to no action or given no deletion."""
+    creating actions again. The overview also gives the ACL S3 creates with a resource, "a default ACL that grants the
+    resource owner full control over the resource", as the permissions its sample grants the owner (`defaultAcl`),
+    each canned ACL's grants (`canned`, `canned_acls`) and what a grant to each predefined group admits (`groups`,
+    `acl_groups`). Empty where the reference gives no document of their namespace; an action the reference does not
+    list fails the generation, and so does a create-only grant mapped to no action or given no deletion."""
     if not source:
         return {}
     documents_by_name = {document.get("Name"): document for document in documents}
@@ -1453,7 +1582,11 @@ def acl_grants(documents: list[dict], source: dict | None) -> dict:
     if not owners_only:
         raise ValueError(f"the S3 ACL overview says a {grant['permission']} grant on a {grant['on']} allows its owners "
                          f"deletions, for which the vendored file names no action")
-    return {"permissions": permissions, "newObjectsOnly": new_objects_only, "ownersOnly": sorted(owners_only)}
+    kinds = sorted({on for columns in source["aclPermissions"].values() for on in columns})
+    groups = acl_groups(source["predefinedGroups"])
+    return {"permissions": permissions, "newObjectsOnly": new_objects_only, "ownersOnly": sorted(owners_only),
+            "defaultAcl": [{"owner": "", "permissions": source["defaultAcl"]["owner"]}],
+            "canned": canned_acls(source["cannedAcls"], set(permissions), kinds, groups), "groups": groups}
 
 
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:

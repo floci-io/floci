@@ -42,6 +42,37 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
     }
 
+    /**
+     * The S3 user guide's ACL overview gives the default ACL as the owner's full control, each canned ACL's grants as
+     * its table does ("The AllUsers group ... gets READ access", "Bucket owner gets READ access. If you specify this
+     * canned ACL when creating a bucket, Amazon S3 ignores it."), and the All Users group, not the Authenticated Users
+     * group, as admitting unsigned requests.
+     */
+    @Test
+    void cannedAclsAndPredefinedGroupsAreAsTheAclOverviewGivesThem() {
+        String allUsers = "http://acs.amazonaws.com/groups/global/AllUsers";
+        assertEquals(List.of(new IamAuthorizedActions.AclGrant("owner", "", List.of("FULL_CONTROL"))),
+                IamAuthorizedActions.defaultAclGrants());
+        assertEquals(List.of(new IamAuthorizedActions.AclGrant("owner", "", List.of("FULL_CONTROL")),
+                        new IamAuthorizedActions.AclGrant("group", allUsers, List.of("READ"))),
+                IamAuthorizedActions.cannedAcl("public-read").orElseThrow().grants());
+        IamAuthorizedActions.CannedAcl bucketOwnerRead = IamAuthorizedActions.cannedAcl("bucket-owner-read")
+                .orElseThrow();
+        assertTrue(bucketOwnerRead.grants().get(1).toBucketOwner());
+        assertEquals(Set.of("bucket"), bucketOwnerRead.ignoredCreating());
+        assertEquals(Set.of(), IamAuthorizedActions.cannedAcl("public-read").orElseThrow().ignoredCreating());
+        assertEquals(Optional.empty(), IamAuthorizedActions.cannedAcl("public-write"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.cannedAcl(null));
+        assertTrue(IamAuthorizedActions.aclGroupAdmitsUnsigned(allUsers));
+        assertFalse(IamAuthorizedActions.aclGroupAdmitsUnsigned(
+                "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"));
+        assertFalse(IamAuthorizedActions.aclGroupAdmitsUnsigned(null));
+        assertTrue(IamAuthorizedActions.aclPermissionCovers("FULL_CONTROL", "READ"));
+        assertTrue(IamAuthorizedActions.aclPermissionCovers("READ", "READ"));
+        assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "FULL_CONTROL"));
+        assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "WRITE"));
+    }
+
     @Test
     void batchOperationsAreAuthorizedAsTheirSingleItemAction() {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessageBatch"));
@@ -641,6 +672,19 @@ class IamAuthorizedActionsTest {
         assertTrue(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObject"));
         assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObjectVersion"));
         assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:PutObject"));
+    }
+
+    /**
+     * The file gives the actions a grant on an object admits for some permission: reading the object and its ACL, and
+     * writing its ACL; no deletion, which only a grant on the bucket admits.
+     */
+    @Test
+    void theFileGivesTheActionsAGrantOnAnObjectAdmits() {
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:GetObject"));
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:GetObjectVersionAcl"));
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:PutObjectAcl"));
+        assertFalse(IamAuthorizedActions.aclObjectGrantAdmits("s3:DeleteObject"));
+        assertFalse(IamAuthorizedActions.aclObjectGrantAdmits("s3:PutObject"));
     }
 
     @Test

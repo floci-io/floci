@@ -3410,9 +3410,47 @@ def test_the_vendored_post_object_source_serves_a_post_as_put_object():
     assert r.post_object_fields(documents, source) == "s3:PutObject"
 
 
+ALL_USERS = "http://acs.amazonaws.com/groups/global/AllUsers"
+AUTHENTICATED_USERS = "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"
+LOG_DELIVERY = "http://acs.amazonaws.com/groups/s3/LogDelivery"
 ACL_GRANTS_SOURCE = {**POST_OBJECT_SOURCE, "newObjectsOnly": {
     "permission": "WRITE", "on": "bucket", "sentence": "Allows grantee to create new objects",
-    "deletions": {"sentence": "To delete an object", "actions": ["s3:DeleteObject"]}}}
+    "deletions": {"sentence": "To delete an object", "actions": ["s3:DeleteObject"]}},
+    "defaultAcl": {"sentence": "When you create a bucket or an object, Amazon S3 creates a default ACL",
+                   "owner": ["WRITE"]},
+    "cannedAcls": {"sentence": "it adds the predefined grants to the ACL of the resource.", "rows": [
+        {"acl": "public-read", "appliesTo": "Bucket and object",
+         "permissions": ["Owner gets WRITE.", "The AllUsers group (see Who is a grantee?) gets READ access."]},
+        {"acl": "aws-exec-read", "appliesTo": "Bucket and object",
+         "permissions": ["Owner gets WRITE.",
+                         "Amazon EC2 gets READ access to GET an Amazon Machine Image (AMI) bundle from Amazon S3."]},
+        {"acl": "bucket-owner-full-control", "appliesTo": "Object",
+         "permissions": ["Both the object owner and the bucket owner get WRITE over the object.",
+                         "If you specify this canned ACL when creating a bucket, Amazon S3 ignores it."]},
+        {"acl": "log-delivery-write", "appliesTo": "Bucket ",
+         "permissions": ["The LogDelivery group gets WRITE and READ permissions on the bucket."]}]},
+    "predefinedGroups": {"sentence": "Amazon S3 provides the following predefined groups:", "groups": [
+        {"group": "Authenticated Users group", "uri": AUTHENTICATED_USERS,
+         "sentences": ["This group represents all AWS accounts.",
+                       "However, all requests must be signed (authenticated)."]},
+        {"group": "All Users group", "uri": ALL_USERS,
+         "sentences": ["The requests can be signed (authenticated) or unsigned (anonymous)."]},
+        {"group": "Log Delivery group", "uri": LOG_DELIVERY,
+         "sentences": ["WRITE permission on a bucket enables this group to write server access logs to the bucket."]}]}}
+ACL_GRANTS_READ = {
+    "defaultAcl": [{"owner": "", "permissions": ["WRITE"]}],
+    "canned": {"public-read": {"on": ["bucket", "object"], "grants": [{"owner": "", "permissions": ["WRITE"]},
+                                                                      {"group": ALL_USERS, "permissions": ["READ"]}]},
+               "aws-exec-read": {"on": ["bucket", "object"],
+                                 "grants": [{"owner": "", "permissions": ["WRITE"]},
+                                            {"named": "Amazon EC2", "permissions": ["READ"]}]},
+               "bucket-owner-full-control": {"on": ["object"],
+                                             "grants": [{"owner": "object", "permissions": ["WRITE"]},
+                                                        {"owner": "bucket", "permissions": ["WRITE"]}],
+                                             "ignoredCreating": ["bucket"]},
+               "log-delivery-write": {"on": ["bucket"],
+                                      "grants": [{"group": LOG_DELIVERY, "permissions": ["WRITE", "READ"]}]}},
+    "groups": {ALL_USERS: {"unsigned": True}, AUTHENTICATED_USERS: {"unsigned": False}, LOG_DELIVERY: {}}}
 ACL_GRANTS_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "PutObject"}, {"Name": "ListBucket"},
                                                    {"Name": "GetObject"}, {"Name": "DeleteObject"}],
                          "Operations": []}]
@@ -3422,7 +3460,7 @@ def test_an_acl_grant_admits_the_actions_its_permission_maps_to_and_writes_new_o
     found = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE)
     assert found == {"permissions": {"READ": {"bucket": ["s3:ListBucket"], "object": ["s3:GetObject"]},
                                      "WRITE": {"bucket": ["s3:PutObject"], "object": []}},
-                     "newObjectsOnly": ["s3:PutObject"], "ownersOnly": ["s3:DeleteObject"]}
+                     "newObjectsOnly": ["s3:PutObject"], "ownersOnly": ["s3:DeleteObject"], **ACL_GRANTS_READ}
     document = anchored()
     document["aclGrants"] = found
     assert r.validate(document, []) == []
@@ -3433,6 +3471,71 @@ def test_an_acl_grant_admits_the_actions_its_permission_maps_to_and_writes_new_o
     document["aclGrants"] = {key: value for key, value in found.items() if key != "ownersOnly"}
     assert any("aclGrants" in problem for problem in r.validate(document, []))
     assert r.acl_grants([{"Name": "sqs", "Actions": [], "Operations": []}], ACL_GRANTS_SOURCE) == {}
+
+
+def test_a_default_or_canned_acl_grant_not_one_grantee_given_mapped_permissions_is_not_well_formed():
+    found = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE)
+    document = anchored()
+    for broken in ({**found, "defaultAcl": []},
+                   {**found, "defaultAcl": [{"owner": "", "permissions": ["OWN"]}]},
+                   {**found, "defaultAcl": [{"owner": "", "group": ALL_USERS, "permissions": ["READ"]}]},
+                   {**found, "canned": {"private": {"on": ["bucket"], "grants": [{"group": "elsewhere",
+                                                                                  "permissions": ["READ"]}]}}},
+                   {**found, "canned": {"private": {"on": ["account"], "grants": found["defaultAcl"]}}},
+                   {**found, "groups": {ALL_USERS: {"unsigned": "yes"}}},
+                   {**found, "canned": {"private": {"on": ["bucket"], "grants": found["defaultAcl"],
+                                                    "ignoredCreating": "bucket"}}},
+                   {key: value for key, value in found.items() if key != "groups"}):
+        document["aclGrants"] = broken
+        assert any("aclGrants" in problem for problem in r.validate(document, [])), broken
+
+
+def test_a_predefined_group_admits_an_unsigned_request_only_where_its_sentences_say_it_can_be_unsigned():
+    assert r.acl_groups(ACL_GRANTS_SOURCE["predefinedGroups"]) == ACL_GRANTS_READ["groups"]
+    said = {"groups": [{"group": "Twice group", "uri": "urn:twice",
+                        "sentences": ["All requests must be signed (authenticated).",
+                                      "The requests can be signed (authenticated) or unsigned (anonymous)."]}]}
+    with pytest.raises(ValueError, match="says 2 times what requests a grant to the Twice group admits"):
+        r.acl_groups(said)
+
+
+@pytest.mark.parametrize("uri, unsaid", [(ALL_USERS, "unsigned"), (AUTHENTICATED_USERS, "only signed")])
+def test_predefined_groups_none_of_which_reads_as_admitting_unsigned_or_only_signed_requests_are_refused(uri, unsaid):
+    groups = [{**group, "sentences": [sentence.replace("requests", "calls") for sentence in group["sentences"]]}
+              if group["uri"] == uri else group for group in ACL_GRANTS_SOURCE["predefinedGroups"]["groups"]]
+    with pytest.raises(ValueError, match=f"admits {unsaid} requests"):
+        r.acl_groups({**ACL_GRANTS_SOURCE["predefinedGroups"], "groups": groups})
+
+
+@pytest.mark.parametrize("row, message", [
+    ({"acl": "x", "appliesTo": "Object", "permissions": ["Owner gets OWN."]}, "does not map to access policy"),
+    ({"acl": "x", "appliesTo": "Object", "permissions": ["The Nobody group gets READ."]}, "which 0 predefined groups"),
+    ({"acl": "x", "appliesTo": "Account", "permissions": ["Owner gets READ."]}, r"applies to \[\]"),
+    ({"acl": "x", "appliesTo": "Object", "permissions": ["Nobody is granted anything."]}, r"adds \[\]"),
+    ({"acl": "x", "appliesTo": "Object",
+      "permissions": ["Owner gets WRITE.", "The AllUsers group is given READ access."]},
+     r"names \['READ'\] in .* which reads as no grant"),
+])
+def test_a_canned_acl_granting_an_unmapped_permission_or_an_unknown_group_or_nothing_is_refused(row, message):
+    groups = r.acl_groups(ACL_GRANTS_SOURCE["predefinedGroups"])
+    with pytest.raises(ValueError, match=message):
+        r.canned_acls({"rows": [row]}, {"READ", "WRITE"}, ["bucket", "object"], groups)
+
+
+def test_the_vendored_canned_acls_grant_as_the_overview_table_says():
+    grants = r.load_s3_post_object_permissions()
+    names = sorted({action.split(":")[1] for columns in grants["aclPermissions"].values()
+                    for actions in columns.values() for action in actions})
+    documents = [{"Name": "s3", "Actions": [{"Name": name} for name in names + ["DeleteObject"]], "Operations": []}]
+    found = r.acl_grants(documents, grants)
+    assert found["defaultAcl"] == [{"owner": "", "permissions": ["FULL_CONTROL"]}]
+    assert found["canned"]["public-read-write"]["grants"][1] == {"group": ALL_USERS, "permissions": ["READ", "WRITE"]}
+    assert found["canned"]["bucket-owner-read"] == {
+        "on": ["object"], "grants": [{"owner": "object", "permissions": ["FULL_CONTROL"]},
+                                     {"owner": "bucket", "permissions": ["READ"]}], "ignoredCreating": ["bucket"]}
+    assert found["canned"]["log-delivery-write"]["grants"] == [{"group": LOG_DELIVERY,
+                                                                "permissions": ["WRITE", "READ_ACP"]}]
+    assert found["groups"] == ACL_GRANTS_READ["groups"]
 
 
 def test_an_acl_grant_naming_an_unlisted_action_or_a_create_only_grant_mapped_to_nothing_is_refused():
