@@ -4,6 +4,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.Response;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -12,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -87,6 +90,17 @@ public final class CloudWatchTestRequests {
                 : refused.xmlPath().getString("ErrorResponse.Error.Code"));
         assertEquals(message, json ? refused.jsonPath().getString("message")
                 : refused.xmlPath().getString("ErrorResponse.Error.Message"));
+    }
+
+    /** The texts of the members of the {@code list} inside {@code result}, an element of a Query response. */
+    static List<String> members(Element result, String list) {
+        NodeList members = ((Element) result.getElementsByTagNameNS("*", list).item(0))
+                .getElementsByTagNameNS("*", "member");
+        List<String> texts = new ArrayList<>();
+        for (int index = 0; index < members.getLength(); index++) {
+            texts.add(members.item(index).getTextContent());
+        }
+        return texts;
     }
 
     static MultivaluedMap<String, String> toQuery(JsonNode value) {

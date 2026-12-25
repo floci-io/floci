@@ -98,6 +98,8 @@ public class CloudWatchMetricsService implements Resettable {
     /** The most StateReasonData can hold, in Unicode code points as SetAlarmState's length check counts them. */
     private static final int MAX_STATE_REASON_DATA = 4000;
     private static final int LIST_METRICS_PAGE_SIZE = 500;
+    /** The datapoints one GetMetricData page holds when {@code MaxDatapoints} is omitted, and at most. */
+    private static final int MAX_DATAPOINTS = 100_800;
     private static final int DESCRIBE_ALARMS_PAGE_SIZE = 50;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
             .changeDefaultPropertyInclusion(incl -> incl.withContentInclusion(JsonInclude.Include.NON_NULL).withValueInclusion(JsonInclude.Include.NON_NULL))
@@ -378,15 +380,18 @@ public class CloudWatchMetricsService implements Resettable {
     public PaginatedResult<MetricIdentity> listMetricsPage(String namespace, String metricName,
                                                             List<Dimension> dimensions, String nextToken,
                                                             String region) {
-        String accountId = metricStore instanceof AccountAwareStorageBackend<?> aware
-                ? aware.accountId() : regionResolver.getAccountId();
         ArrayNode scope = MAPPER.createArrayNode();
-        scope.add(accountId).add(region).add(namespace).add(metricName);
+        scope.add(accountId()).add(region).add(namespace).add(metricName);
         appendMetricDimensions(scope, dimensions);
         return Pagination.paginate(listMetrics(namespace, metricName, dimensions, region),
                 CloudWatchMetricsService::metricCursor, LIST_METRICS_PAGE_SIZE, nextToken,
                 "cloudwatch-list-metrics-" + Digests.sha256Hex(scope.toString()),
                 token -> CloudWatchMetricsException.invalidParameterValue("Invalid NextToken."));
+    }
+
+    private String accountId() {
+        return metricStore instanceof AccountAwareStorageBackend<?> aware
+                ? aware.accountId() : regionResolver.getAccountId();
     }
 
     static String metricCursor(MetricIdentity metric) {
@@ -635,28 +640,87 @@ public class CloudWatchMetricsService implements Resettable {
     }
 
     /**
-     * Each query's result with its datapoints in the order {@code scanBy} names: newest first for
-     * {@code TimestampDescending}, which is also the default when it is null, oldest first for
-     * {@code TimestampAscending}.
+     * One page of {@code GetMetricData}: at most {@code maxDatapoints} datapoints over all queries together, taken in
+     * the order {@code scanBy} names, newest first for {@code TimestampDescending} and when it is null, oldest first
+     * for {@code TimestampAscending}. {@code maxDatapoints} outside 1 to 100,800 is read as an omitted one. The first
+     * page lists every query, a later one only those it holds datapoints of. A result is {@code PartialData} while
+     * datapoints of it are left for a later page.
      */
-    public List<MetricDataResult> getMetricData(
+    public PaginatedResult<MetricDataResult> getMetricData(
             List<MetricDataQuery> queries,
             Instant startTime,
             Instant endTime,
             String scanBy,
+            Integer maxDatapoints,
+            String nextToken,
             String region) {
 
         if (scanBy != null && !SCAN_BY.contains(scanBy)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY));
         }
-        List<MetricDataResult> oldestFirst = getMetricData(queries, startTime, endTime, region);
-        if ("TimestampAscending".equals(scanBy)) {
-            return oldestFirst;
+        boolean ascending = "TimestampAscending".equals(scanBy);
+        List<MetricDataResult> results = getMetricData(queries, startTime, endTime, region);
+        List<ResultDatapoint> datapoints = new ArrayList<>();
+        for (int index = 0; index < results.size(); index++) {
+            MetricDataResult result = results.get(index);
+            for (int point = 0; point < result.timestamps().size(); point++) {
+                Instant timestamp = result.timestamps().get(point);
+                datapoints.add(new ResultDatapoint(datapointCursor(timestamp, index, ascending), index, timestamp,
+                        result.values().get(point)));
+            }
         }
-        return oldestFirst.stream()
-                .map(result -> new MetricDataResult(result.id(), result.label(), result.timestamps().reversed(),
-                        result.values().reversed(), result.statusCode()))
-                .toList();
+        int limit = maxDatapoints == null || maxDatapoints < 1 || maxDatapoints > MAX_DATAPOINTS
+                ? MAX_DATAPOINTS : maxDatapoints;
+        PaginatedResult<ResultDatapoint> page = Pagination.paginate(datapoints, ResultDatapoint::cursor, limit,
+                nextToken, metricDataTokenScope(queries, startTime, endTime, ascending, region),
+                token -> new AwsException("InvalidNextToken", "Invalid NextToken : " + token, 400));
+
+        boolean firstPage = nextToken == null || nextToken.isEmpty();
+        Map<Integer, List<ResultDatapoint>> onPage = page.items().stream()
+                .collect(Collectors.groupingBy(ResultDatapoint::result));
+        List<MetricDataResult> pageResults = new ArrayList<>();
+        for (int index = 0; index < results.size(); index++) {
+            List<ResultDatapoint> own = onPage.getOrDefault(index, List.of());
+            if (!firstPage && own.isEmpty()) {
+                continue;
+            }
+            MetricDataResult result = results.get(index);
+            boolean partial = false;
+            if (page.nextToken() != null && !result.timestamps().isEmpty()) {
+                Instant last = ascending ? result.timestamps().getLast() : result.timestamps().getFirst();
+                partial = datapointCursor(last, index, ascending).compareTo(page.items().getLast().cursor()) > 0;
+            }
+            pageResults.add(new MetricDataResult(result.id(), result.label(),
+                    own.stream().map(ResultDatapoint::timestamp).toList(),
+                    own.stream().map(ResultDatapoint::value).toList(),
+                    partial ? "PartialData" : result.statusCode()));
+        }
+        return new PaginatedResult<>(pageResults, page.nextToken());
+    }
+
+    /** A datapoint of the result at index {@code result}, at the place {@code cursor} gives it over all pages. */
+    private record ResultDatapoint(String cursor, int result, Instant timestamp, double value) {}
+
+    private static String datapointCursor(Instant timestamp, int result, boolean ascending) {
+        long second = timestamp.getEpochSecond();
+        return String.format("%020d:%05d", ascending ? second : Long.MAX_VALUE - second, result);
+    }
+
+    /** Binds a token to everything that selects or orders the datapoints, so another request's token is refused. */
+    private String metricDataTokenScope(List<MetricDataQuery> queries, Instant startTime, Instant endTime,
+                                        boolean ascending, String region) {
+        ArrayNode scope = MAPPER.createArrayNode();
+        scope.add(accountId()).add(region).add(String.valueOf(startTime)).add(String.valueOf(endTime)).add(ascending);
+        for (MetricDataQuery query : queries) {
+            ArrayNode member = scope.addArray().add(query.id()).add(query.expression()).add(query.returnData());
+            MetricStat stat = query.metricStat();
+            if (stat != null) {
+                member.add(stat.namespace()).add(stat.metricName()).add(stat.period()).add(stat.stat())
+                        .add(stat.unit());
+                appendMetricDimensions(member, stat.dimensions());
+            }
+        }
+        return "cloudwatch-get-metric-data-" + Digests.sha256Hex(scope.toString());
     }
 
     /** Each query's result, its datapoints oldest first. */

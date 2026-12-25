@@ -105,6 +105,30 @@ class AwsJsonCborCloudWatchTimestampIntegrationTest {
                         "TimestampAscending", "Sum")));
     }
 
+    @Test
+    void getMetricDataPagesWithMaxDatapointsAndNextToken() throws Exception {
+        String namespace = "CborRpcV2Paging-" + System.nanoTime();
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minusSeconds(600);
+        Instant newer = older.plusSeconds(60);
+        ObjectNode putRequest = JSON.createObjectNode();
+        putRequest.put("Namespace", namespace);
+        ArrayNode metricData = putRequest.putArray("MetricData");
+        metricData.addObject().put("MetricName", "Depth").put("Value", 1.0).put("Timestamp", older.getEpochSecond());
+        metricData.addObject().put("MetricName", "Depth").put("Value", 2.0).put("Timestamp", newer.getEpochSecond());
+        rpcV2Call("PutMetricData", putRequest);
+        ObjectNode request = CloudWatchTestRequests.getMetricData(namespace, "Depth", older, newer.plusSeconds(60),
+                null, "Sum").put("MaxDatapoints", 1);
+
+        JsonNode first = rpcV2Call("GetMetricData", request);
+        assertDatapoints(List.of(newer), List.of(2.0), first);
+        assertEquals("PartialData", first.path("MetricDataResults").get(0).path("StatusCode").asString());
+
+        JsonNode last = rpcV2Call("GetMetricData", request.put("NextToken", first.path("NextToken").asString()));
+        assertDatapoints(List.of(older), List.of(1.0), last);
+        assertEquals("Complete", last.path("MetricDataResults").get(0).path("StatusCode").asString());
+        assertFalse(last.has("NextToken"), last.toString());
+    }
+
     private static void assertDatapoints(List<Instant> timestamps, List<Double> values, JsonNode response) {
         JsonNode result = response.path("MetricDataResults").get(0);
         assertEquals(timestamps, result.path("Timestamps").valueStream()

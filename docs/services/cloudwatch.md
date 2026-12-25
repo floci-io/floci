@@ -479,6 +479,18 @@ before a fractional-second `EndTime` remains included.
 `GetMetricData` returns the `Timestamps` and `Values` of each result newest first, or oldest
 first when `ScanBy` is `TimestampAscending`.
 
+`MaxDatapoints` limits the datapoints of one `GetMetricData` page, counted over all its queries
+together. The default is 100,800. AWS documents neither an error for other values nor how a page is
+divided over the queries, so these are Floci's choices:
+
+- A `MaxDatapoints` below 1 or above 100,800 is read as the default.
+- A page takes the datapoints of all queries in time order, in the direction of `ScanBy`. The first
+  page lists every query, a later one only the queries it has datapoints of.
+- A result is `PartialData` while datapoints of it are left for a later page, and `Complete` on the
+  page that ends it.
+- `NextToken` continues the same queries, time range and `ScanBy`, with any `MaxDatapoints`. A token
+  from another request is refused with `InvalidNextToken`.
+
 The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json` or
 `application/x-protobuf`, optionally gzip-compressed. Requests are stored separately from classic
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request

@@ -818,13 +818,15 @@ public class CloudWatchMetricsJsonHandler {
             }
         }
 
-        List<CloudWatchMetricsService.MetricDataResult> results =
+        PaginatedResult<CloudWatchMetricsService.MetricDataResult> page =
                 metricsService.getMetricData(queries, startTime, endTime,
-                        JsonNodes.asText(request.path("ScanBy"), null), region);
+                        JsonNodes.asText(request.path("ScanBy"), null),
+                        Pagination.parseMaxResults(request, "MaxDatapoints", "MalformedInput"),
+                        Pagination.parseNextToken(request, "NextToken", "MalformedInput"), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode resultsArray = response.putArray("MetricDataResults");
-        for (CloudWatchMetricsService.MetricDataResult r : results) {
+        for (CloudWatchMetricsService.MetricDataResult r : page.items()) {
             ObjectNode rNode = resultsArray.addObject();
             rNode.put("Id", r.id());
             rNode.put("Label", r.label());
@@ -839,6 +841,9 @@ public class CloudWatchMetricsJsonHandler {
             for (Double v : r.values()) {
                 valArray.add(v);
             }
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }

@@ -220,6 +220,33 @@ class CloudWatchTest {
     }
 
     @Test
+    @DisplayName("The GetMetricData paginator returns every datapoint once with MaxDatapoints")
+    void testGetMetricDataPaginator() {
+        String namespace = "JavaTestPaging/" + UUID.randomUUID();
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(10, ChronoUnit.MINUTES);
+        Instant newer = older.plus(1, ChronoUnit.MINUTES);
+        cloudWatchClient.putMetricData(request -> request
+                .namespace(namespace)
+                .metricData(
+                        datum -> datum.metricName("Depth").value(1.0).timestamp(older),
+                        datum -> datum.metricName("Depth").value(2.0).timestamp(newer)));
+
+        List<GetMetricDataResponse> pages = cloudWatchClient.getMetricDataPaginator(request -> request
+                .startTime(older)
+                .endTime(newer.plus(1, ChronoUnit.MINUTES))
+                .maxDatapoints(1)
+                .metricDataQueries(query -> query.id("depth").metricStat(stat -> stat
+                        .metric(metric -> metric.namespace(namespace).metricName("Depth"))
+                        .period(60)
+                        .stat("Sum")))).stream().limit(3).toList();
+
+        assertThat(pages).extracting(page -> page.metricDataResults().get(0).values())
+                .containsExactly(List.of(2.0), List.of(1.0));
+        assertThat(pages).extracting(page -> page.metricDataResults().get(0).statusCode())
+                .containsExactly(StatusCode.PARTIAL_DATA, StatusCode.COMPLETE);
+    }
+
+    @Test
     @DisplayName("PutMetricData stores datums nested under EntityMetricData")
     void testPutMetricDataWithEntityMetricData() {
         String namespace = "JavaTestEntityMetricData";

@@ -224,12 +224,14 @@ public class CloudWatchMetricsQueryHandler {
 
         List<CloudWatchMetricsService.MetricDataQuery> queries = parseMetricDataQueries(params);
 
-        List<CloudWatchMetricsService.MetricDataResult> results =
-                metricsService.getMetricData(queries, startTime, endTime, params.getFirst("ScanBy"), region);
+        PaginatedResult<CloudWatchMetricsService.MetricDataResult> page =
+                metricsService.getMetricData(queries, startTime, endTime, params.getFirst("ScanBy"),
+                        Pagination.parseMaxResults(params.getFirst("MaxDatapoints"), "MaxDatapoints", "MalformedInput"),
+                        params.getFirst("NextToken"), region);
 
         DateTimeFormatter fmt = DateTimeFormatter.ISO_INSTANT;
         XmlBuilder xml = new XmlBuilder().start("MetricDataResults");
-        for (CloudWatchMetricsService.MetricDataResult r : results) {
+        for (CloudWatchMetricsService.MetricDataResult r : page.items()) {
             xml.start("member")
                     .elem("Id", r.id())
                     .elem("Label", r.label())
@@ -250,6 +252,9 @@ public class CloudWatchMetricsQueryHandler {
             xml.end("member");
         }
         xml.end("MetricDataResults");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
         return Response.ok(AwsQueryResponse.envelope("GetMetricData", AwsNamespaces.CW, xml.build())).build();
     }
 
