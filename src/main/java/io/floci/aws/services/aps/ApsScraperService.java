@@ -27,9 +27,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -175,7 +173,7 @@ public class ApsScraperService {
     public Scraper createScraper(String region, JsonNode request) {
         String configuration = configurationBlob(request.path("scrapeConfiguration"));
         String clientToken = text(request, "clientToken");
-        String fingerprint = fingerprint(request);
+        String fingerprint = ApsRequestShapes.fingerprint(request);
         Scraper created;
         synchronized (store.lock()) {
             if (clientToken != null) {
@@ -258,7 +256,7 @@ public class ApsScraperService {
         String configuration = request.has("scrapeConfiguration")
                 ? configurationBlob(request.path("scrapeConfiguration")) : null;
         String clientToken = text(request, "clientToken");
-        String fingerprint = fingerprint(request);
+        String fingerprint = ApsRequestShapes.fingerprint(request);
         Scraper updated;
         synchronized (store.lock()) {
             Scraper scraper = describeScraper(region, scraperId);
@@ -762,14 +760,6 @@ public class ApsScraperService {
             }
             default -> null;
         };
-    }
-
-    /** The request's members other than its client token, in one canonical text, to tell two requests apart. */
-    private static String fingerprint(JsonNode request) {
-        ObjectNode members = request.deepCopy() instanceof ObjectNode object ? object : JSON.createObjectNode();
-        members.remove("clientToken");
-        return JSON.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .writeValueAsString(JSON.convertValue(members, Map.class));
     }
 
     private static ArrayNode allComponents() {

@@ -19,6 +19,8 @@ public class RuleGroupsNamespace {
     private String encodedData;
     private Instant createdAt;
     private Instant modifiedAt;
+    private String createClientToken;
+    private String putClientToken;
     private volatile Map<String, String> tags = new ConcurrentHashMap<>();
 
     public RuleGroupsNamespace() {
@@ -47,6 +49,14 @@ public class RuleGroupsNamespace {
 
     public Instant getModifiedAt() { return modifiedAt; }
     public void setModifiedAt(Instant modifiedAt) { this.modifiedAt = modifiedAt; }
+
+    /** The clientToken of the create that made this namespace, null for none: its retry answers it while it stands. */
+    public String getCreateClientToken() { return createClientToken; }
+    public void setCreateClientToken(String createClientToken) { this.createClientToken = createClientToken; }
+
+    /** The clientToken of the put that last changed this namespace, null for none. */
+    public String getPutClientToken() { return putClientToken; }
+    public void setPutClientToken(String putClientToken) { this.putClientToken = putClientToken; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) {

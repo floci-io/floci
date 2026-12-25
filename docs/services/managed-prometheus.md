@@ -72,8 +72,21 @@ container on AWS's open-source library, and writes its scores and bands back to 
 - Namespace names are validated against AMP's documented constraints (1 to 128 characters
   matching `.*[0-9A-Za-z][-.0-9A-Z_a-z]*.*`). Floci additionally rejects `/`, because the
   namespace is addressed as a single path segment.
-- `clientToken` on `CreateRuleGroupsNamespace` is accepted and ignored: namespace creates
-  are not deduplicated.
+- A retry of `CreateRuleGroupsNamespace`, `PutRuleGroupsNamespace`, `DeleteRuleGroupsNamespace`,
+  the alert manager definition's create, put and delete, `UpdateWorkspaceAlias`,
+  `UpdateWorkspaceConfiguration` or `DeleteWorkspace`, with its `clientToken`, answers what that
+  request answered and changes nothing, however late it comes, so it never undoes a later request.
+  A retry of `DeleteWorkspace` answers `202` though the workspace is gone. AMP documents the token
+  as ensuring the request's idempotency, not what the same token with another request answers;
+  Floci answers `ConflictException` (409), as for its other AMP tokens. The receipts are kept until
+  their workspace is deleted, those of `DeleteWorkspace` until the state is cleared. A receipt is
+  kept, pending, before its request runs. A namespace, a definition, the alias and the configuration
+  keep the token of the create, put or update that last wrote them, and a write, or a namespace's
+  tag change, first completes the pending receipt of the request whose change it replaces or
+  removes. Under `persistent` or `wal` storage, which write each change in turn, a retry after a
+  stop between a change and its receipt answers what its request did if the resource still keeps its
+  token, and runs it again if not, as it never ran; a delete's retry answers once its resource is
+  gone or made again. So a retry neither repeats a change nor undoes a later request.
 - The shared tags dispatcher rejects an ARN whose service, region or account does not match the
   request with `ValidationException` (400), rather than resolving it against the request's own
   region.
@@ -235,8 +248,6 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   tenant's rule groups, Alertmanager configuration and state, and its samples. AMP deletes a
   workspace's data in the background, so what Cortex fails to delete is logged, not answered, and
   its rule groups and alert manager definition are deleted the next time Cortex is used.
-- `clientToken` on the alert manager definition and workspace configuration operations is
-  accepted and ignored, as on `CreateRuleGroupsNamespace`.
 
 ## Logging and resource policy
 

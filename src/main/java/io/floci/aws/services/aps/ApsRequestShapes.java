@@ -1,8 +1,13 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.List;
 import java.util.Map;
@@ -14,6 +19,8 @@ import java.util.Map;
  * fails its constraints.
  */
 final class ApsRequestShapes {
+
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private static final RequestConstraintCheck.Messages VALIDATION =
             RequestConstraintCheck.standardMessages("ValidationException");
@@ -56,11 +63,35 @@ final class ApsRequestShapes {
     }
 
     /**
+     * Checks {@code clientToken}, the client token of {@code operation}'s request, against the model's constraints on
+     * it, as the shape check names a member that fails them.
+     */
+    static void checkClientToken(String operation, String clientToken) {
+        CHECK.checkMember(operation, "clientToken", StringNode.valueOf(clientToken));
+    }
+
+    /**
      * A {@code ValidationException} with the {@code reason} the model requires of one: {@code FIELD_VALIDATION_FAILED}
      * for a member that fails its constraints, {@code OTHER} for a request refused for something else.
      */
     static AwsException validation(String message, String reason) {
         return new AwsException("ValidationException", message, 400, Map.of("reason", reason));
+    }
+
+    /**
+     * The request's members other than its client token, in one canonical text, to tell two requests apart: the
+     * members of every object in it in name order, so the order they came in tells none apart.
+     */
+    static String fingerprint(JsonNode request) {
+        ObjectNode members = request.deepCopy() instanceof ObjectNode object ? object : JSON.createObjectNode();
+        members.remove("clientToken");
+        return JSON.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                .writeValueAsString(JSON.convertValue(members, Map.class));
+    }
+
+    /** As above, for a request of {@code members}, a member given as null among them. */
+    static String fingerprint(Map<String, ?> members) {
+        return fingerprint(JSON.<JsonNode>valueToTree(members));
     }
 
     private static AwsException fieldValidationFailed(AwsException violation) {

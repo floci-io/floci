@@ -22,8 +22,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.SerializationFeature;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -179,7 +177,7 @@ public class ApsAnomalyDetectorService {
      */
     public AnomalyDetector createAnomalyDetector(String region, String workspaceId, JsonNode request) {
         String clientToken = text(request, "clientToken");
-        String fingerprint = fingerprint(request);
+        String fingerprint = ApsRequestShapes.fingerprint(request);
         String receiptKey = ApsAnomalyDetectorStore.workspacePrefix(region, workspaceId) + ":CreateAnomalyDetector::"
                 + clientToken;
         return workspaces.whileWorkspaceExists(region, workspaceId, () -> {
@@ -222,7 +220,7 @@ public class ApsAnomalyDetectorService {
      */
     public AnomalyDetector putAnomalyDetector(String region, String workspaceId, String detectorId, JsonNode request) {
         String clientToken = text(request, "clientToken");
-        String fingerprint = fingerprint(request);
+        String fingerprint = ApsRequestShapes.fingerprint(request);
         String key = ApsAnomalyDetectorStore.key(region, workspaceId, detectorId);
         String receiptKey = key + "::PutAnomalyDetector::" + clientToken;
         return workspaces.whileWorkspaceExists(region, workspaceId, () -> {
@@ -541,14 +539,6 @@ public class ApsAnomalyDetectorService {
         copy.setTags(source.getTags() == null ? null : Map.copyOf(source.getTags()));
         copy.setRevision(source.getRevision());
         return copy;
-    }
-
-    /** The request's members other than its client token, in one canonical text, to tell two requests apart. */
-    private static String fingerprint(JsonNode request) {
-        ObjectNode members = request.deepCopy() instanceof ObjectNode object ? object : JSON.createObjectNode();
-        members.remove("clientToken");
-        return JSON.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .writeValueAsString(JSON.convertValue(members, Map.class));
     }
 
     private static Map<String, String> tagsOf(JsonNode request) {
