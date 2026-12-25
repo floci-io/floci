@@ -131,7 +131,7 @@ def built() -> dict:
 
 def sides(**changes) -> tuple[dict[str, str], list[str]]:
     given = inputs(**changes)
-    return g.action_sides(given["permissions"], given["smithy"])
+    return f.action_sides(given["permissions"], given["smithy"])
 
 
 def with_smithy_service(namespace: str) -> dict:
@@ -161,8 +161,8 @@ def test_a_service_s_default_operations_are_the_ones_the_specification_names():
 
 
 def test_a_service_whose_trait_disables_the_default_operations_has_none_but_those_it_names():
-    assert g.smithy_operations({"tagEnabled": {"disableDefaultOperations": True}}, SMITHY["operations"]) == {}
-    assert g.smithy_operations({"tagEnabled": {"disableDefaultOperations": True,
+    assert f.smithy_operations({"tagEnabled": {"disableDefaultOperations": True}}, SMITHY["operations"]) == {}
+    assert f.smithy_operations({"tagEnabled": {"disableDefaultOperations": True,
                                                "apiConfig": {"untagApi": "com.example#Unlabel"}}},
                                SMITHY["operations"]) == {"untag": "Unlabel"}
 
@@ -395,6 +395,33 @@ def test_verify_reports_a_hand_edited_entry_and_a_type_aws_has_added_since(built
     assert g.verify_against(edited, built) == (["AWS gives ecs cluster None in undecided, not ['ecs:TagResource']"], [])
 
 
+def test_verify_fails_once_the_reference_lists_other_request_keys_than_the_vendored_ones(built, monkeypatch, tmp_path,
+                                                                                         capsys):
+    """The documents --verify has read say whether the request-tag keys source still holds. An action's keys that only
+    move to its type change no entry, so nothing but the source differs."""
+    for name, given in (("REQUEST_RESOURCES", {"arnFormats": ARN_FORMATS}), ("PERMISSIONS", PERMISSIONS),
+                        ("SMITHY", SMITHY)):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(given))
+        monkeypatch.setattr(f, name, path)
+    keys = f.request_keys({each["Name"]: each for each in DOCUMENTS if each["Name"] in f.namespaces()})
+    monkeypatch.setattr(g, "load_inputs", lambda: inputs(requestKeys=keys))
+    table, references = tmp_path / "table.json", tmp_path / "references"
+    table.write_text(g.render(built))
+    references.mkdir()
+    for each in DOCUMENTS:
+        (references / f"{each['Name']}.json").write_text(json.dumps(each))
+    verify = ["--verify", "--source-dir", str(references), "--output", str(table)]
+    assert g.main(verify) == 0
+    moved = document("ec2", [action("CreateTags", "instance"), action("DeleteTags", "instance")],
+                     {"instance": [REQUEST_TAG, TAG_KEYS]})
+    (references / "ec2.json").write_text(json.dumps(moved))
+    assert g.main(verify) == 1
+    errors = capsys.readouterr().err
+    assert "tagging-api-request-keys.json no longer says what the Service Reference does" in errors
+    assert "AWS gives" not in errors
+
+
 def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
     vendored = json.loads(g.OUTPUT.read_text(encoding="utf-8"))
     assert g.validate(vendored) == []
@@ -414,9 +441,9 @@ def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
 
 def test_the_vendored_sources_give_a_side_to_no_action_but_an_example_s_and_a_smithy_service_s():
     given = g.load_inputs()
-    found, problems = g.action_sides(given["permissions"], given["smithy"])
+    found, problems = f.action_sides(given["permissions"], given["smithy"])
     assert problems == []
     named = {operation["example"]["permissions"][1] for operation in given["permissions"]["operations"]} | {
         f"{service['namespace']}:{name}" for service in given["smithy"]["services"]
-        for name in g.smithy_operations(service, given["smithy"]["operations"]).values()}
+        for name in f.smithy_operations(service, given["smithy"]["operations"]).values()}
     assert set(found) == named

@@ -37,12 +37,19 @@ def test_the_request_keys_of_each_tagging_only_action_and_of_each_type_listing_a
 
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    """The Service Reference of `KEYED`'s namespaces, with the request resources table that maps them."""
-    table = tmp_path / "table.json"
-    table.write_text(json.dumps({"arnFormats": {
-        "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}"},
-        "scheduler": {"schedule": "arn:${Partition}:scheduler:${Region}:${Account}:schedule/${Group}/${Name}"}}}))
-    monkeypatch.setattr(f, "REQUEST_RESOURCES", table)
+    """The Service Reference of `KEYED`'s namespaces, with the tables that name them: those with an action a vendored
+    source gives a side that are mapped. SQS is mapped and has none, and Wickr has one and is not mapped, so a read of
+    either fails."""
+    for name, table in {
+            "REQUEST_RESOURCES": {"arnFormats": {"s3": {}, "scheduler": {}, "sqs": {}}},
+            "PERMISSIONS": {"operations": [{"side": "tag", "example": {"permissions": ["tag:TagResources",
+                                                                                       "s3:TagResource"]}}]},
+            "SMITHY": {"operations": [{"side": "tag", "member": "tagApi", "default": "TagResource"}],
+                       "services": [{"namespace": "scheduler", "tagEnabled": {}},
+                                    {"namespace": "wickr", "tagEnabled": {}}]}}.items():
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(table))
+        monkeypatch.setattr(f, name, path)
     return {f.SERVICE.format(namespace=namespace): json.dumps(document) for namespace, document in KEYED.items()}
 
 
@@ -60,7 +67,8 @@ def test_the_request_tag_keys_are_the_ones_the_global_condition_key_table_gives(
     assert f.REQUEST_TAG_KEYS == f.request_tag_keys()
 
 
-def test_the_namespaces_read_are_the_request_resources_tables(served):
+def test_only_the_mapped_namespaces_with_an_action_on_a_side_are_read(served):
+    assert set(f.read_all(served.__getitem__)) == set(served)
     built = f.build(served.__getitem__)
     assert {field: built[field] for field in f.FIELDS} == f.request_keys(KEYED)
 
@@ -86,4 +94,5 @@ def test_the_vendored_file_holds_the_request_keys_of_every_action_the_tagging_ta
     named = {entry[side] for entries in table["namespaces"].values() for entry in entries.values()
              for side in ("tag", "untag") if side in entry}
     assert named <= set(vendored["actions"])
-    assert vendored["actions"]["kinesisvideo:UntagStream"] == [TAG_KEYS]
+    assert {action.split(":", 1)[0] for action in vendored["actions"]} == set(f.namespaces())
+    assert vendored["actions"]["transfer:UntagResource"] == [TAG_KEYS]

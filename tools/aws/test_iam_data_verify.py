@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(45, len(calls))
+        self.assertEqual(44, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(45, len(calls))
+        self.assertEqual(44, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -546,13 +546,14 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_sources_of_the_tagging_api_actions_have_checks_covering_their_files_and_each_starts_the_workflow(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for name in ("smithy-tagging-operations", "tagging-api-request-keys"):
+        for name, own in (("smithy-tagging-operations", ["smithy-tagging-operations-verify"]),
+                          ("tagging-api-request-keys", [])):
             fetcher = f"fetch_{name.replace('-', '_')}"
             for path in (f"tools/aws/sources/{name}.json", f"tools/aws/{fetcher}.py", f"tools/aws/test_{fetcher}.py"):
                 self.calls.unlink(missing_ok=True)
                 result, calls = self.run_gate(self.changed_file(path + "\n"))
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(["iam-tagging-api-actions-verify", f"{name}-verify"], calls, path)
+                self.assertEqual(["iam-tagging-api-actions-verify", *own], calls, path)
                 self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_smithy_tagging_operations_check_covers_the_fetcher_its_fetcher_reads_the_models_with(self):

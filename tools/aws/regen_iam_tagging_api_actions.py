@@ -12,7 +12,7 @@ service segment and the type whose format the ARN fits, as Floci reads `aws:Reso
 
 A type's tagging actions are the ones the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
 type. The reference does not say whether one tags or untags, so an action takes its side from the vendored sources that
-say it (`action_sides`), and from nothing else:
+say it (`fetch_tagging_api_request_keys.action_sides`), and from nothing else:
 
 - the example of each of the tagging API's own pages: "to tag an Amazon EC2 instance", `ec2:CreateTags`;
 - AWS's Smithy API models (tools/aws/sources/smithy-tagging-operations.json, which
@@ -44,9 +44,10 @@ The Service Reference is live rather than a pinned dependency, so the gates spli
   its actions and its type give (`request_key_problems`); and the tagging API pages' examples must hold (EC2's instance
   needs `ec2:CreateTags` and `ec2:DeleteTags`).
 - `--verify` is online and stdlib-only. Every entry and every `undecided` type must be what the reference gives now with
-  the vendored sources, and the tagging API permissions source must still say what its pages do; the other sources are
-  verified by their own fetchers. A type AWS has given tagging actions since is reported without failing: until the
-  next sync it is checked for the `tag:` permission alone, which is where it was before.
+  the vendored sources, the request-tag keys source must still say what the same documents do, and the tagging API
+  permissions source what its pages do; the Smithy source is verified by its own fetcher. A type AWS has given tagging
+  actions since is reported without failing: until the next sync it is checked for the `tag:` permission alone, which is
+  where it was before.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_tagging_api_actions.py           # rewrite the vendored file in place
@@ -86,38 +87,6 @@ ENTRY_KEYS = {*SIDES, "requestKeys"}
 # The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API tags,
 # so the file gives it no entry.
 TAGGING_API_NAMESPACE = "tag"
-
-
-# --------------------------------------------------------------------------- #
-# Reading the vendored sources
-# --------------------------------------------------------------------------- #
-def smithy_operations(service: dict, operations: list[dict]) -> dict[str, str]:
-    """The operation a service of the Smithy models tags its resources with and the one it untags them with, by side:
-    the one its `aws.api#tagEnabled` trait's `apiConfig` names, or else the specification's default, which a service
-    whose trait disables the default operations does not have."""
-    trait = service["tagEnabled"]
-    named = trait.get("apiConfig") or {}
-    found = {}
-    for operation in operations:
-        if operation["member"] in named:
-            found[operation["side"]] = named[operation["member"]].split("#", 1)[1]
-        elif not trait.get("disableDefaultOperations"):
-            found[operation["side"]] = operation["default"]
-    return found
-
-
-def action_sides(permissions: dict, smithy: dict) -> tuple[dict[str, str], list[str]]:
-    """The side of each action a vendored source gives one, and the actions the sources give both: the tagging API
-    pages' examples and the operations of the Smithy models' services."""
-    given: dict[str, set[str]] = {}
-    for operation in permissions["operations"]:
-        given.setdefault(operation["example"]["permissions"][1], set()).add(operation["side"])
-    for service in smithy["services"]:
-        for side, name in smithy_operations(service, smithy["operations"]).items():
-            given.setdefault(f"{service['namespace']}:{name}", set()).add(side)
-    problems = [f"the vendored sources give {action} both sides, so which one it takes is not known"
-                for action, sides in sorted(given.items()) if len(sides) > 1]
-    return {action: next(iter(sides)) for action, sides in given.items() if len(sides) == 1}, problems
 
 
 # --------------------------------------------------------------------------- #
@@ -192,7 +161,7 @@ def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dic
     and the problems that stop a sync."""
     arn_formats = inputs["arnFormats"]
     by_namespace = _documents_by_namespace(documents)
-    sides, problems = action_sides(inputs["permissions"], inputs["smithy"])
+    sides, problems = fetch_tagging_api_request_keys.action_sides(inputs["permissions"], inputs["smithy"])
     result: dict[str, dict[str, dict]] = {}
     undecided: dict[str, dict[str, list[str]]] = {}
     for namespace in sorted(set(arn_formats) & set(by_namespace)):
@@ -306,7 +275,7 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
     give, and the examples of the tagging API's pages it does not bear out."""
     inputs = inputs or load_inputs()
     arn_formats, permissions = inputs["arnFormats"], inputs["permissions"]
-    sides, problems = action_sides(permissions, inputs["smithy"])
+    sides, problems = fetch_tagging_api_request_keys.action_sides(permissions, inputs["smithy"])
     namespaces, undecided = document["namespaces"], document["undecided"]
     problems += [f"{namespace}'s tagging actions name no type, so they are checked on no ARN, which an entry does not "
                  f"say" for namespace, kinds in namespaces.items() if ANY_TYPE in kinds]
@@ -418,6 +387,9 @@ def main(argv: list[str] | None = None) -> int:
             documents, provenance = fetch_references(args.source_dir)
             upstream, build_problems = build(documents, provenance)
             sources = []
+            if fetch_tagging_api_request_keys.stale(load_inputs()["requestKeys"], _documents_by_namespace(documents)):
+                sources.append(f"{_shown(REQUEST_KEYS)} no longer says what the Service Reference does: run "
+                               f"tools/aws/fetch_tagging_api_request_keys.py")
             if args.source_dir is None:
                 stale = fetch_tagging_api_permissions.stale(json.loads(PERMISSIONS.read_text(encoding="utf-8")),
                                                             *fetch_tagging_api_permissions.fetch_all())
