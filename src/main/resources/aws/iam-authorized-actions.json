@@ -5353,6 +5353,19 @@
         "unsigned": false
       },
       "http://acs.amazonaws.com/groups/s3/LogDelivery": {}
+    },
+    "objectOwnership": {
+      "BucketOwnerEnforced": {
+        "aclsDisabled": true,
+        "accepts": "bucket-owner-full-control"
+      },
+      "BucketOwnerPreferred": {
+        "aclsDisabled": false,
+        "ownedByBucketOwnerWith": "bucket-owner-full-control"
+      },
+      "ObjectWriter": {
+        "aclsDisabled": false
+      }
     }
   },
   "serviceGrants": {

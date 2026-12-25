@@ -338,10 +338,13 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
                 S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()), this::holdsPrincipal);
         S3BlockPublicAccessSettings inForce = effectivePublicAccessBlock(accessPoint);
         S3BlockPublicAccessSettings bucket = sameAccountBucketPublicAccessBlock(accessPoint);
+        // S3 Control answers the refusal with the bare message, naming neither the caller nor the setting, whether
+        // the access point's own setting or its account's refused it (aws-emulator-evaluation-suite,
+        // access-point-public-policy-blocked-by-own-block-public-policy-rejected,
+        // account-public-access-block-blocks-public-access-point-policy-rejected).
         if (isPolicyPublic(accessPoint, policy)
                 && S3BlockPublicAccessRefusals.refuses("PutAccessPointPolicy", inForce, inForce, bucket)) {
-            throw new AwsException("AccessDenied",
-                    "Access Denied: public policies are prevented by the BlockPublicPolicy setting.", 403);
+            throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         accessPoint.setPolicy(policy);
         accessPointStore.putForAccount(accountId, key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);

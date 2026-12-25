@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -96,7 +97,10 @@ class PublicAccessTrustedKeysTest {
         assertEquals(Set.of("CopyObject", "CreateBucket", "CreateMultipartUpload", "PutBucketAcl", "PutObject",
                 "PutObjectAcl"), acls.refuses().keySet());
         assertTrue(acls.refusesIn("PutObject", PublicAccessTrustedKeys.ON_THE_RESOURCE));
+        assertEquals(Map.of("CreateMultipartUpload",
+                "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."), acls.messages());
         BlockPublicAccessSetting policy = settings.get("BlockPublicPolicy");
+        assertEquals(Map.of(), policy.messages());
         assertFalse(policy.passthrough());
         assertTrue(policy.refusesIn("PutAccessPointPolicy", "for all of the bucket's same-account access points"));
         assertFalse(policy.refusesIn("PutBucketPolicy", "for all of the bucket's same-account access points"));
@@ -113,6 +117,17 @@ class PublicAccessTrustedKeysTest {
                 {"services":{"s3":{"aws:SourceArn":{}}},
                  "blockPublicAccess":{"s3":{"settings":{"BlockPublicPolicy":{"passthrough":false,
                    "refuses":{"PutBucketPolicy":[]}}}}}}""")));
+    }
+
+    @Test
+    void aMessageForACallTheSettingDoesNotRefuseIsABuildDefect() {
+        String table = """
+                {"services":{"s3":{"aws:SourceArn":{}}},
+                 "blockPublicAccess":{"s3":{"settings":{"BlockPublicAcls":{"passthrough":false,
+                   "refuses":{"PutObject":[{}]},"messages":{"%s":"public ACLs are prevented"}}}}}}""";
+        assertDoesNotThrow(() -> new PublicAccessTrustedKeys(MAPPER.readTree(table.formatted("PutObject"))));
+        assertThrows(IllegalStateException.class,
+                () -> new PublicAccessTrustedKeys(MAPPER.readTree(table.formatted("CopyObject"))));
     }
 
     @Test

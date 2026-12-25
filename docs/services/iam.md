@@ -2712,7 +2712,10 @@ across accounts last, as S3 names them, and the policy of the [VPC endpoint](#vp
 made through after the others. The policy evaluator's decision record says which, so the message comes from the same
 evaluation that refused the request. Each policy type's name and both reasons are those the guide's examples give,
 vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
-`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise.
+`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The same
+fetcher reads the reason the S3 user guide's 403 page gives a call an S3 Block Public Access setting refuses itself
+("because public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."), which S3 ends such a
+refusal with ([S3 Block Public Access](s3.md#block-public-access)). The guide notes that some services word their denials otherwise.
 AWS's evaluation suite records the message each API answered a refused call with, and where every one it records an
 API answering on `*`, or on another resource, is worded alike, Floci answers that API's refusals on it in that form:
 SES's v1 API names the caller, the action and the resource quoted, with no reason, and S3 the resource in double

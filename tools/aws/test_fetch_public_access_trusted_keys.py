@@ -169,8 +169,22 @@ PUT_ACCESS_POINT_POLICY = """pub fn put_access_point_policy(state: &State, input
     if blocks_public_policy && policy_is_public(&input.policy) { return Err(Error::access_denied()); }
     Ok(Output::default())
 }"""
+CREATE_MULTIPART_UPLOAD = """pub fn create_multipart_upload(state: &State, input: Input) -> Result<Output, Error> {
+    // Worded as crate::state::QUOTED_IN_A_COMMENT, never.
+    let blocked = state.settings(&input.bucket).block_public_acls;
+    if blocked && is_public_acl(&input.acl) {
+        return Err(Error::denied(crate::state::INITIATION_MESSAGE, ACCESS_DENIED_MESSAGE));
+    }
+    Ok(Output::default())
+}"""
+MESSAGES = """// const QUOTED_IN_A_COMMENT: &str = "the BlockPublicAcls setting, in a comment";
+pub const INITIATION_MESSAGE: &str =
+    "public ACLs are prevented by the BlockPublicAcls setting in S3 \\"Block\\" Public Access.";
+const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
+"""
 CRATES = {
     "s3": {"src/ops/put_object.rs": PUT_OBJECT, "src/ops/put_bucket_acl.rs": PUT_BUCKET_ACL,
+           "src/ops/create_multipart_upload.rs": CREATE_MULTIPART_UPLOAD, "src/state/messages.rs": MESSAGES,
            "src/ops/get_object.rs": GET_OBJECT, "src/ops/put_bucket_policy.rs": PUT_BUCKET_POLICY,
            "src/ops/get_bucket_policy_status.rs": GET_POLICY_STATUS, "src/service/guard.rs": GUARD},
     "s3control": {"src/ops/put_access_point_policy.rs": PUT_ACCESS_POINT_POLICY},
@@ -366,8 +380,41 @@ def test_a_table_saying_no_call_fails_is_refused():
 def test_a_handler_refuses_a_setting_it_tests_with_a_public_check_itself_or_through_a_function():
     found = f.read_emulator(pages(), "s3", f.read_settings(S3, f.S3_PAGE))
     assert found["refuses"] == {
-        "BlockPublicAcls": {"s3": ["put_bucket_acl.rs", "put_object.rs"], "s3control": []},
+        "BlockPublicAcls": {"s3": ["create_multipart_upload.rs", "put_bucket_acl.rs", "put_object.rs"],
+                            "s3control": []},
         "BlockPublicPolicy": {"s3": ["put_bucket_policy.rs"], "s3control": ["put_access_point_policy.rs"]}}
+
+
+def test_a_handler_wording_its_refusal_with_a_constant_naming_the_setting_records_its_text():
+    found = f.read_emulator(pages(), "s3", f.read_settings(S3, f.S3_PAGE))
+    assert found["messages"] == {"BlockPublicAcls": {"s3": {
+        "create_multipart_upload.rs": 'public ACLs are prevented by the BlockPublicAcls setting in S3 "Block" Public '
+                                      "Access."}}}
+
+
+@pytest.mark.parametrize("literal, said", [
+    ('S3 \\"Block\\" Public', 'S3 "Block" Public'),
+    ("one line\\\n        continued", "one linecontinued"),
+    ("a\\nb\\tc\\rd\\0e\\\\f\\'g", "a\nb\tc\rd\0e\\f'g"),
+    ("\\x41\\u{2013}\\u{1F_600}", "A\u2013\U0001F600"),
+])
+def test_a_rust_literal_says_what_its_escapes_stand_for(literal, said):
+    assert f.rust_text(literal) == said
+
+
+@pytest.mark.parametrize("literal", ["\\q", "\\x80", "\\u{}", "\\u{1234567}"])
+def test_an_escape_rust_does_not_give_is_refused(literal):
+    with pytest.raises(ValueError, match="which Rust does not give"):
+        f.rust_text(literal)
+
+
+def test_a_handler_naming_two_messages_of_its_setting_is_refused():
+    second = MESSAGES + 'const OTHER_MESSAGE: &str = "BlockPublicAcls refused it";\n'
+    twice = CREATE_MULTIPART_UPLOAD.replace("ACCESS_DENIED_MESSAGE)", "OTHER_MESSAGE)")
+    crates = dict(CRATES, s3={**CRATES["s3"], "src/state/messages.rs": second,
+                              "src/ops/create_multipart_upload.rs": twice})
+    with pytest.raises(ValueError, match="not one message of BlockPublicAcls"):
+        f.read_emulator(pages(emulator(crates)), "s3", f.read_settings(S3, f.S3_PAGE))
 
 
 def test_an_emulator_refusing_nothing_is_refused():

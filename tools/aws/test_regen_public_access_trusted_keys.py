@@ -216,6 +216,17 @@ def test_an_emulator_handler_no_operation_of_its_model_names_is_refused():
         r.block_public_access(settings_source(emulated=emulated), MODELS)
 
 
+def test_a_refusal_the_emulator_words_with_a_constant_is_that_message_for_the_handlers_operation():
+    worded = "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."
+    emulated = {**EMULATOR, "messages": {"BlockPublicAcls": {"s3": {"copy_object.rs": worded}}}}
+    found = r.block_public_access(settings_source(emulated=emulated), MODELS)["s3"]["settings"]
+    assert found["BlockPublicAcls"]["messages"] == {"CopyObject": worded}
+    assert "messages" not in found["BlockPublicPolicy"]
+    unrefused = {**EMULATOR, "messages": {"BlockPublicPolicy": {"s3": {"copy_object.rs": worded}}}}
+    with pytest.raises(ValueError, match="which it does not say refuses the setting"):
+        r.block_public_access(settings_source(emulated=unrefused), MODELS)
+
+
 def test_effective_permissions_said_of_more_than_one_setting_are_refused():
     table = settings()
     table["effective"][0]["settings"] = ["IgnorePublicAcls", "BlockPublicAcls"]

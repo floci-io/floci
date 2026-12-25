@@ -1405,9 +1405,12 @@ def _acl_grants_well_formed(grants) -> bool:
     """Whether `grants` is each ACL permission's actions on a bucket and on an object, a non-empty list of actions
     that create new objects only, every action one of the permissions maps to, and a non-empty list of actions the
     grant creating new objects admits only to the owners of an existing object; the default ACL's grants, each canned
-    ACL's kinds and grants, and what a grant to each predefined group admits."""
-    if not isinstance(grants, dict) or set(grants) != {"permissions", "newObjectsOnly", "ownersOnly", "defaultAcl",
-                                                       "canned", "groups"}:
+    ACL's kinds and grants, what a grant to each predefined group admits, and what each Object Ownership setting does
+    to ACLs."""
+    if not isinstance(grants, dict) or set(grants) != {
+            "permissions", "newObjectsOnly", "ownersOnly", "defaultAcl", "canned", "groups", "objectOwnership"}:
+        return False
+    if not _object_ownership_well_formed(grants["objectOwnership"], grants.get("canned") or {}):
         return False
     groups, permissions, canned = grants["groups"], grants["permissions"], grants["canned"]
     if not isinstance(groups, dict) or not isinstance(permissions, dict) or not all(
@@ -1538,7 +1541,81 @@ def canned_acls(source: dict, permissions: set[str], kinds: list[str], groups: d
     return found
 
 
-def acl_grants(documents: list[dict], source: dict | None) -> dict:
+# The name a setting of the S3 user guide's Object Ownership page goes by, before what it adds in parentheses: "Bucket
+# owner enforced (default)".
+OWNERSHIP_SETTING_RE = re.compile(r"^(?P<name>[A-Za-z ]+?)(?: \([^)]*\))?$")
+# The title of the Object Ownership page's list a setting is in, saying whether the setting disables ACLs.
+OWNERSHIP_ACLS_RE = re.compile(r"^ACLs (?P<state>disabled|enabled)$")
+# A setting's sentence saying the bucket owner owns the new objects other accounts write with a canned ACL.
+OWNERSHIP_TAKEN_RE = re.compile(r"^The bucket owner owns and has full control over new objects that other accounts "
+                                r"write to the bucket with the (?P<acl>[a-z-]+) canned ACL\.$")
+# The canned ACL the Object Ownership page says a bucket whose ACLs are disabled still accepts.
+ACLS_DISABLED_ACCEPTS_RE = re.compile(r"\bthe (?P<acl>[a-z-]+) canned ACL or equivalent forms of this ACL\b")
+
+
+def s3_enums(data: Path | None = None) -> list[list[str]]:
+    """The values of each enum of botocore's S3 model, from the botocore `regen_rest_routes` reads unless `data` names
+    one."""
+    model = load_model(latest_model_dir(data or resolve_botocore_data(None)[0], "s3"))
+    return [list(shape["enum"]) for shape in model.get("shapes", {}).values() if shape.get("enum")]
+
+
+def object_ownership(source: dict, canned: dict, enums: list[list[str]]) -> dict[str, dict]:
+    """By the value botocore's S3 model spells each Object Ownership setting with (the one enum of the model whose
+    values are the settings the S3 user guide's Object Ownership page lists, each written without its spaces), whether
+    the setting disables ACLs (`aclsDisabled`, the page listing it under "ACLs disabled"), the canned ACL a request may
+    still carry where it does (`accepts`, "your bucket accepts only PUT requests that do not specify an ACL or PUT
+    requests with bucket owner full control ACLs, for example, the bucket-owner-full-control canned ACL or equivalent
+    forms of this ACL expressed in XML"), and the canned ACL whose new objects other accounts write the bucket owner
+    owns (`ownedByBucketOwnerWith`, "The bucket owner owns and has full control over new objects that other accounts
+    write to the bucket with the bucket-owner-full-control canned ACL"). A setting or list title read otherwise, no
+    enum or two spelling the settings, no setting disabling ACLs and a canned ACL the overview does not give fail the
+    generation."""
+    settings = {}
+    for setting in source["settings"]:
+        named = OWNERSHIP_SETTING_RE.match(setting["setting"])
+        acls = OWNERSHIP_ACLS_RE.match(setting["acls"])
+        if named is None or acls is None:
+            raise ValueError(f"the S3 Object Ownership page lists {setting['setting']!r} under {setting['acls']!r}, "
+                             f"not a setting under whether it disables ACLs")
+        settings[named.group("name").replace(" ", "").lower()] = (acls.group("state") == "disabled",
+                                                                   setting["sentences"])
+    spelled = [enum for enum in enums if sorted(value.lower() for value in enum) == sorted(settings)]
+    if len(spelled) != 1:
+        raise ValueError(f"botocore's S3 model has {len(spelled)} enums spelling the Object Ownership settings "
+                         f"{sorted(settings)}, not one")
+    accepted = ACLS_DISABLED_ACCEPTS_RE.search(source["aclsDisabled"])
+    if accepted is None or accepted.group("acl") not in canned:
+        raise ValueError(f"the S3 Object Ownership page says a bucket whose ACLs are disabled accepts "
+                         f"{source['aclsDisabled']!r}, naming no canned ACL the ACL overview gives")
+    found = {}
+    for value in sorted(spelled[0]):
+        disabled, said = settings[value.lower()]
+        taken = [match.group("acl") for sentence in said if (match := OWNERSHIP_TAKEN_RE.match(sentence))]
+        if len(taken) > 1 or any(acl not in canned for acl in taken):
+            raise ValueError(f"the S3 Object Ownership page's {value} setting gives the bucket owner the objects of "
+                             f"{taken}, not one canned ACL the ACL overview gives")
+        found[value] = {"aclsDisabled": disabled, **({"accepts": accepted.group("acl")} if disabled else {}),
+                        **({"ownedByBucketOwnerWith": taken[0]} if taken else {})}
+    if not any(setting["aclsDisabled"] for setting in found.values()):
+        raise ValueError("the S3 Object Ownership page lists no setting disabling ACLs, for which it says what a "
+                         "bucket accepts")
+    return found
+
+
+def _object_ownership_well_formed(ownership, canned: dict) -> bool:
+    """Whether `ownership` gives each setting whether it disables ACLs, the canned ACL accepted where it does and no
+    other, and at most a canned ACL whose new objects the bucket owner owns, each one the overview gives, one setting
+    at least disabling ACLs."""
+    return isinstance(ownership, dict) and any(
+        isinstance(setting, dict) and setting.get("aclsDisabled") is True for setting in ownership.values()) and all(
+        isinstance(setting, dict) and set(setting) <= {"aclsDisabled", "accepts", "ownedByBucketOwnerWith"}
+        and isinstance(setting.get("aclsDisabled"), bool) and ("accepts" in setting) == setting["aclsDisabled"]
+        and all(setting[key] in canned for key in ("accepts", "ownedByBucketOwnerWith") if key in setting)
+        for setting in ownership.values())
+
+
+def acl_grants(documents: list[dict], source: dict | None, enums: list[list[str]] | None = None) -> dict:
     """What an ACL grant admits its grantee to, from the S3 user guide's ACL overview: the actions each ACL permission
     maps to when granted on a bucket and on an object (`permissions`), spelled as the reference lists them, and those
     the grantee may take only to create new objects (`newObjectsOnly`), the actions of the grant the overview says
@@ -1549,8 +1626,10 @@ def acl_grants(documents: list[dict], source: dict | None) -> dict:
     creating actions again. The overview also gives the ACL S3 creates with a resource, "a default ACL that grants the
     resource owner full control over the resource", as the permissions its sample grants the owner (`defaultAcl`),
     each canned ACL's grants (`canned`, `canned_acls`) and what a grant to each predefined group admits (`groups`,
-    `acl_groups`). Empty where the reference gives no document of their namespace; an action the reference does not
-    list fails the generation, and so does a create-only grant mapped to no action or given no deletion."""
+    `acl_groups`); and, where the source gives the Object Ownership page, what each Object Ownership setting does to
+    ACLs (`objectOwnership`, `object_ownership`, the settings spelled by botocore's S3 enums, `s3_enums` unless
+    `enums` gives them). Empty where the reference gives no document of their namespace; an action the reference does
+    not list fails the generation, and so does a create-only grant mapped to no action or given no deletion."""
     if not source:
         return {}
     documents_by_name = {document.get("Name"): document for document in documents}
@@ -1583,9 +1662,14 @@ def acl_grants(documents: list[dict], source: dict | None) -> dict:
                          f"deletions, for which the vendored file names no action")
     kinds = sorted({on for columns in source["aclPermissions"].values() for on in columns})
     groups = acl_groups(source["predefinedGroups"])
+    canned = canned_acls(source["cannedAcls"], set(permissions), kinds, groups)
+    if "objectOwnership" not in source:
+        raise ValueError("the vendored S3 ACL file gives no Object Ownership settings, which S3 reads which ACLs a "
+                         "bucket accepts and who owns its new objects from")
+    ownership = object_ownership(source["objectOwnership"], canned, s3_enums() if enums is None else enums)
     return {"permissions": permissions, "newObjectsOnly": new_objects_only, "ownersOnly": sorted(owners_only),
             "defaultAcl": [{"owner": "", "permissions": source["defaultAcl"]["owner"]}],
-            "canned": canned_acls(source["cannedAcls"], set(permissions), kinds, groups), "groups": groups}
+            "canned": canned, "groups": groups, "objectOwnership": ownership}
 
 
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:

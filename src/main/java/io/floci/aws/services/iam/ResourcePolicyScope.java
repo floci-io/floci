@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -133,6 +134,15 @@ public final class ResourcePolicyScope {
      * resource type, which is checked on every resource, acts on what a statement leaving some out names.
      */
     public boolean namesInapplicableAction(Collection<String> actions, Collection<String> resources, boolean excluded) {
+        return inapplicableAction(actions, resources, excluded).isPresent();
+    }
+
+    /**
+     * The first of {@code actions}, in their order, that acts on none of the statement's resources, as
+     * {@link #namesInapplicableAction} judges it; none when every action it judges acts on one.
+     */
+    public Optional<String> inapplicableAction(Collection<String> actions, Collection<String> resources,
+                                               boolean excluded) {
         Set<String> types = new HashSet<>();
         boolean every = excluded;
         if (excluded) {
@@ -144,12 +154,12 @@ public final class ResourcePolicyScope {
         } else {
             for (String resource : resources) {
                 if (ANY.equals(resource)) {
-                    return false;
+                    return Optional.empty();
                 }
                 List<String> named = held.entrySet().stream()
                         .filter(type -> intersects(resource, type.getValue())).map(Map.Entry::getKey).toList();
                 if (named.isEmpty()) {
-                    return false;
+                    return Optional.empty();
                 }
                 types.addAll(named);
             }
@@ -162,10 +172,10 @@ public final class ResourcePolicyScope {
             List<List<String>> matched = actionsMatching(action.substring(colon + 1));
             if (!matched.isEmpty() && matched.stream().noneMatch(acted -> acted.isEmpty() ? every
                     : acted.stream().anyMatch(types::contains))) {
-                return true;
+                return Optional.of(action);
             }
         }
-        return false;
+        return Optional.empty();
     }
 
     /** The resource types of each action of the namespace whose name {@code name}, a pattern, matches. */

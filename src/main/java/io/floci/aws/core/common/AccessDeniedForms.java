@@ -22,20 +22,29 @@ import java.util.regex.Pattern;
  * {@code tools/aws/regen_iam_access_denied_forms.py} from the suite's messages
  * ({@code tools/aws/fetch_access_denied_forms.py}).
  */
-final class AccessDeniedForms {
+public final class AccessDeniedForms {
 
     /**
-     * An API as botocore names it: the name its requests are signed as, its protocol and API version as
+     * An API as botocore names it ({@code name}): the name its requests are signed as, its protocol and API version as
      * {@code <protocol>/<version>}, each other API signed as it is, so written, its form by the resource refused, and
      * each action's whose own differ, by the action, its case aside.
      */
-    private record Api(String signingName, String api, List<String> signedAlike, Map<String, String> forms,
-                       Map<String, Map<String, String>> actions) {
+    private record Api(String name, String signingName, String api, List<String> signedAlike,
+                       Map<String, String> forms, Map<String, Map<String, String>> actions) {
 
         /** The form of a refusal of {@code action} on the resource {@code kind}: the action's, else the API's. */
         String form(String action, String kind) {
             Map<String, String> own = action == null ? null : actions.get(action);
             return own != null && own.containsKey(kind) ? own.get(kind) : forms.get(kind);
+        }
+
+        /**
+         * This API's refusal of {@code action} on {@code resource}, in its form for that resource ({@link #form}),
+         * worded ({@link AccessDeniedForms#worded}); empty where it gives no form for it.
+         */
+        Optional<String> refusal(String callerArn, String action, String resource, String reason) {
+            return Optional.ofNullable(form(action, ANY.equals(resource) ? ANY : NAMED))
+                    .map(form -> worded(form, callerArn, action, resource, reason));
         }
 
         /**
@@ -81,8 +90,8 @@ final class AccessDeniedForms {
                         throw new IllegalStateException("Malformed IAM access denied form table entry "
                                 + named.getKey());
                     }
-                    read.add(new Api(entry.get("signingName").asString(), api, List.copyOf(signedAlike), forms,
-                            Collections.unmodifiableMap(actions)));
+                    read.add(new Api(named.getKey(), entry.get("signingName").asString(), api,
+                            List.copyOf(signedAlike), forms, Collections.unmodifiableMap(actions)));
                 }
                 return List.copyOf(read);
             });
@@ -126,8 +135,19 @@ final class AccessDeniedForms {
                         .filter(api -> queryWire ? api.answersQuery()
                                 : requestApi == null && api.signedAlike().isEmpty())
                         .findFirst())
-                .map(api -> api.form(action, ANY.equals(resource) ? ANY : NAMED))
-                .map(form -> worded(form, callerArn, action, resource, reason));
+                .flatMap(api -> api.refusal(callerArn, action, resource, reason));
+    }
+
+    /**
+     * The message the API botocore names {@code service} answers its refusal of {@code action} on {@code resource}
+     * with, in the form the table gives it, ending with {@code reason}; empty where the table gives the API no form.
+     */
+    public static Optional<String> apiMessage(String service, String callerArn, String action, String resource,
+                                              String reason) {
+        return APIS.stream()
+                .filter(api -> api.name().equals(service))
+                .findFirst()
+                .flatMap(api -> api.refusal(callerArn, action, resource, reason));
     }
 
     /** {@code form} with each part in its place, in one pass, so a value naming a part is not read as one. */

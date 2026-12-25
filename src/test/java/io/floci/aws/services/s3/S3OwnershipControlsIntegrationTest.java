@@ -53,12 +53,22 @@ class S3OwnershipControlsIntegrationTest {
             .body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
 
         given()
-            .header("x-amz-acl", "public-read")
+            .header("x-amz-acl", "private")
         .when()
             .put("/" + bucket + "?acl")
         .then()
             .statusCode(400)
             .body(containsString("AccessControlListNotSupported"));
+
+        // Block Public Access, on by default, is consulted first: a public ACL is refused AccessDenied
+        // (aws-emulator-evaluation-suite, acl-disabled-bucket-rejects-put-object-acl).
+        given()
+            .header("x-amz-acl", "public-read")
+        .when()
+            .put("/" + bucket + "?acl")
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>AccessDenied</Code>"));
     }
 
     @Test
@@ -294,7 +304,7 @@ class S3OwnershipControlsIntegrationTest {
             .statusCode(200);
 
         given()
-            .header("x-amz-acl", "public-read")
+            .header("x-amz-acl", "private")
         .when()
             .put("/" + BUCKET + "?acl")
         .then()
@@ -302,7 +312,7 @@ class S3OwnershipControlsIntegrationTest {
             .body(containsString("AccessControlListNotSupported"));
 
         given()
-            .header("x-amz-acl", "public-read")
+            .header("x-amz-acl", "private")
         .when()
             .put("/" + BUCKET + "/owned-object?acl")
         .then()

@@ -4413,11 +4413,12 @@ public class S3Controller {
         // surface which input was rejected, and EntityTooSmall and EntityTooLarge the proposed and
         // allowed sizes. Multipart size errors also identify the rejected part, MethodNotAllowed
         // the method and the kind of resource that refused it, NoSuchKey and NoSuchVersion
-        // the key and version that are missing, and InvalidObjectState the storage class.
+        // the key and version that are missing, and InvalidObjectState the storage class. A policy
+        // refused for a statement carries the Detail locating it.
         // They travel through AwsException.extendedData.
         if (e.getExtendedData() != null) {
-            for (String field : List.of("StorageClass", "Key", "VersionId", "Method", "ResourceType", "ProposedSize",
-                    "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
+            for (String field : List.of("Detail", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
+                    "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
                 Object value = e.getExtendedData().get(field);
                 if (value != null) {
                     xmlBuilder.elem(field, value.toString());
