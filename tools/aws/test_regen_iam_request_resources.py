@@ -5449,6 +5449,41 @@ def test_a_name_documented_as_an_identifier_finds_a_generated_id():
         {"type": "proxy", "fill": {}, "find": ["ProxyName"]}]
 
 
+
+POINT_FORMATS = {"point": "arn:${Partition}:svc::${Account}:point/${PointAlias}"}
+
+
+def test_a_member_holding_another_part_of_a_thing_fills_none_and_finds_it_by_that_part():
+    # S3 Control's GetMultiRegionAccessPoint takes a `Name` holding a `MultiRegionAccessPointName`, and the model
+    # declares the `MultiRegionAccessPointAlias` the ARN's `${AccessPointAlias}` is apart from it.
+    assert r.another_part("PointName", "PointAlias", {"PointName", "PointAlias"}) == "Name"
+    assert r.another_part("PointId", "PointAlias", {"PointId", "PointAlias"}) == "Id"
+    # Lambda's `Name` holds the one `Alias` shape, its `${Alias}`; a variable saying its kind is read by its kind.
+    assert r.another_part("Alias", "Alias", {"Alias"}) is None
+    assert r.another_part("PointId", "PointName", {"PointId", "PointName"}) is None
+    modeled = model({"GetPoint": {"Name": "PointName"}})
+    modeled["shapes"]["PointName"] = {"type": "string", "pattern": "^[a-z0-9][-a-z0-9]{1,48}[a-z0-9]$"}
+    assert r.read_resources("svc:GetPoint", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"type": "point", "fill": {"PointAlias": "Name"}}]
+    modeled["shapes"]["PointAlias"] = {"type": "string", "pattern": "^[a-z][a-z0-9]*[.]mrap$"}
+    assert r.read_resources("svc:GetPoint", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"type": "point", "fill": {}, "find": ["Name"]}]
+
+
+def test_a_member_documented_whole_as_a_types_arn_holds_its_arn():
+    # S3 Control's GetMultiRegionAccessPointRoutes' `Mrap`, "The Multi-Region Access Point ARN.", whose pattern takes
+    # more than an ARN and whose name says none.
+    modeled = model({"GetPointRoutes": {"Mrap": "PointId"}})
+    modeled["shapes"]["PointId"] = {"type": "string", "pattern": "^[a-zA-Z0-9\\:.-]{3,200}$"}
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The point ARN.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == {"Mrap"}
+    assert r.read_resources("svc:GetPointRoutes", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"types": ["point"], "arn": "Mrap"}]
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The point ARN or name.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The role ARN.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
+
 def test_an_arn_identifying_a_type_replaces_the_identifier_name_mapping():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (
@@ -8568,6 +8603,104 @@ def test_a_vendored_access_point_format_is_the_one_reference_type_it_fills():
     with pytest.raises(ValueError, match="is the format of 0 types"):
         r.vendored_format_type("arn:aws:s3:{region}:{account-id}:job/{resource}", ACCESS_POINT_FORMATS)
 
+
+
+def test_a_vendored_format_with_no_region_is_each_reference_type_it_fills():
+    # A Multi-Region Access Point's ARN has no Region, which the reader matches empty where the reference has one.
+    formats = {**ACCESS_POINT_FORMATS,
+               "multiregionaccesspoint": "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}"}
+    assert r.vendored_format_types("arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}",
+                                   formats) == [
+        ("accesspoint", {"account-id": "Account", "MultiRegionAccessPoint_alias": "AccessPointName"}),
+        ("multiregionaccesspoint", {"account-id": "Account", "MultiRegionAccessPoint_alias": "AccessPointAlias"})]
+
+
+MRAP_FORMATS = {**ACCESS_POINT_FORMATS,
+                "multiregionaccesspoint": "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}"}
+MRAP_OPERATIONS = {"s3:GetObject": {"types": ["accesspointobject", "object"]},
+                   "s3:ListObjectsV2": {"types": ["accesspoint", "bucket"]},
+                   "s3:ListMultipartUploads": {"types": ["bucket"]},
+                   "s3:CopyObject": {"types": ["accesspointobject", "object"]},
+                   "s3:UploadPartCopy": {"types": ["accesspointobject", "object"]},
+                   "s3:GetMultiRegionAccessPoint": {"types": ["multiregionaccesspoint"]}}
+COPY_NOTE = ("supports copy operations using Multi-Region Access Points only as a destination when using the "
+             "Multi-Region Access Point ARN.")
+# What a request through an access point holds for each key (`access_points`).
+POINT_KEYS = {"s3": {"keys": {"s3:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                              "s3:DataAccessPointAccount": {"variable": "Account"},
+                              "s3:DataAccessPointArn": {"arn": "accesspoint"}}}}
+
+
+def multi_region_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on Multi-Region Access Points say, as
+    tools/aws/fetch_s3_multi_region_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3_multi_region_access_points.py"},
+            "permit": [{"policies": ["The Multi-Region Access Point policy",
+                                     "The underlying AWS Identity and Access Management (IAM) policy",
+                                     "The underlying bucket policy (where the request is routed to)"]}],
+            "routed": [{"sentence": "Amazon S3 evaluates only the bucket policy of the bucket that the Multi-Region "
+                                    "Access Point routes the request to."}],
+            "formats": [{"format": "arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}"},
+                        {"format": "arn:aws:s3::{account_id}:accesspoint/{MultiRegionAccessPoint_alias}/object/{key}"}],
+            "conditions": [{"key": "s3:DataAccessPointArn",
+                            "value": "arn:aws:s3::{111122223333}:accesspoint/{example-multi-region-access-point}"},
+                           {"key": "s3:DataAccessPointAccount", "value": "{444455556666}"}],
+            "operations": [{"operation": "GetObject"}, {"operation": "ListObjectsV2"},
+                           {"operation": "ListMultipartUploads"}],
+            "copy": [{"sentence": "Multi-Region Access Points " + COPY_NOTE}],
+            "control": [{"operation": "GetMultiRegionAccessPoint"}],
+            **changed}
+
+
+def multi_region_access_points(tmp_path, monkeypatch, vendored=None, operations=None, points=None):
+    """`multi_region_access_points` on the vendored pages and an S3 model whose CopyObject is documented to take one
+    only as a destination, as botocore's is, and whose UploadPartCopy is not."""
+    source = tmp_path / "s3-multi-region-access-points.json"
+    source.write_text(json.dumps(multi_region_vendored() if vendored is None else vendored), encoding="utf-8")
+    monkeypatch.setattr(r, "MULTI_REGION_ACCESS_POINT_SOURCES", {"s3": source})
+    write_models(tmp_path, {"s3": {"metadata": {"protocol": "rest-xml"}, "shapes": {}, "operations": {
+        "CopyObject": {"documentation": f"<p>Creates a copy. Amazon S3 {COPY_NOTE}</p>"},
+        "UploadPartCopy": {"documentation": "<p>Uploads a part by copying data.</p>"}}}})
+    return r.multi_region_access_points({"s3": MRAP_FORMATS}, MRAP_OPERATIONS if operations is None else operations,
+                                        tmp_path, {"s3": ["s3"]}, POINT_KEYS if points is None else points)
+
+
+def test_a_request_through_a_multi_region_access_point_is_checked_as_one_through_an_access_point(tmp_path,
+                                                                                                monkeypatch):
+    # Its ARN is an access point's with no Region, the type of the two it fills that the listed operations act on;
+    # CopyObject is read from botocore's documentation of it, UploadPartCopy, documented otherwise, is not; the
+    # bucket's is the underlying policy, the one whose bucket the request is routed to; and each key the examples
+    # compare holds what it does through an access point.
+    assert multi_region_access_points(tmp_path, monkeypatch) == {"s3": {
+        "type": "accesspoint",
+        "operations": {"s3:CopyObject": {"object": "accesspointobject"},
+                       "s3:GetObject": {"object": "accesspointobject"},
+                       "s3:ListMultipartUploads": {}, "s3:ListObjectsV2": {"bucket": "accesspoint"}},
+        "copies": ["s3:CopyObject"],
+        "underlying": "bucket",
+        "keys": {"s3:DataAccessPointAccount": {"variable": "Account"},
+                 "s3:DataAccessPointArn": {"arn": "accesspoint"}}}}
+
+
+@pytest.mark.parametrize("changed, refusal", [
+    ({"vendored": multi_region_vendored(operations=[{"operation": "SelectObjectContent"}])},
+     "which the request resources table does not read"),
+    ({"vendored": multi_region_vendored(control=[{"operation": "PutMultiRegionAccessPointPolicy"}])},
+     "which the request resources table does not read"),
+    ({"vendored": multi_region_vendored(formats=[{"format": "arn:aws:s3::{account-id}:job/{id}"}])},
+     "is the format of"),
+    ({"vendored": multi_region_vendored(routed=[{"sentence": "Amazon S3 evaluates only the object policy of the "
+                                                             "object that the point routes the request to."}])},
+     "not one"),
+    ({"vendored": multi_region_vendored(conditions=[{"key": "s3:DataAccessPointArn", "value": "{111122223333}"}])},
+     "no ARN of accesspoint the example fits"),
+    ({"vendored": multi_region_vendored(conditions=[{"key": "s3:AccessPointNetworkOrigin", "value": "VPC"}])},
+     "no ARN of accesspoint the example fits"),
+    ({"points": {}}, "no ARN of accesspoint the example fits"),
+])
+def test_a_multi_region_access_point_page_read_no_way_or_several_is_refused(tmp_path, monkeypatch, changed, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        multi_region_access_points(tmp_path, monkeypatch, **changed)
 
 def test_a_request_through_an_access_point_is_checked_on_each_resource_and_its_access_point_form(tmp_path,
                                                                                                 monkeypatch):

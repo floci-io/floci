@@ -1162,6 +1162,8 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/test_fetch_s3express_permissions.py \
 	tools/aws/sources/s3-object-lambda.json tools/aws/fetch_s3_object_lambda.py \
 	tools/aws/test_fetch_s3_object_lambda.py tools/aws/fetch_aps_prometheus_routes.py \
+	tools/aws/sources/s3-multi-region-access-points.json tools/aws/fetch_s3_multi_region_access_points.py \
+	tools/aws/test_fetch_s3_multi_region_access_points.py \
 	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
@@ -1327,6 +1329,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_s3express_access_points.py \
 	tools/aws/sources/s3-object-lambda.json tools/aws/fetch_s3_object_lambda.py \
 	tools/aws/test_fetch_s3_object_lambda.py \
+	tools/aws/sources/s3-multi-region-access-points.json tools/aws/fetch_s3_multi_region_access_points.py \
+	tools/aws/test_fetch_s3_multi_region_access_points.py \
 	tools/aws/sources/s3-typed-tag-keys.json tools/aws/fetch_s3_typed_tag_keys.py \
 	tools/aws/test_fetch_s3_typed_tag_keys.py \
 	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \
