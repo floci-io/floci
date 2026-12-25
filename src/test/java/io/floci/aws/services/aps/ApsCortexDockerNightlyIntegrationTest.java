@@ -4,6 +4,7 @@ import com.google.protobuf.CodedOutputStream;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,15 +17,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.xerial.snappy.Snappy;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
+import software.amazon.awssdk.services.cloudwatch.model.Dimension;
+import software.amazon.awssdk.services.cloudwatch.model.Metric;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.aps.ApsSignedRequests.APS;
 import static io.restassured.RestAssured.given;
@@ -37,6 +44,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -49,11 +57,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * pointed its SNS receiver at Floci, is active. When Cortex evaluates the rules and sends the
  * alerts is Cortex's own schedule, so it is not waited for here. Last, the workspace's logs: a query
  * over the query logging threshold, and a rule that fails each evaluation of a group evaluated every
- * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log. Then, AMP's
- * records kept in persistent mode, the sample outlives the container on its volume: stopped as a
- * restart stops it, Cortex is replaced by the next request, and the replacement answers it. Last, a
- * query and a remote write over AMP's request size quota, 1 MB "for ingestion or query", are each
- * refused by Cortex with its own answer.
+ * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log; that group's
+ * evaluations and failures, and the workspace's query samples, reach CloudWatch's {@code AWS/Prometheus}
+ * as Floci reads them from Cortex's own metrics. Then, AMP's records kept in persistent mode, the
+ * sample outlives the container on its volume: stopped as a restart stops it, Cortex is replaced by
+ * the next request, and the replacement answers it. Last, a query and a remote write over AMP's
+ * request size quota, 1 MB "for ingestion or query", are each refused by Cortex with its own answer.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -76,6 +85,9 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     @Inject
     ContainerLifecycleManager lifecycleManager;
+
+    @Inject
+    ApsVendedMetrics vendedMetrics;
 
     @BeforeAll
     static void requireCortex() {
@@ -300,6 +312,26 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     @Test
     @Order(11)
+    void theRuleGroupsEvaluationsAndFailuresAndTheQuerySamplesAreSentToCloudWatch() {
+        Map<String, String> group = Map.of("RuleGroup", "failing;duplicates", "Workspace", workspace);
+        Map<String, String> own = Map.of("Workspace", workspace);
+        Map<String, String> other = Map.of("Workspace", otherWorkspace);
+        try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            // Floci started this Cortex, so what it counted since is sent with the first minute read.
+            await("the workspace's AWS/Prometheus metrics").atMost(Duration.ofSeconds(150))
+                    .pollInterval(Duration.ofSeconds(5)).untilAsserted(() -> {
+                        vendedMetrics.publish(Instant.now());
+                        assertThat(metrics(cloudWatch, "RuleEvaluations"), hasItem(group));
+                        assertThat(metrics(cloudWatch, "RuleEvaluationFailures"), hasItem(group));
+                        assertThat(metrics(cloudWatch, "QuerySamplesProcessed"), hasItem(own));
+                    });
+            assertThat(metrics(cloudWatch, "QuerySamplesProcessed"), not(hasItem(other)));
+        }
+    }
+
+    @Test
+    @Order(12)
     void theSampleOutlivesTheCortexContainerOnItsVolume() {
         assertTrue(lifecycleManager.volumeExists(
                 ContainerStorageHelper.dockerName(config, CortexSidecarManager.DATA_VOLUME)));
@@ -331,6 +363,15 @@ class ApsCortexDockerNightlyIntegrationTest {
                 + logStream + "\", \"startFromHead\": true}")
                 .then().statusCode(200)
                 .extract().path("events.message");
+    }
+
+    /** The dimensions of each {@code AWS/Prometheus} metric named {@code name}, as ListMetrics gives them. */
+    private static List<Map<String, String>> metrics(CloudWatchClient cloudWatch, String name) {
+        return cloudWatch.listMetrics(request -> request.namespace(ApsCloudWatchMetrics.NAMESPACE).metricName(name))
+                .metrics().stream()
+                .map(Metric::dimensions)
+                .map(dimensions -> dimensions.stream().collect(Collectors.toMap(Dimension::name, Dimension::value)))
+                .toList();
     }
 
     private static String namespace(String name, String rules) {
@@ -373,7 +414,7 @@ class ApsCortexDockerNightlyIntegrationTest {
     // Catches: the request size quota held only for a remote write, or a flag Cortex does not take, which the
     // flag list's own test cannot tell from one it does.
     @Test
-    @Order(12)
+    @Order(13)
     void aQueryOrARemoteWriteOverTheRequestSizeQuotaIsRefusedByCortex() throws IOException {
         given().header("Authorization", APS)
                 .formParam("query", "sum(" + METRIC + ")" + " ".repeat(OVER_REQUEST_SIZE))

@@ -314,6 +314,49 @@ than a threshold, and its resource policy is kept for the accounts and services 
   is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. With
   IAM enforcement on, the policy gives the Prometheus-compatible APIs it names (see [IAM](#iam)).
 
+## CloudWatch metrics
+
+Once a minute Floci sends to `AWS/Prometheus` the metrics of the AMP user guide's
+[CloudWatch metrics page](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html)
+that Cortex counts, read from Cortex's own metrics, each in the unit the page gives and with the
+dimensions CloudWatch's
+[OTel enrichment page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html)
+names. The anomaly detectors' are in [Anomaly detectors](#anomaly-detectors).
+
+- **Rule groups.** `RuleEvaluations`, `RuleEvaluationFailures`, `RuleGroupIterationsMissed` and
+  `RuleGroupLastEvaluationDuration` of each rule group Cortex runs, with `RuleGroup`, written
+  `<namespace>;<group>` as the page's note gives it, and `Workspace`.
+- **Alert manager.** `AlertManagerAlertsReceived`, the valid alerts the Alertmanager took,
+  `AlertManagerNotificationsFailed`, and `AlertManagerNotificationsThrottled`, the notifications
+  its rate limits held back, each summed over the receivers' integrations, with `Workspace`.
+- **Discarded samples.** `DiscardedSamples`, with `Reason` and `Workspace`, and
+  `DiscardedSamplesPerLabelSet`, with `LabelSet` too. Cortex names the reasons as the page lists
+  them.
+- **Label sets.** For each label set of the workspace configuration's `limitsPerLabelSet`,
+  `ActiveSeriesPerLabelSet`, `ActiveSeriesLimitPerLabelSet` and `IngestionRatePerLabelSet`, the
+  samples received per second over the minute, with `LabelSet` and `Workspace`.
+- **Queries.** `QuerySamplesProcessed`, the `totalQueryableSamples` the guide bills queries by
+  (see [Prometheus-compatible APIs](#prometheus-compatible-apis)), with `Workspace`.
+
+A count is what Cortex counted in the minute, and a duration, a series count or a limit is its
+value when Floci reads it. The page notes that a missing metric is the same as `0`, so `0` is not
+sent. A workspace's metrics carry the workspace's tags and a rule group's carry its namespace's,
+for OTel enrichment. Reading the metrics never starts Cortex. A Cortex given by
+`FLOCI_SERVICES_APS_CORTEX_URL` has what it counted before Floci first read it left out.
+`FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` turns these metrics off with the detectors'.
+
+- **Not yet.** AWS does not document how the `LabelSet` dimension writes a label set, so Floci
+  gives it as Cortex does, `{name="value", ...}`. Cortex counts the series with a discarded sample
+  in 30-second windows it then forgets, which a read once a minute cannot add up to a minute, so
+  `DiscardedSeries` and `DiscardedSeriesPerLabelSet` are not sent. Neither page gives
+  dimensions for `NativeHistogramIngestedBucketsRate`, `NativeHistogramReducedResolutionCount`,
+  `OutOfOrderIngestionRate` and `OutOfOrderSampleAge`, and CloudWatch's
+  [usage metrics page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Usage-Metrics.html)
+  names the `AWS/Usage` metrics' dimensions without the values AMP gives them, so neither group
+  is sent. The OTel enrichment page also lists `AlertManagerNotificationsFailedByIntegration`,
+  `AlertManagerNotificationsThrottledByIntegration` and `SecretFetchFailure`, which the AMP page
+  does not, with no unit: they are not sent either.
+
 ## Anomaly detectors
 
 An anomaly detector runs the Random Cut Forest algorithm over a PromQL query on a schedule and
@@ -395,7 +438,7 @@ it then.
 |---|---|---|
 | `FLOCI_SERVICES_APS_RCF_IMAGE` | `floci/floci-sidecar-rcf:0.2.0` | Random Cut Forest sidecar image the managed container runs |
 | `FLOCI_SERVICES_APS_RCF_URL` | _(none)_ | URL of a Random Cut Forest sidecar to use instead. Floci then manages no container |
-| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the anomaly detectors' `AWS/Prometheus` metrics once a minute |
+| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish AMP's `AWS/Prometheus` metrics once a minute: the anomaly detectors' and those of [CloudWatch metrics](#cloudwatch-metrics) |
 
 ## Scrapers
 

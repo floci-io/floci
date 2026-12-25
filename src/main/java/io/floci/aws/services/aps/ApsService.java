@@ -1501,11 +1501,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
      */
     private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
         String defaultAccount = regionResolver.getDefaultAccountId();
-        Set<String> workspaces = new HashSet<>();
-        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
-                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
-            workspaces.add(tenant(workspace));
-        }
+        Set<String> workspaces = workspacesByTenant().keySet();
         Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
         Set<String> definitions = cortex.alertManagerTenants(url);
         Set<String> retired = new HashSet<>();
@@ -1989,6 +1985,22 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /** The workspace of {@code accountId} in {@code region}, read outside a request of the account. */
     Optional<PrometheusWorkspace> workspaceIn(String accountId, String region, String workspaceId) {
         return AccountAwareStorageBackend.readInAccount(storage, accountId, key(region, workspaceId));
+    }
+
+    /** Every workspace of every account and Region, by the Cortex tenant {@link #tenant(String, String)} names. */
+    Map<String, PrometheusWorkspace> workspacesByTenant() {
+        Map<String, PrometheusWorkspace> workspaces = new HashMap<>();
+        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
+                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
+            workspaces.put(tenant(workspace), workspace);
+        }
+        return workspaces;
+    }
+
+    /** The rule groups namespace {@code name} of a workspace of {@code accountId}, read outside its requests. */
+    Optional<RuleGroupsNamespace> namespaceIn(String accountId, String region, String workspaceId, String name) {
+        return AccountAwareStorageBackend.readInAccount(namespaceStorage, accountId,
+                namespaceKey(region, workspaceId, name));
     }
 
     /**
