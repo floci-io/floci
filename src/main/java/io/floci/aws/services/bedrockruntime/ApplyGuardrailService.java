@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * Answers {@code ApplyGuardrail} against the guardrails the Bedrock control plane stores. Only custom words, regexes
@@ -39,18 +40,23 @@ public class ApplyGuardrailService {
     private final BedrockService bedrockService;
     private final GuardrailSemanticChecks semanticChecks;
     private final long regexBudgetNanos;
+    private final LongSupplier nanoTime;
 
     @Inject
     public ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks) {
-        this(bedrockService, semanticChecks, REGEX_BUDGET_NANOS);
+        this(bedrockService, semanticChecks, REGEX_BUDGET_NANOS, System::nanoTime);
     }
 
-    /** {@code regexBudgetNanos} is how long the regexes of one request may run, once the classifier has answered. */
+    /**
+     * {@code regexBudgetNanos} is how long the regexes of one request may run, once the classifier has answered,
+     * from the time {@code nanoTime} reads.
+     */
     ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks,
-            long regexBudgetNanos) {
+            long regexBudgetNanos, LongSupplier nanoTime) {
         this.bedrockService = bedrockService;
         this.semanticChecks = semanticChecks;
         this.regexBudgetNanos = regexBudgetNanos;
+        this.nanoTime = nanoTime;
     }
 
     /**
@@ -68,7 +74,7 @@ public class ApplyGuardrailService {
 
     /** Answers {@code request}, an {@code ApplyGuardrail} body, with the {@code ApplyGuardrail} response body. */
     public ObjectNode apply(String region, String identifier, String version, JsonNode request) {
-        long started = System.nanoTime();
+        long started = nanoTime.getAsLong();
         ApplyGuardrailRequestShapes.check(region, identifier, version, request);
         Guardrail guardrail = guardrail(region, identifier, version);
         String source = request.path("source").stringValue();
@@ -84,7 +90,7 @@ public class ApplyGuardrailService {
         List<String> masked = new ArrayList<>();
         Optional<GuardrailSemanticVerdict> verdict = semanticChecks.assess(guardrail, source, content);
         GuardrailTextMatcher matcher = new GuardrailTextMatcher(guardrail.getWordPolicy(),
-                guardrail.getSensitiveInformationPolicy(), source, full, System.nanoTime() + regexBudgetNanos);
+                guardrail.getSensitiveInformationPolicy(), source, full, nanoTime.getAsLong() + regexBudgetNanos);
         verdict.ifPresent(checked -> matcher.addContextPii(checked.piiMatches()));
         for (String text : guarded) {
             masked.add(matcher.match(text));
@@ -121,7 +127,7 @@ public class ApplyGuardrailService {
         response.set("outputs", outputs);
         response.set("output", outputs.deepCopy());
         ObjectNode metrics = assessment.putObject("invocationMetrics")
-                .put("guardrailProcessingLatency", (System.nanoTime() - started) / 1_000_000);
+                .put("guardrailProcessingLatency", (nanoTime.getAsLong() - started) / 1_000_000);
         metrics.set("usage", usage.deepCopy());
         metrics.set("guardrailCoverage", coverage.deepCopy());
         ObjectNode details = assessment.putObject("appliedGuardrailDetails")
