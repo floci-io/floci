@@ -2,6 +2,7 @@
 """Tests for fetch_ses_sending_conditions.py, on sources in the layout of AWS's emulator of SES and evaluation suite."""
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
@@ -441,3 +442,16 @@ def test_stale_reads_the_handlers_the_listing_names(monkeypatch):
     changed = served(send_raw_email__rs=SEND_RAW.replace('const FROM_HEADER: &str = "From";',
                                                          'const FROM_HEADER: &str = "Sender";'))
     assert f.stale(vendored, *(changed(url) for url in f.PAGES), fetch=changed)
+
+
+def test_the_token_goes_with_the_listing_and_with_no_source_file(monkeypatch):
+    sent = {}
+
+    def answer(request, timeout):
+        sent[request.full_url] = request.get_header("Authorization")
+        return io.BytesIO(b"text")
+
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    monkeypatch.setattr(f.fetch_smithy_required_actions._OPENER, "open", answer)
+    assert [f.fetch_url(url) for url in (f.LISTING, f.STATE)] == ["text", "text"]
+    assert sent == {f.LISTING: "Bearer t0ken", f.STATE: None}
