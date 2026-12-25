@@ -4845,6 +4845,9 @@ trust policy and the value it sits in matches nothing.
 - `NumericEquals`, `NumericNotEquals`, `NumericLessThan`, `NumericGreaterThan` (and Equals variants)
 - `DateEquals`, `DateNotEquals`, `DateLessThan`, `DateGreaterThan` (and Equals variants)
 - `Bool`, `IpAddress`, `NotIpAddress`, `Null`
+- `BinaryEquals` compares the bytes each side encodes, so a request value matches only a policy value that is
+  the standard base64 of the same bytes, padding included; a value that is no such encoding matches nothing. It
+  takes no policy variables and no wildcards.
 - `IpAddress` and `NotIpAddress` take a CIDR block or a single address. A single address matches
   only that address, however either side spells it (`2001:db8::42` is `2001:0db8:0:0:0:0:0:0042`),
   as IAM's policy simulator answers. Written in IPv6 it is a different address from IPv4, so

@@ -52,7 +52,7 @@ class PolicyValidationServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"BinaryEquals", "ForAnyValue:BinaryEqualsIfExists", "ForAllValues:StringEqualsIfExists"})
-    void sharedIamNamesRemainValidSyntaxEvenWhenAnOperatorIsNotEvaluated(String operator) {
+    void sharedIamOperatorNamesWithTheirModifiersAreValidSyntax(String operator) {
         JsonNode result = validate("""
                 {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"s3:GetObject","Resource":"*",
                   "Condition":{"%s":{"aws:PrincipalTag/team":"YQ=="}}}}

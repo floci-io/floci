@@ -340,6 +340,52 @@ class DynamoDbFgacEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * The guide's binary partition key policy: {@code ForAllValues:BinaryEquals} on the base64 of the key's bytes,
+     * with the {@code Null} guard, grants the item of those bytes and is denied any other.
+     */
+    @Test
+    void binaryLeadingKeysScopedSessionReadsItsOwnPartitionAndIsDeniedAnother() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tableName = "fgac-binary-" + suffix;
+        String roleName = "FgacBinaryRole" + suffix;
+
+        given().header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.CreateTable").contentType(DYNAMODB_CONTENT_TYPE)
+                .body("""
+                        {"TableName":"%s","KeySchema":[{"AttributeName":"Digest","KeyType":"HASH"}],
+                         "AttributeDefinitions":[{"AttributeName":"Digest","AttributeType":"B"}],
+                         "BillingMode":"PAY_PER_REQUEST"}""".formatted(tableName)).post("/").then().statusCode(200);
+        try {
+            createRole(roleName);
+            putBroadDynamoDbRolePolicy(roleName);
+            String accessKeyId = assumeRoleWithSessionPolicy(roleName, """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":["dynamodb:GetItem","dynamodb:PutItem"],"Resource":"*",
+                       "Condition":{"ForAllValues:BinaryEquals":{"dynamodb:LeadingKeys":["RVhBTVBMRQ=="]},
+                                    "Null":{"dynamodb:LeadingKeys":"false"}}}]}
+                    """);
+            String item = """
+                    {"TableName":"%s","Item":{"Digest":{"B":"%s"}}}""";
+
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.PutItem").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(item.formatted(tableName, "RVhBTVBMRQ==")).post("/").then().statusCode(200);
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.GetItem").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body("""
+                            {"TableName":"%s","Key":{"Digest":{"B":"RVhBTVBMRQ=="}}}""".formatted(tableName))
+                    .post("/").then().statusCode(200).body("Item.Digest.B", equalTo("RVhBTVBMRQ=="));
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.PutItem").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(item.formatted(tableName, "T1RIRVI=")).post("/").then().statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        } finally {
+            deleteRole(roleName);
+            deleteTable(tableName);
+        }
+    }
+
     @Test
     void requestThatCannotProveItsLeadingKeyIsDenied() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
