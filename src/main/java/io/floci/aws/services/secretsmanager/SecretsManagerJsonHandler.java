@@ -7,6 +7,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -49,6 +50,9 @@ public class SecretsManagerJsonHandler {
     private static final String SORT_BY_CREATED_DATE = "created-date";
     private static final List<String> SORT_BY_VALUES =
             List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
+    /** The Valid Values of Filter.Key in the AWS Filter reference, which both filtered actions share. */
+    private static final List<String> FILTER_KEYS =
+            List.of("description", "name", "tag-key", "tag-value", "primary-region", "owning-service", "all");
 
     private final SecretsManagerService service;
     private final ObjectMapper objectMapper;
@@ -542,13 +546,27 @@ public class SecretsManagerJsonHandler {
         return versionIdsToStages;
     }
 
-    /** Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. */
+    /**
+     * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. A filter
+     * whose key is absent or {@code null} is an invalid parameter, whereas a key the request does carry, but
+     * which is outside the Filter reference, breaks the shape's own constraint, which is what AWS's
+     * validation layer reports.
+     */
     private List<SecretsManagerService.Filter> parseFilters(JsonNode request) {
         List<SecretsManagerService.Filter> filters = new ArrayList<>();
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
+            int position = 0;
             for (JsonNode f : filtersNode) {
-                String key = JsonNodes.asText(f.path("Key"));
+                position++;
+                String key = JsonNodes.asText(f.path("Key"), null);
+                if (key == null) {
+                    throw new AwsException("InvalidParameterException", "Invalid filter key.", 400);
+                }
+                if (!FILTER_KEYS.contains(key)) {
+                    throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
+                            key, "filters." + position + ".member.key", FILTER_KEYS));
+                }
                 List<String> filterValues = new ArrayList<>();
                 f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));
                 filters.add(new SecretsManagerService.Filter(key, filterValues));
