@@ -25,9 +25,9 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
 
 
 def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None, prefixes=None,
-          parameters=None, dead_letter="") -> dict:
+          unsupported=None, parameters=None, dead_letter="") -> dict:
     return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {},
-                   prefixes or [], parameters or {}, dead_letter)
+                   prefixes or [], unsupported or {}, parameters or {}, dead_letter)
 
 
 def declaring(service: dict, *shapes: str) -> dict:
@@ -284,6 +284,27 @@ def test_a_templated_operation_two_models_have_that_the_page_does_not_tell_apart
 def test_the_unsupported_prefixes_are_rendered_in_the_page_order():
     doc = one({"sqs": SQS}, prefixes=["get", "batchGet"])
     assert json.loads(r.render(doc))["unsupportedPrefixes"] == ["get", "batchGet"]
+
+
+def test_a_measured_unsupported_action_gives_how_the_refusal_writes_it():
+    doc = one({"sqs": SQS}, prefixes=["get"], unsupported={"sqs:sendMessage": ("SendMessage", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage"}
+    assert json.loads(r.render(doc))["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage"}
+
+
+@pytest.mark.parametrize("target, evidence, refusal", [
+    ("sqs:noSuch", "https://example.test", "is not generated"),
+    ("sns:sendMessage", "https://example.test", "is not generated"),
+    ("sqs:sendMessage", "measured by hand", "cites no https"),
+])
+def test_a_measured_unsupported_action_that_is_not_generated_or_not_cited_is_refused(target, evidence, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        one({"sqs": SQS}, unsupported={target: ("X", evidence)})
+
+
+def test_a_measured_unsupported_action_a_prefix_covers_is_refused():
+    with pytest.raises(SystemExit, match="not needed"):
+        one({"sqs": SQS}, prefixes=["send"], unsupported={"sqs:sendMessage": ("SendMessage", "https://example.test")})
 
 
 def test_the_templated_targets_are_rendered_one_namespace_per_line():

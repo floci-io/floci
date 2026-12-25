@@ -26,7 +26,8 @@ namespace of several rows, EventBridge's, is told apart by the member the schedu
 are not distinct is refused. The `deadLetter` member is the `<service>:<action>` the Scheduler guide's dead-letter queue
 page allows the execution role, resolved as an operation is, to the one service of the IAM namespace that has it. The
 `unsupportedPrefixes` member lists the prefixes of the actions neither service accepts as a universal target, read from
-tools/aws/sources/scheduler-unsupported-actions.json. The models
+tools/aws/sources/scheduler-unsupported-actions.json. The `schedulerUnsupported` member gives how EventBridge
+Scheduler's refusal writes each action `MEASURED_SCHEDULER_UNSUPPORTED` says it refuses with no such prefix. The models
 are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
 version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed
 `botocore` package, which `requirements.txt` pins so CI regenerates the same bytes.
@@ -78,6 +79,17 @@ MEASURED_CODES = {
 MEASURED_SPELLINGS = {
     "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),
     "sqs": ("sqs:sendmessage", _DLQ_EVIDENCE.format("sqs:sendMessage target)")),
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MEASURED: an action EventBridge Scheduler refuses as a universal target that no prefix of its guide covers, with how
+# the refusal writes the action. An entry is admitted only when the action is generated, no prefix covers it and the
+# evidence holds an https:// link to the measurement.
+# ---------------------------------------------------------------------------------------------------------------------
+MEASURED_SCHEDULER_UNSUPPORTED = {
+    "sfn:startSyncExecution": ("StartSyncExecution", (
+        'CreateSchedule answered ValidationException "Invalid RequestJson provided. Reason StartSyncExecution API is '
+        'not supported." on 2026-12-25 in us-east-1, https://github.com/floci-io/floci/pull/12249')),
 }
 
 
@@ -187,6 +199,21 @@ def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_
     return dict(sorted(result.items()))
 
 
+def scheduler_unsupported(services: dict[str, dict], prefixes: list[str],
+                          measured: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """How EventBridge Scheduler's refusal writes each action it was measured to refuse with no prefix for it."""
+    result: dict[str, str] = {}
+    for target, (written, evidence) in sorted(measured.items()):
+        service, _, action = target.partition(":")
+        if action not in services.get(service, {}):
+            raise SystemExit(f"error: the measured unsupported action {target} is not generated")
+        if any(action.startswith(prefix) for prefix in prefixes):
+            raise SystemExit(f"error: the measured unsupported action {target} is not needed, a prefix covers it")
+        require_cited("unsupported action", target, evidence)
+        result[target] = written
+    return result
+
+
 def resolve_templated(models: dict[str, dict], templated: dict,
                       scope_namespaces: dict[str, str]) -> tuple[dict[str, list[str]], dict[str, dict[str, str]],
                                                                  list[str]]:
@@ -243,7 +270,8 @@ def resolve_dead_letter(models: dict[str, dict], templated: dict, scope_namespac
 
 def build(models: dict[str, dict], source: dict, provenance: str, scope_namespaces: dict[str, str],
           measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]],
-          templated: dict[str, list[str]], unsupported_prefixes: list[str], parameters: dict[str, dict[str, str]],
+          templated: dict[str, list[str]], unsupported_prefixes: list[str],
+          measured_unsupported: dict[str, tuple[str, str]], parameters: dict[str, dict[str, str]],
           dead_letter: str) -> dict:
     """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
     the Step Functions Developer Guide."""
@@ -268,6 +296,7 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
             "schedulerUnsupportedActions": str(UNSUPPORTED_SOURCE.relative_to(REPO_ROOT)),
         },
         "unsupportedPrefixes": unsupported_prefixes,
+        "schedulerUnsupported": scheduler_unsupported(services, unsupported_prefixes, measured_unsupported),
         "services": services,
         "namespaces": namespaces,
         "accessDenied": access_denied(models, namespaces, measured_codes, measured_spellings),
@@ -285,6 +314,7 @@ def missing(models: dict[str, dict], source: dict) -> list[str]:
 def render(doc: dict) -> str:
     lines = ["{", " " + json.dumps("_source") + ": " + json.dumps(doc["_source"]) + ",",
              " " + json.dumps("unsupportedPrefixes") + ": " + json.dumps(doc["unsupportedPrefixes"]) + ",",
+             " " + json.dumps("schedulerUnsupported") + ": " + json.dumps(doc["schedulerUnsupported"]) + ",",
              ' "services": {']
     services = doc["services"]
     for index, (name, actions) in enumerate(services.items()):
@@ -322,8 +352,8 @@ def main(argv: list[str] | None = None) -> int:
         print(note)
     dead_letter = resolve_dead_letter(models, scheduler, scope_namespaces)
     fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS,
-                         templated, json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"], parameters,
-                         dead_letter))
+                         templated, json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"],
+                         MEASURED_SCHEDULER_UNSUPPORTED, parameters, dead_letter))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""
