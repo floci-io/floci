@@ -19,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -366,6 +367,33 @@ class IamRoleCfnProvisionerTest {
                 + "refusing to restore it on role app-role.", failure.getMessage());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
         assertTrue(owner.requiresUpdateRecovery(r));
+    }
+
+    /** Someone deletes the role while its creation fails, and in one case creates another one of that name. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void failedCreateDoesNotDeleteARoleThatReplacedItsOwn(boolean recreated) {
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        StackResource r = resource();
+        doAnswer(call -> {
+            realIam.deleteRole("app-role");
+            if (recreated) {
+                realIam.createRole("app-role", "/", EMPTY_TRUST, "another", 3600, Map.of(), null);
+            }
+            throw new AwsException("ServiceFailure", "attach failed", 500);
+        }).when(realIam).attachRolePolicy("app-role", MISSING_ARN);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> new IamRoleCfnProvisioner(realIam).provision(r, managedPolicies(MISSING_ARN), ctx()));
+
+        assertEquals("attach failed", failure.getMessage());
+        String refusal = recreated ? "EntityAlreadyExists" : "NoSuchEntity";
+        assertEquals(List.of(refusal, refusal), Arrays.stream(failure.getSuppressed())
+                .map(suppressed -> ((AwsException) suppressed).getErrorCode()).toList());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        if (recreated) {
+            assertEquals("another", realIam.getRole("app-role").getDescription());
+        }
     }
 
     /** Someone attached another policy of the same ARN after the update, which is not the update's to detach. */
@@ -1038,7 +1066,7 @@ class IamRoleCfnProvisionerTest {
 
         assertEquals("ValidationError", failure.getErrorCode());
         verify(iam, never()).putRolePolicy(anyString(), anyString(), anyString());
-        verify(iam).deleteRole("app-role");
+        verify(iam).deleteRole("app-role", "AROAapp-role");
         assertNull(r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
@@ -1056,7 +1084,7 @@ class IamRoleCfnProvisionerTest {
         assertEquals("ValidationError", failure.getErrorCode());
         verify(iam, never()).putRolePolicy(anyString(), anyString(), anyString());
         // The role this attempt created is cleaned up rather than left behind.
-        verify(iam).deleteRole("app-role");
+        verify(iam).deleteRole("app-role", "AROAapp-role");
         assertNull(r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
@@ -1206,7 +1234,7 @@ class IamRoleCfnProvisionerTest {
         // what the store already held is not a new write.
         verify(realIam).restoreRolePolicy("app-role", "first", prior);
         assertEquals(Map.of("first", prior), realIam.getRole("app-role").getInlinePolicies());
-        verify(realIam, never()).deleteRole(anyString());
+        verify(realIam, never()).deleteRole(anyString(), any());
     }
 
     private static final String BOUNDARY_OLD = "arn:aws:iam::" + ACCOUNT_ID + ":policy/boundary-old";
@@ -1362,7 +1390,7 @@ class IamRoleCfnProvisionerTest {
         order.verify(iam).tagRole("app-role", Map.of("team", "new"));
         order.verify(iam).tagRole("app-role", Map.of("team", "prior"));
         verify(iam, never()).untagRole(anyString(), anyList());
-        verify(iam, never()).deleteRole(anyString());
+        verify(iam, never()).deleteRole(anyString(), any());
     }
 
     @Test
@@ -1492,7 +1520,7 @@ class IamRoleCfnProvisionerTest {
         order.verify(realIam).putRolePermissionsBoundary("app-role", after, roleId);
         order.verify(realIam).putRolePermissionsBoundary("app-role", before, roleId);
         assertEquals(before, realIam.getRole("app-role").getPermissionsBoundaryArn());
-        verify(realIam, never()).deleteRole(anyString());
+        verify(realIam, never()).deleteRole(anyString(), any());
     }
 
     @Test

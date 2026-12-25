@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -88,7 +89,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("missing policy", result.getStatusReason());
         InOrder cleanup = inOrder(iamService);
         cleanup.verify(iamService).detachRolePolicy("new-role", NEW_POLICY);
-        cleanup.verify(iamService).deleteRole("new-role");
+        cleanup.verify(iamService).deleteRole("new-role", role.getRoleId());
     }
 
     @Test
@@ -109,7 +110,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("CREATE_FAILED", result.getStatus());
         verify(iamService).detachRolePolicy("existing-role", NEW_POLICY);
         verify(iamService, never()).detachRolePolicy("existing-role", EXISTING_POLICY);
-        verify(iamService, never()).deleteRole("existing-role");
+        verify(iamService, never()).deleteRole(eq("existing-role"), any());
     }
 
     @Test
@@ -201,7 +202,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertNull(result.getPhysicalId());
         verify(iamService, never()).getRole("external-role");
         verify(iamService, never()).attachRolePolicy("external-role", NEW_POLICY);
-        verify(iamService, never()).deleteRole("external-role");
+        verify(iamService, never()).deleteRole(eq("external-role"), any());
     }
 
     @Test
@@ -236,7 +237,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("already exists", result.getStatusReason());
         assertNull(result.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
         verify(iamService, never()).attachRolePolicy("same-name", NEW_POLICY);
-        verify(iamService, never()).deleteRole("same-name");
+        verify(iamService, never()).deleteRole(eq("same-name"), any());
     }
 
     @Test
@@ -286,7 +287,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         InOrder cleanup = inOrder(iamService);
         cleanup.verify(iamService).detachRolePolicy("existing-role", policyArn);
         cleanup.verify(iamService).deletePolicy(policyArn);
-        verify(iamService, never()).deleteRole("existing-role");
+        verify(iamService, never()).deleteRole(eq("existing-role"), any());
     }
 
     @Test
@@ -328,7 +329,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("CREATE_FAILED", result.getStatus());
         assertEquals("primary failure", result.getStatusReason());
         verify(iamService).detachRolePolicy("cleanup-role", NEW_POLICY);
-        verify(iamService).deleteRole("cleanup-role");
+        verify(iamService).deleteRole("cleanup-role", role.getRoleId());
     }
 
     @Test

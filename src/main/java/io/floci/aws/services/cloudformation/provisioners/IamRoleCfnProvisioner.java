@@ -281,7 +281,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                     "undo the changes to role " + resolvedRoleName, () -> undoUpdate(written));
             if (createdRole) {
                 undone &= CfnRollback.attemptIamCleanup(failure, "delete role " + resolvedRoleName,
-                        () -> changeRole(resolvedRoleName, roleId, () -> iamService.deleteRole(resolvedRoleName)));
+                        () -> iamService.deleteRole(resolvedRoleName, roleId));
                 if (undone) {
                     r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
                 }
