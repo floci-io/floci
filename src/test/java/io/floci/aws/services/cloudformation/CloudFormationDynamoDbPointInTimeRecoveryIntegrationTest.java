@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -259,7 +260,7 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
 
     @AfterEach
     void deleteStacks() {
-        stacks.forEach(this::deleteStack);
+        stacks.forEach(stack -> CfnStackWaits.deleteStack(stack, CFN_AUTH));
         stacks.clear();
     }
 
@@ -267,23 +268,10 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
         if ("CreateStack".equals(action)) {
             stacks.add(stack);
         }
-        given()
-            .contentType("application/x-www-form-urlencoded")
+        CfnRequests.cfn(action, stack)
             .header("Authorization", CFN_AUTH)
-            .formParam("Action", action)
-            .formParam("StackName", stack)
             .formParam("TemplateBody", template)
         .when().post("/").then().statusCode(200);
-    }
-
-    private void deleteStack(String stack) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stack)
-        .when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stack, CFN_AUTH);
     }
 
     private ValidatableResponse describeTable(String table) {

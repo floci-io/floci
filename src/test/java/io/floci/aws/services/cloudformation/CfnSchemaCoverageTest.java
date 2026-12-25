@@ -75,7 +75,7 @@ class CfnSchemaCoverageTest {
     private static final String DEFAULT_GAP_REASON = "accepted and ignored";
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 36;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 35;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
