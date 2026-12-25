@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -231,22 +232,30 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     /**
-     * The rules EC2 gave the stack's group by itself. A rule that a resource of the stack already
-     * declares, on its own or inline, is not a default any more, nor is one that this update replaced
-     * and a rollback puts back. A group outside the stack has none here: another stack may declare the
-     * rule, which this one cannot see.
+     * The default egress rules of a group of this stack. A group outside the stack has none here: another
+     * stack may declare the rule, which this one cannot see.
      */
     private List<SecurityGroupRule> defaultEgressRules(String groupId, ProvisionContext ctx) {
-        Optional<Map<String, String>> group = ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId);
-        if (group.isEmpty()) {
-            return List.of();
-        }
+        return ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId)
+                .map(group -> defaultEgressRules(ec2Service, groupId,
+                        rule -> Ec2SecurityGroupCfnProvisioner.declaresInline(group, rule), ctx))
+                .orElse(List.of());
+    }
+
+    /**
+     * The rules EC2 gave the group by itself. A rule that a resource of the stack already declares, on
+     * its own or inline, is not a default any more, nor is one that this update replaced and a rollback
+     * puts back.
+     */
+    static List<SecurityGroupRule> defaultEgressRules(Ec2Service ec2Service, String groupId,
+                                                      Predicate<SecurityGroupRule> declaredInline,
+                                                      ProvisionContext ctx) {
         return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
                 .filter(rule -> isAllTrafficEgress(rule) && rule.getDescription() == null)
                 .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
                         && ctx.engine().resourceAttributes().stream().noneMatch(attributes ->
                                 ReplacementCleanup.owesDelete(attributes, rule.getSecurityGroupRuleId()))
-                        && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
+                        && !declaredInline.test(rule))
                 .toList();
     }
 
