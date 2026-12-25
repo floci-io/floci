@@ -906,10 +906,15 @@ public class SesContactService implements SesTaggable {
         contact.setTopicPreferences(prefs);
     }
 
-    /** False when the send names a topic whose {@code SubscriptionManagement} is {@code DISABLED}. */
+    /**
+     * False when the send names a topic whose {@code SubscriptionManagement} is {@code DISABLED}. An unknown
+     * list is not refused here but by {@link #collectListManagementOptOuts}, after the message is checked.
+     */
     public boolean managesSubscriptions(ListManagementOptions listManagement, String region) {
-        return listManagement.topicName() == null || isSubscriptionManaged(
-                getContactList(listManagement.contactListName(), region), listManagement.topicName());
+        return listManagement.topicName() == null
+                || contactListStore.get(contactListKey(region, listManagement.contactListName()))
+                        .map(list -> isSubscriptionManaged(list, listManagement.topicName()))
+                        .orElse(true);
     }
 
     /**

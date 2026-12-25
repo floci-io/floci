@@ -269,9 +269,17 @@ class SesContactListTest {
             assertThat(stored.type()).isEqualTo(ContactListOptions.Type.LIST_MANAGEMENT_OPTIONS);
             assertThat(stored.listManagementOptions().topicName()).isEqualTo("receipts");
             assertThatThrownBy(() -> sesV2.updateContactList(r -> r.contactListName(LIST)))
-                    .isInstanceOf(BadRequestException.class).hasMessageContaining("is used by ConfigurationSet");
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("Topic <receipts> of "
+                                    + "ContactList <" + LIST + "> is used by ConfigurationSet <" + configSet
+                                    + ">. Keep the topic in Topics, or set NoContactListOptions on each "
+                                    + "configuration set that uses it or point it at another topic, then try again."));
             assertThatThrownBy(() -> sesV2.deleteContactList(r -> r.contactListName(LIST)))
-                    .isInstanceOf(BadRequestException.class).hasMessageContaining("is used by ConfigurationSet");
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("ContactList <" + LIST
+                                    + "> is used by ConfigurationSet <" + configSet + ">. Set NoContactListOptions "
+                                    + "on each configuration set that uses this list, point it at another list, or "
+                                    + "delete those configuration sets, then try again."));
 
             sesV2.updateConfigurationSet(r -> r.configurationSetName(configSet)
                     .contactListOptions(o -> o.noContactListOptions(n -> { })));
@@ -280,6 +288,7 @@ class SesContactListTest {
             sesV2.deleteContactList(r -> r.contactListName(LIST));
         } finally {
             sesV2.deleteConfigurationSet(r -> r.configurationSetName(configSet));
+            deleteAllContactLists();
         }
     }
 }
