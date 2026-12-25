@@ -1035,15 +1035,35 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             for (Domain domain : allDomains()) {
                 if (domain.isProcessing() && !restoringDomains.contains(restoringKey(domain))
                         && domainManager.isReady(domain)) {
-                    domain.setProcessing(false);
-                    putDomain(domain);
-                    LOG.infov("OpenSearch domain {0} is ready at {1}",
-                            domain.getDomainName(), domain.getEndpoint());
+                    markReady(domain);
                 }
             }
         } catch (RuntimeException e) {
             LOG.warn("OpenSearch readiness poll failed; will retry", e);
         }
+    }
+
+    /** Marks the domain ready unless a delete removed or began deleting it since the poll read it. */
+    private void markReady(Domain domain) {
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(domain.getArn());
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("Not persisting OpenSearch domain {0}: its ARN {1} cannot be parsed",
+                    domain.getDomainName(), domain.getArn());
+            return;
+        }
+        String key = storageKey(arn.region(), domain.getDomainName());
+        synchronized (storedDomainLock(arn.accountId(), key)) {
+            Domain current = domainStore.getForAccount(arn.accountId(), key).orElse(null);
+            if (current == null || current.isDeleted()
+                    || !Objects.equals(current.getCreatedAt(), domain.getCreatedAt())) {
+                return;
+            }
+            domain.setProcessing(false);
+            domainStore.putForAccount(arn.accountId(), key, domain);
+        }
+        LOG.infov("OpenSearch domain {0} is ready at {1}", domain.getDomainName(), domain.getEndpoint());
     }
 
     private List<Domain> allDomains() {

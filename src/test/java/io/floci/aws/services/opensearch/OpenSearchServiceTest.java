@@ -200,15 +200,19 @@ class OpenSearchServiceTest {
         verify(domainManager).tryStartDomain(any());
     }
 
-    @Test
-    void createDomainIsDescribableAndListedWhileItsContainerStarts() throws Exception {
-        CountDownLatch starting = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
+    private void holdStartOpen(CountDownLatch starting, CountDownLatch release) throws Exception {
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
             starting.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the start");
             return true;
         });
+    }
+
+    @Test
+    void createDomainIsDescribableAndListedWhileItsContainerStarts() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        holdStartOpen(starting, release);
 
         CompletableFuture<Domain> create = CompletableFuture.supplyAsync(() -> service.createDomain(
                 "starting-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
@@ -216,6 +220,8 @@ class OpenSearchServiceTest {
             assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
             assertTrue(service.describeDomain("starting-domain", US_EAST_1).isProcessing());
             assertTrue(service.findDomain("starting-domain", US_EAST_1).isPresent());
+            assertEquals(List.of("starting-domain"), service.listDomainNames(null, US_EAST_1).stream()
+                    .map(Domain::getDomainName).toList());
         } finally {
             release.countDown();
         }
@@ -227,11 +233,7 @@ class OpenSearchServiceTest {
     void deleteDuringTheStartOfACreateRemovesTheDomainOnceItIsUp() throws Exception {
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
-            starting.countDown();
-            assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the start");
-            return true;
-        });
+        holdStartOpen(starting, release);
 
         CompletableFuture<Domain> create = CompletableFuture.supplyAsync(() -> service.createDomain(
                 "deleted-while-starting", "OpenSearch_2.11", null, null, null, US_EAST_1));
@@ -244,6 +246,20 @@ class OpenSearchServiceTest {
         create.get(10, TimeUnit.SECONDS);
         assertTrue(service.findDomain("deleted-while-starting", US_EAST_1).isEmpty());
         verify(domainManager).removeDomainContainers(any());
+    }
+
+    @Test
+    void readinessPollDoesNotBringBackADomainDeletedWhileItIsChecked() {
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        service.createDomain("polled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+        when(domainManager.isReady(any())).thenAnswer(invocation -> {
+            service.deleteDomain("polled-domain", US_EAST_1);
+            return true;
+        });
+
+        service.pollReadiness();
+
+        assertTrue(service.findDomain("polled-domain", US_EAST_1).isEmpty());
     }
 
     @Test
