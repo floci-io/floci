@@ -1,0 +1,488 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
+    ],
+    "fetcher": "tools/aws/fetch_tagging_api_request_keys.py",
+    "retrieved": "2026-12-25",
+    "note": "The request-tag keys the Service Reference lists for each action the tagging API's pages name for a resource and for each resource type of their namespaces listing any."
+  },
+  "actions": {
+    "cloudwatch:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ec2:CreateTags": [],
+    "ec2:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "glue:GetConnection": [],
+    "s3:GetBucketTagging": []
+  },
+  "types": {
+    "ec2": {
+      "application-status-check": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-block": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-manager-data-export": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation-cancellation-quote": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation-fleet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation-modification-quote": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "carrier-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "client-vpn-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "coip-pool": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "customer-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "declarative-policies-report": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dedicated-host": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dhcp-options": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "egress-only-internet-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elastic-gpu": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elastic-ip": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "export-image-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "export-instance-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "fleet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "fpga-image": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "host-reservation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "image": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "image-usage-report": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "import-image-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "import-snapshot-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "instance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "instance-connect-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "instance-event-window": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "internet-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-external-resource-verification-token": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-internet-registry-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-policy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-pool": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-pool-allocation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-prefix-list-resolver": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-prefix-list-resolver-target": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-resource-discovery": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-resource-discovery-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-scope": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipv4pool-ec2": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipv6pool-ec2": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "key-pair": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "launch-template": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-route-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-route-table-virtual-interface-group-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-route-table-vpc-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-virtual-interface": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-virtual-interface-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "mac-modification-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "natgateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-acl": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-access-scope": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-access-scope-analysis": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-analysis": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-path": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-interface": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "outpost-lag": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "placement-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "prefix-list": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "replace-root-volume-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "reserved-instances": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-server": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-server-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-server-peer": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secondary-interface": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secondary-network": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secondary-subnet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "security-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "security-group-rule": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "snapshot": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "spot-fleet-request": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "spot-instances-request": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "subnet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "subnet-cidr-reservation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-filter": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-filter-rule": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-session": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-target": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-attachment": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-connect-peer": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-metering-policy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-multicast-domain": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-policy-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-route-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-route-table-announcement": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-endpoint-target": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-instance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-policy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-trust-provider": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "volume": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-block-public-access-exclusion": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-encryption-control": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint-connection": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint-service": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint-service-permission": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-flow-log": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-peering-connection": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpn-concentrator": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpn-connection": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpn-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "s3": {
+      "accessgrant": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "accessgrantsinstance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "accessgrantslocation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "job": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "storagelensconfiguration": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "storagelensgroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    }
+  }
+}

@@ -1526,8 +1526,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /** The operation {@link #filter} matched the request to, or null for a request it matched none to. */
-    private static String resolvedOperation(ContainerRequestContext ctx) {
+    static String resolvedOperation(ContainerRequestContext ctx) {
         return ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
+    }
+
+    /**
+     * The operation {@link #filter} matched the request this thread is serving to, as {@code <namespace>:<Operation>},
+     * for a handler that checks the entries of the request it serves; empty off a request, and for one the filter
+     * matched to no operation.
+     */
+    public Optional<String> servedOperation() {
+        ContainerRequestContext ctx = ResteasyRequests.current();
+        return ctx == null ? Optional.empty() : Optional.ofNullable(resolvedOperation(ctx));
     }
 
     private Iterable<PassedRoleLookup> roleLookups() {
@@ -2300,6 +2310,88 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * As {@link #authorizeEntryResource}, with {@code requestConditions} beside the resource's own keys and the
+     * policies' refusal returned rather than thrown, for a handler that answers a refused entry in that entry and goes
+     * on with the others: a Resource Groups Tagging API write checks the tagging permission of the service owning each
+     * resource it names so, with the tags it writes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}. The
+     * resource's keys are read as a request naming it directly reads them: an EC2 resource's own keys
+     * ({@link IamConditionContextResolver#withEc2EntryContext}, a network interface's {@code ec2:Vpc}), then its
+     * tags as {@code aws:ResourceTag/<key>}, of which the policies have to allow the action with each set the resource
+     * may have, the owning service's and those the Resource Groups Tagging API's store keeps
+     * ({@link IamConditionContextResolver#withTaggingApiResourceContext}). The caller is the one this filter authorized
+     * the request for, looked up by the credential {@code authorizationHeader} names and never verified a second time.
+     * An account's root key is decided as its account's root: its identity allows every action, and the resource's own
+     * policy and the service control policies still refuse it by an explicit Deny. Empty when the policies allow the
+     * action or nothing is checked ({@link #checksCaller}). A key that can no longer be used is thrown.
+     */
+    public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
+                                                Map<String, List<String>> requestConditions) {
+        // An EC2 resource's own keys first, as a CreateTags or DeleteTags request naming it reads them (a network
+        // interface's ec2:Vpc), then its tags.
+        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        Map<String, List<String>> ec2Keys = conditionContextResolver.withEc2EntryContext(action, resource, region,
+                requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
+        for (Map<String, List<String>> conditions : conditionContextResolver.withTaggingApiResourceContext(ec2Keys,
+                action, resource, region, requestContext.getAccountId())) {
+            Optional<CallerRefusal> refused = additionalResourceRefusal(authorizationHeader, action, resource, null,
+                    null, null, conditions, requestConnection(), null);
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Whether IAM evaluates the caller of a request this filter has authorized when a handler checks one of its
+     * entries ({@link #entryRefusal}): false with enforcement off, for a request naming no credential, and for the
+     * legacy key. An account's root key is evaluated too: its identity allows every action, but a service control
+     * policy or the resource's own can still refuse it.
+     */
+    public boolean checksCaller(String authorizationHeader) {
+        if (!enforces() || authorizationHeader == null) {
+            return false;
+        }
+        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid) || extractCredentialScope(authorizationHeader) == null) {
+            return false;
+        }
+        String accountId = resolveCredentialAccountId(akid, authorizationHeader);
+        Instant now = clock.instant();
+        boolean accountRootKey = akid.equals(accountId);
+        // A key that can no longer be used is checked, and refused by the check, as additionalResourceRefusal does;
+        // resolving its caller would delete an expired session.
+        if (unusableKey(akid, accountRootKey, now)) {
+            return true;
+        }
+        String previousAccountId = requestContext.getAccountId();
+        requestContext.setAccountId(accountId);
+        try {
+            return callerOf(akid, accountId, now) != null;
+        } finally {
+            requestContext.setAccountId(previousAccountId);
+        }
+    }
+
+    /**
+     * Whether a key IAM holds can no longer be used at {@code now}: refused by its signature
+     * ({@link #revokedSignatureKey}), or an expired session. {@link #checksCaller} and
+     * {@link #additionalResourceRefusal} both ask it, so they treat such a key alike.
+     */
+    private boolean unusableKey(String akid, boolean accountRootKey, Instant now) {
+        return revokedSignatureKey(akid, accountRootKey) || iamService.isExpiredSession(akid, now);
+    }
+
+    /**
+     * Whether a key other than an account's root key is refused from a signature: an inactive access key, or a
+     * long-term API key's credential id, which stands for its user only behind the key's own secret, presented as a
+     * bearer token.
+     */
+    private boolean revokedSignatureKey(String akid, boolean accountRootKey) {
+        return !accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid));
+    }
+
+    /**
      * {@link #authorizeEntryResource} for a request another service sends on with the caller's own credential, such
      * as the S3 read CloudFront makes with the signature a viewer sent: that request reaches the resource from the
      * service, not over the connection being served, so it carries none of this connection's keys
@@ -2604,16 +2696,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // read as a key that exists nowhere. For a second resource of a request filter() has
             // authorized, the key has already passed these checks.
             boolean accountRootKey = akid.equals(accountId);
-            // A long-term API key's credential id is refused from a signature as filter() refuses it: it stands for
-            // its user only behind the key's own secret, presented as a bearer token.
-            if (!accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid))) {
-                throw unrecognizedClientException(credentialScope);
-            }
             // One moment for both lookups, as in filter(): a session expiring between them would
             // otherwise be deleted and then allowed below as a credential with no context.
             Instant now = clock.instant();
-            if (iamService.isExpiredSession(akid, now)) {
-                throw expiredTokenException(credentialScope);
+            // A long-term API key's credential id is refused from a signature as filter() refuses it, before an
+            // expired session is.
+            if (unusableKey(akid, accountRootKey, now)) {
+                throw revokedSignatureKey(akid, accountRootKey)
+                        ? unrecognizedClientException(credentialScope) : expiredTokenException(credentialScope);
             }
 
             // No unknown-key rejection here, unlike filter(). For a second resource of a request

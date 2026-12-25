@@ -4230,6 +4230,22 @@
           "type": "Secret"
         }
       ]
+    },
+    "tag": {
+      "TagResources": [
+        {
+          "byResourceType": "tag",
+          "resources": "ResourceARNList",
+          "tags": "Tags"
+        }
+      ],
+      "UntagResources": [
+        {
+          "byResourceType": "untag",
+          "resources": "ResourceARNList",
+          "tagKeys": "TagKeys"
+        }
+      ]
     }
   },
   "preconditions": {

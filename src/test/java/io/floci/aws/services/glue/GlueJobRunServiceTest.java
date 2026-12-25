@@ -54,7 +54,7 @@ class GlueJobRunServiceTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, new ResourceGroupsTaggingService(storageFactory),
+                regionResolver, new ResourceGroupsTaggingService(storageFactory, regionResolver),
                 new KmsService(storageFactory, regionResolver));
         runStore = new InMemoryStorage<>();
         clock = new MutableClock();

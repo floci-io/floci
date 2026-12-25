@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.TaggingApiActions;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,48 @@ class IamAuthorizedActionsTest {
         assertTrue(IamAuthorizedActions.aclPermissionCovers("READ", "READ"));
         assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "FULL_CONTROL"));
         assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "WRITE"));
+    }
+
+    /**
+     * Each Resource Groups Tagging API write needs, on each resource it names, the tagging permission of the service
+     * that owns it ("you must also have the tagging permission defined by the service that created the resource"),
+     * an action the entry's resource type chooses from a side of the tagging API action table, read with the members
+     * of its request that botocore's model gives the resources and the tags or tag keys in.
+     */
+    @Test
+    void eachTaggingApiWriteNeedsTheOwningServicesActionChosenByEachEntrysType() {
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType(new IamAuthorizedActions.TaggingWrite(
+                TaggingApiActions.Side.TAG, "ResourceARNList", "Tags", null))),
+                IamAuthorizedActions.perEntry("tag:TagResources"));
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType(new IamAuthorizedActions.TaggingWrite(
+                TaggingApiActions.Side.UNTAG, "ResourceARNList", null, "TagKeys"))),
+                IamAuthorizedActions.perEntry("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.perEntry("tag:GetResources"));
+    }
+
+    /** The handler and the role path read a tagging write's sides of the tagging API action table from one place. */
+    @Test
+    void eachTaggingApiWriteChecksTheSideItsPerEntryRowNames() {
+        assertEquals(List.of(TaggingApiActions.Side.TAG), IamAuthorizedActions.taggingSides("tag:TagResources"));
+        assertEquals(List.of(TaggingApiActions.Side.UNTAG), IamAuthorizedActions.taggingSides("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.taggingSides("tag:GetResources"));
+    }
+
+    /**
+     * A per-entry action chosen from no side of the tagging API action table, with an action beside it, or without the
+     * members the check reads, fails.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"byResourceType\": \"both\", \"resources\": \"Arns\", \"tags\": \"Tags\"}",
+            "{\"byResourceType\": \"tag\", \"resources\": \"Arns\", \"action\": \"tag:TagResources\"}",
+            "{\"byResourceType\": \"tag\"}", "{\"byResourceType\": \"tag\", \"resources\": \"Arns\"}",
+            "{\"byResourceType\": \"tag\", \"tags\": \"Tags\", \"tagKeys\": \"Keys\"}",
+            "{\"byResourceType\": \"tag\", \"resources\": \"Arns\", \"tags\": \"Tags\", \"tagKeys\": \"Keys\"}"})
+    void aMalformedPerEntryChoiceByResourceTypeIsRefused(String entry) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"perEntry\": {\"tag\": {\"TagResources\": [" + entry + "]}}}")));
     }
 
     @Test

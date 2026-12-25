@@ -43,7 +43,8 @@ class GlueJsonHandlerEmptyListTest {
                 new GlueSchemaRegistryService(storageFactory, regionResolver);
         GlueService glueService = new GlueService(
             storageFactory, schemaRegistryService, regionResolver,
-            new ResourceGroupsTaggingService(storageFactory), new KmsService(storageFactory, regionResolver));
+            new ResourceGroupsTaggingService(storageFactory, regionResolver),
+            new KmsService(storageFactory, regionResolver));
         GlueJobRunService jobRunService =
                 new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, 0, Clock.systemUTC());
         GlueCrawlerRunService crawlerRunService =

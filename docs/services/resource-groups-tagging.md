@@ -49,6 +49,91 @@ without echoing their values. Nothing is tagged or untagged.
 violation on `key`, and an empty or longer one the length violation. A tag
 really named `null` stays reachable through the string `"null"`.
 
+## IAM enforcement
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, `TagResources` and
+`UntagResources` need two things, as the AWS API reference says ("In addition
+to the `tag:TagResources` permission required by this operation, you must also
+have the tagging permission defined by the service that created the
+resource"):
+
+- `tag:TagResources` (or `tag:UntagResources`) on `*`, checked for the whole
+  call. A caller without it is refused with `AccessDeniedException` and nothing
+  is written.
+- For each ARN, the permissions of the service that owns it that the tagging
+  API's own pages name for its resource type, each checked on that ARN:
+
+  | Resource | To tag | To untag |
+  |---|---|---|
+  | An Amazon EC2 type that lists the two actions, such as an instance | `ec2:CreateTags` | `ec2:DeleteTags` |
+  | A CloudWatch type that lists the action, such as an alarm or a dashboard | `cloudwatch:TagResource` | - |
+  | S3 bucket | `s3:GetBucketTagging` | - |
+  | Glue connection | - | `glue:GetConnection` |
+
+  AWS's Service Reference says which types list an action, and not every type of
+  the two services does. A side marked `-` is written with the `tag:`
+  permission alone.
+
+An ARN the caller may not tag is reported in `FailedResourcesMap` with
+`AccessDeniedException`, status 403 and IAM's own message, and nothing is
+written for it, while the other ARNs of the call are written and the call
+returns HTTP 200. A refused `UntagResources` leaves the tagging store's copy
+of the tags as well.
+
+The permissions each resource type needs come from
+`src/main/resources/aws/iam-tagging-api-actions.json`, which
+`make iam-tagging-api-actions-sync` generates. AWS's Service Reference lists
+the tagging actions of each type but not whether one tags or untags, so an
+action is checked only on a side an example on the tagging API's pages gives it:
+an EC2 instance's on the `TagResources` and `UntagResources` pages, and a
+CloudWatch alarm's on the `FailureInfo` page ("you need permission to call both
+TagResources and TagResource in the CloudWatch API"). It then holds for every type
+that lists the action. Nothing else decides an action's side: not its name, not
+its condition keys, not a sentence of a service's guide. The read of a bucket's
+tags and that of a connection are what the two operations' pages say those types
+need as well ("to tag an Amazon S3 bucket, you must also have the
+s3:GetBucketTagging permission").
+
+Everything else needs `tag:TagResources` (or `tag:UntagResources`) alone, where
+AWS also requires the owning service's tagging permission. The file lists the
+actions of each type that no example decides as `undecided`: those of ECS
+clusters, S3 buckets, CloudWatch Logs log groups, SQS queues, Lambda functions,
+Glue resources and KMS keys among them, and CloudWatch's `UntagResource`. The
+rest are the types the Service Reference marks no action as only tagging for,
+such as API Gateway's, and every ARN of a service the generated IAM tables give
+no ARN formats, such as Auto Scaling.
+
+Each check carries the condition keys a direct request to the owning service
+would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the
+Service Reference lists them for the action or the resource type, the tags
+being written as `aws:RequestTag/<key>` and their keys, or the keys being
+removed, as `aws:TagKeys`. Tagging through this API creates nothing, so
+`ec2:CreateAction` is not set, and a grant of `ec2:CreateTags` conditioned on
+it does not apply. Identity policies, permissions boundaries, session policies
+and service control policies all apply to each check, as they do to the owning
+service's own request, and so does the resource's own policy where it has one,
+such as a bucket's.
+
+A tag this API wrote may be in the tagging store rather than in the owning
+service, so `aws:ResourceTag/<key>` is read from both, and the policies must
+allow the action twice: with the service's own tags alone, and with the tagging
+store's added to them. A `Deny` on a tag therefore refuses the call wherever the
+tag is kept, while a tag that only the tagging store holds never grants it,
+because that copy may be older than the resource. When the service holds a tag of
+the same key on a resource of the caller's account and Region, its value counts,
+as in `GetResources`. An allowed `UntagResources` call clears the copy.
+
+An ARN is checked whether or not an emulated service holds it, and before the
+owning service sees it, so an unauthorized caller gets `AccessDeniedException`
+rather than that service's validation error. With IAM enforcement off, or for a
+caller IAM does not evaluate (the default `test` credentials), none of this is
+checked. An account's root is checked too: its identity allows every action, but
+a service control policy or a `Deny` in the resource's own policy can still
+refuse it an ARN.
+
+A service that calls the tagging API as a role is checked the same way, but a
+refused ARN refuses the whole call rather than being reported on its own.
+
 ## Resource discovery
 
 Reads merge two sources for the request's region and account:
@@ -83,8 +168,8 @@ one the owning service does not list such as an API Gateway deployment ARN,
 goes to the tagging store and the owning service is not called.
 `UntagResources` routes the same way, and also removes the keys from the
 tagging store for every ARN, including one the owning service rejects but not
-one reported as unresolved or from another account, so a copy stored earlier
-can always be cleared. When the service owning an ARN cannot be read while
+one reported as unresolved, from another account or refused by IAM, so a copy
+stored earlier can always be cleared by a caller allowed to. When the service owning an ARN cannot be read while
 routing and no service lists the ARN, it is reported in `FailedResourcesMap`
 with `InternalServiceException` (status 500) and left unchanged, while ARNs a
 service lists, and ARNs of services that were read, still go through. An ARN
@@ -185,4 +270,10 @@ print(resources["ResourceTagMappingList"])
 
 - Validation that a `TagResources` ARN names an existing resource: an ARN that
   no emulated service lists is accepted and kept in the tagging store.
+- Checking, under IAM enforcement, the owning service's tagging permission of the
+  types `src/main/resources/aws/iam-tagging-api-actions.json` gives no action for
+  (see [IAM enforcement](#iam-enforcement)).
+- Restricting `TagResources` and `UntagResources` to the resource types AWS
+  lists as supported by the tagging API: an S3 object or an EventBridge
+  Scheduler schedule is accepted too.
 - AWS Organizations tag policy enforcement.

@@ -188,7 +188,7 @@ class GlueCustomEntityPersistenceTest {
                 .build().getConfigMapping(EmulatorConfig.class);
         ServiceConfigAccess services = new ServiceConfigAccess(new ResolvedServiceCatalog(config), config);
         StorageFactory storage = new StorageFactory(config, services);
-        ResourceGroupsTaggingService tagging = usingStorage(storage);
+        ResourceGroupsTaggingService tagging = usingStorage(storage, new RegionResolver(REGION, ACCOUNT));
         GlueCustomEntityService entities = new GlueCustomEntityService(storage, new RegionResolver(REGION, ACCOUNT),
                 JacksonConfig.jsonMapper(), tagging);
         return new Stores(storage, entities, tagging);

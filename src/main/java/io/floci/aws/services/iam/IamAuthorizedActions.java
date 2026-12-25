@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -743,18 +744,40 @@ public final class IamAuthorizedActions {
      * must have secretsmanager:GetSecretValue for each secret"). An entry naming {@code versionMember}, where the file
      * gives one, needs {@code versionAction} instead, as the S3 user guide's version choice says: a DeleteObjects entry
      * naming a {@code VersionId} is checked as {@code s3:DeleteObjectVersion}, one naming none as
-     * {@code s3:DeleteObject}.
+     * {@code s3:DeleteObject}. An action that varies with the entry's resource names none: {@code byResourceType}
+     * names the side of the tagging API action table ({@code io.floci.aws.core.common.TaggingApiActions}) its handler
+     * reads for each entry's type, as each resource a Resource Groups Tagging API write names needs the tagging
+     * permission of the service that owns it ("you must also have the tagging permission defined by the service that
+     * created the resource"), with the members of the request that check reads ({@link TaggingWrite}).
      */
-    public record PerEntry(String action, String type, String versionMember, String versionAction) {
+    public record PerEntry(String action, String type, String versionMember, String versionAction,
+                           TaggingWrite byResourceType) {
 
         public PerEntry(String action, String type) {
-            this(action, type, null, null);
+            this(action, type, null, null, null);
+        }
+
+        public PerEntry(String action, String type, String versionMember, String versionAction) {
+            this(action, type, versionMember, versionAction, null);
+        }
+
+        /** An action chosen by each entry's resource type from a side of the tagging API action table. */
+        public static PerEntry byResourceType(TaggingWrite write) {
+            return new PerEntry(null, null, null, null, write);
         }
 
         /** The action an entry needs, by whether it names {@link #versionMember}. */
         public String actionFor(boolean namesVersion) {
             return namesVersion && versionAction != null ? versionAction : action;
         }
+    }
+
+    /**
+     * What a Resource Groups Tagging API write checks on each resource it names: the {@code side} of the tagging API
+     * action table, on each ARN of its request's {@code resources} member, with the tags of its {@code tags} member or
+     * the keys of its {@code tagKeys} member, whichever botocore's model gives it; the other is null.
+     */
+    public record TaggingWrite(TaggingApiActions.Side side, String resources, String tags, String tagKeys) {
     }
 
     /**
@@ -1675,6 +1698,35 @@ public final class IamAuthorizedActions {
      */
     public static List<PerEntry> perEntry(String operation) {
         return Holder.TABLE.perEntry().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The sides of the tagging API action table a Resource Groups Tagging API write {@code operation} checks on each
+     * resource, the ones its per-entry rows name ({@link PerEntry#byResourceType}); none for an operation the file
+     * gives no such row. The write's handler and the role path both read them here, so they cannot drift apart.
+     */
+    public static List<TaggingApiActions.Side> taggingSides(String operation) {
+        return taggingWritesOf(perEntry(operation)).stream().map(TaggingWrite::side).toList();
+    }
+
+    private static List<TaggingWrite> taggingWritesOf(List<PerEntry> entries) {
+        return entries.stream().map(PerEntry::byResourceType).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Every Resource Groups Tagging API write the per-entry rows check through the tagging API action table, keyed
+     * {@code <namespace>:<Operation>}, with the sides it checks and the members of its request the check reads: the
+     * operations whose per-entry rows name a side ({@link PerEntry#byResourceType}), and no other.
+     */
+    public static Map<String, List<TaggingWrite>> taggingWrites() {
+        Map<String, List<TaggingWrite>> found = new LinkedHashMap<>();
+        Holder.TABLE.perEntry().forEach((operation, entries) -> {
+            List<TaggingWrite> writes = taggingWritesOf(entries);
+            if (!writes.isEmpty()) {
+                found.put(operation, writes);
+            }
+        });
+        return Map.copyOf(found);
     }
 
     /**
@@ -3139,6 +3191,11 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
+                if (each.has("byResourceType")) {
+                    needed.add(PerEntry.byResourceType(taggingWrite(namespace.getKey() + ":" + operation.getKey(),
+                            each)));
+                    continue;
+                }
                 String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
@@ -3157,6 +3214,21 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
         return Map.copyOf(found);
+    }
+
+    /** A row of {@code operation} choosing its action by each entry's type: its side and the members it reads. */
+    private static TaggingWrite taggingWrite(String operation, JsonNode row) {
+        TaggingWrite write = new TaggingWrite(
+                TaggingApiActions.Side.of(JsonNodes.asText(row.path("byResourceType"), "")),
+                JsonNodes.asText(row.path("resources"), null), JsonNodes.asText(row.path("tags"), null),
+                JsonNodes.asText(row.path("tagKeys"), null));
+        if (row.size() != 3 || write.side() == null || write.resources() == null
+                || (write.tags() == null) == (write.tagKeys() == null)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " an action on each entry chosen"
+                    + " from no side of the tagging API action table, or without the members of its request naming the"
+                    + " resources and the tags or tag keys");
+        }
+        return write;
     }
 
     /**

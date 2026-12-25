@@ -8,6 +8,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService.ArnAuthorizer;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 
@@ -172,7 +174,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
 
         Map<String, AwsException> tagFailures = service.applyTags(List.of(foreignArn, QUEUE_ARN),
-                Map.of("k", "v"), REGION);
+                Map.of("k", "v"), REGION, ArnAuthorizer.NONE);
 
         assertEquals(Set.of(foreignArn), tagFailures.keySet());
         assertEquals("AccessDeniedException", tagFailures.get(foreignArn).getErrorCode());
@@ -181,12 +183,131 @@ class ResourceGroupsTaggingServiceTest {
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, QUEUE_ARN));
 
         service.tagResources(List.of(foreignArn), Map.of("k", "v"), REGION);
-        Map<String, AwsException> untagFailures = service.removeTags(List.of(foreignArn), List.of("k"), REGION);
+        Map<String, AwsException> untagFailures = service.removeTags(List.of(foreignArn), List.of("k"), REGION,
+                ArnAuthorizer.NONE);
 
         assertEquals(Set.of(foreignArn), untagFailures.keySet());
         assertEquals("AccessDeniedException", untagFailures.get(foreignArn).getErrorCode());
         assertEquals(403, untagFailures.get(foreignArn).getHttpStatus());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, foreignArn));
+    }
+
+    /**
+     * An ARN the caller may not tag, as its owning service's tagging permission decides it, is reported with that
+     * refusal, and nothing is written for it: its owner is not called and the store holds nothing, while an allowed
+     * ARN of the same call is tagged.
+     */
+    @Test
+    void aRefusedArnIsReportedAndWrittenNowhereWhileAnAllowedOneIsTagged() {
+        RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
+        String other = "arn:aws:sqs:us-east-1:000000000000:q2";
+        ResourceGroupsTaggingService service = service(List.of(provider(
+                resource(QUEUE_ARN, "sqs:queue", Map.of()), resource(other, "sqs:queue", Map.of()))),
+                List.of(handler));
+        AwsException denied = new AwsException("AccessDeniedException", "not authorized to perform: sqs:TagQueue", 403);
+
+        Map<String, AwsException> failures = service.applyTags(List.of(QUEUE_ARN, other, INSTANCE_ARN),
+                Map.of("k", "v"), REGION, refusing(Map.of(QUEUE_ARN, denied, INSTANCE_ARN, denied)));
+
+        assertEquals(Set.of(QUEUE_ARN, INSTANCE_ARN), failures.keySet());
+        assertEquals("AccessDeniedException", failures.get(QUEUE_ARN).getErrorCode());
+        assertEquals(403, failures.get(QUEUE_ARN).getHttpStatus());
+        assertEquals(Set.of(other), handler.tagged.keySet());
+        assertTrue(service.getTagsForResource(REGION, QUEUE_ARN).isEmpty());
+        assertTrue(service.getTagsForResource(REGION, INSTANCE_ARN).isEmpty());
+    }
+
+    /**
+     * An untag the caller may not make leaves both the owner's tags and the store's copy alone, the copy a store-only
+     * service such as Glue reads its resources' tags from.
+     */
+    @Test
+    void aRefusedUntagLeavesTheOwnerAndTheStoreCopyAlone() {
+        RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
+        ResourceGroupsTaggingService service = service(List.of(provider(resource(QUEUE_ARN, "sqs:queue", Map.of()))),
+                List.of(handler));
+        String job = "arn:aws:glue:us-east-1:000000000000:job/nightly";
+        service.tagResources(List.of(QUEUE_ARN, job), Map.of("k", "v"), REGION);
+        AwsException denied = new AwsException("AccessDeniedException", "not authorized", 403);
+
+        Map<String, AwsException> failures = service.removeTags(List.of(QUEUE_ARN, job), List.of("k"), REGION,
+                refusing(Map.of(QUEUE_ARN, denied, job, denied)));
+
+        assertEquals(Set.of(QUEUE_ARN, job), failures.keySet());
+        assertTrue(handler.untagged.isEmpty());
+        assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, QUEUE_ARN));
+        assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, job));
+    }
+
+    /** With no per-resource check, as with IAM enforcement off, every ARN is written as it always was. */
+    @Test
+    void withNoCheckEveryArnIsWrittenAsBefore() {
+        RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
+        ResourceGroupsTaggingService service = service(List.of(provider(resource(QUEUE_ARN, "sqs:queue", Map.of()))),
+                List.of(handler));
+        String unmapped = "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1";
+
+        assertTrue(service.applyTags(List.of(QUEUE_ARN, unmapped), Map.of("k", "v"), REGION,
+                ResourceGroupsTaggingService.ArnAuthorizer.NONE).isEmpty());
+        assertTrue(service.removeTags(List.of(unmapped), List.of("k"), REGION,
+                ResourceGroupsTaggingService.ArnAuthorizer.NONE).isEmpty());
+        service.applyTags(List.of(unmapped), Map.of("j", "w"), REGION, ArnAuthorizer.NONE);
+
+        assertEquals(Map.of("k", "v"), handler.tagged.get(QUEUE_ARN));
+        assertEquals(Map.of("j", "w"), service.getTagsForResource(REGION, unmapped));
+    }
+
+    /** Another account's ARN is refused as such before any IAM check is made for it. */
+    @Test
+    void anotherAccountsArnIsRefusedBeforeItIsChecked() {
+        String foreignArn = "arn:aws:sqs:us-east-1:111111111111:q-foreign";
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        List<String> asked = new ArrayList<>();
+
+        Map<String, AwsException> failures = service.applyTags(List.of(foreignArn, INSTANCE_ARN), Map.of("k", "v"),
+                REGION, arn -> {
+                    asked.add(arn);
+                    return Optional.empty();
+                });
+
+        assertEquals("The resource belongs to another account.", failures.get(foreignArn).getMessage());
+        assertEquals(List.of(INSTANCE_ARN), asked);
+    }
+
+    /** A call the region or size checks refuse fails whole before any ARN is checked. */
+    @Test
+    void theRegionAndSizeChecksFailTheWholeCallBeforeAnyArnIsChecked() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        ResourceGroupsTaggingService.ArnAuthorizer unreachable = arn -> {
+            throw new AssertionError("checked " + arn);
+        };
+
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class, () -> service.applyTags(
+                List.of("arn:aws:sqs:eu-west-1:000000000000:q"), Map.of("k", "v"), REGION, unreachable))
+                .getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.removeTags(
+                List.of(INSTANCE_ARN), List.of(), REGION, unreachable)).getErrorCode());
+    }
+
+    /**
+     * The check runs before the owner's own validation, as AWS authorizes first: a log group ARN with the trailing
+     * {@code :*}, which CloudWatch Logs rejects, is answered with the refusal, and the owner is not asked.
+     */
+    @Test
+    void theCheckRunsBeforeTheOwnersOwnValidation() {
+        // A wildcard ARN always reaches its handler, which records it here rather than rejecting it.
+        RecordingTagHandler handler = new RecordingTagHandler("logs", false);
+        ResourceGroupsTaggingService service = service(List.of(), List.of(handler));
+        String logGroup = "arn:aws:logs:us-east-1:000000000000:log-group:/app:*";
+        AwsException denied = new AwsException("AccessDeniedException", "not authorized", 403);
+
+        Map<String, AwsException> failures = service.applyTags(List.of(logGroup), Map.of("k", "v"), REGION,
+                refusing(Map.of(logGroup, denied)));
+
+        assertEquals("AccessDeniedException", failures.get(logGroup).getErrorCode());
+        assertTrue(handler.tagged.isEmpty());
+        assertTrue(service.applyTags(List.of(logGroup), Map.of("k", "v"), REGION, ArnAuthorizer.NONE).isEmpty());
+        assertEquals(Map.of("k", "v"), handler.tagged.get(logGroup));
     }
 
     @Test
@@ -252,7 +373,8 @@ class ResourceGroupsTaggingServiceTest {
         RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
         ResourceGroupsTaggingService service = service(List.of(failingProvider("sqs")), List.of(handler));
 
-        Map<String, AwsException> failures = service.applyTags(List.of(QUEUE_ARN), Map.of("k", "v"), REGION);
+        Map<String, AwsException> failures = service.applyTags(List.of(QUEUE_ARN), Map.of("k", "v"), REGION,
+                ArnAuthorizer.NONE);
 
         assertEquals(Set.of(QUEUE_ARN), failures.keySet());
         assertEquals("InternalServiceException", failures.get(QUEUE_ARN).getErrorCode());
@@ -268,7 +390,8 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(failingProvider("sqs")), List.of(handler));
         service.tagResources(List.of(QUEUE_ARN), Map.of("k", "v"), REGION);
 
-        Map<String, AwsException> failures = service.removeTags(List.of(QUEUE_ARN), List.of("k"), REGION);
+        Map<String, AwsException> failures = service.removeTags(List.of(QUEUE_ARN), List.of("k"), REGION,
+                ArnAuthorizer.NONE);
 
         assertEquals(Set.of(QUEUE_ARN), failures.keySet());
         assertEquals("InternalServiceException", failures.get(QUEUE_ARN).getErrorCode());
@@ -283,8 +406,8 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(failingProvider("sqs"),
                 provider(resource(QUEUE_ARN, "sqs:queue", Map.of()))), List.of(handler));
 
-        assertTrue(service.applyTags(List.of(QUEUE_ARN), Map.of("k", "v"), REGION).isEmpty());
-        assertTrue(service.removeTags(List.of(QUEUE_ARN), List.of("k"), REGION).isEmpty());
+        assertTrue(service.applyTags(List.of(QUEUE_ARN), Map.of("k", "v"), REGION, ArnAuthorizer.NONE).isEmpty());
+        assertTrue(service.removeTags(List.of(QUEUE_ARN), List.of("k"), REGION, ArnAuthorizer.NONE).isEmpty());
 
         assertEquals(Map.of("k", "v"), handler.tagged.get(QUEUE_ARN));
         assertEquals(List.of("k"), handler.untagged.get(QUEUE_ARN));
@@ -296,8 +419,8 @@ class ResourceGroupsTaggingServiceTest {
         RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
         ResourceGroupsTaggingService service = service(List.of(failingProvider("sqs")), List.of(handler));
 
-        service.applyTags(List.of(INSTANCE_ARN), Map.of("a", "1", "b", "2"), REGION);
-        service.removeTags(List.of(INSTANCE_ARN), List.of("a"), REGION);
+        service.applyTags(List.of(INSTANCE_ARN), Map.of("a", "1", "b", "2"), REGION, ArnAuthorizer.NONE);
+        service.removeTags(List.of(INSTANCE_ARN), List.of("a"), REGION, ArnAuthorizer.NONE);
 
         assertEquals(Map.of("b", "2"), service.getTagsForResource(REGION, INSTANCE_ARN));
         assertTrue(handler.tagged.isEmpty());
@@ -311,7 +434,8 @@ class ResourceGroupsTaggingServiceTest {
                 "arn:aws:apigateway:us-east-1::/restapis/abc", "apigateway:restapis", Map.of()))),
                 List.of(handler));
 
-        Map<String, AwsException> failures = service.applyTags(List.of(deploymentArn), Map.of("k", "v"), REGION);
+        Map<String, AwsException> failures = service.applyTags(List.of(deploymentArn), Map.of("k", "v"), REGION,
+                ArnAuthorizer.NONE);
 
         assertTrue(failures.isEmpty());
         assertTrue(handler.tagged.isEmpty());
@@ -436,7 +560,8 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(
                 provider(resource(API_KEY_ARN, "apigateway:apikeys", Map.of()))), List.of(handler));
 
-        Map<String, AwsException> failures = service.applyTags(List.of(API_KEY_ARN), Map.of("cid", "c2"), REGION);
+        Map<String, AwsException> failures = service.applyTags(List.of(API_KEY_ARN), Map.of("cid", "c2"), REGION,
+                ArnAuthorizer.NONE);
 
         assertTrue(failures.isEmpty());
         assertEquals(Map.of("cid", "c2"), handler.tagged.get(API_KEY_ARN));
@@ -451,7 +576,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(
                 provider(resource(logGroupArn + ":*", "logs:log-group", Map.of()))), List.of(handler));
 
-        service.applyTags(List.of(logGroupArn), Map.of("k", "v"), REGION);
+        service.applyTags(List.of(logGroupArn), Map.of("k", "v"), REGION, ArnAuthorizer.NONE);
 
         assertEquals(Map.of("k", "v"), handler.tagged.get(logGroupArn));
         assertTrue(service.getTagsForResource(REGION, logGroupArn).isEmpty());
@@ -465,7 +590,8 @@ class ResourceGroupsTaggingServiceTest {
                 "arn:aws:apigateway:us-east-1::/restapis/abc", "apigateway:restapis", Map.of()))),
                 List.of(handler));
 
-        Map<String, AwsException> failures = service.applyTags(List.of(deploymentArn), Map.of("k", "v"), REGION);
+        Map<String, AwsException> failures = service.applyTags(List.of(deploymentArn), Map.of("k", "v"), REGION,
+                ArnAuthorizer.NONE);
 
         assertTrue(failures.isEmpty());
         assertTrue(handler.tagged.isEmpty());
@@ -479,8 +605,8 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(provider(new ExplorerResource(
                 bucketArn, "s3:bucket", "s3", "us-west-2", ACCOUNT, Instant.EPOCH, Map.of()))), List.of(handler));
 
-        service.applyTags(List.of(bucketArn), Map.of("a", "1", "b", "2"), REGION);
-        service.removeTags(List.of(bucketArn), List.of("a"), REGION);
+        service.applyTags(List.of(bucketArn), Map.of("a", "1", "b", "2"), REGION, ArnAuthorizer.NONE);
+        service.removeTags(List.of(bucketArn), List.of("a"), REGION, ArnAuthorizer.NONE);
 
         assertTrue(handler.tagged.isEmpty());
         assertTrue(handler.untagged.isEmpty());
@@ -494,7 +620,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(provider(new ExplorerResource(
                 bucketArn, "s3:bucket", "s3", "eu-west-1", ACCOUNT, Instant.EPOCH, Map.of()))), List.of(handler));
 
-        service.applyTags(List.of(bucketArn), Map.of("k", "v"), "eu-west-1");
+        service.applyTags(List.of(bucketArn), Map.of("k", "v"), "eu-west-1", ArnAuthorizer.NONE);
 
         assertEquals(List.of("eu-west-1"), handler.regions);
     }
@@ -504,7 +630,7 @@ class ResourceGroupsTaggingServiceTest {
         RecordingTagHandler handler = new RecordingTagHandler("iam", false);
         ResourceGroupsTaggingService service = service(List.of(provider(globalRole(Map.of()))), List.of(handler));
 
-        service.applyTags(List.of(ROLE_ARN), Map.of("k", "v"), REGION);
+        service.applyTags(List.of(ROLE_ARN), Map.of("k", "v"), REGION, ArnAuthorizer.NONE);
 
         assertTrue(handler.tagged.isEmpty());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, ROLE_ARN));
@@ -518,7 +644,7 @@ class ResourceGroupsTaggingServiceTest {
                 provider(resource(API_KEY_ARN, "apigateway:apikeys", Map.of()))), List.of(handler));
 
         AwsException e = assertThrows(AwsException.class, () -> service.applyTags(
-                List.of(API_KEY_ARN, QUEUE_ARN, westQueueArn), Map.of("k", "v"), REGION));
+                List.of(API_KEY_ARN, QUEUE_ARN, westQueueArn), Map.of("k", "v"), REGION, ArnAuthorizer.NONE));
 
         assertEquals("InvalidParameterException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -538,7 +664,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.applyTags(List.of(), Map.of("k", "v"), REGION));
+                () -> service.applyTags(List.of(), Map.of("k", "v"), REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -552,7 +678,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.applyTags(null, Map.of("k", "v"), REGION));
+                () -> service.applyTags(null, Map.of("k", "v"), REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals("1 validation error detected: Value null at 'resourceARNList' failed to satisfy "
@@ -565,7 +691,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.applyTags(null, Map.of(), REGION));
+                () -> service.applyTags(null, Map.of(), REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals("2 validation errors detected: "
@@ -580,7 +706,7 @@ class ResourceGroupsTaggingServiceTest {
         List<String> arns = instanceArns(21);
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.applyTags(arns, Map.of("k", "v"), REGION));
+                () -> service.applyTags(arns, Map.of("k", "v"), REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -595,7 +721,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
         List<String> arns = instanceArns(20);
 
-        assertTrue(service.applyTags(arns, Map.of("k", "v"), REGION).isEmpty());
+        assertTrue(service.applyTags(arns, Map.of("k", "v"), REGION, ArnAuthorizer.NONE).isEmpty());
         assertEquals("v", service.getTagsForResource(REGION, arns.get(19)).get("k"));
     }
 
@@ -604,7 +730,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.applyTags(List.of(INSTANCE_ARN), Map.of(), REGION));
+                () -> service.applyTags(List.of(INSTANCE_ARN), Map.of(), REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -621,7 +747,7 @@ class ResourceGroupsTaggingServiceTest {
         IntStream.rangeClosed(1, 51).forEach(i -> tags.put("k" + i, "v" + i));
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.applyTags(List.of(INSTANCE_ARN), tags, REGION));
+                () -> service.applyTags(List.of(INSTANCE_ARN), tags, REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -637,7 +763,7 @@ class ResourceGroupsTaggingServiceTest {
         service.tagResources(List.of(INSTANCE_ARN), Map.of("k", "v"), REGION);
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.removeTags(List.of(INSTANCE_ARN), List.of(), REGION));
+                () -> service.removeTags(List.of(INSTANCE_ARN), List.of(), REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -652,7 +778,7 @@ class ResourceGroupsTaggingServiceTest {
         service.tagResources(List.of(INSTANCE_ARN), Map.of("k", "v"), REGION);
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.removeTags(List.of(INSTANCE_ARN), null, REGION));
+                () -> service.removeTags(List.of(INSTANCE_ARN), null, REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals("1 validation error detected: Value null at 'tagKeys' failed to satisfy constraint: "
@@ -667,7 +793,7 @@ class ResourceGroupsTaggingServiceTest {
         List<String> keys = IntStream.rangeClosed(1, 51).mapToObj(i -> "k" + i).toList();
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.removeTags(List.of(INSTANCE_ARN), keys, REGION));
+                () -> service.removeTags(List.of(INSTANCE_ARN), keys, REGION, ArnAuthorizer.NONE));
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -691,7 +817,7 @@ class ResourceGroupsTaggingServiceTest {
         service.tagResources(List.of(QUEUE_ARN), Map.of("k", "v"), REGION);
 
         AwsException e = assertThrows(AwsException.class, () -> service.removeTags(
-                List.of(API_KEY_ARN, QUEUE_ARN, westQueueArn), List.of("k"), REGION));
+                List.of(API_KEY_ARN, QUEUE_ARN, westQueueArn), List.of("k"), REGION, ArnAuthorizer.NONE));
 
         assertEquals("InvalidParameterException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -708,7 +834,7 @@ class ResourceGroupsTaggingServiceTest {
                 provider(resource(API_KEY_ARN, "apigateway:apikeys", Map.of()))), List.of(handler));
 
         Map<String, AwsException> failures = service.applyTags(
-                List.of(API_KEY_ARN, QUEUE_ARN), Map.of("cid", "c2"), REGION);
+                List.of(API_KEY_ARN, QUEUE_ARN), Map.of("cid", "c2"), REGION, ArnAuthorizer.NONE);
 
         assertEquals(List.of(API_KEY_ARN), List.copyOf(failures.keySet()));
         assertEquals("NotFoundException", failures.get(API_KEY_ARN).getErrorCode());
@@ -720,7 +846,8 @@ class ResourceGroupsTaggingServiceTest {
     void applyTagsWithoutHandlerWritesStore() {
         ResourceGroupsTaggingService service = service(List.of(), List.of(new RecordingTagHandler("iot", false)));
 
-        Map<String, AwsException> failures = service.applyTags(List.of(QUEUE_ARN), Map.of("k", "v"), REGION);
+        Map<String, AwsException> failures = service.applyTags(List.of(QUEUE_ARN), Map.of("k", "v"), REGION,
+                ArnAuthorizer.NONE);
 
         assertTrue(failures.isEmpty());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, QUEUE_ARN));
@@ -733,7 +860,8 @@ class ResourceGroupsTaggingServiceTest {
                 provider(resource(IOT_ARN, "iot:thing", Map.of()))), List.of(handler));
         service.tagResources(List.of(IOT_ARN), Map.of("a", "1", "b", "2"), REGION);
 
-        Map<String, AwsException> failures = service.removeTags(List.of(IOT_ARN), List.of("a"), REGION);
+        Map<String, AwsException> failures = service.removeTags(List.of(IOT_ARN), List.of("a"), REGION,
+                ArnAuthorizer.NONE);
 
         assertTrue(failures.isEmpty());
         assertEquals(List.of("a"), handler.untagged.get(IOT_ARN));
@@ -746,7 +874,7 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of(handler));
         service.tagResources(List.of(IOT_ARN), Map.of("a", "1", "b", "2"), REGION);
 
-        service.removeTags(List.of(IOT_ARN), List.of("a"), REGION);
+        service.removeTags(List.of(IOT_ARN), List.of("a"), REGION, ArnAuthorizer.NONE);
 
         assertTrue(handler.untagged.isEmpty());
         assertEquals(Map.of("b", "2"), service.getTagsForResource(REGION, IOT_ARN));
@@ -759,7 +887,8 @@ class ResourceGroupsTaggingServiceTest {
                 provider(resource(API_KEY_ARN, "apigateway:apikeys", Map.of()))), List.of(handler));
         service.tagResources(List.of(API_KEY_ARN, QUEUE_ARN), Map.of("a", "1", "b", "2"), REGION);
 
-        Map<String, AwsException> failures = service.removeTags(List.of(API_KEY_ARN, QUEUE_ARN), List.of("a"), REGION);
+        Map<String, AwsException> failures = service.removeTags(List.of(API_KEY_ARN, QUEUE_ARN), List.of("a"), REGION,
+                ArnAuthorizer.NONE);
 
         assertEquals(List.of(API_KEY_ARN), List.copyOf(failures.keySet()));
         assertEquals(Map.of("b", "2"), service.getTagsForResource(REGION, API_KEY_ARN));
@@ -773,7 +902,8 @@ class ResourceGroupsTaggingServiceTest {
         ResourceGroupsTaggingService service = service(List.of(), List.of(handler));
         service.tagResources(List.of(wildcardArn), Map.of("a", "1", "b", "2"), REGION);
 
-        Map<String, AwsException> failures = service.removeTags(List.of(wildcardArn), List.of("a"), REGION);
+        Map<String, AwsException> failures = service.removeTags(List.of(wildcardArn), List.of("a"), REGION,
+                ArnAuthorizer.NONE);
 
         assertEquals(List.of(wildcardArn), List.copyOf(failures.keySet()));
         assertEquals(Map.of("b", "2"), service.getTagsForResource(REGION, wildcardArn));
@@ -788,6 +918,10 @@ class ResourceGroupsTaggingServiceTest {
 
         assertTrue(handler.tagged.isEmpty());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, IOT_ARN));
+    }
+
+    private static ResourceGroupsTaggingService.ArnAuthorizer refusing(Map<String, AwsException> refusals) {
+        return arn -> Optional.ofNullable(refusals.get(arn));
     }
 
     private static ResourceGroupsTaggingService service(List<ResourceProvider> providers, List<TagHandler> handlers) {
@@ -900,7 +1034,8 @@ class ResourceGroupsTaggingServiceTest {
 
     @Test
     void moveResourceTagsMovesTheMappingAndHoldsTheLockTagWritesTake() throws Exception {
-        ResourceGroupsTaggingService service = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService service =
+                new ResourceGroupsTaggingService(null, new RegionResolver(REGION, ACCOUNT));
         service.tagResources(List.of("arn:old"), Map.of("a", "1"), "us-east-1");
         service.tagResources(List.of("arn:new"), Map.of("b", "2"), "us-east-1");
 
