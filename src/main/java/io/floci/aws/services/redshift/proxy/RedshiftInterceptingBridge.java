@@ -460,13 +460,38 @@ public class RedshiftInterceptingBridge {
                 return;
             }
         }
+        String showModelRewritten = null;
+        if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null
+                && !coordinator.isDiscardingUntilSync()
+                && spectrumInterceptor.preparation().isShowModel(parse.sql())) {
+            try {
+                write(backendOut, new byte[]{'H', 0, 0, 0, 4});
+                String[] showSql = new String[1];
+                boolean ok = runWithBackendOwned(() -> {
+                    showSql[0] = spectrumInterceptor.preparation()
+                            .rewriteShowModel(parse.sql(), spectrumSession(), relationalBackend)
+                            .orElse(parse.sql());
+                    return true;
+                });
+                if (!ok) {
+                    throw new SpectrumReadException("58030", "Unable to prepare SHOW MODEL statement");
+                }
+                showModelRewritten = showSql[0];
+            } catch (RuntimeException exception) {
+                writeParseSpectrumError(exception);
+                return;
+            }
+        }
         CopyStatementParser.S3Statement statement = parse.parameterTypeOids().isEmpty()
                 ? parseS3Statement(parse.sql()) : null;
         ExtendedQuerySession.Mutation mutation = session.stageParse(parse.statementName(), statement, parse.sql());
         coordinator.register(BackendResponseCoordinator.Operation.PARSE, mutation);
 
         String rewritten = parse.sql();
-        if (statement instanceof CopyStatementParser.S3CopyFrom || statement instanceof CopyStatementParser.S3CopyJobRun) {
+        if (showModelRewritten != null) {
+            rewritten = showModelRewritten;
+        } else if (statement instanceof CopyStatementParser.S3CopyFrom
+                || statement instanceof CopyStatementParser.S3CopyJobRun) {
             rewritten = "DO $$BEGIN NULL; END$$";
         } else if (statement instanceof CopyStatementParser.S3Unload unload) {
             rewritten = S3CopySimulator.unloadBackendSql(unload);

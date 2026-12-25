@@ -1369,6 +1369,42 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
 - `DROP SCHEMA ... CASCADE` of a schema holding such a function removes the stub. The registration is cleared by the
   next `DROP FUNCTION` of it, or replaced by a new `CREATE`.
 
+### Redshift ML remote inference models
+
+`CREATE MODEL` registers a BYOM remote inference model backed by a SageMaker endpoint, `SHOW MODEL` inspects
+registered models, and `DROP MODEL` removes a model together with its prediction function stub and catalog row.
+
+```sql
+CREATE MODEL [schema.]churn_model
+FUNCTION predict_churn (varchar, int)
+RETURNS INT
+SAGEMAKER 'churn-endpoint' [: 'model.tar.gz']
+IAM_ROLE { default | 'arn:aws:iam::000000000000:role/MlRole' }
+[SETTINGS (MAX_BATCH_ROWS 100)];
+
+SHOW MODEL ALL;
+SHOW MODEL [schema.]churn_model;
+DROP MODEL [IF EXISTS] [schema.]churn_model;
+```
+
+- Multi-model endpoints accept `SAGEMAKER 'endpoint_name' : 'model_name'` (with optional whitespace around `:`), and
+  `SHOW MODEL` displays the combined `endpoint_name:model_name` under `SageMaker Endpoint`.
+- When any input argument is `SUPER`, the function must take exactly one argument, return `SUPER`, and specify
+  `MAX_BATCH_ROWS` in `SETTINGS`. Violating these rules fails with SQLSTATE `42601`.
+- `IAM_ROLE default` resolves to the cluster's default IAM role; if no default role is configured, creation fails with
+  SQLSTATE `22023`.
+- Registered models are listed in `svv_ml_model_info` with columns `database_name`, `schema_name`, `user_name`,
+  `model_name`, `life_cycle`, `is_refreshable`, and `model_state`, which is `Model is Ready` for a registered model.
+  `SHOW MODEL <name>` returns Redshift metadata rows including `Schema Name`, `Model State`, `SageMaker Endpoint`,
+  `IAM Role`, and `Max Batch Rows`.
+- `CREATE MODEL`, `DROP MODEL`, and `DROP SCHEMA` for a schema containing models fail with SQLSTATE `25001` inside an
+  explicit transaction block.
+- `DROP FUNCTION` refuses to drop a function owned by a model with SQLSTATE `0A000`; use `DROP MODEL` instead.
+  `DROP SCHEMA ... CASCADE` cleans up model metadata and bindings after the schema drop succeeds.
+- Only BYOM remote inference DDL is supported here; SageMaker Runtime invocation is not yet implemented, and AutoML or
+  local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`, `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`,
+  `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
+
 ### COPY from S3
 
 `COPY <table> [(<columns>)] FROM 's3://<bucket>/<keyOrPrefix>' [options]` sent over the Simple

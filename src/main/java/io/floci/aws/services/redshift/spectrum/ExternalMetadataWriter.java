@@ -72,6 +72,19 @@ public class ExternalMetadataWriter {
         run(backend, purgeSql(schemaName), true);
     }
 
+    String upsertMlModelSql(ModelBinding binding) {
+        return "SELECT floci_internal.upsert_ml_model(" + literal(binding.schemaName()) + ", "
+                + literal(binding.modelName()) + ", " + literal(binding.owner()) + ", 'Model is Ready', 'READY', 0)";
+    }
+
+    String deleteMlModelSql(String schemaName, String modelName) {
+        return "SELECT floci_internal.delete_ml_model(" + literal(schemaName) + ", " + literal(modelName) + ")";
+    }
+
+    String deleteMlModelsInSchemaSql(String schemaName) {
+        return "SELECT floci_internal.delete_ml_models_in_schema(" + literal(schemaName) + ")";
+    }
+
     private void run(BackendSql backend, String sql, boolean tolerateMissingBootstrapTables) {
         try {
             backend.execute(sql);

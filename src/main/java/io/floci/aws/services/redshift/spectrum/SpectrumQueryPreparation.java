@@ -16,7 +16,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,6 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SpectrumQueryPreparation {
@@ -48,11 +53,14 @@ public class SpectrumQueryPreparation {
             "\\b(?:GROUP\\s+BY|HAVING|DISTINCT)\\b|\\b(?:COUNT|SUM|AVG|MIN|MAX|MEDIAN|LISTAGG|STDDEV\\w*|VAR_\\w+|VARIANCE"
                     + "|BOOL_AND|BOOL_OR|ARRAY_AGG|APPROXIMATE|PERCENTILE_\\w+)\\s*\\(",
             Pattern.CASE_INSENSITIVE);
+    private static final DateTimeFormatter MODEL_CREATED_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.UTC);
     private final ExternalCatalogRegistry registry;
     private final KinesisSchemaRegistry kinesisSchemas;
     private final MskSchemaRegistry mskSchemas;
     private final FederatedSchemaRegistry federatedSchemas;
     private final ExternalFunctionRegistry functions;
+    private final ModelRegistry models;
     private final LambdaUdfEvaluator udfEvaluator;
     private final KinesisStreamingViews views;
     private final MskStreamingViews mskViews;
@@ -64,9 +72,13 @@ public class SpectrumQueryPreparation {
     private final ExternalCatalogLocks catalogLocks;
     /** The Region of an account's cluster, by its identifier; null when it isn't known. */
     private final BiFunction<String, String, String> clusterRegion;
+    /** The default IAM role ARN of an account's cluster, by its identifier; null when none is associated. */
+    private final BiFunction<String, String, String> clusterDefaultIamRole;
     private final IntegrationDatabaseCreator integrationDatabases;
     /** Serialises creating a federated schema with dropping it, by account, cluster, database and schema. */
     private final Map<String, ReentrantLock> federatedSchemaLocks = new ConcurrentHashMap<>();
+    /** Serialises CREATE MODEL, DROP MODEL, and DROP SCHEMA with models, by account, cluster, database and schema. */
+    private final Map<String, ReentrantLock> modelSchemaLocks = new ConcurrentHashMap<>();
     /** Serialises database renames per account and cluster so concurrent renames cannot interleave with registry moves. */
     private final Map<String, ReentrantLock> databaseRenameLocks = new ConcurrentHashMap<>();
     /** Bumped each time a cluster's runtime is forgotten, so a schema created meanwhile is not bound under it. */
@@ -90,7 +102,8 @@ public class SpectrumQueryPreparation {
     @Inject
     public SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                                     MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
-                                    ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
+                                    ExternalFunctionRegistry functions, ModelRegistry models,
+                                    LambdaUdfEvaluator udfEvaluator,
                                     ExternalTableMaterializer materializer,
                                     FederatedMaterializer federatedMaterializer,
                                     ExternalStatementParser parser,
@@ -98,9 +111,10 @@ public class SpectrumQueryPreparation {
                                     ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
                                     MskStreamingViews mskViews, Instance<RedshiftService> redshift,
                                     Instance<IntegrationDatabaseCreator> integrationDatabases) {
-        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer,
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, models, udfEvaluator, materializer,
                 federatedMaterializer, parser, glue, metadata, catalogLocks, views, mskViews,
                 (accountId, clusterIdentifier) -> redshift.get().clusterRegion(accountId, clusterIdentifier).orElse(null),
+                (accountId, clusterIdentifier) -> redshift.get().clusterDefaultIamRoleArn(accountId, clusterIdentifier).orElse(null),
                 (statement, session, backend) -> integrationDatabases.get().create(statement, session, backend));
     }
 
@@ -150,6 +164,10 @@ public class SpectrumQueryPreparation {
 
     private static ExternalFunctionRegistry inMemoryFunctions() {
         return new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory("000000000000"));
+    }
+
+    private static ModelRegistry inMemoryModels() {
+        return new ModelRegistry(AccountAwareStorageBackend.<ModelBinding>inMemory("000000000000"));
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
@@ -218,12 +236,31 @@ public class SpectrumQueryPreparation {
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, inMemoryModels(), udfEvaluator,
+                materializer, federatedMaterializer, parser, glue, metadata, catalogLocks, views, mskViews,
+                clusterRegion, (accountId, clusterIdentifier) -> null, integrationDatabases);
+    }
+
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                             MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
+                             ExternalFunctionRegistry functions, ModelRegistry models,
+                             LambdaUdfEvaluator udfEvaluator,
+                             ExternalTableMaterializer materializer,
+                             FederatedMaterializer federatedMaterializer,
+                             ExternalStatementParser parser,
+                             GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             KinesisStreamingViews views, MskStreamingViews mskViews,
+                             BiFunction<String, String, String> clusterRegion,
+                             BiFunction<String, String, String> clusterDefaultIamRole,
+                             IntegrationDatabaseCreator integrationDatabases) {
         this.integrationDatabases = integrationDatabases;
         this.functions = functions;
+        this.models = models;
         this.udfEvaluator = Objects.requireNonNull(udfEvaluator, "udfEvaluator must not be null");
         this.views = views;
         this.mskViews = mskViews;
         this.clusterRegion = clusterRegion;
+        this.clusterDefaultIamRole = clusterDefaultIamRole;
         this.registry = registry;
         this.kinesisSchemas = kinesisSchemas;
         this.mskSchemas = mskSchemas;
@@ -340,9 +377,11 @@ public class SpectrumQueryPreparation {
     }
 
     public boolean needsBackendForDdl(String sql, SpectrumSession session) {
-        return parser.parse(sql).orElse(null) instanceof ExternalStatement.DropFunction function
+        ExternalStatement statement = parser.parse(sql).orElse(null);
+        return statement instanceof ExternalStatement.DropFunction function
                 && function.schemaName() == null
-                && functions.hasFunctionNamed(session, function.functionName(), function.argumentTypes());
+                && (functions.hasFunctionNamed(session, function.functionName(), function.argumentTypes())
+                || models.hasModelFunctionNamed(session, function.functionName(), function.argumentTypes()));
     }
 
     public boolean handlesDdl(String sql, SpectrumSession session) {
@@ -357,10 +396,14 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.CreateMskSchema ignored -> true;
             case ExternalStatement.CreateFederatedSchema ignored -> true;
             case ExternalStatement.CreateFunction ignored -> true;
+            case ExternalStatement.CreateModel ignored -> true;
+            case ExternalStatement.DropModel ignored -> true;
+            case ExternalStatement.ShowModel ignored -> false;
             case ExternalStatement.CreateIntegrationDatabase ignored -> true;
             case ExternalStatement.RenameDatabase rename ->
                     hasDatabaseBindings(session.accountId(), session.clusterKey(), truncatePgIdentifier(rename.from()));
-            case ExternalStatement.DropFunction function -> findFunctionToDrop(function, session, backend).isPresent();
+            case ExternalStatement.DropFunction function -> findFunctionToDrop(function, session, backend).isPresent()
+                    || findModelByFunction(function, session, backend).isPresent();
             case ExternalStatement.CreateTable table -> session.inTransaction()
                     || bindingsOf(registry, session).containsKey(table.schemaName())
                     || bindingsOf(kinesisSchemas, session).containsKey(table.schemaName())
@@ -372,7 +415,8 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.DropSchema schema -> bindingsOf(registry, session).containsKey(schema.schemaName())
                     || bindingsOf(kinesisSchemas, session).containsKey(schema.schemaName())
                     || bindingsOf(mskSchemas, session).containsKey(schema.schemaName())
-                    || bindingsOf(federatedSchemas, session).containsKey(schema.schemaName());
+                    || bindingsOf(federatedSchemas, session).containsKey(schema.schemaName())
+                    || models.hasModelsInSchema(session, schema.schemaName());
             case ExternalStatement.CreateStreamingView view -> streamSource(view.select(), session).isPresent()
                     || !ExternalReferenceScanner.scan(view.select(), bindingsOf(mskSchemas, session).keySet()).isEmpty();
             case ExternalStatement.RefreshView view ->
@@ -395,6 +439,8 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.DropView ignored -> "DROP MATERIALIZED VIEW";
             case ExternalStatement.CreateFunction ignored -> "CREATE FUNCTION";
             case ExternalStatement.DropFunction ignored -> "DROP FUNCTION";
+            case ExternalStatement.CreateModel ignored -> "CREATE MODEL";
+            case ExternalStatement.DropModel ignored -> "DROP MODEL";
             case ExternalStatement.CreateIntegrationDatabase ignored -> "CREATE DATABASE";
             case ExternalStatement.RenameDatabase ignored -> "ALTER DATABASE";
             case null, default -> "CREATE EXTERNAL";
@@ -449,6 +495,12 @@ public class SpectrumQueryPreparation {
         if (statement.orElse(null) instanceof ExternalStatement.DropFunction function) {
             return dropFunction(function, session, backend);
         }
+        if (statement.orElse(null) instanceof ExternalStatement.CreateModel model) {
+            return createModel(model, session, backend);
+        }
+        if (statement.orElse(null) instanceof ExternalStatement.DropModel model) {
+            return dropModel(model, session, backend);
+        }
         if (statement.orElse(null) instanceof ExternalStatement.CreateIntegrationDatabase database) {
             if (session.inTransaction()) {
                 throw new SpectrumSqlException("25001", "CREATE DATABASE cannot run inside a transaction block");
@@ -484,6 +536,11 @@ public class SpectrumQueryPreparation {
             rejectTransaction(session);
             dropBoundSchema(schema, federated.get(schema.schemaName()), federatedSchemas, List.of(), () -> { },
                     session, backend);
+            return true;
+        }
+        if (statement.orElse(null) instanceof ExternalStatement.DropSchema schema
+                && models.hasModelsInSchema(session, schema.schemaName())
+                && dropSchemaWithModels(schema, session, backend)) {
             return true;
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateStreamingView view) {
@@ -1039,6 +1096,11 @@ public class SpectrumQueryPreparation {
     }
 
     private boolean dropFunction(ExternalStatement.DropFunction function, SpectrumSession session, BackendSql backend) {
+        Optional<ModelBinding> ownedByModel = findModelByFunction(function, session, backend);
+        if (ownedByModel.isPresent()) {
+            throw new SpectrumSqlException("0A000", "Cannot drop function \"" + ownedByModel.get().schemaName()
+                    + "." + function.functionName() + "\" because it is associated with a model; use DROP MODEL instead");
+        }
         Optional<ExternalFunctionBinding> binding = findFunctionToDrop(function, session, backend);
         if (binding.isEmpty()) {
             return false;
@@ -1057,6 +1119,232 @@ public class SpectrumQueryPreparation {
         }
         functions.unbindFunction(binding.get());
         return true;
+    }
+
+    private ReentrantLock modelSchemaLock(SpectrumSession session, String schemaName) {
+        String key = runtimeKey(session.accountId(), session.clusterKey()) + '\u0000' + session.databaseName()
+                + '\u0000' + schemaName;
+        return modelSchemaLocks.computeIfAbsent(key, ignored -> new ReentrantLock());
+    }
+
+    private boolean dropSchemaWithModels(ExternalStatement.DropSchema schema, SpectrumSession session,
+                                         BackendSql backend) {
+        ReentrantLock lock = modelSchemaLock(session, schema.schemaName());
+        lock.lock();
+        try {
+            List<ModelBinding> schemaModels = models.modelsInSchema(session, schema.schemaName());
+            if (schemaModels.isEmpty()) {
+                return false;
+            }
+            rejectTransaction(session);
+            String dropSql = "DROP SCHEMA " + (schema.ifExists() ? "IF EXISTS " : "")
+                    + ExternalTableMaterializer.quote(schema.schemaName())
+                    + (schema.cascade() ? " CASCADE" : " RESTRICT");
+            backend.execute(dropSql + "; " + metadata.deleteMlModelsInSchemaSql(schema.schemaName()));
+            schemaModels.forEach(models::unbindModel);
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private boolean createModel(ExternalStatement.CreateModel model, SpectrumSession session, BackendSql backend) {
+        rejectTransaction(session);
+        String schema = model.schemaName() != null ? model.schemaName() : currentSchema(backend);
+        ReentrantLock lock = modelSchemaLock(session, schema);
+        lock.lock();
+        try {
+            String iamRoleArn = model.iamRoleArn();
+            if (model.defaultIamRole()) {
+                iamRoleArn = clusterDefaultIamRole.apply(session.accountId(), session.clusterIdentifier());
+                if (iamRoleArn == null || iamRoleArn.isBlank()) {
+                    throw new SpectrumSqlException("22023", "No default IAM role is associated with the cluster");
+                }
+            }
+            if (models.findModel(session, schema, model.modelName()).isPresent()) {
+                throw new SpectrumSqlException("42710",
+                        "Model \"" + schema + "." + model.modelName() + "\" already exists");
+            }
+            if (functions.findFunction(session, schema, model.functionName(), model.argumentTypes()).isPresent()
+                    || models.findByFunction(session, schema, model.functionName(), model.argumentTypes()).isPresent()) {
+                throw new SpectrumSqlException("42723",
+                        "Function \"" + schema + "." + model.functionName()
+                                + "\" with the same argument types already exists");
+            }
+            String owner = backend.queryString(LambdaUdfEvaluator.CURRENT_USER_SQL).orElse("admin");
+            String createdAt = MODEL_CREATED_FORMAT.format(Instant.now());
+            ModelBinding binding = new ModelBinding(session.accountId(), session.clusterKey(), session.databaseName(),
+                    schema, model.modelName(), model.functionName(), model.argumentTypes(), model.returnType(),
+                    model.endpointName(), model.endpointModelName(), iamRoleArn, model.maxBatchRows(), owner,
+                    createdAt);
+            backend.execute(LambdaUdfEvaluator.stubSql(schema, model.functionName(), model.argumentTypes(),
+                    model.returnType(), false) + "; " + metadata.upsertMlModelSql(binding));
+            try {
+                models.bind(binding);
+            } catch (RuntimeException exception) {
+                try {
+                    backend.execute(dropStubSql(schema, model.functionName(), model.argumentTypes(), true, false)
+                            + "; " + metadata.deleteMlModelSql(schema, model.modelName()));
+                } catch (RuntimeException cleanupFailure) {
+                    exception.addSuppressed(cleanupFailure);
+                    LOG.warnv(cleanupFailure, "Could not clean up failed model function {0}", model.functionName());
+                }
+                throw exception;
+            }
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private boolean dropModel(ExternalStatement.DropModel model, SpectrumSession session, BackendSql backend) {
+        rejectTransaction(session);
+        String schema = model.schemaName() != null ? model.schemaName() : currentSchema(backend);
+        ReentrantLock lock = modelSchemaLock(session, schema);
+        lock.lock();
+        try {
+            Optional<ModelBinding> existing = models.findModel(session, schema, model.modelName());
+            if (existing.isEmpty()) {
+                if (model.ifExists()) {
+                    return true;
+                }
+                throw new SpectrumSqlException("42704",
+                        "Model \"" + schema + "." + model.modelName() + "\" does not exist");
+            }
+            ModelBinding binding = existing.get();
+            backend.execute(dropStubSql(schema, binding.functionName(), binding.argumentTypes(), true, false)
+                    + "; " + metadata.deleteMlModelSql(schema, binding.modelName()));
+            models.unbindModel(binding);
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private Optional<ModelBinding> findModelByFunction(ExternalStatement.DropFunction function,
+                                                       SpectrumSession session, BackendSql backend) {
+        if (function.schemaName() != null) {
+            return models.findByFunction(session, function.schemaName(), function.functionName(),
+                    function.argumentTypes());
+        }
+        if (!models.hasModelFunctionNamed(session, function.functionName(), function.argumentTypes())) {
+            return Optional.empty();
+        }
+        if (backend == null) {
+            return models.findByFunction(session, DEFAULT_FUNCTION_SCHEMA, function.functionName(),
+                    function.argumentTypes());
+        }
+        Optional<String> resolved = backend.queryString(resolveFunctionSchemaSql(
+                function.functionName(), function.argumentTypes()));
+        if (resolved.isPresent()) {
+            return models.findByFunction(session, resolved.get(), function.functionName(), function.argumentTypes());
+        }
+        return models.findByFunction(session, currentSchema(backend), function.functionName(),
+                function.argumentTypes());
+    }
+
+    /** Whether {@code sql} is a {@code SHOW MODEL} statement that {@link #rewriteShowModel} translates. */
+    public boolean isShowModel(String sql) {
+        return parser.parse(sql).orElse(null) instanceof ExternalStatement.ShowModel;
+    }
+
+    /**
+     * Rewrites {@code SHOW MODEL ALL} or {@code SHOW MODEL <name>} to a {@code SELECT} returning Redshift-shaped
+     * metadata rows. Returns empty when {@code sql} is not a {@code SHOW MODEL} statement.
+     */
+    public Optional<String> rewriteShowModel(String sql, SpectrumSession session, BackendSql backend) {
+        ExternalStatement statement = parser.parse(sql).orElse(null);
+        if (!(statement instanceof ExternalStatement.ShowModel show)) {
+            return Optional.empty();
+        }
+        if (show.all()) {
+            List<ModelBinding> all = new ArrayList<>(models.list(session.accountId(), session.clusterKey(),
+                    session.databaseName()));
+            if (!all.isEmpty() && backend != null) {
+                Set<String> schemas = new LinkedHashSet<>();
+                for (ModelBinding m : all) {
+                    schemas.add(m.schemaName());
+                }
+                Set<String> accessible = accessibleSchemas(backend, schemas);
+                all.removeIf(m -> !accessible.contains(m.schemaName()));
+            }
+            all.sort(Comparator.comparing(ModelBinding::schemaName).thenComparing(ModelBinding::modelName));
+            if (all.isEmpty()) {
+                return Optional.of("SELECT ''::text AS \"Schema Name\", ''::text AS \"Model Name\" WHERE false");
+            }
+            List<String[]> rows = new ArrayList<>(all.size());
+            for (ModelBinding m : all) {
+                rows.add(new String[]{m.schemaName(), m.modelName()});
+            }
+            return Optional.of(twoColumnValuesSelect("Schema Name", "Model Name", rows));
+        }
+        String schema = show.schemaName() != null ? show.schemaName() : currentSchema(backend);
+        Optional<String> usage = backend != null ? schemaUsagePrivilege(backend, schema) : Optional.empty();
+        if (usage.isPresent() && "f".equals(usage.get())) {
+            throw new SpectrumSqlException("42501", "permission denied for schema " + schema);
+        }
+        ModelBinding model = models.findModel(session, schema, show.modelName())
+                .orElseThrow(() -> new SpectrumSqlException("42704",
+                        "Model \"" + schema + "." + show.modelName() + "\" does not exist"));
+        if (backend != null && usage.isEmpty()) {
+            throw new SpectrumSqlException("42704",
+                    "Model \"" + schema + "." + show.modelName() + "\" does not exist");
+        }
+        if (backend != null && !"t".equals(usage.orElse(null))) {
+            throw new SpectrumSqlException("42501", "permission denied for schema " + schema);
+        }
+        String sageMakerEndpoint = model.endpointModelName() == null
+                ? model.endpointName()
+                : model.endpointName() + ":" + model.endpointModelName();
+        List<String[]> rows = List.of(
+                new String[]{"Model Name", model.modelName()},
+                new String[]{"Schema Name", model.schemaName()},
+                new String[]{"Owner", model.owner()},
+                new String[]{"Creation Time", model.createdAt()},
+                new String[]{"Model State", "READY"},
+                new String[]{"Model Type", "byom"},
+                new String[]{"Function Name", model.functionName()},
+                new String[]{"Function Parameter Types", String.join(" ", model.argumentTypes())},
+                new String[]{"Returns", model.returnType()},
+                new String[]{"Inference Type", "Remote"},
+                new String[]{"SageMaker Endpoint", sageMakerEndpoint},
+                new String[]{"IAM Role", model.iamRoleArn()},
+                new String[]{"Max Batch Rows", String.valueOf(model.maxBatchRows())});
+        return Optional.of(twoColumnValuesSelect("Key", "Value", rows));
+    }
+
+    private static Set<String> accessibleSchemas(BackendSql backend, Set<String> schemas) {
+        String inList = schemas.stream()
+                .map(PostgresWire::quoteLiteral)
+                .collect(Collectors.joining(", "));
+        String sql = "SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.nspname IN (" + inList
+                + ") AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')";
+        Set<String> accessible = new HashSet<>();
+        for (List<String> row : backend.queryRows(sql)) {
+            if (!row.isEmpty() && row.get(0) != null) {
+                accessible.add(row.get(0));
+            }
+        }
+        return accessible;
+    }
+
+    private static Optional<String> schemaUsagePrivilege(BackendSql backend, String schema) {
+        return backend.queryString(
+                "SELECT CASE WHEN pg_catalog.has_schema_privilege(n.oid, 'USAGE') THEN 't' ELSE 'f' END "
+                        + "FROM pg_catalog.pg_namespace n WHERE n.nspname = " + PostgresWire.quoteLiteral(schema));
+    }
+
+    private static String twoColumnValuesSelect(String firstColumn, String secondColumn, List<String[]> rows) {
+        StringBuilder values = new StringBuilder();
+        for (int i = 0; i < rows.size(); i++) {
+            if (i > 0) {
+                values.append(", ");
+            }
+            values.append('(').append(PostgresWire.quoteLiteral(rows.get(i)[0])).append(", ")
+                    .append(PostgresWire.quoteLiteral(rows.get(i)[1])).append(')');
+        }
+        return "SELECT v.\"" + firstColumn + "\", v.\"" + secondColumn + "\" FROM (VALUES " + values
+                + ") AS v(\"" + firstColumn + "\", \"" + secondColumn + "\")";
     }
 
     private Optional<ExternalFunctionBinding> findFunctionToDrop(ExternalStatement.DropFunction function,
@@ -1295,6 +1583,7 @@ public class SpectrumQueryPreparation {
                 || !mskSchemas.list(accountId, clusterKey, databaseName).isEmpty()
                 || !federatedSchemas.list(accountId, clusterKey, databaseName).isEmpty()
                 || !functions.list(accountId, clusterKey, databaseName).isEmpty()
+                || !models.list(accountId, clusterKey, databaseName).isEmpty()
                 || views.hasViewsInDatabase(accountId, clusterKey, databaseName)
                 || mskViews.hasViewsInDatabase(accountId, clusterKey, databaseName);
     }
@@ -1306,6 +1595,7 @@ public class SpectrumQueryPreparation {
             List<MskSchemaBinding> msk,
             List<FederatedSchemaBinding> federated,
             List<ExternalFunctionBinding> functions,
+            List<ModelBinding> models,
             List<KinesisViewBinding> kinesisViews,
             List<MskViewBinding> mskViews) { }
 
@@ -1317,6 +1607,7 @@ public class SpectrumQueryPreparation {
                 mskSchemas.list(accountId, clusterKey, targetDatabase),
                 federatedSchemas.list(accountId, clusterKey, targetDatabase),
                 functions.list(accountId, clusterKey, targetDatabase),
+                models.list(accountId, clusterKey, targetDatabase),
                 views.viewsInDatabase(accountId, clusterKey, targetDatabase),
                 mskViews.viewsInDatabase(accountId, clusterKey, targetDatabase));
     }
@@ -1330,6 +1621,7 @@ public class SpectrumQueryPreparation {
         federatedSchemas.renameDatabase(accountId, clusterKey, from, to, stale.federated());
         federatedMaterializer.renameDatabase(clusterKey, from, to);
         functions.renameDatabase(accountId, clusterKey, from, to, stale.functions());
+        models.renameDatabase(accountId, clusterKey, from, to, stale.models());
         views.renameDatabase(accountId, clusterKey, from, to, stale.kinesisViews());
         mskViews.renameDatabase(accountId, clusterKey, from, to, stale.mskViews());
     }
@@ -1362,6 +1654,7 @@ public class SpectrumQueryPreparation {
             federatedSchemas.removeCluster(accountId, clusterKey);
         }
         functions.removeCluster(accountId, clusterKey);
+        models.removeCluster(accountId, clusterKey);
         views.forgetCluster(accountId, clusterKey);
         mskViews.forgetCluster(accountId, clusterKey);
         materializer.forgetCluster(clusterKey);

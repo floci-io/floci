@@ -32,6 +32,22 @@ public class ExternalStatementParser {
     private static final Pattern DROP_FUNCTION = Pattern.compile(
             "(?is)^\\s*DROP\\s+FUNCTION\\s+(IF\\s+EXISTS\\s+)?" + NAME + "(?:\\s*\\.\\s*" + NAME + ")?\\s*\\((.*)\\)"
                     + "(?:\\s+(CASCADE|RESTRICT))?\\s*;?\\s*$");
+    private static final Pattern CREATE_MODEL_HEAD = Pattern.compile(
+            "(?is)^\\s*CREATE\\s+MODEL\\s+" + NAME + "(?:\\s*\\.\\s*" + NAME + ")?\\s+");
+    private static final Pattern CREATE_MODEL_FUNCTION = Pattern.compile(
+            "(?is)^FUNCTION\\s+" + NAME + "\\s*\\(");
+    private static final Pattern CREATE_MODEL_FROM = Pattern.compile(
+            "(?is)^FROM\\b");
+    private static final Pattern DROP_MODEL = Pattern.compile(
+            "(?is)^\\s*DROP\\s+MODEL\\s+(IF\\s+EXISTS\\s+)?" + NAME + "(?:\\s*\\.\\s*" + NAME + ")?\\s*;?\\s*$");
+    private static final Pattern SHOW_MODEL_ALL = Pattern.compile(
+            "(?is)^\\s*SHOW\\s+MODEL\\s+ALL\\s*;?\\s*$");
+    private static final Pattern SHOW_MODEL_ONE = Pattern.compile(
+            "(?is)^\\s*SHOW\\s+MODEL\\s+" + NAME + "(?:\\s*\\.\\s*" + NAME + ")?\\s*;?\\s*$");
+    private static final Set<String> MODEL_CLAUSES = Set.of("SAGEMAKER", "IAM_ROLE", "SETTINGS");
+    private static final Set<String> UNSUPPORTED_MODEL_CLAUSES = Set.of(
+            "AUTO", "MODEL_TYPE", "PROBLEM_TYPE", "OBJECTIVE", "S3_BUCKET",
+            "PREPROCESSORS", "HYPERPARAMETERS", "KMS_KEY_ID", "TARGET", "FROM");
     private static final Pattern CREATE_INTEGRATION_DATABASE = Pattern.compile(
             "(?is)^\\s*CREATE\\s+DATABASE\\s+" + NAME + "\\s+FROM\\s+INTEGRATION\\s+'((?:''|[^'])*)'"
                     + "(?:\\s+DATABASE\\s+('(?:''|[^'])*'|" + NAME + "))?"
@@ -98,6 +114,24 @@ public class ExternalStatementParser {
         Matcher dropFunction = DROP_FUNCTION.matcher(viewText);
         if (dropFunction.matches()) {
             return parseDropFunction(dropFunction);
+        }
+        Matcher createModel = CREATE_MODEL_HEAD.matcher(viewText);
+        if (createModel.find()) {
+            return Optional.of(parseCreateModel(createModel, viewText));
+        }
+        Matcher dropModel = DROP_MODEL.matcher(viewText);
+        if (dropModel.matches()) {
+            return Optional.of(new ExternalStatement.DropModel(qualifier(dropModel.group(2), dropModel.group(3)),
+                    objectName(dropModel.group(2), dropModel.group(3)), dropModel.group(1) != null));
+        }
+        if (SHOW_MODEL_ALL.matcher(viewText).matches()) {
+            return Optional.of(new ExternalStatement.ShowModel(true, null, null));
+        }
+        Matcher showModel = SHOW_MODEL_ONE.matcher(viewText);
+        if (showModel.matches()) {
+            return Optional.of(new ExternalStatement.ShowModel(false,
+                    qualifier(showModel.group(1), showModel.group(2)),
+                    objectName(showModel.group(1), showModel.group(2))));
         }
         Matcher integrationDatabase = CREATE_INTEGRATION_DATABASE.matcher(viewText);
         if (integrationDatabase.matches()) {
@@ -555,7 +589,7 @@ public class ExternalStatementParser {
         List<String> argumentTypes = new ArrayList<>();
         try {
             for (String argument : argumentList(drop.group(4))) {
-                argumentTypes.add(dropArgumentType(argument));
+                argumentTypes.add(dropArgumentType(argument, true));
             }
         } catch (SpectrumSqlException notExternal) {
             return Optional.empty();
@@ -566,13 +600,199 @@ public class ExternalStatementParser {
     }
 
     /** DROP FUNCTION lets an argument carry a name, which plays no part in the function's identity. */
-    private static String dropArgumentType(String argument) {
+    private static String dropArgumentType(String argument, boolean allowSuper) {
         String trimmed = argument.trim();
-        if (ExternalFunctionTypes.isType(trimmed)) {
-            return ExternalFunctionTypes.base(trimmed);
+        if (ExternalFunctionTypes.isType(trimmed, allowSuper)) {
+            return ExternalFunctionTypes.base(trimmed, allowSuper);
         }
         int nameEnd = trimmed.startsWith("\"") ? columnNameEnd(trimmed) : trimmed.indexOf(' ');
-        return ExternalFunctionTypes.base(nameEnd > 0 ? trimmed.substring(nameEnd) : trimmed);
+        return ExternalFunctionTypes.base(nameEnd > 0 ? trimmed.substring(nameEnd) : trimmed, allowSuper);
+    }
+
+    private static int readClauseKeywordEnd(String text, int start) {
+        int pos = start;
+        while (pos < text.length() && !Character.isWhitespace(text.charAt(pos)) && text.charAt(pos) != '(') {
+            pos++;
+        }
+        return pos;
+    }
+
+    private static ExternalStatement.CreateModel parseCreateModel(Matcher head, String text) {
+        String body = text.substring(head.end()).replaceFirst("[\\s;]+$", "");
+        if (CREATE_MODEL_FROM.matcher(body).find()) {
+            throw new SpectrumSqlException("0A000",
+                    "Only BYOM remote inference with SAGEMAKER is supported for CREATE MODEL");
+        }
+        Matcher fnHead = CREATE_MODEL_FUNCTION.matcher(body);
+        if (!fnHead.find()) {
+            throw new SpectrumSqlException("42601", "CREATE MODEL requires a FUNCTION clause");
+        }
+        String functionName = identifier(fnHead.group(1));
+        int open = fnHead.end() - 1;
+        int close = matchingParen(body, open);
+        if (close < 0) {
+            throw new SpectrumSqlException("42601", "Unbalanced parentheses in CREATE MODEL");
+        }
+        List<String> argumentTypes = new ArrayList<>();
+        for (String argument : argumentList(body.substring(open + 1, close))) {
+            argumentTypes.add(dropArgumentType(argument, true));
+        }
+        String tail = body.substring(close + 1).replaceFirst("[\\s;]+$", "");
+        int pos = skipWhitespace(tail, 0);
+        int keywordEnd = readKeywordEnd(tail, pos);
+        if (!tail.substring(pos, keywordEnd).equalsIgnoreCase("RETURNS")) {
+            throw new SpectrumSqlException("42601", "CREATE MODEL requires RETURNS");
+        }
+        pos = skipWhitespace(tail, keywordEnd);
+        StringBuilder returnTypeText = new StringBuilder();
+        while (pos < tail.length()) {
+            if (tail.charAt(pos) == '(') {
+                int closeParen = matchingParen(tail, pos);
+                if (closeParen < 0) {
+                    throw new SpectrumSqlException("42601", "Unbalanced parentheses in RETURNS data type");
+                }
+                returnTypeText.append(tail, pos, closeParen + 1);
+                pos = skipWhitespace(tail, closeParen + 1);
+                continue;
+            }
+            int tokenEnd = readClauseKeywordEnd(tail, pos);
+            if (tokenEnd == pos) {
+                throw new SpectrumSqlException("42601", "Unexpected token in CREATE MODEL RETURNS clause");
+            }
+            String token = tail.substring(pos, tokenEnd);
+            String upper = token.toUpperCase(Locale.ROOT);
+            if (MODEL_CLAUSES.contains(upper) || UNSUPPORTED_MODEL_CLAUSES.contains(upper)) {
+                break;
+            }
+            returnTypeText.append(returnTypeText.isEmpty() ? "" : " ").append(token);
+            pos = skipWhitespace(tail, tokenEnd);
+        }
+        if (returnTypeText.isEmpty()) {
+            throw new SpectrumSqlException("42601", "CREATE MODEL requires a RETURNS data type");
+        }
+        String returnType = ExternalFunctionTypes.declared(returnTypeText.toString(), true);
+        String endpointName = null;
+        String endpointModelName = null;
+        String iamRoleArn = null;
+        boolean defaultIamRole = false;
+        Long maxBatchRows = null;
+        while (true) {
+            pos = skipWhitespace(tail, pos);
+            if (pos >= tail.length()) {
+                break;
+            }
+            int end = readClauseKeywordEnd(tail, pos);
+            String keyword = tail.substring(pos, end).toUpperCase(Locale.ROOT);
+            pos = skipWhitespace(tail, end);
+            switch (keyword) {
+                case "AUTO", "MODEL_TYPE", "PROBLEM_TYPE", "OBJECTIVE", "S3_BUCKET",
+                        "PREPROCESSORS", "HYPERPARAMETERS", "KMS_KEY_ID", "TARGET", "FROM" ->
+                        throw new SpectrumSqlException("0A000",
+                                "Only BYOM remote inference with SAGEMAKER is supported for CREATE MODEL");
+                case "SAGEMAKER" -> {
+                    if (endpointName != null) {
+                        throw new SpectrumSqlException("42601", "Duplicate SAGEMAKER clause");
+                    }
+                    TokenSlice slice = readValueToken(tail, pos, "SAGEMAKER");
+                    pos = slice.end();
+                    endpointName = requireQuotedLiteral(slice.text(),
+                            "SAGEMAKER must be a single quoted endpoint name");
+                    pos = skipWhitespace(tail, pos);
+                    if (pos < tail.length() && tail.charAt(pos) == ':') {
+                        pos = skipWhitespace(tail, pos + 1);
+                        TokenSlice modelSlice = readValueToken(tail, pos, "SAGEMAKER");
+                        pos = modelSlice.end();
+                        endpointModelName = requireQuotedLiteral(modelSlice.text(),
+                                "SAGEMAKER model name must be a single quoted literal");
+                    }
+                }
+                case "IAM_ROLE" -> {
+                    if (iamRoleArn != null || defaultIamRole) {
+                        throw new SpectrumSqlException("42601", "Duplicate IAM_ROLE clause");
+                    }
+                    TokenSlice slice = readValueToken(tail, pos, "IAM_ROLE");
+                    pos = slice.end();
+                    if ("DEFAULT".equalsIgnoreCase(slice.text())) {
+                        defaultIamRole = true;
+                    } else {
+                        iamRoleArn = roleArn(slice.text());
+                    }
+                }
+                case "SETTINGS" -> {
+                    if (pos >= tail.length() || tail.charAt(pos) != '(') {
+                        throw new SpectrumSqlException("42601", "SETTINGS requires a parenthesized list");
+                    }
+                    int settingsClose = matchingParen(tail, pos);
+                    if (settingsClose < 0) {
+                        throw new SpectrumSqlException("42601", "Unbalanced parentheses in SETTINGS");
+                    }
+                    String settingsBody = tail.substring(pos + 1, settingsClose);
+                    pos = settingsClose + 1;
+                    int sp = skipWhitespace(settingsBody, 0);
+                    while (sp < settingsBody.length()) {
+                        int se = readKeywordEnd(settingsBody, sp);
+                        String settingKey = settingsBody.substring(sp, se).toUpperCase(Locale.ROOT);
+                        sp = skipWhitespace(settingsBody, se);
+                        if ("MAX_BATCH_ROWS".equals(settingKey)) {
+                            if (maxBatchRows != null) {
+                                throw new SpectrumSqlException("42601", "Duplicate MAX_BATCH_ROWS setting");
+                            }
+                            int valEnd = sp;
+                            while (valEnd < settingsBody.length()
+                                    && !Character.isWhitespace(settingsBody.charAt(valEnd))
+                                    && settingsBody.charAt(valEnd) != ','
+                                    && settingsBody.charAt(valEnd) != ')') {
+                                valEnd++;
+                            }
+                            if (valEnd == sp) {
+                                throw new SpectrumSqlException("42601", "MAX_BATCH_ROWS requires a value");
+                            }
+                            String rawValue = settingsBody.substring(sp, valEnd);
+                            sp = skipWhitespace(settingsBody, valEnd);
+                            maxBatchRows = wholeNumber(rawValue, "MAX_BATCH_ROWS");
+                            if (maxBatchRows < 1 || maxBatchRows > Integer.MAX_VALUE) {
+                                throw new SpectrumSqlException("22023",
+                                        "MAX_BATCH_ROWS must be between 1 and 2147483647");
+                            }
+                            if (sp < settingsBody.length() && settingsBody.charAt(sp) == ',') {
+                                sp = skipWhitespace(settingsBody, sp + 1);
+                            }
+                        } else {
+                            throw new SpectrumSqlException("0A000",
+                                    "Unsupported SETTINGS option in CREATE MODEL: " + settingKey);
+                        }
+                    }
+                }
+                default -> throw new SpectrumSqlException("42601",
+                        "Unexpected clause in CREATE MODEL: " + keyword);
+            }
+        }
+        if (endpointName == null) {
+            throw new SpectrumSqlException("42601", "CREATE MODEL requires SAGEMAKER");
+        }
+        if (!defaultIamRole && iamRoleArn == null) {
+            throw new SpectrumSqlException("42601", "CREATE MODEL requires IAM_ROLE");
+        }
+        boolean hasSuperInput = argumentTypes.stream().anyMatch("pg_catalog.super"::equals);
+        if (hasSuperInput) {
+            if (argumentTypes.size() != 1) {
+                throw new SpectrumSqlException("42601",
+                        "A model with a SUPER input parameter accepts exactly one argument");
+            }
+            if (!"pg_catalog.super".equals(returnType)) {
+                throw new SpectrumSqlException("42601",
+                        "A model with a SUPER input parameter must return SUPER");
+            }
+            if (maxBatchRows == null) {
+                throw new SpectrumSqlException("42601",
+                        "MAX_BATCH_ROWS is required in SETTINGS when input and return types are SUPER");
+            }
+        }
+        return new ExternalStatement.CreateModel(qualifier(head.group(1), head.group(2)),
+                objectName(head.group(1), head.group(2)), functionName, argumentTypes, returnType, endpointName,
+                endpointModelName, iamRoleArn, defaultIamRole,
+                maxBatchRows == null ? Integer.MAX_VALUE : maxBatchRows.intValue(),
+                maxBatchRows != null);
     }
 
     private static long wholeNumber(String token, String clause) {

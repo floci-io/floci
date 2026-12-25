@@ -95,6 +95,9 @@ public final class SpectrumMaterializer {
     }
 
     public void cleanup(Socket backend, Materialization materialization) {
+        if (materialization == null) {
+            return;
+        }
         try {
             OutputStream output = backend.getOutputStream();
             sendQuery(output, "DROP TABLE IF EXISTS \"" + quoteIdentifier(materialization.identifier()) + "\"");
@@ -105,6 +108,9 @@ public final class SpectrumMaterializer {
     }
 
     public void cleanup(BackendSql backend, Materialization materialization) {
+        if (materialization == null) {
+            return;
+        }
         backend.execute(dropTableSql(materialization.identifier()));
     }
 

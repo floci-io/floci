@@ -709,9 +709,13 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     context.iamRoleArns(), !connection.getAutoCommit());
             try {
                 RedshiftDataBackendSql backend = new RedshiftDataBackendSql(connection, execution);
-                boolean ddl = preparation.needsBackendForDdl(sql, session)
+                Optional<String> showModel = preparation.rewriteShowModel(sql, session, backend);
+                if (showModel.isPresent()) {
+                    parsed = new ParsedSql(showModel.get(), List.of());
+                }
+                boolean ddl = showModel.isEmpty() && (preparation.needsBackendForDdl(sql, session)
                         ? preparation.handlesDdl(sql, session, backend)
-                        : preparation.handlesDdl(sql, session);
+                        : preparation.handlesDdl(sql, session));
                 boolean usesUdf = !ddl && preparation.referencesExternalFunction(parsed.sql(), session);
                 List<String> positional = positionalParameters(parsed.parameterOrder(), parameters);
                 boolean handled;

@@ -10,7 +10,8 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
         ExternalStatement.AddPartitions,
         ExternalStatement.DropSchema, ExternalStatement.DropTable, ExternalStatement.CreateStreamingView,
         ExternalStatement.RefreshView, ExternalStatement.DropView, ExternalStatement.CreateFunction,
-        ExternalStatement.DropFunction, ExternalStatement.CreateIntegrationDatabase, ExternalStatement.RenameDatabase {
+        ExternalStatement.DropFunction, ExternalStatement.CreateIntegrationDatabase, ExternalStatement.RenameDatabase,
+        ExternalStatement.CreateModel, ExternalStatement.DropModel, ExternalStatement.ShowModel {
     /** Read-only copy that keeps statement order, so Glue payloads are stable across runs. */
     private static <V> Map<String, V> ordered(Map<String, V> source) {
         return Collections.unmodifiableMap(new LinkedHashMap<>(source));
@@ -90,4 +91,21 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
                                      String sourceDatabase) implements ExternalStatement { }
     /** {@code ALTER DATABASE <from> RENAME TO <to>}: the bindings of the database's external schemas follow it. */
     record RenameDatabase(String from, String to) implements ExternalStatement { }
+    /**
+     * {@code CREATE MODEL ... FUNCTION ... RETURNS ... SAGEMAKER '...' [: '...'] IAM_ROLE { default | '...' }
+     * [SETTINGS (MAX_BATCH_ROWS n)]}. {@code schemaName} is null when the model name is unqualified.
+     * {@code endpointModelName} is null for a single-model endpoint.
+     * {@code iamRoleArn} is null when {@code defaultIamRole} is true.
+     */
+    record CreateModel(String schemaName, String modelName, String functionName, List<String> argumentTypes,
+                       String returnType, String endpointName, String endpointModelName, String iamRoleArn,
+                       boolean defaultIamRole, int maxBatchRows, boolean maxBatchRowsSpecified)
+            implements ExternalStatement {
+        public CreateModel {
+            argumentTypes = List.copyOf(argumentTypes);
+        }
+    }
+    record DropModel(String schemaName, String modelName, boolean ifExists) implements ExternalStatement { }
+    /** {@code SHOW MODEL ALL} when {@code all} is true, else {@code SHOW MODEL [schema.]model_name}. */
+    record ShowModel(boolean all, String schemaName, String modelName) implements ExternalStatement { }
 }

@@ -91,15 +91,29 @@ public class LambdaUdfEvaluator {
      * declared {@code STABLE}.
      */
     static String stubSql(ExternalStatement.CreateFunction function, String schema, boolean replace) {
-        String key = ExternalFunctionBinding.nameOf(schema, function.functionName(), function.argumentTypes());
-        String argsExpr = function.argumentTypes().isEmpty()
+        return stubSql(schema, function.functionName(), function.argumentTypes(), function.returnType(), replace);
+    }
+
+    /**
+     * Builds the plpgsql stub DDL for a remote external function or Redshift ML prediction function.
+     * The stub is always created as {@code VOLATILE} in PostgreSQL so it may insert into the temp pending table.
+     * For {@code pg_catalog.super}, text results are cast via {@code jsonb} because PostgreSQL cannot cast
+     * {@code text} directly to a {@code jsonb}-backed domain.
+     */
+    static String stubSql(String schema, String functionName, List<String> argumentTypes, String returnType,
+                          boolean replace) {
+        String key = ExternalFunctionBinding.nameOf(schema, functionName, argumentTypes);
+        String argsExpr = argumentTypes.isEmpty()
                 ? "'[]'"
                 : "pg_catalog.json_build_array("
-                + IntStream.rangeClosed(1, function.argumentTypes().size())
+                + IntStream.rangeClosed(1, argumentTypes.size())
                 .mapToObj(i -> "$" + i + "::text")
                 .collect(Collectors.joining(", "))
                 + ")::text";
-        String qualifiedName = schema + "." + function.functionName();
+        String qualifiedName = schema + "." + functionName;
+        String castExpr = "pg_catalog.super".equals(returnType)
+                ? "v_result::jsonb::pg_catalog.super"
+                : "v_result::" + returnType;
         // The message is an argument, not the format string, so a % in a quoted name is not read as a placeholder.
         String body = "DECLARE "
                 + "v_mode text := pg_catalog.current_setting('floci.udf_mode', true); "
@@ -110,14 +124,14 @@ public class LambdaUdfEvaluator {
                 + "IF v_mode = 'collect' THEN "
                 + "SELECT c.result_text INTO v_result FROM pg_temp._floci_udf_cache c "
                 + "WHERE c.fn_key = v_key AND c.args_json = v_args; "
-                + "IF FOUND THEN RETURN v_result::" + function.returnType() + "; END IF; "
+                + "IF FOUND THEN RETURN " + castExpr + "; END IF; "
                 + "INSERT INTO pg_temp._floci_udf_pending (fn_key, args_json) VALUES (v_key, v_args) "
                 + "ON CONFLICT DO NOTHING; "
                 + "RETURN NULL; "
                 + "ELSIF v_mode = 'execute' THEN "
                 + "SELECT c.result_text INTO v_result FROM pg_temp._floci_udf_cache c "
                 + "WHERE c.fn_key = v_key AND c.args_json = v_args; "
-                + "IF FOUND THEN RETURN v_result::" + function.returnType() + "; END IF; "
+                + "IF FOUND THEN RETURN " + castExpr + "; END IF; "
                 + "RAISE EXCEPTION '%', "
                 + PostgresWire.quoteLiteral("External function " + qualifiedName
                 + " was not prepared for these arguments")
@@ -129,8 +143,8 @@ public class LambdaUdfEvaluator {
                 + "END IF; "
                 + "END";
         return "CREATE " + (replace ? "OR REPLACE " : "") + "FUNCTION "
-                + signature(schema, function.functionName(), function.argumentTypes())
-                + " RETURNS " + function.returnType() + " LANGUAGE plpgsql VOLATILE AS "
+                + signature(schema, functionName, argumentTypes)
+                + " RETURNS " + returnType + " LANGUAGE plpgsql VOLATILE AS "
                 + PostgresWire.quoteLiteral(body);
     }
 
