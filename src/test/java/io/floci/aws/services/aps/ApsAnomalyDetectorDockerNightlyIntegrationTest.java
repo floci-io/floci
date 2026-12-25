@@ -93,17 +93,22 @@ class ApsAnomalyDetectorDockerNightlyIntegrationTest {
                 .body("anomalyDetector.status.statusReason", nullValue()));
     }
 
+    /**
+     * Each output, awaited as the detector's status is: Cortex's query-frontend evaluates an instant query that names
+     * no time at the current whole second, so a query sent within the second the evaluation stamped its samples with
+     * is evaluated before them and answers none.
+     */
     @Test
     @Order(3)
     void theEvaluationsSeriesAreQueriedUnderTheDetectorsAlias() {
         for (String output : List.of("score", "upper_band", "lower_band", "value")) {
-            given().header("Authorization", APS)
+            await().atMost(EVALUATION_TIMEOUT).untilAsserted(() -> given().header("Authorization", APS)
                     .queryParam("query", "anomaly_detector:" + output + "{alias=\"" + ALIAS + "\"}")
                     .when().get("/workspaces/" + workspace + "/api/v1/query")
                     .then().statusCode(200)
                     .body("status", equalTo("success"))
                     .body("data.result", hasSize(1))
-                    .body("data.result[0].metric.team", equalTo("nightly"));
+                    .body("data.result[0].metric.team", equalTo("nightly")));
         }
     }
 
