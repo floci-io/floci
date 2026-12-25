@@ -1284,13 +1284,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(export), dynamoDb("DescribeExport"));
     }
 
+    /**
+     * A point in time restore is checked as its own action on its source table, and as each read and write action the
+     * backup page's example policies allow beside it on its target table.
+     */
     @Test
-    void dynamoDbChecksThePointInTimeRestoreOnItsSourceTable() {
+    void dynamoDbChecksThePointInTimeRestoreOnItsSourceTableAndItsReadsAndWritesOnItsTarget() {
         setJsonBody("{\"SourceTableName\":\"Music\",\"TargetTableName\":\"MusicCopy\"}");
-        assertEquals(List.of(DDB + "Music"), dynamoDb("RestoreTableToPointInTime"));
+        assertTrue(RequestResources.checkedByParts("dynamodb:RestoreTableToPointInTime"));
+        List<RequestResources.Target> targets = dynamoDbTargets("RestoreTableToPointInTime");
+        assertEquals(List.of("dynamodb:RestoreTableToPointInTime", "dynamodb:PutItem", "dynamodb:UpdateItem",
+                        "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan",
+                        "dynamodb:BatchWriteItem"),
+                targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(DDB + "Music"), targets.getFirst().resources());
+        assertEquals(List.of(List.of(DDB + "MusicCopy")), targets.stream().skip(1)
+                .map(RequestResources.Target::resources).distinct().toList());
         String source = "arn:aws:dynamodb:eu-west-2:000000000000:table/Music";
         setJsonBody("{\"SourceTableArn\":\"" + source + "\",\"TargetTableName\":\"MusicCopy\"}");
-        assertEquals(source, dynamoDb("RestoreTableToPointInTime").getFirst());
+        assertEquals(source, dynamoDbTargets("RestoreTableToPointInTime").getFirst().resources().getFirst());
     }
 
     /** A batch's tables are the keys of its RequestItems, which botocore keys by the shape a table's name has. */

@@ -678,8 +678,12 @@ PATH_SOURCES: dict[str, Path] = {
 # developer guide gives the action each PartiQL statement's verb and each transaction item's kind is checked as ("To
 # read items using PartiQL for DynamoDB, you must have dynamodb:PartiQLSelect permission on the table or index";
 # "Permissions for Put, Update, Delete, and Get actions are governed by the permissions used for the underlying
-# PutItem, UpdateItem, DeleteItem, and GetItem operations"); tools/aws/fetch_dynamodb_permissions.py vendors those
-# pages and `item_resources` and `statement_resources` read them. And granted for IAM: its identifiers give each
+# PutItem, UpdateItem, DeleteItem, and GetItem operations"), the scope of each action a bulk put items operation
+# needs ("dynamodb:BulkPutItems | The target table") and the actions a restore needs on its target table ("DynamoDB
+# read and write permissions on the target table are necessary for restore functionality", under example policies
+# allowing them); tools/aws/fetch_dynamodb_permissions.py vendors those pages and `item_resources`,
+# `statement_resources`, `action_table_resources` and `policy_note_resources` read them. And granted for IAM: its
+# identifiers give each
 # type's ARN with a name and its path ("arn:aws:iam::account:user/user-name-with-path"; "If you use the IAM API or AWS
 # Command Line Interface (AWS CLI) to create IAM resources, you can add an optional path") and its API reference what
 # an operation acts on where its request does not say ("If you do not specify a user name, IAM determines the user name
@@ -5591,6 +5595,18 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             authorized = set(upstream.get("authorized") or known)
             resources, actions = api_permission_resources(operation, upstream["action"], resources, source, known,
                                                           authorized, models)
+        for key, reading in (("actionTable", action_table_resources), ("policyNotes", policy_note_resources)):
+            if source is None or key not in source:
+                continue
+            # --check, which reads no Service Reference, takes the actions the file records for the operation.
+            authorized = set(upstream.get("authorized") or known)
+            resources, read = reading(operation, upstream["action"], resources, source, known, authorized, formats,
+                                      models)
+            if read is not None:
+                if actions is not None:
+                    raise ValueError(f"{operation}: checked as {sorted(actions)} already, and as its {key}'s actions "
+                                     f"too")
+                actions = read
         if source is not None and "qualifiedResources" in source:
             resources = qualified_resources(operation, upstream["action"], resources, source, formats, members,
                                             models)
@@ -6926,6 +6942,119 @@ def api_permission_resources(operation: str, checked_as: str, resources: list[di
     rows = [{**resource, "action": checked_as} for resource in resources]
     rows += [{"types": [kind], "arn": path, "action": action} for action, kind, paths in extra for path in paths]
     return rows, {checked_as: known[checked_as], **{action: known[action] for action, _, _ in extra}}
+
+
+# The sentence a vendored table of the IAM actions a feature needs opens with, naming the feature as the operation
+# starting it is named past its verb: "Bulk put items requires the following IAM actions." (StartBulkPutItems).
+ACTION_TABLE_LEAD_RE = re.compile(r"^(?P<feature>[A-Z][a-z]*(?: [a-z]+)*) requires the following IAM actions\.$")
+# A vendored scope naming a resource of a type by words ending in the type's name: "The target table".
+SCOPE_WORDS_RE = re.compile(r"^[Tt]he (?P<words>[a-z]+(?: [a-z]+)*)$")
+# A note under a vendored example policy saying an operation needs permissions beside its own on a resource of its
+# request: "DynamoDB RestoreTableFromBackup permissions are necessary on the source backup, and DynamoDB read and write
+# permissions on the target table are necessary for restore functionality."
+POLICY_NOTE_RE = re.compile(r"^(?:[A-Z]\w* )?(?P<operation>[A-Z][A-Za-z0-9]+) permissions are necessary on the "
+                            r"[a-z]+(?: [a-z]+)*, and (?:[A-Z]\w* )?[a-z]+(?: [a-z]+)* permissions on "
+                            r"(?P<scope>the [a-z]+(?: [a-z]+)*) are necessary\b")
+
+
+def _scoped_resource(operation: str, action: str, scope: str, known: dict[str, list[str]], formats: dict[str, str],
+                     models: dict[str, dict]) -> dict:
+    """The resource a vendored scope gives an action: the resource part of the ARN format of a type the Service
+    Reference gives the action, each variable `*` (`bulk-operation/*`), as that type left open; or words ending in the
+    name of such a type ("The target table") as the resource of it the request names, its one own variable filled from
+    the member named by the words before the type's name and that variable (`TargetTableName`), or, for a request
+    holding no such member, the one resource of the type the rules read (StartBulkPutItems' `TableName`). A scope
+    naming no such type, or a request naming none of it or several, fails the generation."""
+    kinds = [kind for kind in known.get(action, []) if kind in formats]
+    for kind in kinds:
+        if VARIABLE_RE.sub("*", _resource(formats[kind])) == scope:
+            return {"type": kind, "fill": {}}
+    words = SCOPE_WORDS_RE.match(scope)
+    said = words.group("words").split() if words else []
+    named = [kind for kind in kinds if said[-len(_name_words(kind)):] == _name_words(kind)]
+    if len(named) != 1:
+        raise ValueError(f"{operation}: the vendored scope '{scope}' of {action} names {named or 'none'} of the types "
+                         f"the Service Reference gives that action, not one")
+    kind = named[0]
+    own = [variable for variable in VARIABLE_RE.findall(formats[kind]) if variable not in KNOWN_VARIABLES]
+    name = operation.split(":", 1)[1]
+    qualified = said[:-len(_name_words(kind))] + (_name_words(own[0]) if len(own) == 1 else [])
+    members = [member for member in member_shapes(models, name) if _name_words(member) == qualified]
+    if len(own) == 1 and len(members) == 1:
+        return {"type": kind, "fill": {own[0]: members[0]}}
+    rows = [row for row in read_resources(operation, [kind], formats, models)
+            if set(row) == {"type", "fill"} and row["type"] == kind]
+    if members or len(rows) != 1:
+        raise ValueError(f"{operation}: the vendored scope '{scope}' of {action} names the {kind} its request names in "
+                         f"{len(members) if members else len(rows)} ways, not one")
+    return rows[0]
+
+
+def action_table_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
+                           known: dict[str, list[str]], authorized: set[str], formats: dict[str, str],
+                           models: dict[str, dict]) -> tuple[list[dict], dict | None]:
+    """The resources of an operation the Service Reference lists as authorized by actions beside its own (`authorized`),
+    each a row of its namespace's vendored table of the IAM actions a feature needs (`actionTable`: "Bulk put items
+    requires the following IAM actions."), the operation named as the feature past its verb, and those actions, each
+    with the types the Service Reference gives it (`known`), in the table's order: each on its row's scope
+    (`_scoped_resource`). StartBulkPutItems is checked as `dynamodb:StartBulkOperation` on any bulk operation
+    (`bulk-operation/*`) and as `dynamodb:BulkPutItems` on the table its `TableName` names ("The target table"). Its
+    own action, a row of no such table, is not checked. A row's description saying more of the check ("The start call
+    also evaluates the target table's tags and resource-based policy") is not read: the action is checked on its scope
+    alone. The resources as they are and none for any other operation; an operation named otherwise, or whose own
+    action acts on what its request names, fails the generation."""
+    table = source["actionTable"]
+    rows = {row["action"]: row for row in table["rows"]}
+    others = [action for action in rows if action in authorized and action != checked_as]
+    if checked_as in rows or not others or set(others) != authorized - {checked_as}:
+        return resources, None
+    lead = ACTION_TABLE_LEAD_RE.match(table["lead"])
+    feature = "".join(word.capitalize() for word in lead.group("feature").split()) if lead else ""
+    name = operation.split(":", 1)[1]
+    if not feature or not name.endswith(feature) or name == feature or resources:
+        raise ValueError(f"{operation}: the Service Reference authorizes it by the actions of the vendored table "
+                         f"'{table['lead']}', which names no such operation, or one acting on what its request names")
+    return ([{**_scoped_resource(operation, action, rows[action]["scope"], known, formats, models), "action": action}
+             for action in others], {action: known[action] for action in others})
+
+
+def policy_note_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
+                          known: dict[str, list[str]], authorized: set[str], formats: dict[str, str],
+                          models: dict[str, dict]) -> tuple[list[dict], dict | None]:
+    """The resources of an operation a note under its namespace's vendored example policies says needs permissions
+    beside its own on a resource of its request (`policyNotes`, `POLICY_NOTE_RE`), and its actions: its own action on
+    what the rules read, then each action the policy the note is under allows beside those the sentence leading it
+    names, which the Service Reference lists the operation as authorized by (`authorized`), on the note's scope
+    (`_scoped_resource`). RestoreTableFromBackup and RestoreTableToPointInTime are checked as `dynamodb:PutItem`,
+    `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `Scan` and `BatchWriteItem` on the table their `TargetTableName`
+    names ("DynamoDB read and write permissions on the target table", under policies allowing `CreateBackup` and
+    `RestoreTableFromBackup`, or `RestoreTableFromBackup` and `DescribeBackup`, with those seven), in the order the
+    first such policy allows them, which does not change what it allows. The resources as they are and none for an
+    operation no note names; notes giving it other actions or scopes, or an action the reference does not list it as
+    authorized by, fail the generation."""
+    namespace, name = operation.split(":", 1)
+    said: dict[tuple[frozenset[str], str], tuple[str, ...]] = {}
+    for example in source["policyNotes"]["examples"]:
+        led = {code if ":" in code else f"{namespace}:{code}" for code in example["lead"]["code"]}
+        allowed = tuple(dict.fromkeys(action for statement in example["statements"] if statement["effect"] == "Allow"
+                                      for action in statement["actions"] if action not in led))
+        for note in example["notes"]:
+            if (match := POLICY_NOTE_RE.match(note["text"])) and match.group("operation") == name:
+                said.setdefault((frozenset(allowed), match.group("scope")), allowed)
+    if not said:
+        return resources, None
+    if len(said) != 1:
+        raise ValueError(f"{operation}: the vendored example policies' notes give it "
+                         f"{[(sorted(actions), scope) for actions, scope in said]}, not one set of actions on one "
+                         f"resource")
+    (_, scope), allowed = next(iter(said.items()))
+    if not allowed or checked_as in allowed or not set(allowed) <= authorized:
+        raise ValueError(f"{operation}: the vendored example policies' notes give it {list(allowed)}, beside its own "
+                         f"action, not all of which the Service Reference lists it as authorized by")
+    rows = [{**resource, "action": checked_as} for resource in resources]
+    rows += [{**_scoped_resource(operation, action, scope, known, formats, models), "action": action}
+             for action in allowed]
+    return rows, {checked_as: known[checked_as], **{action: known[action] for action in allowed}}
 
 
 # The words an API reference gives the resource of an action an operation needs, naming ARNs of a type its request
