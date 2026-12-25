@@ -1,11 +1,19 @@
 package io.floci.aws.services.route53;
 
+import io.floci.aws.core.common.AwsException;
+
 import java.util.List;
 import java.util.function.Function;
 
 final class Route53Pagination {
 
     private Route53Pagination() {
+    }
+
+    static void requirePositive(int maxItems) {
+        if (maxItems <= 0) {
+            throw new AwsException("InvalidInput", "MaxItems must be a positive integer.", 400);
+        }
     }
 
     static <T> Page<T> page(List<T> sortedItems, String marker, int pageSize, Function<T, String> id) {

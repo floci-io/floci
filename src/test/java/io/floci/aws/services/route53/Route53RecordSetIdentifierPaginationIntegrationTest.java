@@ -3,6 +3,8 @@ package io.floci.aws.services.route53;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.route53.model.Change;
@@ -85,27 +87,14 @@ class Route53RecordSetIdentifierPaginationIntegrationTest {
         }
     }
 
-    @Test
-    void aPageSizeThatSelectsNothingIsRefusedInsteadOfPointingAtItsOwnStart() {
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    void aPageSizeThatSelectsNothingIsRefusedInsteadOfPointingAtItsOwnStart(String maxItems) {
         try (Route53Client client = AwsTestClients.create(Route53Client.builder(), "test", Region.US_EAST_1)) {
-            String zoneName = "page-size-" + UUID.randomUUID() + ".example.test.";
-            String zoneId = client.createHostedZone(request -> request.name(zoneName).callerReference(zoneName))
-                    .hostedZone().id();
-            List<ResourceRecordSet> records = List.of(simple(Y + "." + zoneName, "192.0.2.1"),
-                    simple(Z + "." + zoneName, "192.0.2.2"));
-            records.forEach(recordSet -> change(client, zoneId, ChangeAction.CREATE, recordSet));
-            try {
-                Route53Exception zero = assertThrows(Route53Exception.class, () -> client.listResourceRecordSets(
-                        request -> request.hostedZoneId(zoneId).maxItems("0")));
-                assertEquals("InvalidInput", zero.awsErrorDetails().errorCode());
-
-                Route53Exception negative = assertThrows(Route53Exception.class, () -> client.listResourceRecordSets(
-                        request -> request.hostedZoneId(zoneId).maxItems("-1")));
-                assertEquals("InvalidInput", negative.awsErrorDetails().errorCode());
-            } finally {
-                records.reversed().forEach(recordSet -> change(client, zoneId, ChangeAction.DELETE, recordSet));
-                client.deleteHostedZone(request -> request.id(zoneId));
-            }
+            Route53Exception refused = assertThrows(Route53Exception.class, () -> client.listResourceRecordSets(
+                    request -> request.hostedZoneId("Z0000000000000").maxItems(maxItems)));
+            assertEquals("InvalidInput", refused.awsErrorDetails().errorCode());
+            assertEquals("MaxItems must be a positive integer.", refused.awsErrorDetails().errorMessage());
         }
     }
 
