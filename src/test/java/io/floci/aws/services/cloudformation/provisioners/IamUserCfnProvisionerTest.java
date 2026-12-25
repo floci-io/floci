@@ -332,33 +332,84 @@ class IamUserCfnProvisionerTest {
 
     @Test
     void failedTagReconciliationRestoresPriorTags() {
-        IamUser existing = new IamUser("AIDAuser", "my-user", "/", "arn:aws:iam::" + ACCOUNT_ID + ":user/my-user");
-        existing.getTags().put("keep-tag", "old");
-        existing.getTags().put("drop-tag", "restore-me");
-        when(iam.createUser(eq("my-user"), eq("/"), any()))
-                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
-        when(iam.getUser("my-user")).thenReturn(existing);
-        doThrow(new AwsException("ServiceFailure", "tag removal failed", 500))
-                .when(iam).untagUser("my-user", List.of("drop-tag"));
-
         StackResource r = resource();
-        r.setPhysicalId("my-user");
-        r.getAttributes().put("__FlociUserId", "AIDAuser");
+        owner.provision(r, appUser("""
+                "Tags": [{"Key": "keep-tag", "Value": "old"}, {"Key": "drop-tag", "Value": "restore-me"}]"""), ctx());
+        doThrow(new AwsException("ServiceFailure", "tag removal failed", 500))
+                .when(realIam).untagUser("app-user", List.of("drop-tag"));
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
-                {
-                  "UserName": "my-user",
-                  "Tags": [
-                    {"Key": "keep-tag", "Value": "new"},
-                    {"Key": "add-tag", "Value": "added"}
-                  ]
-                }
-                """), updateCtx("my-user")));
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r, appUser("""
+                "Tags": [{"Key": "keep-tag", "Value": "new"}, {"Key": "add-tag", "Value": "added"}]"""),
+                updateCtx("app-user")));
 
-        verify(iam).tagUser("my-user", Map.of("keep-tag", "new", "add-tag", "added"));
-        verify(iam).untagUser("my-user", List.of("drop-tag"));
-        verify(iam).untagUser("my-user", List.of("add-tag"));
-        verify(iam).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        assertEquals("tag removal failed", failure.getMessage());
+        assertEquals(0, failure.getSuppressed().length);
+        assertFalse(r.getAttributes().containsKey(CfnRollback.USER_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        verify(realIam).tagUser("app-user", Map.of("keep-tag", "new", "add-tag", "added"));
+        verify(realIam).untagUser("app-user", List.of("drop-tag"));
+        verify(realIam).untagUser("app-user", List.of("add-tag"));
+        verify(realIam).tagUser("app-user", Map.of("keep-tag", "old"));
+        assertEquals(Map.of("keep-tag", "old", "drop-tag", "restore-me"), realIam.getUser("app-user").getTags());
+    }
+
+    /** The update writes the tag under its old key, and fails before it removes that key. */
+    @Test
+    void failedUpdateRestoresATagWhoseKeyChangedCase() {
+        StackResource r = resource();
+        owner.provision(r, appUser(TEAM.formatted("before")), ctx());
+        failOnce().when(realIam).untagUser("app-user", List.of("team"));
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser("\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}]"), updateCtx("app-user")));
+
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
+    }
+
+    /** Someone changes the boundary while the update runs, so the undo leaves it and reports that. */
+    @Test
+    void failedUpdateKeepsABoundaryChangedMeanwhile() {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        String other = createPolicy("other");
+        StackResource r = resource();
+        owner.provision(r, appUser(boundary(before) + "\"Path\": \"/before/\""), ctx());
+        doAnswer(call -> {
+            realIam.putUserPermissionsBoundary("app-user", other);
+            throw new AwsException("ServiceFailure", "tag failed", 500);
+        }).when(realIam).tagUser(any(), any());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(after) + "\"Path\": \"/after/\", " + TEAM.formatted("after")),
+                updateCtx("app-user")));
+
+        assertEquals("tag failed", failure.getMessage());
+        assertEquals(List.of("Cannot restore the permissions boundary of user app-user because it was changed after "
+                + "the update."), Stream.of(failure.getSuppressed()).map(Throwable::getMessage).toList());
+        assertEquals("Could not restore user after failed update: tag failed",
+                r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertEquals(other, realIam.getUser("app-user").getPermissionsBoundaryArn());
+        assertEquals("/before/", realIam.getUser("app-user").getPath());
+    }
+
+    @Test
+    void failedCreateDeletesTheUserAndItsGrants() {
+        String arn = createPolicy("added");
+        realIam.createGroup("developers", "/");
+        doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
+        StackResource r = resource();
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(arn) + managed(arn) + ", \"Groups\": [\"developers\"], "
+                        + inline("app", DOCUMENT) + ", " + TEAM.formatted("after")), ctx()));
+
+        assertEquals("tag failed", failure.getMessage());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals("NoSuchEntity",
+                assertThrows(AwsException.class, () -> realIam.getUser("app-user")).getErrorCode());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.USER_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -433,33 +484,24 @@ class IamUserCfnProvisionerTest {
 
     @Test
     void failedUpdateRestoresPriorInlinePolicyAndDetachesNewManagedPolicy() {
-        IamUser existing = new IamUser("AIDAuser", "my-user", "/", "arn:aws:iam::" + ACCOUNT_ID + ":user/my-user");
-        String priorDocument = "{\"Version\":\"2012-10-17\",\"Statement\":[\"prior\"]}";
-        existing.getInlinePolicies().put("first", priorDocument);
-        when(iam.createUser(eq("my-user"), eq("/"), any())).thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
-        when(iam.getUser("my-user")).thenReturn(existing);
-        doThrow(new AwsException("MalformedPolicyDocument", "bad policy", 400))
-                .when(iam).putUserPolicy(eq("my-user"), eq("second"), any());
-
+        String added = createPolicy("added");
         StackResource r = resource();
-        r.setPhysicalId("my-user");
-        r.getAttributes().put("__FlociUserId", "AIDAuser");
+        owner.provision(r, appUser(""), ctx());
+        realIam.putUserPolicy("app-user", "first", document(200));
+        doThrow(new AwsException("MalformedPolicyDocument", "bad policy", 400))
+                .when(realIam).putUserPolicyWithRollback(eq("app-user"), eq("second"), any());
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
-                {
-                  "UserName": "my-user",
-                  "ManagedPolicyArns": ["arn:aws:iam::aws:policy/NewPolicy"],
-                  "Policies": [
-                    {"PolicyName": "first", "PolicyDocument": {"Version": "2012-10-17", "Statement": []}},
-                    {"PolicyName": "second", "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
-                  ]
-                }
-                """), updateCtx("my-user")));
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(managed(added) + ", " + inline("first", DOCUMENT, "second", DOCUMENT)),
+                updateCtx("app-user")));
 
-        verify(iam).attachUserPolicy("my-user", "arn:aws:iam::aws:policy/NewPolicy");
-        verify(iam).detachUserPolicy("my-user", "arn:aws:iam::aws:policy/NewPolicy");
-        verify(iam).putUserPolicy("my-user", "first", priorDocument);
-        verify(iam, never()).deleteUser("my-user");
+        verify(realIam).putUserPolicyWithRollback("app-user", "first", DOCUMENT);
+        verify(realIam).attachUserPolicy("app-user", added);
+        verify(realIam).detachUserPolicy("app-user", added);
+        verify(realIam).undoInlinePolicyChange(eq("User"), eq("app-user"), eq("first"), any());
+        assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
+        assertEquals(Map.of("first", document(200)), realIam.getUser("app-user").getInlinePolicies());
+        verify(realIam, never()).deleteUser("app-user");
     }
     private static final String BOUNDARY_OLD = "arn:aws:iam::" + ACCOUNT_ID + ":policy/boundary-old";
     private static final String BOUNDARY_NEW = "arn:aws:iam::" + ACCOUNT_ID + ":policy/boundary-new";
@@ -551,34 +593,35 @@ class IamUserCfnProvisionerTest {
 
     @Test
     void failedUpdateRestoresThePriorPermissionsBoundary() {
-        StackResource r = adoptExistingUser(BOUNDARY_OLD);
-        doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
-                .when(iam).attachUserPolicy("my-user", "arn:aws:iam::aws:policy/Missing");
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        StackResource r = resource();
+        owner.provision(r, appUser("\"PermissionsBoundary\": \"" + before + "\""), ctx());
+        String userId = realIam.getUser("app-user").getUserId();
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
-                {"UserName": "my-user", "PermissionsBoundary": "%s",
-                 "ManagedPolicyArns": ["arn:aws:iam::aws:policy/Missing"]}
-                """.formatted(BOUNDARY_NEW)), updateCtx("my-user")));
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(after) + managed("arn:aws:iam::aws:policy/Missing")), updateCtx("app-user")));
 
-        InOrder order = inOrder(iam);
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW, "AIDAuser");
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
-        verify(iam, never()).deleteUser(any());
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).putUserPermissionsBoundary("app-user", after, userId);
+        order.verify(realIam).putUserPermissionsBoundary("app-user", before, userId);
+        assertEquals(before, realIam.getUser("app-user").getPermissionsBoundaryArn());
+        verify(realIam, never()).deleteUser(any());
     }
 
     @Test
     void failedUpdateRemovesTheBoundaryItAddedOnlyFromTheAdoptedUser() {
-        StackResource r = adoptExistingUser(null);
-        doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
-                .when(iam).attachUserPolicy("my-user", "arn:aws:iam::aws:policy/Missing");
+        String after = createPolicy("after");
+        StackResource r = resource();
+        owner.provision(r, appUser(""), ctx());
+        String userId = realIam.getUser("app-user").getUserId();
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
-                {"UserName": "my-user", "PermissionsBoundary": "%s",
-                 "ManagedPolicyArns": ["arn:aws:iam::aws:policy/Missing"]}
-                """.formatted(BOUNDARY_NEW)), updateCtx("my-user")));
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(after) + managed("arn:aws:iam::aws:policy/Missing")), updateCtx("app-user")));
 
         // The ID makes IamService refuse the delete if the name now belongs to a replacement user.
-        verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+        verify(realIam).deleteUserPermissionsBoundary("app-user", userId);
+        assertNull(realIam.getUser("app-user").getPermissionsBoundaryArn());
     }
 
     private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
