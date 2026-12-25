@@ -21,6 +21,8 @@ public class PointInTimeChange {
     private String itemKey;
     private JsonNode oldItem;
     private int itemKeyVersion;
+    // Earliest time this history is complete from after a size cap dropped older changes.
+    private Instant historyStartDateTime;
 
     public PointInTimeChange() {
     }
@@ -48,4 +50,9 @@ public class PointInTimeChange {
     public JsonNode getOldItem() { return oldItem; }
     // Jackson reads a stored null into a JsonNode as NullNode.
     public void setOldItem(JsonNode oldItem) { this.oldItem = oldItem != null && oldItem.isNull() ? null : oldItem; }
+
+    public Instant getHistoryStartDateTime() { return historyStartDateTime; }
+    public void setHistoryStartDateTime(Instant historyStartDateTime) {
+        this.historyStartDateTime = historyStartDateTime;
+    }
 }

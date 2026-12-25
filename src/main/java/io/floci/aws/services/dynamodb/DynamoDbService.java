@@ -4106,7 +4106,8 @@ public class DynamoDbService {
         } else if (enabled && recoveryPeriodInDays != null) {
             // AWS keeps the earliest time when the period grows, until the longer period has passed.
             table.setPointInTimeRecoveryStartDateTime(
-                    pointInTimeRecovery.window(withPointInTimeStart(storageKey, table)).earliest());
+                    pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
+                            withPointInTimeStart(storageKey, table)).earliest());
         }
         table.setPointInTimeRecoveryEnabled(enabled);
         if (!enabled) {
@@ -4147,7 +4148,8 @@ public class DynamoDbService {
         }
         String accountId = regionResolver.getAccountId();
         DynamoDbPointInTimeRecovery.RestoreWindow window =
-                pointInTimeRecovery.window(withPointInTimeStart(storageKey, table));
+                pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
+                        withPointInTimeStart(storageKey, table));
         Instant time = useLatestRestorableTime ? window.latest() : restoreDateTime;
         if (time.isBefore(window.earliest()) || clock.instant().isBefore(time)) {
             throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
@@ -4216,7 +4218,8 @@ public class DynamoDbService {
 
     private ContinuousBackups continuousBackups(String storageKey, TableDefinition table) {
         return new ContinuousBackups(table, table.isPointInTimeRecoveryEnabled()
-                ? pointInTimeRecovery.window(withPointInTimeStart(storageKey, table))
+                ? pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
+                        withPointInTimeStart(storageKey, table))
                 : null);
     }
 
@@ -5880,7 +5883,8 @@ public class DynamoDbService {
         }
         Instant readFrom = incrementalExport ? exportFromTime : exportTime;
         if (readFrom != null
-                && readFrom.isBefore(pointInTimeRecovery.window(withPointInTimeStart(storageKey, table)).earliest())) {
+                && readFrom.isBefore(pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
+                        withPointInTimeStart(storageKey, table)).earliest())) {
             throw new AwsException("InvalidExportTimeException", incrementalExport
                     ? "Export period from time cannot be earlier than the Point in Time Recovery window"
                     : "Point in Time Recovery is not available for specified export time", 400);
