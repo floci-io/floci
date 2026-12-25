@@ -101,6 +101,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -1006,12 +1007,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         String effective = resolveQualifier(ref.qualifier(), qualifier);
+        // A function an ARN names, full or partial, is read in the account it names, never as the caller's function
+        // of that name: "you could grant access to lambda:GetFunction to let them download your function code".
+        if (ref.account() != null) {
+            return targetResolver.resolveReadTargetForAccount(ref.account(), region, ref.name(), effective);
+        }
         if (effective == null) {
             return getFunction(region, functionName);
-        }
-        if (AwsArnUtils.looksLikeArn(functionName)) {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(functionName);
-            return targetResolver.resolveReadTargetForAccount(arn.accountId(), region, ref.name(), effective);
         }
         return targetResolver.resolveReadTarget(region, ref.name(), effective);
     }
@@ -1030,6 +1032,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                             + onName + " and " + explicit, 400);
         }
         return explicit;
+    }
+
+    /** The version or alias a request names by its {@code FunctionName} or its {@code Qualifier}, null for neither. */
+    private static String namedQualifier(String functionName, String qualifier) {
+        return resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
     }
 
     /**
@@ -1488,17 +1495,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * DeleteFunction. A Qualifier names a single published version to remove, leaving the
-     * function and its other versions in place; without one the whole function goes.
+     * DeleteFunction. A Qualifier, or a version on the name itself ({@code fn:1}, a version's ARN), names a
+     * single published version to remove, leaving the function and its other versions in place; without either the
+     * whole function goes. The two must agree, as for any other operation taking both.
      * AWS answers 202 for a durable function and keeps it Deleting for about a minute.
      *
      * @return true when a durable function or an existing version of it was deleted
      */
     public boolean deleteFunction(String region, String functionName, String qualifier) {
-        if (qualifier != null && !qualifier.isEmpty()) {
-            return deleteFunctionVersion(region, functionName, qualifier);
+        String onName = LambdaArnUtils.resolve(functionName).qualifier();
+        String version = qualifier == null || qualifier.isEmpty() ? onName : qualifier;
+        if (version == null) {
+            return deleteWholeFunction(region, functionName);
         }
-        return deleteWholeFunction(region, functionName);
+        resolveQualifier(onName, qualifier);
+        return deleteFunctionVersion(region, functionName, version);
     }
 
     /**
@@ -3876,23 +3887,30 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
-    /** PutProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    /**
+     * PutProvisionedConcurrencyConfig for a version or alias in the caller's account, whatever account an ARN in
+     * {@code functionName} gives: the pool is handed the name alone. A name ending in a version or alias that is not
+     * the {@code qualifier}'s is refused.
+     */
     public ProvisionedConcurrencyPool.Status putProvisionedConcurrency(String region, String functionName,
                                                                        String qualifier, int executions) {
-        return warmPool.putProvisioned(region, canonicalFunctionName(region, functionName), qualifier, executions,
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
+        return warmPool.putProvisioned(region, ref.name(), ref.qualifier(), executions,
                 regionResolver.getAccountId());
     }
 
-    /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account, as for the put. */
     public ProvisionedConcurrencyPool.Status getProvisionedConcurrency(String region, String functionName,
                                                                        String qualifier) {
-        return warmPool.getProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
+        return warmPool.getProvisioned(region, ref.name(), ref.qualifier(),
                 regionResolver.getAccountId());
     }
 
-    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account, as for the put. */
     public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
-        warmPool.deleteProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
+        warmPool.deleteProvisioned(region, ref.name(), ref.qualifier(),
                 regionResolver.getAccountId());
     }
 
@@ -4793,6 +4811,76 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
+     * Runs {@code call} on the function a request's {@code FunctionName} gives in the account that function is in:
+     * one a full or partial ARN naming another account gives is acted on in that account, as its owner's own call
+     * acts on it, so the caller reads or changes that function, its versions, aliases or configuration, and a
+     * function missing there is not found, never the caller's function of that name. A name, or an ARN of the
+     * caller's account, is the caller's as before. Which operations another account can be granted is the Lambda
+     * guide's list of those supporting resource-based policies; the request's authorization, made before this, has
+     * checked the function's policy beside the caller's.
+     */
+    public <T> T inNamedAccount(String region, String functionName, Supplier<T> call) {
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.enforceRegion(region, ref);
+        return inAccount(ref.account(), region, call);
+    }
+
+    /** {@link #inNamedAccount} for a call that answers with nothing. */
+    public void runInNamedAccount(String region, String functionName, Runnable call) {
+        inNamedAccount(region, functionName, () -> {
+            call.run();
+            return null;
+        });
+    }
+
+    /**
+     * {@link #inNamedAccount} for an operation on the whole function, whatever version or alias the name ends in: one
+     * ending in either is refused where its account is another's, for its request was authorized for that version or
+     * alias and the operation reaches past it. In the caller's account it acts on the function as before.
+     */
+    public <T> T inNamedAccountOfFunction(String region, String functionName, Supplier<T> call) {
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        if (ref.qualifier() != null && isAnotherAccount(ref.account())) {
+            throw new AwsException("InvalidParameterValueException",
+                    "The function name of another account's function does not end in a version or alias here: "
+                            + functionName, 400);
+        }
+        return inNamedAccount(region, functionName, call);
+    }
+
+    /** {@link #inNamedAccountOfFunction} for a call that answers with nothing. */
+    public void runInNamedAccountOfFunction(String region, String functionName, Runnable call) {
+        inNamedAccountOfFunction(region, functionName, () -> {
+            call.run();
+            return null;
+        });
+    }
+
+    /**
+     * {@link #inNamedAccount} for a call of Lambda's own tag API, whose {@code Resource} is an ARN of a function or of
+     * something else: only a function's is acted on in the account it names. The tagging API, whose calls name
+     * resources of the caller's account, does not come through here.
+     */
+    public <T> T inTaggedFunctionsAccount(String resourceArn, Supplier<T> call) {
+        if (!AwsArnUtils.isArnFor(resourceArn, "lambda", "function")) {
+            return call.get();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        return inAccount(arn.accountId(), arn.region(), call);
+    }
+
+    private <T> T inAccount(String account, String region, Supplier<T> call) {
+        if (!isAnotherAccount(account)) {
+            return call.get();
+        }
+        return RequestScopes.callAs(account, region, call);
+    }
+
+    private boolean isAnotherAccount(String account) {
+        return account != null && !account.isEmpty() && !account.equals(regionResolver.getAccountId());
+    }
+
+    /**
      * Puts a previously captured policy statement back. Used to compensate when a replacement fails
      * after the original was removed: it takes the stored statement shape rather than an
      * AddPermission request, so what goes back is exactly what came out.
@@ -5327,13 +5415,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName,
                                                           String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
+        String named = namedQualifier(functionName, qualifier);
         // Under the lock DeleteFunction holds, and re-checked there: a write that read the function
         // before a delete must not store settings the delete has already swept.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
-            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), named);
             FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
-            cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), qualifier));
+            cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), named));
             cfg.setLastModified(System.currentTimeMillis());
             applyEventInvokeRequest(cfg, request, true);
             eventInvokeConfigs.put(key, cfg);
@@ -5344,9 +5433,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public FunctionEventInvokeConfig updateEventInvokeConfig(String region, String functionName,
                                                              String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
+        String named = namedQualifier(functionName, qualifier);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
-            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), named);
             FunctionEventInvokeConfig existing = eventInvokeConfigs.get(key);
             if (existing == null) {
                 throw new AwsException("ResourceNotFoundException",
@@ -5362,7 +5452,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public FunctionEventInvokeConfig getEventInvokeConfig(String region, String functionName, String qualifier) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+        String named = namedQualifier(functionName, qualifier);
+        String key = eventInvokeKey(region, fn.getFunctionArn(), named);
         FunctionEventInvokeConfig cfg = eventInvokeConfigs.get(key);
         if (cfg == null) {
             throw new AwsException("ResourceNotFoundException",
@@ -5373,7 +5464,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public void deleteEventInvokeConfig(String region, String functionName, String qualifier) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+        String named = namedQualifier(functionName, qualifier);
+        String key = eventInvokeKey(region, fn.getFunctionArn(), named);
         if (eventInvokeConfigs.remove(key) == null) {
             throw new AwsException("ResourceNotFoundException",
                     "The function " + fn.getFunctionArn() + " doesn't have an EventInvokeConfig", 404);

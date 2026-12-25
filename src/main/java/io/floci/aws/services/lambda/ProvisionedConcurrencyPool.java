@@ -261,6 +261,10 @@ public class ProvisionedConcurrencyPool implements Resettable {
         Integer limit = LambdaPagination.requireMaxItems(maxItems, 50);
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, name, null);
         String owner = ref.account() == null ? account : ref.account();
+        if (ref.qualifier() != null && !owner.equals(account)) {
+            throw invalid("The function name of another account's function does not end in a version or alias here: "
+                    + name);
+        }
         String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, "function:" + ref.name()).toString();
         functions.getForAccount(owner, region, ref.name())
                 .orElseThrow(() -> missing("Function not found: " + functionArn));

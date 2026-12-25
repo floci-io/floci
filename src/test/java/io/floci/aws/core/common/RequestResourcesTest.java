@@ -907,11 +907,77 @@ class RequestResourcesTest {
     void aRequestOnAnOlderRouteOfAnOperationTheLatestHasIsReadAsTheLatestReadsIt() {
         String name = "111122223333:function:web";
         for (String version : List.of("2015-03-31", "2014-11-13")) {
-            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web",
-                    "arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, name), version);
+            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web"), getFunction(version, name),
+                    version);
             assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, "web"),
                     version);
         }
+    }
+
+    /**
+     * An invocation of another account's function is checked on that function alone, which its own policy decides
+     * beside the caller's: Lambda invokes the function in the account its ARN names, never the caller's of that name.
+     */
+    @Test
+    void anInvocationOfAnotherAccountsFunctionIsCheckedOnThatFunctionAlone() throws Exception {
+        String foreign = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(foreign + ":PROD"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + foreign + "\",\"Qualifier\":\"PROD\"}"));
+        assertEquals(List.of(foreign + ":PROD"),
+                invoke("lambda:InvokeWithResponseStream", "{\"FunctionName\":\"" + foreign + ":PROD\"}"));
+        assertEquals(List.of(foreign), invoke("lambda:Invoke", "{\"FunctionName\":\"111122223333:function:worker\"}"));
+        // GetFunction reads that function too; it names it alone.
+        assertEquals(List.of(foreign), getFunction("2015-03-31", "111122223333:function:worker"));
+    }
+
+    /**
+     * A function's ARN naming another partition than the request's is checked as the function of its account and name
+     * in the request's partition too, which a handler reading those two alone acts on, so a Deny there still applies.
+     */
+    @Test
+    void aFunctionArnOfAnotherPartitionIsCheckedAsTheRequestsPartitionsFunctionToo() throws Exception {
+        String chinese = "arn:aws-cn:lambda:us-east-1:000000000000:function:worker";
+        assertEquals(List.of(chinese, "arn:aws:lambda:us-east-1:000000000000:function:worker"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + chinese + "\"}"));
+        String foreign = "arn:aws-cn:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(foreign, "arn:aws:lambda:us-east-1:111122223333:function:worker",
+                "arn:aws:lambda:us-east-1:000000000000:function:worker"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + foreign + "\"}"));
+    }
+
+    /**
+     * TagResource takes the ARN of a function or of another Lambda resource in one member: a function's, whose policy
+     * can grant another account the call, is checked alone, and a layer's is checked as the caller's too.
+     */
+    @Test
+    void aTaggedFunctionOfAnotherAccountIsCheckedAloneAndAnotherResourceAsTheCallersToo() throws Exception {
+        String function = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(function), invoke("lambda:TagResource", "{\"Resource\":\"" + function + "\"}"));
+        String layer = "arn:aws:lambda:us-east-1:111122223333:layer:shared";
+        assertEquals(List.of(layer, "arn:aws:lambda:us-east-1:000000000000:layer:shared"),
+                invoke("lambda:TagResource", "{\"Resource\":\"" + layer + "\"}"));
+    }
+
+    /**
+     * A publish to another account's topic is checked on that topic, which its own policy decides beside the caller's,
+     * and also as the caller's topic of that name, a TopicArn as a TargetArn is: no vendored page says which member
+     * names the topic, so it is not yet read in that account alone.
+     */
+    @Test
+    void aPublishToAnotherAccountsTopicIsCheckedOnThatTopicAndTheCallersOfItsName() {
+        String foreign = "arn:aws:sns:us-east-1:111122223333:alerts";
+        assertEquals(List.of(foreign, "arn:aws:sns:us-east-1:000000000000:alerts"),
+                of("sns:Publish", form("Action=Publish&TopicArn=" + foreign + "&Message=hi")));
+        // A TargetArn may name a platform endpoint, which SNS reads in the caller's account: both are checked.
+        assertEquals(List.of(foreign, "arn:aws:sns:us-east-1:000000000000:alerts"),
+                of("sns:Publish", form("Action=Publish&TargetArn=" + foreign + "&Message=hi")));
+        String own = "arn:aws:sns:us-east-1:000000000000:alerts";
+        assertEquals(List.of(own), of("sns:Publish", form("Action=Publish&TopicArn=" + own + "&Message=hi")));
+    }
+
+    private static List<String> invoke(String operation, String body) throws Exception {
+        return RequestResources.ofBody(operation, JacksonConfig.jsonMapper().readTree(body), "aws", "us-east-1",
+                "000000000000", null);
     }
 
     private static List<String> getFunction(String pathVersion, String name) {

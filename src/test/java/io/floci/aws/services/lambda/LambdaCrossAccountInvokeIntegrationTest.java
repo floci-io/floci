@@ -3,33 +3,38 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.ArgumentMatcher;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.lambda.LambdaRestFixtures.addPermission;
+import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
+import static io.floci.aws.services.lambda.LambdaRestFixtures.publishVersionAndAlias;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
@@ -65,7 +70,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
     LambdaExecutorService executor;
 
     /** How to delete each thing the test created, pushed as it is created and run newest first. */
-    private final Deque<Runnable> cleanup = new ArrayDeque<>();
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -76,13 +82,6 @@ class LambdaCrossAccountInvokeIntegrationTest {
     void stubExecutor() {
         when(executor.invoke(any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
-    }
-
-    @AfterEach
-    void deleteWhatTheTestCreated() {
-        while (!cleanup.isEmpty()) {
-            cleanup.pop().run();
-        }
     }
 
     @Test
@@ -106,6 +105,32 @@ class LambdaCrossAccountInvokeIntegrationTest {
         invoke(caller, functionArn).statusCode(200);
 
         verify(executor).invoke(argThat(isFunction(functionArn)), any(), any(), anyInt(), any(), any());
+    }
+
+    /**
+     * {@code InvokeWithResponseStream}, which Lambda authorizes as {@code lambda:InvokeFunction}, runs the function of
+     * another account its ARN names, never the caller's function of that name, once that function's policy grants it.
+     */
+    @Test
+    void aResponseStreamOfAnotherAccountsFunctionRunsThatFunction() {
+        when(executor.invokeStreaming(any(), any(), anyInt(), any(), any(), anyBoolean(), any()))
+                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
+        String name = "streamed-" + suffix();
+        String functionArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        String caller = createUser(CALLER, "streamer-" + suffix(), INVOKE_ANYTHING);
+
+        lambda(caller).body("{}").post("/2021-11-15/functions/{name}/response-streaming-invocations", functionArn)
+                .then().statusCode(403);
+
+        addPermission(OWNER, functionArn, null, Map.of("Principal", CALLER));
+        lambda(caller).body("{}").post("/2021-11-15/functions/{name}/response-streaming-invocations", functionArn)
+                .then().statusCode(200);
+
+        verify(executor).invokeStreaming(argThat(isFunction(functionArn)), any(), anyInt(), any(), any(),
+                anyBoolean(), any());
+        verify(executor, never()).invokeStreaming(argThat(isFunction(ownArn)), any(), anyInt(), any(), any(),
+                anyBoolean(), any());
     }
 
     @Test
@@ -186,6 +211,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
         invoke(user, functionArn).statusCode(403);
         invoke(user, OWNER + ":function:" + name).statusCode(403);
         invoke(user, "function:" + name).statusCode(403);
+        // An ARN of another partition: the invoke reaches this function by its account and name, so its Deny applies.
+        invoke(user, functionArn.replace("arn:aws:", "arn:aws-cn:")).statusCode(403);
 
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any(), anyInt(), any(), any());
     }
@@ -266,25 +293,30 @@ class LambdaCrossAccountInvokeIntegrationTest {
     }
 
     /**
-     * Operations other than invoke act on the caller's own function of the name an ARN gives, whatever
-     * account it names, so they are authorized against that function: a grant from the account the
-     * ARN names does not get past a Deny on the function the call actually changes.
+     * An operation the Lambda guide lists among no action a function policy can grant another account acts on the
+     * caller's own function of the name an ARN gives, whatever account it names, so it is authorized against that
+     * function: a grant from the account the ARN names does not get past a Deny on the function the call changes.
      */
     @Test
     void aManagementCallNamingAnotherAccountsArnIsCheckedAgainstTheFunctionItChanges() {
         String name = "managed-" + suffix();
         String foreignArn = createFunction(OWNER, name);
         String ownArn = createFunction(CALLER, name);
-        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER, "Action", "lambda:DeleteFunction"));
-        String user = createUser(CALLER, "deleter-" + suffix(), """
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER,
+                "Action", "lambda:UpdateFunctionConfiguration"));
+        String user = createUser(CALLER, "updater-" + suffix(), """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"lambda:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"lambda:DeleteFunction","Resource":"%s"}]}""".formatted(ownArn));
+                  {"Effect":"Deny","Action":"lambda:UpdateFunctionConfiguration","Resource":"%s"}]}"""
+                .formatted(ownArn));
 
-        lambda(user).delete("/2015-03-31/functions/{name}", foreignArn).then().statusCode(403);
+        lambda(user).body("{\"Description\":\"changed\"}")
+                .put("/2015-03-31/functions/{name}/configuration", foreignArn).then().statusCode(403);
 
-        lambda(CALLER).get("/2015-03-31/functions/{name}", name).then().statusCode(200);
-        lambda(OWNER).get("/2015-03-31/functions/{name}", name).then().statusCode(200);
+        for (String account : List.of(CALLER, OWNER)) {
+            lambda(account).get("/2015-03-31/functions/{name}/configuration", name)
+                    .then().statusCode(200).body("Description", not(equalTo("changed")));
+        }
     }
 
     /**
@@ -314,6 +346,98 @@ class LambdaCrossAccountInvokeIntegrationTest {
         addPermission(OWNER, foreignArn, "live", Map.of("Principal", CALLER, "Action", "lambda:GetFunction"));
         lambda(user).get("/2015-03-31/functions/{name}", foreignArn + ":live")
                 .then().statusCode(200).body("Configuration.FunctionArn", startsWith(foreignArn));
+    }
+
+    /**
+     * {@code GetFunction} of another account's function, named by its ARN, reads that function, never the caller's
+     * function of that name, and is checked on that function alone, which its policy decides beside the caller's:
+     * "you could grant access to lambda:GetFunction to let them download your function code". A caller allowed only
+     * the other account's function reads it.
+     */
+    @Test
+    void anUnqualifiedReadOfAnotherAccountsFunctionReadsThatFunction() {
+        String name = "shared-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        String user = createUser(CALLER, "reader-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:GetFunction","Resource":"*"}]}""");
+        String foreignOnly = createUser(CALLER, "reader-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:GetFunction","Resource":"%s"}]}""".formatted(foreignArn));
+
+        lambda(user).get("/2015-03-31/functions/{name}", foreignArn).then().statusCode(403);
+        lambda(user).get("/2015-03-31/functions/{name}", name)
+                .then().statusCode(200).body("Configuration.FunctionArn", equalTo(ownArn));
+
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER, "Action", "lambda:GetFunction"));
+        lambda(user).get("/2015-03-31/functions/{name}", foreignArn)
+                .then().statusCode(200).body("Configuration.FunctionArn", equalTo(foreignArn));
+        lambda(user).get("/2015-03-31/functions/{name}", OWNER + ":function:" + name)
+                .then().statusCode(200).body("Configuration.FunctionArn", equalTo(foreignArn));
+        lambda(user).get("/2015-03-31/functions/{name}", name)
+                .then().statusCode(200).body("Configuration.FunctionArn", equalTo(ownArn));
+        lambda(foreignOnly).get("/2015-03-31/functions/{name}", foreignArn)
+                .then().statusCode(200).body("Configuration.FunctionArn", equalTo(foreignArn));
+    }
+
+    /**
+     * The Tags a {@code GetFunction} of another account's function carries are given only to a caller
+     * {@code lambda:ListTags} allows on that same function, its own policy deciding as for the read: a grant on the
+     * caller's function of that name gives none.
+     */
+    @Test
+    void aReadOfAnotherAccountsFunctionCarriesItsTagsOnlyWhereListTagsIsAllowedOnThatFunction() {
+        String name = "tagged-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        lambda(OWNER).body("{\"Tags\":{\"team\":\"blue\"}}").post("/2017-03-31/tags/{arn}", foreignArn)
+                .then().statusCode(204);
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER, "Action", "lambda:GetFunction"));
+        String ownTags = createUser(CALLER, "reader-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:GetFunction","Resource":"%s"},
+                  {"Effect":"Allow","Action":"lambda:ListTags","Resource":"%s"}]}""".formatted(foreignArn, ownArn));
+        String foreignTags = createUser(CALLER, "reader-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["lambda:GetFunction","lambda:ListTags"],"Resource":"%s"}]}"""
+                .formatted(foreignArn));
+
+        lambda(ownTags).get("/2015-03-31/functions/{name}", foreignArn)
+                .then().statusCode(200).body("Configuration.FunctionArn", equalTo(foreignArn)).body("Tags", nullValue());
+        // Allowed by the caller's own policy, but not yet by the function's.
+        lambda(foreignTags).get("/2015-03-31/functions/{name}", foreignArn)
+                .then().statusCode(200).body("Tags", nullValue());
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER, "Action", "lambda:ListTags"));
+        lambda(foreignTags).get("/2015-03-31/functions/{name}", foreignArn)
+                .then().statusCode(200).body("Tags.team", equalTo("blue"));
+        lambda(ownTags).get("/2015-03-31/functions/{name}", foreignArn)
+                .then().statusCode(200).body("Tags", nullValue());
+    }
+
+    /**
+     * {@code ListAliases} given another account's function ARN lists that function's aliases, so that account's
+     * function policy has to allow the caller, as the Lambda guide grants: "you could grant access to
+     * {@code lambda:ListAliases} to let an account get a list of aliases".
+     */
+    @Test
+    void aListOfAnotherAccountsAliasesIsThatFunctionsAndNeedsItsGrant() {
+        String name = "aliased-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        publishVersionAndAlias(OWNER, name, "theirs");
+        createFunction(CALLER, name);
+        publishVersionAndAlias(CALLER, name, "mine");
+        String user = createUser(CALLER, "lister-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:ListAliases","Resource":"*"}]}""");
+
+        lambda(user).get("/2015-03-31/functions/{name}/aliases", foreignArn).then().statusCode(403);
+
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER, "Action", "lambda:ListAliases"));
+        lambda(user).get("/2015-03-31/functions/{name}/aliases", foreignArn)
+                .then().statusCode(200).body("Aliases.AliasArn", contains(foreignArn + ":theirs"));
+        lambda(user).get("/2015-03-31/functions/{name}/aliases", name)
+                .then().statusCode(200).body("Aliases.Name", contains("mine"));
     }
 
     @Test
@@ -457,38 +581,7 @@ class LambdaCrossAccountInvokeIntegrationTest {
     }
 
     private String createFunction(String account, String name) {
-        lambda(account)
-                .body("""
-                        {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
-        .when()
-                .post("/2015-03-31/functions")
-        .then()
-                .statusCode(201);
-        cleanup.push(() -> lambda(account).delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
-        return "arn:aws:lambda:" + REGION + ":" + account + ":function:" + name;
-    }
-
-    private static void publishVersionAndAlias(String account, String name, String alias) {
-        lambda(account).body("{}").post("/2015-03-31/functions/{name}/versions", name).then().statusCode(201);
-        lambda(account)
-                .body("{\"Name\":\"" + alias + "\",\"FunctionVersion\":\"1\"}")
-                .post("/2015-03-31/functions/{name}/aliases", name)
-        .then()
-                .statusCode(201);
-    }
-
-    /** Adds a statement granting {@code lambda:InvokeFunction} unless {@code grant} names another action. */
-    private static void addPermission(String account, String functionArn, String qualifier, Map<String, Object> grant) {
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("StatementId", "s-" + suffix());
-        request.put("Action", "lambda:InvokeFunction");
-        request.putAll(grant);
-        RequestSpecification spec = lambda(account).body(request);
-        if (qualifier != null) {
-            spec.queryParam("Qualifier", qualifier);
-        }
-        spec.post("/2015-03-31/functions/{name}/policy", functionArn).then().statusCode(201);
+        return LambdaRestFixtures.createFunction(cleanup, account, name);
     }
 
     private static ValidatableResponse invoke(String accessKeyId, String functionName) {
@@ -506,16 +599,10 @@ class LambdaCrossAccountInvokeIntegrationTest {
         return spec.when().post("/2015-03-31/functions/{name}/invocations", functionName).then();
     }
 
-    private static RequestSpecification lambda(String accessKeyId) {
-        return given()
-                .header("Authorization", authorization(accessKeyId, "lambda"))
-                .contentType("application/json");
-    }
-
     private String createSecret(String accessKeyId, String secretName) {
         secretsManager(accessKeyId, "CreateSecret",
                 "{\"Name\":\"" + secretName + "\",\"SecretString\":\"v1\"}").statusCode(200);
-        cleanup.push(() -> secretsManager(accessKeyId, "DeleteSecret",
+        cleanup.register(() -> secretsManager(accessKeyId, "DeleteSecret",
                 "{\"SecretId\":\"" + secretName + "\",\"ForceDeleteWithoutRecovery\":true}").statusCode(200));
         return secretName;
     }
@@ -542,17 +629,17 @@ class LambdaCrossAccountInvokeIntegrationTest {
 
     private String createUser(String account, String userName, String policyDocument) {
         iam(account, "CreateUser", Map.of("UserName", userName)).statusCode(200);
-        cleanup.push(() -> iam(account, "DeleteUser", Map.of("UserName", userName)).statusCode(200));
+        cleanup.register(() -> iam(account, "DeleteUser", Map.of("UserName", userName)).statusCode(200));
         iam(account, "PutUserPolicy", Map.of(
                 "UserName", userName,
                 "PolicyName", "inline",
                 "PolicyDocument", policyDocument)).statusCode(200);
-        cleanup.push(() -> iam(account, "DeleteUserPolicy",
+        cleanup.register(() -> iam(account, "DeleteUserPolicy",
                 Map.of("UserName", userName, "PolicyName", "inline")).statusCode(200));
         String accessKeyId = iam(account, "CreateAccessKey", Map.of("UserName", userName))
                 .statusCode(200)
                 .extract().path("CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.AccessKeyId");
-        cleanup.push(() -> iam(account, "DeleteAccessKey",
+        cleanup.register(() -> iam(account, "DeleteAccessKey",
                 Map.of("UserName", userName, "AccessKeyId", accessKeyId)).statusCode(200));
         return accessKeyId;
     }
@@ -564,12 +651,12 @@ class LambdaCrossAccountInvokeIntegrationTest {
                         {"Version":"2012-10-17","Statement":[
                           {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:AssumeRole"}]}"""
                         .formatted(account))).statusCode(200);
-        cleanup.push(() -> iam(account, "DeleteRole", Map.of("RoleName", roleName)).statusCode(200));
+        cleanup.register(() -> iam(account, "DeleteRole", Map.of("RoleName", roleName)).statusCode(200));
         iam(account, "PutRolePolicy", Map.of(
                 "RoleName", roleName,
                 "PolicyName", "inline",
                 "PolicyDocument", policyDocument)).statusCode(200);
-        cleanup.push(() -> iam(account, "DeleteRolePolicy",
+        cleanup.register(() -> iam(account, "DeleteRolePolicy",
                 Map.of("RoleName", roleName, "PolicyName", "inline")).statusCode(200));
     }
 

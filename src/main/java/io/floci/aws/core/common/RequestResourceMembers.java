@@ -129,11 +129,11 @@ final class RequestResourceMembers {
     /** The keys a resource found by members does not take: it is read no other way. */
     private static final List<String> FOUND_ONLY = List.of("arnOf", "fixed");
     /** The keys of a resource read from a member holding its ARN. */
-    private static final Set<String> ARN_KEYS = Set.of("types", "arn", "made", "endpoint");
+    private static final Set<String> ARN_KEYS = Set.of("types", "arn", "made", "endpoint", "inItsAccount");
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
     private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
-            "renames", "catalog", "used", "oneOf");
+            "renames", "catalog", "used", "oneOf", "inItsAccount");
     /** The keys of a resource checked on the ARN of each value of a variable: it is read no other way. */
     private static final Set<String> ONE_OF_KEYS = Set.of("type", "fill", "oneOf");
     /** The keys of a resource's {@code catalog}. */
@@ -391,7 +391,7 @@ final class RequestResourceMembers {
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
                     boolean accountOnly, Catalog catalog, boolean used, String described, String route,
-                    Map<String, List<String>> oneOf) {
+                    Map<String, List<String>> oneOf, boolean inItsAccount) {
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -401,7 +401,7 @@ final class RequestResourceMembers {
                  boolean accountOnly, Catalog catalog, boolean used, String described) {
             this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
                     whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
-                    apis, accountOnly, catalog, used, described, null, Map.of());
+                    apis, accountOnly, catalog, used, described, null, Map.of(), false);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -466,56 +466,67 @@ final class RequestResourceMembers {
         Resource withTypes(List<String> kinds) {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
-                    names, path, renames, signer, apis, accountOnly, catalog, used, described, route, oneOf);
+                    names, path, renames, signer, apis, accountOnly, catalog, used, described, route, oneOf,
+                    inItsAccount);
         }
 
         /** A documented owner account names only that account's resource. */
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, route, oneOf);
+                    signer, apis, only, catalog, used, described, route, oneOf, inItsAccount);
         }
 
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read), accountOnly, catalog, used, described, route, oneOf);
+                    signer, List.copyOf(read), accountOnly, catalog, used, described, route, oneOf, inItsAccount);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described, route, oneOf);
+                    signer, apis, accountOnly, in, used, described, route, oneOf, inItsAccount);
+        }
+
+        /**
+         * This resource, which its service acts on in the account and Region its ARN names, so an ARN of another
+         * account names it alone and never also the caller's resource of that name, or as it is.
+         */
+        Resource withInItsAccount(boolean itsOwn) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, itsOwn);
         }
 
         /** This resource, as each of its type the service uses for the request, or not. */
         Resource withUsed(boolean usedByService) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, usedByService, described, route, oneOf);
+                    signer, apis, accountOnly, catalog, usedByService, described, route, oneOf, inItsAccount);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member, route, oneOf);
+                    signer, apis, accountOnly, catalog, used, member, route, oneOf, inItsAccount);
         }
 
         /** This resource, read only for a request routed at that path. */
         Resource withRoute(String routed) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, routed, oneOf);
+                    signer, apis, accountOnly, catalog, used, described, routed, oneOf, inItsAccount);
         }
 
         /** This resource, one for each of the values a variable takes. */
         Resource withOneOf(Map<String, List<String>> values) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, values);
+                    signer, apis, accountOnly, catalog, used, described, route, values, inItsAccount);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -2258,8 +2269,13 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " reads an ARN for " + operation
                         + " and finds its resource by " + resource.path("find") + " too");
             }
+            if (resource.has("inItsAccount") && !(resource.path("inItsAccount").isBoolean()
+                    && resource.path("inItsAccount").booleanValue())) {
+                throw new IllegalStateException(RESOURCE_NAME + " reads an ARN for " + operation
+                        + " with inItsAccount, not true");
+            }
             return new Resource(types, arnMember(operation, JsonNodes.asText(resource.path("arn"), "")), Map.of(), Map.of(),
-                    Map.of(), Map.of(), null, Map.of(), made, endpoint);
+                    Map.of(), Map.of(), null, Map.of(), made, endpoint).withInItsAccount(resource.has("inItsAccount"));
         }
         String type = JsonNodes.asText(resource.path("type"), "");
         ArnFormat format = formats.get(type);
@@ -2369,12 +2385,18 @@ final class RequestResourceMembers {
                     + "the path " + resource.path("path") + ", no member of one value beside one filling its one "
                     + "variable, or beside members reading it otherwise");
         }
+        boolean inItsAccount = resource.has("inItsAccount");
+        if (inItsAccount && (!resource.path("inItsAccount").isBoolean()
+                || !resource.path("inItsAccount").booleanValue() || fill.isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + type + " for " + operation
+                    + " with inItsAccount, not true for a type its members fill");
+        }
         return new Resource(List.of(type), null, Map.copyOf(fill), when, unless, Map.copyOf(arnOf), account,
                 Map.copyOf(fixed), made, List.copyOf(find), endpoint, null, byDefault, whenDefault, unlessDefault,
                 defaults(operation, type, resource.path("defaults"), fill, formats), partialArn, null, null, Map.of(),
                 path, renames, false).withAccountOnly(accountOnly)
                 .withCatalog(catalog(operation, type, resource, fill, format)).withUsed(used)
-                .withOneOf(oneOf(operation, type, resource, fill.keySet(), variables));
+                .withOneOf(oneOf(operation, type, resource, fill.keySet(), variables)).withInItsAccount(inItsAccount);
     }
 
     /** The values a resource's one variable no member fills takes, as its {@code oneOf} gives them; none without it. */

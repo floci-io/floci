@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * DeleteFunction with a Qualifier removes one published version, not the function.
+ * DeleteFunction with a Qualifier, or a version in the FunctionName, removes one published version, not the function.
  *
  * <p>Deleting {@code $LATEST} or an alias name is rejected, a version an alias references is a conflict,
  * a version that does not exist is a silent success, and the function, its other versions
@@ -260,6 +260,25 @@ class LambdaDeleteFunctionQualifierIntegrationTest {
 
     @Test
     @Order(8)
+    void aVersionInTheNameIsTheOneDeleted() throws Exception {
+        updateCode("four");
+        publish();
+        updateCode("five");
+        publish();
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:" + FN;
+
+        given().queryParam("Qualifier", "5").delete("/2015-03-31/functions/" + FN + ":4").then().statusCode(400);
+        given().delete("/2015-03-31/functions/" + FN + ":$LATEST").then().statusCode(400);
+        given().delete("/2015-03-31/functions/" + FN + ":live").then().statusCode(400);
+        given().delete("/2015-03-31/functions/" + FN + ":4").then().statusCode(204);
+        given().queryParam("Qualifier", "5").delete("/2015-03-31/functions/" + arn + ":5").then().statusCode(204);
+
+        given().get("/2015-03-31/functions/" + FN + "/versions").then()
+            .body("Versions.Version", containsInAnyOrder("$LATEST", "1"));
+    }
+
+    @Test
+    @Order(9)
     void deleteWithoutAQualifierStillRemovesTheWholeFunction() {
         given()
         .when()
@@ -281,7 +300,7 @@ class LambdaDeleteFunctionQualifierIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void emptyQualifierIsTreatedAsAbsent() throws Exception {
         // RESTEasy binds an empty query value as null, so ?Qualifier= is a whole-function
         // delete; pinned so the distinction is not lost if that binding ever changes.
