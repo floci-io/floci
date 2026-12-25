@@ -344,7 +344,7 @@ public class SchedulerController {
     }
 
     private double toEpochDouble(Instant instant) {
-        return instant.getEpochSecond() + instant.getNano() / 1_000_000_000.0;
+        return instant.toEpochMilli() / 1000.0;
     }
 
     private String textField(JsonNode node, String field) {

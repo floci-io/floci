@@ -1062,6 +1062,41 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(52)
+    void datesAreWrittenToTheMillisecond() {
+        try {
+            given()
+                .contentType("application/json")
+                .body("""
+                    {
+                        "ScheduleExpression": "rate(1 hour)",
+                        "FlexibleTimeWindow": {"Mode": "OFF"},
+                        "Target": {
+                            "Arn": "arn:aws:sqs:us-east-1:000000000000:millis-queue",
+                            "RoleArn": "arn:aws:iam::000000000000:role/r"
+                        }
+                    }
+                    """)
+            .when()
+                .post("/schedules/millis-schedule")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/schedules/millis-schedule")
+            .then()
+                .statusCode(200)
+                .body(matchesPattern(".*\"CreationDate\":1\\.\\d{1,12}E9[,}].*"))
+                .body(matchesPattern(".*\"LastModificationDate\":1\\.\\d{1,12}E9[,}].*"));
+        } finally {
+            given()
+            .when()
+                .delete("/schedules/millis-schedule");
+        }
+    }
+
+    @Test
     @Order(31)
     void createScheduleWithStartAndEndDate() {
         given()
