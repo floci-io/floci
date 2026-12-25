@@ -856,7 +856,10 @@ public final class IamAuthorizedActions {
      * the request carries for it ({@code keys}): an SES CreateEmailIdentity replicating a parent identity's DKIM
      * signing key ("Permission to replicate the DKIM signing key from the parent region") needs
      * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in the Region its
-     * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to.
+     * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to. With
+     * {@code namesRegion} instead, each value is the Region itself, whichever it is: a DynamoDB UpdateTable adding a
+     * replica needs {@code dynamodb:CreateTableReplica} on the table in the Region its
+     * {@code ReplicaUpdates[].Create.RegionName} gives.
      *
      * <p>With {@code forwarded}, the action has its own service make a request of another as the caller, on what the
      * record of each resource the request names ({@code on}) holds: a PutSubscriptionFilter naming the secret of its
@@ -867,7 +870,8 @@ public final class IamAuthorizedActions {
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held, String keyResource, Map<String, String> regions, HeldForwarded forwarded) {
+                            String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                            HeldForwarded forwarded) {
 
         /** A companion whose action has its service ask nothing of another, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -876,7 +880,8 @@ public final class IamAuthorizedActions {
                          boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                          String held, String keyResource, Map<String, String> regions) {
             this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
-                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions, null);
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions, false,
+                    null);
         }
 
         /** A companion checked in the Region the request is sent to, as all but one kind are. */
@@ -967,12 +972,19 @@ public final class IamAuthorizedActions {
             return key != null && key.contains(TAG_KEY);
         }
 
+        /** Whether the companion is checked in the Regions the values a request gives its member name. */
+        public boolean checkedInRegions() {
+            return namesRegion || !regions.isEmpty();
+        }
+
         /**
-         * The Regions the values a request gives the companion's member name ({@code regions}), each once, in the order
-         * given; none for a value naming none.
+         * The Regions the values a request gives the companion's member name, each once, in the order given: with
+         * {@code namesRegion} each value that is not blank, otherwise the one {@code regions} gives it, none for a
+         * value it gives none.
          */
         public List<String> regionsNamed(List<String> given) {
-            return given.stream().map(regions::get).filter(Objects::nonNull).distinct().toList();
+            return (namesRegion ? given.stream().filter(value -> value != null && !value.isBlank())
+                    : given.stream().map(regions::get).filter(Objects::nonNull)).distinct().toList();
         }
 
         /** The SAML attribute or token claim the companion reads, its {@code {TagKey}} placeholder left off. */
@@ -3118,14 +3130,17 @@ public final class IamAuthorizedActions {
                             List.of(), held, null));
                     continue;
                 }
-                if (companion.has("regions")) {
+                boolean namesRegion = JsonNodes.asBoolean(companion.path("namesRegion"), false);
+                if (companion.has("regions") || namesRegion) {
                     // One a value of a path into the request's body calls for, checked on the operation's resource of
-                    // its types in the Region the value names, with the keys the request carries for it.
+                    // its types in the Region the value names, or is with namesRegion, with the keys the request
+                    // carries for it.
                     Map<String, String> regions = new LinkedHashMap<>();
                     companion.path("regions").properties().forEach(region -> regions.put(region.getKey(),
                             JsonNodes.asText(region.getValue(), "")));
                     List<String> types = texts(companion.path("types"));
-                    if (member == null || member.indexOf('.') < 0 || member.startsWith("/") || regions.isEmpty()
+                    if (member == null || member.indexOf('.') < 0 || member.startsWith("/")
+                            || regions.isEmpty() == !namesRegion || companion.has("regions") == namesRegion
                             || regions.containsKey("") || regions.containsValue("") || types.isEmpty()
                             || attribute != null || claim != null || key != null || carried != null || always
                             || anyResource || companion.has("header") || companion.has("values")
@@ -3139,7 +3154,7 @@ public final class IamAuthorizedActions {
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, types, null,
                             List.copyOf(regions.keySet()), false, null, false, false,
                             companionKeys(namespace.getKey() + ":" + operation.getKey(), companion.path("keys")),
-                            List.of(), null, null, Map.copyOf(regions)));
+                            List.of(), null, null, Map.copyOf(regions), namesRegion, null));
                     continue;
                 }
                 if (always) {
@@ -3210,7 +3225,7 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
-                        null, null, Map.of(), heldForwarded(action, companion.path("forwarded"), on)));
+                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

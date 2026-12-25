@@ -795,7 +795,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     : IamConditionContextResolver.namesMember(ctx, companion.member()))
                     || (conditionContext != null && companion.carried() != null
                     && conditionContext.containsKey(companion.carried()));
-            if (!companion.regions().isEmpty()) {
+            if (companion.checkedInRegions()) {
                 List<String> named = sets ? companion.regionsNamed(RequestResources.routedValues(
                         resolvedOperation.operation(), companion.member(), credentialScope, ctx)) : List.of();
                 List<String> own = named.isEmpty() ? List.of() : RequestResources.ofTypes(

@@ -375,6 +375,53 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * A DynamoDB UpdateTable adding a replica needs, in the Region of each replica it adds, the action botocore says
+     * that request invokes there, dynamodb:CreateTableReplica, and those the global tables security page lists beside
+     * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region. Each value that is not blank is
+     * the Region itself, one no Region table lists included, and a companion of this kind also giving Regions, or
+     * naming no path or types, is refused.
+     */
+    @Test
+    void aReplicaUpdateNeedsItsActionsInTheReplicasRegion() throws IOException {
+        List<IamAuthorizedActions.Companion> placed = IamAuthorizedActions.companions("dynamodb:UpdateTable").stream()
+                .filter(IamAuthorizedActions.Companion::checkedInRegions).toList();
+        assertEquals(List.of("dynamodb:CreateTableReplica", "dynamodb:CreateTable", "dynamodb:Query", "dynamodb:Scan",
+                "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem",
+                "dynamodb:BatchWriteItem", "dynamodb:UpdateTable"),
+                placed.stream().map(IamAuthorizedActions.Companion::action).toList());
+        for (IamAuthorizedActions.Companion companion : placed) {
+            assertEquals(companion.action().equals("dynamodb:UpdateTable") ? "ReplicaUpdates.*.Update.RegionName"
+                    : "ReplicaUpdates.*.Create.RegionName", companion.member());
+            assertTrue(companion.namesRegion());
+            assertEquals(Map.of(), companion.regions());
+            assertEquals(List.of(), companion.values());
+            assertEquals(List.of("table"), companion.types());
+            assertEquals(Map.of(), companion.keys());
+            assertEquals(List.of("eu-west-1", "us-fake-1", "US-EAST-2"),
+                    companion.regionsNamed(List.of("eu-west-1", "us-fake-1", " ", "US-EAST-2", "eu-west-1")));
+        }
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"dynamodb\": {\"UpdateTable\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": \"dynamodb:A\", "
+                + "\"member\": \"a.b\", \"namesRegion\": true, \"types\": [\"table\"], \"keys\": {}, "
+                + "\"callerPolicyWhenChained\": false}]}}}")).companions().get("dynamodb:UpdateTable").getFirst();
+        assertTrue(parsed.checkedInRegions());
+        assertEquals(List.of("anywhere-1"), parsed.regionsNamed(List.of("anywhere-1")));
+        for (String companion : List.of(
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, "
+                        + "\"regions\": {\"X\": \"us-west-2\"}, \"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"regions\": {}, "
+                        + "\"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"b\", \"namesRegion\": true, \"types\": [\"table\"], "
+                        + "\"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"keys\": {}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {

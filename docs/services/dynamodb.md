@@ -38,6 +38,11 @@ table of that name, the one DynamoDB acts on.
   [SELECT statement it evaluates](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html),
   and the index of a statement with `?` placeholders is read before they are bound. A request naming nothing is
   checked as its own operation on `*`; a state machine's task naming nothing is left to DynamoDB to answer.
+- An `UpdateTable` adding a replica is also checked on the table in the replica's Region, as each action the
+  [global tables security page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html)
+  says a replica to be added needs there: `dynamodb:CreateTableReplica`, which botocore says the request invokes in
+  that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
+  `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region.
 
 ## Supported Actions
 
