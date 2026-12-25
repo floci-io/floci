@@ -3,6 +3,8 @@ package io.floci.aws.services.aps;
 import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +40,7 @@ class ApsScraperIntegrationTest {
 
     private static final String JSON = "application/json";
     private static final String IAM_AUTH = "AWS4-HMAC-SHA256 Credential=test/20261219/us-east-1/iam/aws4_request";
+    private static final String KMS_AUTH = "AWS4-HMAC-SHA256 Credential=test/20261219/us-east-1/kms/aws4_request";
     private static final String CONFIGURATION = Base64.getEncoder().encodeToString(
             "global:\n  scrape_interval: 30s\nscrape_configs: []\n".getBytes(StandardCharsets.UTF_8));
 
@@ -236,6 +239,47 @@ class ApsScraperIntegrationTest {
         }
     }
 
+    // Catches: a scraper writing to a workspace created with a customer managed key ran as the collector AWS manages,
+    // which the user guide's encryption page says such a workspace cannot use.
+    @Test
+    void aWorkspaceWithACustomerManagedKeyFailsAScraperUntilItNamesASourceAndTargetRoleOfOneAccount() {
+        String key = kms("TrentService.CreateKey", "{}").extract().path("KeyMetadata.Arn");
+        String workspaceId = null;
+        String scraperId = null;
+        try {
+            ExtractableResponse<Response> created = given().contentType(JSON)
+                    .body("{\"alias\":\"scraper-it-cmk\",\"kmsKeyArn\":\"" + key + "\"}")
+                    .when().post("/workspaces")
+                    .then().statusCode(202)
+                    .extract();
+            workspaceId = created.path("workspaceId");
+            scraperId = given().contentType(JSON)
+                    .body(createRequest(clusterArn, null, null).replace(workspaceArn, created.path("arn")))
+                    .when().post("/scrapers")
+                    .then().statusCode(202)
+                    .extract().path("scraperId");
+            awaitStatus(scraperId, "CREATION_FAILED");
+            describe(scraperId).body("scraper.statusReason", equalTo("Workspaces created with customer managed keys"
+                    + " cannot use AWS managed collectors for ingestion: give the scraper a role configuration with"
+                    + " both the source and target set to the same account."));
+
+            given().contentType(JSON)
+                    .body("{\"roleConfiguration\":{\"sourceRoleArn\":\"arn:aws:iam::000000000000:role/Source\","
+                            + "\"targetRoleArn\":\"arn:aws:iam::000000000000:role/Target\"}}")
+                    .when().put("/scrapers/" + scraperId)
+                    .then().statusCode(202);
+            awaitStatus(scraperId, "ACTIVE");
+        } finally {
+            if (scraperId != null) {
+                given().when().delete("/scrapers/" + scraperId);
+            }
+            if (workspaceId != null) {
+                given().when().delete("/workspaces/" + workspaceId);
+            }
+            kms("TrentService.ScheduleKeyDeletion", "{\"KeyId\":\"" + key + "\",\"PendingWindowInDays\":7}");
+        }
+    }
+
     @Test
     void aRetriedCreateAnswersTheSameScraper() {
         String token = UUID.randomUUID().toString();
@@ -359,6 +403,16 @@ class ApsScraperIntegrationTest {
     /** The service-linked role a scraper's create gets: AMP's role name with the scraper's id as its suffix. */
     private static String roleName(String scraperId) {
         return "AWSServiceRoleForAmazonPrometheusScraper_" + scraperId.substring(2, 17);
+    }
+
+    private static ValidatableResponse kms(String target, String body) {
+        return given()
+                .header("X-Amz-Target", target)
+                .header("Authorization", KMS_AUTH)
+                .contentType("application/x-amz-json-1.1")
+                .body(body)
+                .when().post("/")
+                .then().statusCode(200);
     }
 
     private static ValidatableResponse describe(String scraperId) {

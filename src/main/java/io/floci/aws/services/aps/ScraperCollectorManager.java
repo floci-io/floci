@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
@@ -260,8 +261,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             if (elsewhere.isPresent()) {
                 return elsewhere;
             }
-            if (!aps.workspaceExists(workspaceArn)) {
+            Optional<PrometheusWorkspace> workspace = aps.workspaceAt(workspaceArn);
+            if (workspace.isEmpty()) {
                 return Optional.of("The workspace " + workspaceArn + " does not exist.");
+            }
+            Optional<String> encrypted = customerKeyRefusal(workspace.get().getKmsKeyArn(),
+                    configuredRole(scraper, "sourceRoleArn"), targetRoleArn);
+            if (encrypted.isPresent()) {
+                return encrypted;
             }
         }
         if (cluster != null && cluster.getContainerId() == null) {
@@ -1090,6 +1097,27 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
+     * Why a scraper cannot write to its workspace, created with the customer managed key {@code kmsKeyArn}, as the
+     * roles its role configuration names, {@code sourceRoleArn} and {@code targetRoleArn}: the AMP user guide's
+     * encryption page says "Workspaces created with customer managed keys cannot use AWS managed collectors for
+     * ingestion", and its Amazon EKS page has a scraper for such a workspace created with "the --role-configuration
+     * with both the source and target set to the same account". AWS does not say how it refuses another, so the
+     * scraper fails with this reason, as for a workspace that does not exist; it names neither ARN, to stay whole
+     * within a status reason's 256 characters. Empty for a workspace without such a key, or both roles named in one
+     * account.
+     */
+    static Optional<String> customerKeyRefusal(String kmsKeyArn, String sourceRoleArn, String targetRoleArn) {
+        Optional<String> sourceAccount = partitionedAccountOf(sourceRoleArn);
+        boolean oneAccount = sourceAccount.isPresent() && sourceAccount.equals(partitionedAccountOf(targetRoleArn));
+        if (kmsKeyArn == null || oneAccount) {
+            return Optional.empty();
+        }
+        return Optional.of("Workspaces created with customer managed keys cannot use AWS managed collectors for"
+                + " ingestion: give the scraper a role configuration with both the source and target set to the same"
+                + " account.");
+    }
+
+    /**
      * Why the scraper cannot collect from the {@code kind} named {@code arn}: it is not in {@code accountId}, the
      * scraper's. The user guide's cross-account setups keep what a scraper collects from in its own account, with only
      * the workspace in another.
@@ -1100,6 +1128,17 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                     + ": Floci collects only from the scraper's own account.");
         }
         return Optional.empty();
+    }
+
+    // The partition and account an ARN names, as one account ID is a different account in each partition.
+    private static Optional<String> partitionedAccountOf(String arn) {
+        try {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            return Optional.of(parsed.partition() + ":" + parsed.accountId());
+        } catch (IllegalArgumentException | NullPointerException ignored) {
+            // No role named, or not an ARN: no account to be one with the other role's.
+            return Optional.empty();
+        }
     }
 
     private static String accountOf(String arn) {

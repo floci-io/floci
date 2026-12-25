@@ -125,6 +125,26 @@ class ScraperCollectorManagerTest {
     }
 
     @Test
+    void aWorkspaceWithACustomerManagedKeyTakesAScraperOnlyWithItsSourceAndTargetRolesInOneAccount() {
+        String key = "arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        Optional<String> refusal = Optional.of("Workspaces created with customer managed keys cannot use AWS managed"
+                + " collectors for ingestion: give the scraper a role configuration with both the source and target"
+                + " set to the same account.");
+
+        assertEquals(Optional.empty(), ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE, TARGET_ROLE));
+        assertEquals(Optional.empty(), ScraperCollectorManager.customerKeyRefusal(null, null, null));
+        // The collector AWS manages, as the scraper's service-linked role, or with only one of the two roles.
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, null, null));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE, null));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, null, TARGET_ROLE));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE,
+                TARGET_ROLE.replace("000000000000", "111111111111")));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE,
+                TARGET_ROLE.replace("arn:aws:", "arn:aws-cn:")));
+        assertTrue(refusal.get().length() <= 256, refusal.get());
+    }
+
+    @Test
     void eachRolesSessionIsOfThatRolesOwnAccount() {
         Clock clock = Mockito.mock(Clock.class);
         when(clock.instant()).thenReturn(MINTED);

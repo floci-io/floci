@@ -460,7 +460,12 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   `ScraperActive` and `ScraperDeleted` waiters behave as on AWS. The reasons follow the user
   guide's common errors: the cluster, a subnet, a security group, the workspace or the dataset
   does not exist, or no subnet has a free address. A configuration Prometheus refuses fails with
-  Prometheus's own error. A scraper that has not settled yet takes no update: `ConflictException` (409).
+  Prometheus's own error. A workspace created with a customer managed key fails a scraper whose
+  role configuration does not name a source and a target role of one account: the guide says such
+  workspaces "cannot use AWS managed collectors for ingestion", and has their scrapers created
+  "with both the source and target set to the same account". AWS does not say how it refuses
+  another, so the scraper fails with the reason, as for a workspace that does not exist. A scraper
+  that has not settled yet takes no update: `ConflictException` (409).
 - **The collector runs inside the cluster's VPC.** It joins the VPC's Docker network at an address
   leased from the first of the scraper's subnets that has one, as AWS places the collector's
   network interfaces in them, and EC2 refuses to delete that subnet while it runs. It reaches the
@@ -831,8 +836,6 @@ actions from what the guide documents of them.
   workspace is deleted, and Floci leaves the grant on the key.
 - **Not yet.** A key disabled or scheduled for deletion after the workspace is created does not
   stop the workspace's data plane.
-- **Not yet.** The guide says "Workspaces created with customer managed keys cannot use AWS managed
-  collectors for ingestion"; a scraper writing to such a workspace is not refused.
 - **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
   is read when it next starts, not when its sessions are renewed.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
