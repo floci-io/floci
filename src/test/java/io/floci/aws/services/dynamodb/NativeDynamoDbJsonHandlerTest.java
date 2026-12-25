@@ -4475,6 +4475,33 @@ class NativeDynamoDbJsonHandlerTest {
         assertTrue(response.getEntity().toString().contains("Users"), response.getEntity().toString());
     }
 
+    /**
+     * A caller that asks for no page size still gets the page AWS gives it, at most 100 names with the
+     * last one as the start of the page after, because the absence of that member is what tells a
+     * client the listing is over.
+     */
+    @Test
+    void listTablesWithoutALimitAnswersWithAPageOf100NamesAndTheStartAfterIt() throws Exception {
+        for (int suffix = 1; suffix <= 101; suffix++) {
+            service.createTable(String.format("Table%03d", suffix),
+                    List.of(new KeySchemaElement("pk", "HASH")),
+                    List.of(new AttributeDefinition("pk", "S")),
+                    5L, 5L, "eu-west-1");
+        }
+
+        JsonNode first = mapper.readTree(
+                handler.handle("ListTables", mapper.readTree("{}"), "eu-west-1").getEntity().toString());
+        assertEquals(100, first.path("TableNames").size(), "AWS sends at most 100 names on a page");
+        assertEquals("Table100", first.path("LastEvaluatedTableName").asString());
+
+        JsonNode second = mapper.readTree(handler.handle("ListTables",
+                mapper.readTree("{\"ExclusiveStartTableName\":\"Table100\"}"), "eu-west-1")
+                .getEntity().toString());
+        assertEquals(1, second.path("TableNames").size());
+        assertEquals("Table101", second.path("TableNames").get(0).asString());
+        assertFalse(second.has("LastEvaluatedTableName"), "the page that ends the list says so");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             PutItem    | {"TableName":"Missing","Item":{},"ReturnValues":"ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE

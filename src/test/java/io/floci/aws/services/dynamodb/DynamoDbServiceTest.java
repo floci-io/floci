@@ -585,6 +585,31 @@ class DynamoDbServiceTest {
         assertTrue(tables.contains("Orders"));
     }
 
+    /**
+     * AWS pages {@code ListTables} whether or not the caller asks for it: "The output from ListTables is
+     * paginated, with each page returning a maximum of 100 table names", and an absent {@code Limit}
+     * means 100. A response without {@code LastEvaluatedTableName} therefore tells the caller it has
+     * every table name there is, which is only true once the account holds that many.
+     */
+    @Test
+    void listTablesWithoutALimitAnswersWithAPageOf100NamesAndAStartForTheNextOne() {
+        String region = "eu-west-1";
+        for (int suffix = 1; suffix <= 101; suffix++) {
+            service.createTable(String.format("Table%03d", suffix),
+                    List.of(new KeySchemaElement("pk", "HASH")),
+                    List.of(new AttributeDefinition("pk", "S")),
+                    5L, 5L, region);
+        }
+
+        DynamoDbService.ListTablesResult first = service.listTables(region, null, null);
+        assertEquals(100, first.tableNames().size(), "AWS sends at most 100 names on a page");
+        assertEquals("Table100", first.lastEvaluatedTableName());
+
+        DynamoDbService.ListTablesResult second = service.listTables(region, null, first.lastEvaluatedTableName());
+        assertEquals(List.of("Table101"), second.tableNames());
+        assertNull(second.lastEvaluatedTableName(), "the page that ends the list says so");
+    }
+
     @Test
     void putAndGetItem() {
         String region = "eu-west-1";

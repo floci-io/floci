@@ -17,6 +17,14 @@ Other DynamoDB operations retain their own authorization resources.
 The Service Reference lists no resource type for the action, so the collection comes from that
 measurement, the one thing the generated table of request resources states by hand.
 
+## Listing tables
+
+`ListTables` pages by 100 names, as AWS does: the output "is paginated, with each page returning a
+maximum of 100 table names", and if `Limit` "is not specified, the limit is 100". A page with more
+tables after it answers with `LastEvaluatedTableName`, the name to send as `ExclusiveStartTableName`
+for the next page, and that member is missing only once the account holds no more tables. `Limit` asks
+for a smaller page, between 1 and 100, and a larger one is refused before the list is read.
+
 ## IAM enforcement
 
 With IAM enforcement enabled, every DynamoDB request is checked as AWS checks it, read from the generated
