@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
@@ -682,12 +683,15 @@ class CloudWatchMetricsQueryHandlerTest {
         params.putSingle("MetricDataQueries.member.1.MetricStat.Stat", "Sum");
         params.putSingle("MetricDataQueries.member.3.Id", "q3");
         params.putSingle("MetricDataQueries.member.3.Expression", "q1 * 2");
+        when(metricsService.getMetricData(any(), any(), any(), isNull(), isNull(), isNull(), eq(REGION)))
+                .thenReturn(new PaginatedResult<>(List.of(), null));
 
         handler.handle("GetMetricData", params, REGION);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<CloudWatchMetricsService.MetricDataQuery>> captor = ArgumentCaptor.forClass(List.class);
-        verify(metricsService).getMetricData(captor.capture(), any(), any(), isNull(), eq(REGION));
+        verify(metricsService).getMetricData(captor.capture(), any(), any(), isNull(), isNull(), isNull(),
+                eq(REGION));
         assertEquals(List.of("q1", "q3"),
                 captor.getValue().stream().map(CloudWatchMetricsService.MetricDataQuery::id).toList());
         assertEquals(List.of(new Dimension("Queue", "orders")),

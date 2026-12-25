@@ -118,21 +118,11 @@ class CloudWatchMetricDataScanByTest {
             for (int index = 0; index < ids.getLength(); index++) {
                 Element result = (Element) ids.item(index).getParentNode();
                 results.add(new Result(ids.item(index).getTextContent(),
-                        members(result, "Timestamps").stream().map(Instant::parse).toList(),
-                        members(result, "Values").stream().map(Double::valueOf).toList()));
+                        CloudWatchTestRequests.members(result, "Timestamps").stream().map(Instant::parse).toList(),
+                        CloudWatchTestRequests.members(result, "Values").stream().map(Double::valueOf).toList()));
             }
         }
         return results;
-    }
-
-    private static List<String> members(Element result, String list) {
-        NodeList members = ((Element) result.getElementsByTagNameNS("*", list).item(0))
-                .getElementsByTagNameNS("*", "member");
-        List<String> texts = new ArrayList<>();
-        for (int index = 0; index < members.getLength(); index++) {
-            texts.add(members.item(index).getTextContent());
-        }
-        return texts;
     }
 
     /** A sum and a percentile of the same metric, which the service reads in two different ways. */
