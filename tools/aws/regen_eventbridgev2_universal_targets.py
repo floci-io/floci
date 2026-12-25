@@ -20,7 +20,11 @@ The services and unsupported operations are read from tools/aws/sources/stepfunc
 `templatedTargets` member gives, for the IAM namespace of each templated target of EventBridge Scheduler, the
 `<service>:<action>` of its operation, read from tools/aws/sources/scheduler-templated-targets.json: the operation is
 resolved to the one model that has an operation of that name, else the one named as the page names the service or as the
-first path segment of the operation's link does. The
+first path segment of the operation's link does. The `templatedParameters` member gives, for each of those namespaces
+where the page lists the parameters member of the schedule's Target a row's settings are in, that member's row, so a
+namespace of several rows, EventBridge's, is told apart by the member the schedule carries; a namespace whose members
+are not distinct is refused. The `deadLetter` member is the `<service>:<action>` the Scheduler guide's dead-letter queue
+page allows the execution role, resolved as an operation is, to the one service of the IAM namespace that has it. The
 `unsupportedPrefixes` member lists the prefixes of the actions neither service accepts as a universal target, read from
 tools/aws/sources/scheduler-unsupported-actions.json. The models
 are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
@@ -184,14 +188,18 @@ def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_
 
 
 def resolve_templated(models: dict[str, dict], templated: dict,
-                      scope_namespaces: dict[str, str]) -> tuple[dict[str, list[str]], list[str]]:
+                      scope_namespaces: dict[str, str]) -> tuple[dict[str, list[str]], dict[str, dict[str, str]],
+                                                                 list[str]]:
     """The `<service>:<action>` of each operation of each templated target, by the IAM namespace of the target's ARN,
-    which is the namespace of the operation's service, and a note for each operation resolved or left out. An operation
-    no single model is found for is left out."""
+    which is the namespace of the operation's service; for a namespace the page lists parameters members for, each
+    member's `<service>:<action>`; and a note for each operation resolved or left out. An operation no single model is
+    found for is left out. A parameters member listed for two operations of a namespace is refused."""
     resolved: dict[str, list[str]] = {}
+    by_member: dict[str, dict[str, str]] = {}
     notes: list[str] = []
     for target in templated["targets"]:
-        for operation, link in zip(target["operations"], target["references"]):
+        members = target.get("parameters", [])
+        for index, (operation, link) in enumerate(zip(target["operations"], target["references"])):
             owners = sorted(name for name, model in models.items() if operation in model["operations"])
             if len(owners) > 1:
                 segment = link.removeprefix("https://docs.aws.amazon.com/").split("/")[0]
@@ -204,13 +212,39 @@ def resolve_templated(models: dict[str, dict], templated: dict,
             namespace = namespace_of(models[owners[0]], scope_namespaces)
             entry = f"{owners[0]}:{action_name(operation)}"
             resolved.setdefault(namespace, []).append(entry)
-            notes.append(f"note: the templated target {target['service']} {operation} is {entry}")
-    return dict(sorted(resolved.items())), notes
+            member = members[index] if index < len(members) else None
+            if member is not None:
+                if member in by_member.get(namespace, {}):
+                    raise SystemExit(f"error: the parameters member {member} is listed for two templated targets of "
+                                     f"{namespace}, {by_member[namespace][member]} and {entry}")
+                by_member.setdefault(namespace, {})[member] = entry
+            notes.append(f"note: the templated target {target['service']} {operation} is {entry}"
+                         + (f", through {member}" if member else ""))
+    for namespace, entries in resolved.items():
+        if len(entries) > 1 and sorted(by_member.get(namespace, {}).values()) != sorted(entries):
+            raise SystemExit(f"error: the templated targets of {namespace}, {', '.join(entries)}, are not each told "
+                             f"apart by a parameters member of the page")
+    return dict(sorted(resolved.items())), dict(sorted(by_member.items())), notes
+
+
+def resolve_dead_letter(models: dict[str, dict], templated: dict, scope_namespaces: dict[str, str]) -> str:
+    """The `<service>:<action>` of the one action the dead-letter queue page allows the execution role, by the name
+    Step Functions gives its service: the one service of the action's IAM namespace that has the operation."""
+    actions = templated["deadLetter"]["actions"]
+    if len(actions) != 1:
+        raise SystemExit(f"error: the dead-letter queue page allows {len(actions)} actions, not one: {actions}")
+    namespace, _, operation = actions[0].partition(":")
+    owners = sorted(name for name, model in models.items()
+                    if namespace_of(model, scope_namespaces) == namespace and operation in model["operations"])
+    if len(owners) != 1:
+        raise SystemExit(f"error: the dead-letter queue action {actions[0]} resolves to {len(owners)} services")
+    return f"{owners[0]}:{action_name(operation)}"
 
 
 def build(models: dict[str, dict], source: dict, provenance: str, scope_namespaces: dict[str, str],
           measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]],
-          templated: dict[str, list[str]], unsupported_prefixes: list[str]) -> dict:
+          templated: dict[str, list[str]], unsupported_prefixes: list[str], parameters: dict[str, dict[str, str]],
+          dead_letter: str) -> dict:
     """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
     the Step Functions Developer Guide."""
     unsupported = source["unsupportedOperations"]
@@ -238,6 +272,8 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
         "namespaces": namespaces,
         "accessDenied": access_denied(models, namespaces, measured_codes, measured_spellings),
         "templatedTargets": templated,
+        "templatedParameters": parameters,
+        "deadLetter": dead_letter,
     }
 
 
@@ -257,11 +293,12 @@ def render(doc: dict) -> str:
         lines.append(",\n".join(entries))
         lines.append("  }" + ("," if index < len(services) - 1 else ""))
     lines.append(" },")
-    for key, last in (("namespaces", False), ("accessDenied", False), ("templatedTargets", True)):
+    for key in ("namespaces", "accessDenied", "templatedTargets", "templatedParameters"):
         entries = [f"  {json.dumps(name)}: {json.dumps(value, sort_keys=True)}" for name, value in doc[key].items()]
         lines.append(f" {json.dumps(key)}: {{")
         lines.append(",\n".join(entries))
-        lines.append(" }" + ("" if last else ","))
+        lines.append(" },")
+    lines.append(" " + json.dumps("deadLetter") + ": " + json.dumps(doc["deadLetter"]))
     lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -279,12 +316,14 @@ def main(argv: list[str] | None = None) -> int:
     for name in missing(models, source):
         print(f"note: no botocore model for the Step Functions service {name}")
     scope_namespaces = json.loads(IAM_ACTIONS.read_text(encoding="utf-8"))["scopeNamespaces"]
-    templated, notes = resolve_templated(models, json.loads(TEMPLATED_SOURCE.read_text(encoding="utf-8")),
-                                         scope_namespaces)
+    scheduler = json.loads(TEMPLATED_SOURCE.read_text(encoding="utf-8"))
+    templated, parameters, notes = resolve_templated(models, scheduler, scope_namespaces)
     for note in notes:
         print(note)
+    dead_letter = resolve_dead_letter(models, scheduler, scope_namespaces)
     fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS,
-                         templated, json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"]))
+                         templated, json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"], parameters,
+                         dead_letter))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

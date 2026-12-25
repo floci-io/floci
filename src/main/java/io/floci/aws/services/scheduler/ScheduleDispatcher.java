@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -344,9 +345,18 @@ public class ScheduleDispatcher implements Resettable {
         attributes.put("TARGET_ARN", stringAttribute(target.getArn()));
 
         String body = invalidPayload ? "{}" : requestBody;
+        // A dead letter that cannot be sent is logged, never thrown: the occurrence is resolved all the same.
         try {
-            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, null, null, null,
-                    attributes, AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule)));
+            String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
+            String queueRegion = AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule));
+            // Sent as the execution role, as AWS sends it: a role that may not send to the queue leaves nothing there.
+            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueUrl, body, queueRegion);
+            if (refused.isPresent()) {
+                LOG.warnv("Schedule {0} sent nothing to its dead-letter queue {1}: {2}", schedule.getArn(), queueArn,
+                        refused.get());
+                return;
+            }
+            sqsService.sendMessage(queueUrl, body, null, null, null, attributes, queueRegion);
         } catch (Exception e) {
             LOG.warnv("Dead-letter delivery failed for schedule {0}: {1}", schedule.getArn(), e.getMessage());
         }

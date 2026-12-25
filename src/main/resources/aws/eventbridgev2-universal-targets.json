@@ -21310,5 +21310,13 @@
   "sns": ["sns:publish"],
   "sqs": ["sqs:sendMessage"],
   "states": ["sfn:startExecution"]
- }
+ },
+ "templatedParameters": {
+  "ecs": {"EcsParameters": "ecs:runTask"},
+  "events": {"EventBridgeParameters": "eventbridge:putEvents", "EventBridgePutEventsV2Parameters": "eventbridgev2:putEvents", "EventBridgePutRawEventsParameters": "eventbridgev2:putRawEvents"},
+  "kinesis": {"KinesisParameters": "kinesis:putRecord"},
+  "sagemaker": {"SageMakerPipelineParameters": "sagemaker:startPipelineExecution"},
+  "sqs": {"SqsParameters": "sqs:sendMessage"}
+ },
+ "deadLetter": "sqs:sendMessage"
 }
