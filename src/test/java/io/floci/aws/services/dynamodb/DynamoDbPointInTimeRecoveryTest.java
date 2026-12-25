@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbPointInTimeRecoveryTest {
 
@@ -37,6 +38,102 @@ class DynamoDbPointInTimeRecoveryTest {
     private final TableDefinition table = new TableDefinition("Items",
             List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")));
     private final Map<String, JsonNode> live = new ConcurrentHashMap<>();
+
+    @Test
+    void recordItemCapsTheDefaultHistory() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        JsonNode large = largeItem();
+        for (int i = 0; i < 50; i++) {
+            recovery.recordItem(ACCOUNT, TABLE_KEY, table, "k", large);
+        }
+
+        assertTrue(store.keys().size() < 50, "stored changes: " + store.keys().size());
+    }
+
+    @Test
+    void recordItemDropsChangesWhoseHistoryExceedsTheConfiguredSize() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        long changeBytes = DynamoDbItemSize.calculateItemSize(item("A"))
+                + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES;
+        DynamoDbPointInTimeRecovery capped =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), changeBytes * 2, clock);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+
+        assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
+        assertEquals(firstWrite, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+    }
+
+    @Test
+    void itemsAtRestoresFromTheEarliestTimeLeftAfterHistoryWasDropped() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        long changeBytes = DynamoDbItemSize.calculateItemSize(item("A"))
+                + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES;
+        DynamoDbPointInTimeRecovery capped =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), changeBytes * 2, clock);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
+        live.put("k", item("A"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        live.put("k", item("B"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
+        live.put("k", item("C"));
+
+        assertEquals(firstWrite, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(List.of(item("A")), capped.itemsAt(ACCOUNT, TABLE_KEY, live, firstWrite,
+                (itemKey, read) -> read.get()));
+    }
+
+    @Test
+    void droppedHistoryEarliestTimeSurvivesAReload() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        long changeBytes = DynamoDbItemSize.calculateItemSize(item("A"))
+                + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES;
+        DynamoDbPointInTimeRecovery capped =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), changeBytes * 2, clock);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
+
+        DynamoDbPointInTimeRecovery reloaded =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), changeBytes * 2, clock);
+
+        assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
+        assertEquals(firstWrite, reloaded.window(ACCOUNT, TABLE_KEY, table).earliest());
+    }
+
+    @Test
+    void reloadingHistoryOverTheConfiguredSizeDropsTheOldestChanges() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        long changeBytes = DynamoDbItemSize.calculateItemSize(item("A"))
+                + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES;
+        for (int i = 0; i < 5; i++) {
+            recovery.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+            clock.advance(Duration.ofSeconds(1));
+        }
+        Instant thirdWrite = store.get(TABLE_KEY + "#2").orElseThrow().getTime();
+        clock.advance(Duration.ofSeconds(1));
+
+        DynamoDbPointInTimeRecovery capped =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), changeBytes * 2, clock);
+
+        assertEquals(Set.of(TABLE_KEY + "#3", TABLE_KEY + "#4"), store.keys());
+        assertEquals(thirdWrite, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+    }
 
     @Test
     void recordItemDropsTheChangesThatLeftTheRecoveryPeriod() {
@@ -180,6 +277,13 @@ class DynamoDbPointInTimeRecoveryTest {
         ObjectNode item = MAPPER.createObjectNode();
         item.putObject("pk").put("S", "k");
         item.putObject("v").put("S", value);
+        return item;
+    }
+
+    private static JsonNode largeItem() {
+        ObjectNode item = MAPPER.createObjectNode();
+        item.putObject("pk").put("S", "k");
+        item.putObject("v").put("S", "x".repeat(400_000));
         return item;
     }
 }
