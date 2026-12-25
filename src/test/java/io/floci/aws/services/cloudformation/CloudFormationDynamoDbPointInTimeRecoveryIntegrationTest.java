@@ -151,17 +151,21 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "true|99|less than or equal to 35",
-        "false|10|Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery",
+        "Table|true|99|failed to satisfy constraint: Member must have value less than or equal to 35",
+        "Table|false|10|Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.",
+        "GlobalTable|true|99|failed to satisfy constraint: Member must have value less than or equal to 35",
+        "GlobalTable|false|10|Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.",
     })
-    void anInvalidRecoveryPeriodFailsTheStackWithTheServiceMessage(boolean enabled, int days, String message) {
+    void anInvalidRecoveryPeriodFailsTheStackWithTheServiceMessage(String type, boolean enabled, int days,
+                                                                   String message) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-ddb-pitr-bad-" + suffix;
         String table = "pitr-bad-table-" + suffix;
         String spec = ",\n\"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": " + enabled
                 + ", \"RecoveryPeriodInDays\": " + days + "}";
 
-        cloudFormation(stack, "CreateStack", TABLE_TEMPLATE.formatted(table, spec, ""));
+        cloudFormation(stack, "CreateStack",
+                ("Table".equals(type) ? TABLE_TEMPLATE : GLOBAL_TABLE_TEMPLATE).formatted(table, spec, ""));
         assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         given()
             .contentType("application/x-www-form-urlencoded")
