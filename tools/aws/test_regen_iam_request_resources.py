@@ -9145,8 +9145,7 @@ def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
 
 def test_the_operations_granted_in_other_accounts_are_the_lambda_guide_s_list_as_it_stands(tmp_path):
     page = tmp_path / "lambda-cross-account-actions.json"
-    page.write_text(json.dumps({"namespace": "guide", "operations": ["GetAlias", "Invoke"],
-                                "permissions": ["InvokeFunctionUrl"]}), encoding="utf-8")
+    page.write_text(json.dumps({"namespace": "guide", "operations": ["GetAlias", "Invoke"]}), encoding="utf-8")
     assert r.granted_in_other_accounts.__wrapped__(page) == {"guide:GetAlias", "guide:Invoke"}
 
 

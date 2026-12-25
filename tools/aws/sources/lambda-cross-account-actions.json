@@ -5,7 +5,7 @@
     ],
     "fetcher": "tools/aws/fetch_lambda_cross_account_actions.py",
     "retrieved": "2026-12-25",
-    "note": "What the Lambda Developer Guide says a function's resource-based policy can grant another account: the sentence saying it grants other accounts, the namespace of the actions its policies name, the sentence introducing its list, the API operations it lists, and the actions it lists as permission only."
+    "note": "What the Lambda Developer Guide says a function's resource-based policy can grant another account: the sentence saying it grants other accounts, the namespace of the actions its policies name, the sentence introducing its list, and the API operations it lists."
   },
   "grants": "With resource-based permissions policies, you can grant other AWS accounts, users, organizations, and AWS services access to your Lambda Event Functions.",
   "namespace": "lambda",
@@ -39,8 +39,5 @@
     "UpdateAlias",
     "UpdateFunctionCode",
     "UpdateFunctionEventInvokeConfig"
-  ],
-  "permissions": [
-    "InvokeFunctionUrl"
   ]
 }

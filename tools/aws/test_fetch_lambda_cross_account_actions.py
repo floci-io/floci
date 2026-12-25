@@ -58,14 +58,13 @@ def fetch(page: str = PAGE):
     return lambda url: page
 
 
-def test_the_whole_list_is_read_an_action_of_no_operation_apart():
+def test_every_operation_of_the_list_is_read_and_no_action_that_is_a_permission_only():
     built = f.build(fetch())
     assert built["grants"] == ("With resource-based permissions policies, you can grant other AWS accounts, users, "
                                "organizations, and AWS services access to your Lambda Event Functions.")
     assert built["quote"] == SENTENCE
     # PutResourcePolicy, which another section names, is none of them.
     assert built["operations"] == ["CreateAlias", "GetAlias", "Invoke"]
-    assert built["permissions"] == ["InvokeFunctionUrl"]
     assert built["namespace"] == "lambda"
     assert built["_source"]["pages"] == [f.PAGE]
 
@@ -80,6 +79,7 @@ def test_the_list_ends_with_its_section():
     (lambda page: page.replace("## Supported API actions", "## Actions"), "has no section"),
     (lambda page: page.replace(SENTENCE, "These actions support them"), "no longer says which actions"),
     (lambda page: page.replace("(permission only)", ""), "neither an operation"),
+    (lambda page: page.replace("[InvokeFunctionUrl]", "[InvokeByMail]"), "lists InvokeByMail as a permission only"),
     (lambda page: page.replace("API_GetAlias.html", "API_ListAliases.html"), "neither an operation"),
     (lambda page: page.replace("+ [Invoke]", "+ `lambda:Invoke` [Invoke]"), "neither an operation"),
     (lambda page: page[:page.index("+ [GetAlias]")], "lists no operation"),
@@ -94,7 +94,6 @@ def test_a_page_worded_or_laid_out_otherwise_is_refused(changed, refusal):
 
 @pytest.mark.parametrize("changed", [
     lambda page: page.replace("+ [Invoke](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html)\n", ""),
-    lambda page: page.replace("+ [InvokeFunctionUrl](urls-auth.md) (permission only)\n", ""),
     lambda page: page.replace("AWS accounts, users,", "AWS accounts,"),
     lambda page: page.replace('"lambda:', '"other:'),
 ])
@@ -118,4 +117,3 @@ def test_the_vendored_file_holds_the_guides_list():
     assert len(vendored["operations"]) == 28
     assert {"GetAlias", "GetPolicy", "ListVersionsByFunction", "GetFunctionConfiguration",
             "UpdateFunctionCode"} <= set(vendored["operations"])
-    assert vendored["permissions"] == ["InvokeFunctionUrl"]

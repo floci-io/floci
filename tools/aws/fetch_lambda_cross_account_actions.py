@@ -21,11 +21,12 @@ The list names each operation without its namespace. The page's example policies
 
     "Action": "lambda:InvokeFunction"
 
-This script copies the two sentences and the whole list: `operations`, those with a page in the API reference, and
-`permissions`, those the page calls permission only, with the `namespace` of the policies' actions. A page without
-either sentence, without the section, with no operation in its list, with an item in neither form, or whose policies do
-not name actions of one namespace is refused, so a reworded page fails rather than leaving an operation out. Nothing
-in the output is written by hand.
+This script copies the two sentences and every operation of the list, those with a page in the API reference, with the
+`namespace` of the policies' actions. An action the page calls permission only is no operation given an ARN, so it is not
+copied, and has to be one of those a function URL needs, which tools/aws/fetch_lambda_function_url_permissions.py
+vendors. A page without either sentence, without the section, with no operation in its list, with an item in neither
+form, or whose policies do not name actions of one namespace is refused, so a reworded page fails rather than leaving an
+item out. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_lambda_cross_account_actions.py           # rewrite the vendored file
@@ -33,6 +34,7 @@ Run from anywhere in the repo:
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -45,8 +47,10 @@ PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-bas
 SOURCES = (PAGE,)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-cross-account-actions.json"
+# What invoking a function URL needs, which tools/aws/fetch_lambda_function_url_permissions.py vendors.
+FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("grants", "namespace", "quote", "operations", "permissions")
+FIELDS = ("grants", "namespace", "quote", "operations")
 
 GRANTS_RE = re.compile(r"With resource-based permissions policies, you can grant other AWS accounts[^.]*\.")
 SECTION_RE = re.compile(r"^## Supported API actions\n(?P<section>.*?)(?=^## |\Z)", re.S | re.M)
@@ -70,27 +74,35 @@ def namespace(page: str) -> str:
     return found.pop()
 
 
+def function_url_actions() -> set[str]:
+    """The names of the actions invoking a function URL needs (`FUNCTION_URL_PERMISSIONS`)."""
+    types = json.loads(FUNCTION_URL_PERMISSIONS.read_text(encoding="utf-8"))["authTypes"]
+    return {action.rpartition(":")[2] for each in types for action in each["required"]["actions"]}
+
+
 def listed(page: str) -> dict:
-    """The sentence introducing the page's list, the operations it lists and the actions it calls permission only."""
+    """The sentence introducing the page's list, and the operations it lists."""
     section = SECTION_RE.search(page)
     if section is None:
         raise ValueError(f"{PAGE} has no section \"Supported API actions\": its layout changed")
     sentence = SENTENCE_RE.search(section["section"])
     if sentence is None:
         raise ValueError(f"{PAGE} no longer says which actions support resource-based policies: its wording changed")
-    operations, permissions = set(), set()
+    operations = set()
     for item in ITEM_RE.findall(section["section"], sentence.end()):
         operation, permission = OPERATION_RE.fullmatch(item), PERMISSION_RE.fullmatch(item)
         if operation is not None:
             operations.add(operation["name"])
         elif permission is not None:
-            permissions.add(permission["name"])
+            if permission["name"] not in function_url_actions():
+                raise ValueError(f"{PAGE} lists {permission['name']} as a permission only, which is none of the "
+                                 "actions a function URL needs: it has no source yet")
         else:
             raise ValueError(f"{PAGE} lists '{item}', neither an operation of the API reference nor an action it "
                              "calls permission only: its layout changed")
     if not operations:
         raise ValueError(f"{PAGE} lists no operation after '{sentence.group(0)}': its layout changed")
-    return {"quote": sentence.group(0), "operations": sorted(operations), "permissions": sorted(permissions)}
+    return {"quote": sentence.group(0), "operations": sorted(operations)}
 
 
 def build(fetch) -> dict:
@@ -105,8 +117,7 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What the Lambda Developer Guide says a function's resource-based policy can grant another "
                     "account: the sentence saying it grants other accounts, the namespace of the actions its "
-                    "policies name, the sentence introducing its list, the API operations it lists, and the actions "
-                    "it lists as permission only.",
+                    "policies name, the sentence introducing its list, and the API operations it lists.",
         },
         "grants": grants.group(0),
         "namespace": namespace(page),
@@ -117,8 +128,7 @@ def build(fetch) -> dict:
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build,
                                 "the AWS Lambda Developer Guide", "iam-request-resources-sync",
-                                lambda built: f"{len(built['operations'])} operations, "
-                                              f"{len(built['permissions'])} permission only")
+                                lambda built: f"{len(built['operations'])} operations")
 
 
 if __name__ == "__main__":
