@@ -4,6 +4,7 @@ import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
@@ -72,9 +73,11 @@ import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.impl.NoStackTraceTimeoutException;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.core.net.TrustOptions;
 import io.vertx.ext.web.client.WebClientOptions;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.ext.web.client.HttpRequest;
@@ -425,7 +428,12 @@ public class AslExecutor {
         this.hostResolver = Objects.requireNonNull(hostResolver, "hostResolver");
         hostLookups.allowCoreThreadTimeOut(true);
         if (vertx != null) {
-            this.webClient = WebClient.wrap(vertx.createHttpClient(), new WebClientOptions().setFollowRedirects(false));
+            HttpClientOptions options = new HttpClientOptions();
+            // The JVM's factory gives a single trust manager, for X.509. Host names are still checked.
+            ContainerCaBundle.trustManagers(config)
+                    .ifPresent(managers -> options.setTrustOptions(TrustOptions.wrap(managers[0])));
+            this.webClient = WebClient.wrap(vertx.createHttpClient(options),
+                    new WebClientOptions().setFollowRedirects(false));
         } else {
             webClient = null;
         }
