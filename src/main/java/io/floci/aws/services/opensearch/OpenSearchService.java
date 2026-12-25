@@ -354,8 +354,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * Whether the stored domain is deleted, or null when it is gone or another domain was created under its name.
      */
     private Boolean storedDeleted(RestoringDomain restoring) {
-        return domainStore.getForAccount(restoring.accountId(), restoring.key())
-                .filter(current -> Objects.equals(current.getCreatedAt(), restoring.domain().getCreatedAt()))
+        return storedDeleted(restoring.accountId(), restoring.key(), restoring.domain());
+    }
+
+    /** Whether the stored record of this very domain reads Deleted; null when it is gone or was created again. */
+    private Boolean storedDeleted(String accountId, String key, Domain domain) {
+        return domainStore.getForAccount(accountId, key)
+                .filter(current -> Objects.equals(current.getCreatedAt(), domain.getCreatedAt()))
                 .map(Domain::isDeleted)
                 .orElse(null);
     }
@@ -1045,23 +1050,17 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     /** Marks the domain ready unless a delete removed or began deleting it since the poll read it. */
     private void markReady(Domain domain) {
-        AwsArnUtils.Arn arn;
-        try {
-            arn = AwsArnUtils.parse(domain.getArn());
-        } catch (IllegalArgumentException e) {
-            LOG.warnv("Not persisting OpenSearch domain {0}: its ARN {1} cannot be parsed",
-                    domain.getDomainName(), domain.getArn());
+        Optional<DomainKey> stored = domainKey(domain);
+        if (stored.isEmpty()) {
             return;
         }
-        String key = storageKey(arn.region(), domain.getDomainName());
-        synchronized (storedDomainLock(arn.accountId(), key)) {
-            Domain current = domainStore.getForAccount(arn.accountId(), key).orElse(null);
-            if (current == null || current.isDeleted()
-                    || !Objects.equals(current.getCreatedAt(), domain.getCreatedAt())) {
+        DomainKey where = stored.get();
+        synchronized (storedDomainLock(where.accountId(), where.key())) {
+            if (!Boolean.FALSE.equals(storedDeleted(where.accountId(), where.key(), domain))) {
                 return;
             }
             domain.setProcessing(false);
-            domainStore.putForAccount(arn.accountId(), key, domain);
+            domainStore.putForAccount(where.accountId(), where.key(), domain);
         }
         LOG.infov("OpenSearch domain {0} is ready at {1}", domain.getDomainName(), domain.getEndpoint());
     }
@@ -1070,30 +1069,35 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return domainStore.scanAllAccounts();
     }
 
-    /** The account and storage key the domain's ARN names, as its restore is known by; empty for an unparsable ARN. */
-    private static String restoringKey(Domain domain) {
+    /** The account and storage key the domain's ARN names; empty, with a warning, for an unparsable ARN. */
+    private static Optional<DomainKey> domainKey(Domain domain) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
-            return arn.accountId() + "/" + storageKey(arn.region(), domain.getDomainName());
+            return Optional.of(new DomainKey(arn.accountId(), storageKey(arn.region(), domain.getDomainName())));
         } catch (IllegalArgumentException e) {
-            return "";
+            LOG.warnv("OpenSearch domain {0} has an ARN {1} that cannot be parsed",
+                    domain.getDomainName(), domain.getArn());
+            return Optional.empty();
+        }
+    }
+
+    private static String restoringKey(Domain domain) {
+        return domainKey(domain).map(DomainKey::lockKey).orElse("");
+    }
+
+    private record DomainKey(String accountId, String key) {
+        String lockKey() {
+            return accountId + "/" + key;
         }
     }
 
     /**
      * Persists a domain under the key its ARN names, so the poller writes a record back to the
      * account and region that own it rather than to whatever account the background thread
-     * happens to run under. A record whose ARN cannot be parsed is left un-persisted, with a
-     * warning, rather than guessed at.
+     * happens to run under. A record whose ARN cannot be parsed is left un-persisted.
      */
     private void putDomain(Domain domain) {
-        try {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
-            domainStore.putForAccount(arn.accountId(), storageKey(arn.region(), domain.getDomainName()), domain);
-        } catch (IllegalArgumentException e) {
-            LOG.warnv("Not persisting OpenSearch domain {0}: its ARN {1} cannot be parsed",
-                    domain.getDomainName(), domain.getArn());
-        }
+        domainKey(domain).ifPresent(where -> domainStore.putForAccount(where.accountId(), where.key(), domain));
     }
 
     /**
