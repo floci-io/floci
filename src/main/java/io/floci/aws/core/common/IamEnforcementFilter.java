@@ -2316,8 +2316,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * resource's keys are read as a request naming it directly reads them: an EC2 resource's own keys
      * ({@link IamConditionContextResolver#withEc2EntryContext}, a network interface's {@code ec2:Vpc}), then its
      * tags as {@code aws:ResourceTag/<key>} ({@link IamConditionContextResolver#withTaggingApiResourceContext}): the
-     * owning service's where it holds the resource, the Resource Groups Tagging API's store's where it does not. The
-     * caller is the one this filter authorized the request for, looked up by the credential
+     * owning service's where it holds the resource, the Resource Groups Tagging API's store's where it does not, and
+     * where it cannot say the policies must allow the action with each. The caller is the one this filter authorized the request for, looked up by the credential
      * {@code authorizationHeader} names and never verified a second time. An account's root key is decided as its
      * account's root: its identity allows every action, and the resource's own policy and the service control
      * policies still refuse it by an explicit Deny. Empty when the policies allow the action or nothing is checked
@@ -2330,10 +2330,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
         Map<String, List<String>> ec2Keys = conditionContextResolver.withEc2EntryContext(action, resource, region,
                 requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
-        Map<String, List<String>> conditions = conditionContextResolver.withTaggingApiResourceContext(ec2Keys, action,
-                resource, region, requestContext.getAccountId());
-        return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, conditions,
-                requestConnection(), null);
+        for (Map<String, List<String>> conditions : conditionContextResolver.withTaggingApiResourceContext(ec2Keys,
+                action, resource, region, requestContext.getAccountId())) {
+            Optional<CallerRefusal> refused = additionalResourceRefusal(authorizationHeader, action, resource, null,
+                    null, null, conditions, requestConnection(), null);
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        return Optional.empty();
     }
 
     /**

@@ -211,6 +211,32 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertTrue(untag(own, List.of(cluster), List.of("team")).isEmpty());
     }
 
+    /**
+     * EC2 keeps nothing for a VPC without tags, so it cannot say it holds one: a copy the store kept of a tag the VPC
+     * itself has not grants nothing, and a Deny on it refuses still.
+     */
+    @Test
+    void anUntaggedVpcsTaggingStoreCopyGrantsNothingAndADenyOnItRefuses() {
+        String vpc;
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+            vpc = ec2.createVpc(r -> r.cidrBlock("10.210.0.0/16")).vpc().vpcId();
+            registerEc2Delete(owner -> owner.deleteVpc(r -> r.vpcId(vpc)));
+        }
+        String arn = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc;
+        tag(ACCOUNT, List.of(arn), Map.of("team", "a", "env", "dev"));
+        String onCopy = user(ACCOUNT, """
+                {"Effect":"Allow","Action":"ec2:DeleteTags","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}""");
+        String denied = user(ACCOUNT, statement("ec2:DeleteTags", "*"), """
+                {"Effect":"Deny","Action":"ec2:DeleteTags","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"dev"}}}""");
+
+        assertAccessDenied(untag(onCopy, List.of(arn), List.of("env")), arn, "ec2:DeleteTags");
+        assertAccessDenied(untag(denied, List.of(arn), List.of("team")), arn, "ec2:DeleteTags");
+        assertEquals(Map.of("team", "a", "env", "dev"), listedTags(arn));
+        assertTrue(untag(ACCOUNT, List.of(arn), List.of("team", "env")).isEmpty());
+    }
+
     /** The keys a request writes are {@code aws:TagKeys}, so an allowlist of keys holds through the tagging API. */
     @Test
     void anAllowlistOfTagKeysIsHonoured() {

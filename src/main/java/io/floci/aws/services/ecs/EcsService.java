@@ -4036,8 +4036,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * from before it was created is not read as its own.
      */
     @Override
-    public boolean holds(String arn) {
-        return heldTags(arn).isPresent();
+    public Optional<Boolean> holds(String arn) {
+        return Optional.of(heldTags(arn).isPresent());
     }
 
     private Optional<Map<String, String>> heldTags(String arn) {

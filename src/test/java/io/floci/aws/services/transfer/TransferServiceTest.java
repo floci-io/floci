@@ -496,10 +496,10 @@ class TransferServiceTest {
         TransferStoredResourceArns arns = new TransferStoredResourceArns(service);
 
         assertEquals(Map.of(), arns.storedTags(user.getArn()));
-        assertTrue(arns.holds(server.getArn()));
-        assertTrue(arns.holds(user.getArn()));
-        assertFalse(arns.holds(user.getArn() + "x"));
-        assertFalse(arns.holds(user.getArn().replace("111111111111", "222222222222")));
-        assertFalse(arns.holds("arn:aws:s3:::alice"));
+        assertEquals(Optional.of(true), arns.holds(server.getArn()));
+        assertEquals(Optional.of(true), arns.holds(user.getArn()));
+        assertEquals(Optional.of(false), arns.holds(user.getArn() + "x"));
+        assertEquals(Optional.of(false), arns.holds(user.getArn().replace("111111111111", "222222222222")));
+        assertEquals(Optional.of(false), arns.holds("arn:aws:s3:::alice"));
     }
 }

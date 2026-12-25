@@ -26,6 +26,7 @@ import tools.jackson.core.type.TypeReference;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -150,12 +151,12 @@ class EcsServicePersistenceTest {
         String tagged = service.createCluster("tagged", Map.of("team", "web"), REGION).getClusterArn();
         String untagged = service.createCluster("untagged", Map.of(), REGION).getClusterArn();
 
-        assertTrue(service.holds(tagged));
-        assertTrue(service.holds(untagged));
+        assertEquals(Optional.of(true), service.holds(tagged));
+        assertEquals(Optional.of(true), service.holds(untagged));
         assertTrue(service.storedTags(untagged).isEmpty());
-        assertFalse(service.holds(untagged + "0"));
-        assertFalse(service.holds(untagged.replace(":000000000000:", ":111122223333:")));
-        assertFalse(service.holds("arn:aws:s3:::untagged"));
+        assertEquals(Optional.of(false), service.holds(untagged + "0"));
+        assertEquals(Optional.of(false), service.holds(untagged.replace(":000000000000:", ":111122223333:")));
+        assertEquals(Optional.of(false), service.holds("arn:aws:s3:::untagged"));
     }
 
     /**

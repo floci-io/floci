@@ -524,32 +524,39 @@ public class IamConditionContextResolver {
 
     /**
      * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be
-     * the API's own store's ({@link TaggingStoreTags}): where no service holds a record of the resource
-     * ({@link StoredResourceArns#holds}), the copy the store keeps of its tags in {@code accountId} and {@code region}
-     * gives the {@code aws:ResourceTag/<key>} keys, so a grant or a deny scoped to a tag the write saved there holds as
-     * it does for a tag a service saved. Where a service holds the resource its own tags alone count, and a copy left
-     * in the store from before it was created is not read.
+     * the API's own store's ({@link TaggingStoreTags}): the sets of condition keys the policies must each allow the
+     * request with. Where a service holds the resource ({@link StoredResourceArns#holds}) that is one set, with the
+     * service's own tags as the {@code aws:ResourceTag/<key>} keys, and a copy left in the store is not read. Where
+     * none holds it, it is one set with the tags the store keeps for it in {@code accountId} and {@code region}, so a
+     * grant or a deny scoped to a tag the write saved there holds as it does for a tag a service saved. Where its
+     * service cannot say whether it holds the resource, it is both: a grant needs more than a copy that may be out of
+     * date, and a deny on the copy still refuses.
      */
-    public Map<String, List<String>> withTaggingApiResourceContext(Map<String, List<String>> context, String action,
-                                                                   String resource, String region,
-                                                                   String accountId) {
-        Map<String, List<String>> stored = taggingStoreTags(action, resource, region, accountId);
-        return withResourceTags(withResourceTags(context, stored != null ? stored : resourceTags(action, resource)),
+    public List<Map<String, List<String>>> withTaggingApiResourceContext(Map<String, List<String>> context,
+                                                                         String action, String resource,
+                                                                         String region, String accountId) {
+        StoredResourceArns owner = AwsArnUtils.isArn(resource)
+                ? storedResourceArns(AwsArnUtils.parse(resource).service()) : null;
+        Optional<Boolean> held = owner == null ? Optional.of(false) : owner.holds(resource);
+        Map<String, List<String>> saved = held.orElse(false) ? null
+                : taggingStoreTags(action, resource, region, accountId);
+        if (saved == null) {
+            return List.of(withResourceContext(context, action, resource));
+        }
+        Map<String, List<String>> withSaved = withResourceTags(withResourceTags(context, saved),
                 resourceKeys(action, resource));
+        return held.isPresent() ? List.of(withSaved)
+                : List.of(withResourceContext(context, action, resource), withSaved);
     }
 
     /**
      * The condition keys the tags the Resource Groups Tagging API's store keeps for {@code resource} give a request
-     * for {@code action}, as {@link #resourceTags(String, String)} gives those a service holds; null when its service
-     * holds the resource, or the store keeps no tag the table gives the type a key for.
+     * for {@code action}, as {@link #resourceTags(String, String)} gives those a service holds; null when the store
+     * keeps no tag the table gives the type a key for.
      */
     private Map<String, List<String>> taggingStoreTags(String action, String resource, String region,
                                                        String accountId) {
         if (!AwsArnUtils.isArn(resource) || taggingStore == null || !taggingStore.isResolvable()) {
-            return null;
-        }
-        StoredResourceArns owner = storedResourceArns(AwsArnUtils.parse(resource).service());
-        if (owner != null && owner.holds(resource)) {
             return null;
         }
         return readTags(action, resourceTagKeys(resource, taggingStore.get().storedTags(accountId, region, resource)));

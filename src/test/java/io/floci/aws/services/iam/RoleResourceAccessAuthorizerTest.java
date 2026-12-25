@@ -71,7 +71,7 @@ class RoleResourceAccessAuthorizerTest {
         when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(call -> call.getArgument(4));
         when(conditionContext.withTaggingApiResourceContext(any(), anyString(), anyString(), anyString(),
-                anyString())).thenAnswer(call -> call.getArgument(0));
+                anyString())).thenAnswer(call -> List.of(call.<Map<String, List<String>>>getArgument(0)));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, scps, new ResourceArnBuilder(), conditionContext);
     }
@@ -471,7 +471,7 @@ class RoleResourceAccessAuthorizerTest {
                 containsString("ecs:UntagResource"));
 
         when(conditionContext.withTaggingApiResourceContext(any(), eq("ecs:UntagResource"), eq(CLUSTER),
-                eq("us-east-1"), eq(ACCOUNT))).thenReturn(Map.of("aws:ResourceTag/team", List.of("a")));
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(List.of(Map.of("aws:ResourceTag/team", List.of("a"))));
 
         assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]"),
                 equalTo(Optional.empty()));
@@ -488,7 +488,21 @@ class RoleResourceAccessAuthorizerTest {
                 equalTo(Optional.empty()));
 
         when(conditionContext.withTaggingApiResourceContext(any(), eq("ecs:UntagResource"), eq(CLUSTER),
-                eq("us-east-1"), eq(ACCOUNT))).thenReturn(Map.of("aws:ResourceTag/env", List.of("prod")));
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(List.of(Map.of("aws:ResourceTag/env", List.of("prod"))));
+
+        assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ecs:UntagResource"));
+    }
+
+    /** Where the owning service cannot say whether it holds the resource, a grant on the store's copy alone refuses. */
+    @Test
+    void aTaggingApiWriteAsARoleMustBeAllowedWithEachSetOfTheResourcesTags() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ecs:UntagResource","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}]}""")));
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ecs:UntagResource"), eq(CLUSTER),
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(List.of(Map.of(), Map.of("aws:ResourceTag/team",
+                List.of("a"))));
 
         assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]").orElseThrow(),
                 containsString("ecs:UntagResource"));
