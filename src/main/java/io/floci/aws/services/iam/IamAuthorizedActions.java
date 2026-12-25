@@ -150,7 +150,8 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
-                 Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks,
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, Map<String, String> roleChains,
+                 StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals) {
     }
@@ -1517,6 +1518,19 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action each role of a chain {@code service} takes assumes the next with, as the policies its guide gives the
+     * two roles of a hop allow it: Amazon Redshift's {@code IAM_ROLE 'RoleA,RoleB'} needs RoleB to trust RoleA for
+     * {@code sts:AssumeRole}, and RoleA to be allowed it on RoleB.
+     */
+    public static String roleChainAction(String service) {
+        String action = Holder.TABLE.roleChains().get(service);
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no roleChains." + service);
+        }
+        return action;
+    }
+
+    /**
      * The request a service makes for the resource {@code resourceArn}, of the namespace and type of the table's
      * {@code resourceRequests}; none for a resource no guide's policy conditions a request on.
      */
@@ -1938,7 +1952,7 @@ public final class IamAuthorizedActions {
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 serviceOperationGrants(document.path("serviceOperationGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
-                resourceRequests(document.path("resourceRequests")),
+                resourceRequests(document.path("resourceRequests")), roleChains(document.path("roleChains")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")),
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")));
@@ -1983,6 +1997,20 @@ public final class IamAuthorizedActions {
                         + " actions");
             }
             found.put(namespace.getKey(), List.copyOf(refusals));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The action each role of a chain a service takes assumes the next with, by the service. */
+    private static Map<String, String> roleChains(JsonNode services) {
+        Map<String, String> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            String action = JsonNodes.asText(service.getValue(), "");
+            if (!ACTION.matcher(action).matches()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives roleChains." + service.getKey()
+                        + " no action");
+            }
+            found.put(service.getKey(), action);
         });
         return Map.copyOf(found);
     }

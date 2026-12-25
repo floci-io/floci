@@ -300,8 +300,8 @@ public class RoleResourceAccessAuthorizer {
         return serviceSession(role, iamService);
     }
 
-    /** {@link #serviceSession(IamRole)} for a caller that holds no authorizer, such as the Redshift proxy. */
-    public static IamService.CallerArns serviceSession(IamRole role, IamService iamService) {
+    /** {@link #serviceSession(IamRole)} for a caller that holds no authorizer. */
+    static IamService.CallerArns serviceSession(IamRole role, IamService iamService) {
         String roleArn = role.getArn();
         String roleId = role.getRoleId();
         return new IamService.CallerArns(sessionArn(roleArn), roleArn, IamService.CallerArns.TYPE_ASSUMED_ROLE,
@@ -381,6 +381,11 @@ public class RoleResourceAccessAuthorizer {
      * another path, is not that role, and a grant written for the ARN must not admit it.
      */
     public Optional<IamRole> role(String roleArn) {
+        return role(roleArn, iamService);
+    }
+
+    /** {@link #role(String)} for a caller that holds no authorizer. */
+    static Optional<IamRole> role(String roleArn, IamService iamService) {
         if (!AwsArnUtils.isArn(roleArn)) {
             return Optional.empty();
         }
@@ -412,17 +417,24 @@ public class RoleResourceAccessAuthorizer {
     public String reason(CallerContext role, List<List<String>> scpLevels, String action, String resource,
                          Map<String, List<String>> context, ResourceAccountRelationship relationship,
                          ResourceGrant grant) {
+        return reason(evaluator, role, scpLevels, action, resource, context, relationship, grant);
+    }
+
+    /** The same reason, as {@code evaluator} decides it, for a caller that holds no authorizer. */
+    static String reason(IamPolicyEvaluator evaluator, CallerContext role, List<List<String>> scpLevels,
+                         String action, String resource, Map<String, List<String>> context,
+                         ResourceAccountRelationship relationship, ResourceGrant grant) {
         List<SimulationDecision> scps = scpLevels == null ? List.of() : scpLevels.stream()
                 .filter(level -> !level.isEmpty())
-                .map(level -> simulate(level, action, resource, context))
+                .map(level -> simulate(evaluator, level, action, resource, context))
                 .toList();
-        SimulationDecision identity = simulate(role.identityPolicies(), action, resource, context);
+        SimulationDecision identity = simulate(evaluator, role.identityPolicies(), action, resource, context);
         SimulationDecision boundary = role.boundaryPolicyDocument() == null
                 ? SimulationDecision.ALLOWED
-                : simulate(List.of(role.boundaryPolicyDocument()), action, resource, context);
+                : simulate(evaluator, List.of(role.boundaryPolicyDocument()), action, resource, context);
         SimulationDecision session = role.sessionPolicyDocument() == null
                 ? SimulationDecision.ALLOWED
-                : simulate(List.of(role.sessionPolicyDocument()), action, resource, context);
+                : simulate(evaluator, List.of(role.sessionPolicyDocument()), action, resource, context);
         boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
 
         if (scps.contains(SimulationDecision.EXPLICIT_DENY)) {
@@ -455,8 +467,8 @@ public class RoleResourceAccessAuthorizer {
         return PolicyType.PERMISSIONS_BOUNDARY.noAllow(action);
     }
 
-    private SimulationDecision simulate(List<String> documents, String action, String resource,
-                                        Map<String, List<String>> context) {
+    private static SimulationDecision simulate(IamPolicyEvaluator evaluator, List<String> documents, String action,
+                                               String resource, Map<String, List<String>> context) {
         return evaluator.simulatePrincipalPolicy(CallerContext.of(documents), action, resource, context);
     }
 

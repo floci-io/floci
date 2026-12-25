@@ -45,6 +45,18 @@ guide's cross-account setup does:
 
     https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html
 
+A service that takes a chain of roles, each assuming the next, gives the two halves of a hop on one page: the policy of
+the role assuming, on the role it assumes, and the trust of the role assumed, for the role assuming it, as the Amazon
+Redshift management guide does for RoleA and RoleB:
+
+    {"Effect": "Allow", "Action": ["sts:AssumeRole"], "Resource": "arn:aws:iam::111122223333:role/RoleB"}
+    {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "arn:aws:iam::111122223333:role/RoleA"}}
+
+    https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html
+
+Both kinds of statement of each page of `ROLE_CHAIN_PAGES` are copied with the service it is the page of
+(`roleChains`). A page missing either half is refused, its layout having changed.
+
 An AWS service publishing to a topic encrypted with a customer managed key needs the key's policy to let it, as the
 Amazon SNS developer guide says once for every such service, naming the service by a placeholder its table fills:
 
@@ -123,12 +135,16 @@ GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon
 # developer guide's, which AWS archived on GitHub.
 ARCHIVES = {"https://docs.aws.amazon.com/ses/latest/dg/":
             "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/"}
+# The page on which a service taking a chain of roles gives the policies of a hop, by the service (`roleChains`).
+ROLE_CHAIN_PAGES = {
+    "redshift": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html"}
 TOPIC_KEYS_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
 TOPIC_KEYS_SECTION = "compatibility-with-aws-services"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
-FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields")
+FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields",
+          "roleChains")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
@@ -149,6 +165,7 @@ FENCE_RE = re.compile(r"^\s*```[a-z]*\n(?P<block>.*?)^\s*```", re.S | re.M)
 # (arn:partition:service:region:account-id:resource), where the field holds no account ID: a letter in it.
 ACCOUNT_FIELD_RE = re.compile(r"\barn:[^:\s\"'<>]+:[a-z0-9-]+:[^:\s\"'<>]*:(?P<account>[^:\s\"'<>]*[A-Za-z][^:\s\"'<>]*):")
 ASSUME_ROLE = "sts:assumerole"
+ROLE_ARN_RE = re.compile(r"^arn:[^:]+:iam::[^:]+:role/.+$")
 SOURCE_ARN = "aws:sourcearn"
 
 
@@ -244,6 +261,27 @@ def read_aws_principal_grants(url: str, page: str) -> list[dict]:
              "conditions": statement.get("Condition") or {}}
             for statement in _page_statements(url, page, strict=False)
             if isinstance(statement.get("Principal"), dict) and "AWS" in statement["Principal"]]
+
+
+def read_role_chain(service: str, url: str, page: str) -> dict:
+    """The statements of the page on `service`'s chains of roles that allow a role as their principal, the trust of the
+    role a hop assumes, or name no principal and act on a role, the policy of the role assuming it, with the
+    principals, actions, resources and conditions each names."""
+    trusts, policies = [], []
+    for statement in _page_statements(url, page):
+        principal = statement.get("Principal")
+        principals = _strings(principal.get("AWS")) if isinstance(principal, dict) else []
+        resources = _strings(statement.get("Resource"))
+        entry = {"principals": principals, "actions": _strings(statement.get("Action")), "resources": resources,
+                 "conditions": statement.get("Condition") or {}}
+        if any(map(ROLE_ARN_RE.match, principals)):
+            trusts.append(entry)
+        elif principal is None and any(map(ROLE_ARN_RE.match, resources)):
+            policies.append(entry)
+    if not trusts or not policies:
+        raise ValueError(f"{url} does not give both the policy of a role assuming another and the trust of the role "
+                         f"it assumes: its layout changed")
+    return {"service": service, "page": url, "policies": policies, "trusts": trusts}
 
 
 def _section(page: str, section: str) -> str:
@@ -411,6 +449,7 @@ def build(fetch) -> dict:
     return {
         "_source": {
             "pages": list(PAGES) + [guide + "toc-contents.json" for guide in GUIDES] + [TOPIC_KEYS_PAGE]
+                     + list(ROLE_CHAIN_PAGES.values())
                      + [archive + "<page>.md" for archive in ARCHIVES.values()],
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -424,7 +463,8 @@ def build(fetch) -> dict:
                     "operation and its conditions, one a step announces but no longer shows read from the page's "
                     "archived source; and each value "
                     "a page spells in the account field of an ARN that is no account ID, with the first ARN "
-                    "spelling it.",
+                    "spelling it; and the policy and the trust the page of a service taking a chain of roles gives "
+                    "the two roles of a hop.",
         },
         "grants": grants,
         "rolePolicies": [policy for url in urls for policy in read_role_policies(url, fetch(url))],
@@ -433,12 +473,13 @@ def build(fetch) -> dict:
         "operationGrants": [grant for url in urls if any(url.startswith(guide) for guide in GUIDES)
                             for grant in read_operation_grants(url, fetch(url), fetch)],
         "accountFields": [field for url in urls for field in read_account_fields(url, fetch(url))],
+        "roleChains": [read_role_chain(service, url, fetch(url)) for service, url in ROLE_CHAIN_PAGES.items()],
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """Every page of `PAGES`, every page the guides' tables of contents list, read a few at a time, and the SNS page
-    on encrypted topics with the pages its table links, by URL."""
+    """Every page of `PAGES`, every page the guides' tables of contents list, read a few at a time, the SNS page
+    on encrypted topics with the pages its table links, and the pages on chains of roles, by URL."""
     pages = Pages(fetch)
     listed = [url for url in guide_urls(pages) if url not in PAGES]
     with ThreadPoolExecutor(max_workers=4) as workers:
@@ -454,7 +495,7 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, fetch_all, FIELDS, fetch, build,
-                                "the IAM, SES, SNS, S3 and Lambda guides", "iam-authorized-actions-sync",
+                                "the IAM, SES, SNS, S3, Lambda and Redshift guides", "iam-authorized-actions-sync",
                                 lambda built: f"{len(built['grants'])} statements, {len(built['rolePolicies'])} role "
                                               f"statements, {len(built['topicKeys']['sources'])} event sources")
 

@@ -60,7 +60,7 @@ public class LambdaTaskAuthorizer {
         this.trustEvaluator = trustEvaluator;
         this.resourcePolicies = resourcePolicies;
         this.access = access;
-        this.assumptions = new RoleAssumptionAuthorizer(iamService, evaluator, trustEvaluator, access);
+        this.assumptions = new RoleAssumptionAuthorizer(iamService, evaluator, trustEvaluator);
     }
 
     /**

@@ -330,6 +330,7 @@ class RedshiftRoleAccessTest {
     private static final String ACCOUNT_C = "333333333333";
     private static final String ROLE_B_ARN = "arn:aws:iam::222222222222:role/data/role-b";
     private static final String ROLE_C_ARN = "arn:aws:iam::333333333333:role/role-c";
+    private static final String NO_IDENTITY_ALLOW = "no identity-based policy allows the sts:AssumeRole action";
 
     private static IamRole mockRole(String arn, String trustPolicy) {
         IamRole role = new IamRole();
@@ -420,7 +421,7 @@ class RedshiftRoleAccessTest {
         when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of()));
 
         String chain = ROLE_ARN + "," + ROLE_B_ARN;
-        assertRefused("not authorized to perform sts:AssumeRole", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertRefused(NO_IDENTITY_ALLOW, chain, iamService, ACCOUNT, List.of(ROLE_ARN));
 
         when(iamService.resolvePrincipalContext(ROLE_ARN))
                 .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_B_ARN))));
@@ -435,12 +436,13 @@ class RedshiftRoleAccessTest {
                         {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"},
                         {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}"""
                         .formatted(ROLE_ARN, ROLE_ARN))));
-        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertRefused("explicit deny in the role trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
 
         // Wrong role path on hop 2 does not match the stored role.
         when(iamService.findRole(ACCOUNT_B, "role-b"))
                 .thenReturn(Optional.of(mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_ARN))));
-        assertRefused("does not exist", ROLE_ARN + ",arn:aws:iam::222222222222:role/other/role-b",
+        assertRefused("not authorized to perform: sts:AssumeRole on resource",
+                ROLE_ARN + ",arn:aws:iam::222222222222:role/other/role-b",
                 iamService, ACCOUNT, List.of(ROLE_ARN));
 
         // Cross-partition hop is refused.
@@ -452,7 +454,7 @@ class RedshiftRoleAccessTest {
                 {"Version":"2012-10-17","Statement":[
                 {"Effect":"Allow","Action":"*","Resource":"*"},
                 {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"%s"}]}""".formatted(ROLE_B_ARN))));
-        assertRefused("not authorized to perform sts:AssumeRole", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertRefused("explicit deny in a service control policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
     }
 
     @Test
@@ -471,7 +473,7 @@ class RedshiftRoleAccessTest {
 
         when(iamService.findRole(ACCOUNT, "role-a2"))
                 .thenReturn(Optional.of(mockRole(roleA2, trustPrincipalPolicy(ACCOUNT))));
-        assertRefused("not authorized to perform sts:AssumeRole", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertRefused(NO_IDENTITY_ALLOW, chain, iamService, ACCOUNT, List.of(ROLE_ARN));
 
         when(iamService.resolvePrincipalContext(ROLE_ARN))
                 .thenReturn(CallerContext.of(List.of(allowAssumePolicy(roleA2))));
@@ -548,7 +550,7 @@ class RedshiftRoleAccessTest {
                 .terminalRoleArn());
 
         target.setTags(Map.of("sealed", "true"));
-        assertRefused("not authorized to perform sts:AssumeRole", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertRefused("explicit deny in an identity-based policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
     }
 
     @Test

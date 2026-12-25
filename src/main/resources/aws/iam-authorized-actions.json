@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -5400,6 +5400,9 @@
         }
       }
     }
+  },
+  "roleChains": {
+    "redshift": "sts:AssumeRole"
   },
   "loadBalancerLogDelivery": {
     "service": "logdelivery.elasticloadbalancing.amazonaws.com",

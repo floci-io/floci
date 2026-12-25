@@ -1707,6 +1707,12 @@ class IamAuthorizedActionsTest {
         assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
     }
 
+    @Test
+    void eachRoleOfARedshiftChainAssumesTheNextWithTheActionItsGuideAllows() {
+        assertEquals("sts:AssumeRole", IamAuthorizedActions.roleChainAction("redshift"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleChainAction("sqs"));
+    }
+
     // Catches: a table without what a scraper's managed exporter needs loaded, which would let every exporter read
     // whatever its filters select, or every serverless cluster keep a policy with kafka-cluster actions.
     @Test

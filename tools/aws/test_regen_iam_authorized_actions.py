@@ -1002,8 +1002,10 @@ def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_com
     assert r.companions([STS], SOURCE_IDENTITY, STS_REQUESTS) == {"sts": {"AssumeRole": [
         {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
          "callerPolicyWhenChained": True}]}}
-    # One STS document, with the anchors' action of STS beside AssumeRole's.
-    sts = {**STS, "Actions": STS["Actions"] + STS_BEARER["Actions"]}
+    # One STS document, with the anchors' action of STS beside AssumeRole's, which acts on a role.
+    actions = [{**action, "Resources": [{"Name": "role"}]} if action["Name"] == "AssumeRole" else action
+               for action in STS["Actions"]]
+    sts = {**STS, "Actions": actions + STS_BEARER["Actions"]}
     document = r.build([sts, *(service for service in ANCHOR_SERVICES if service["Name"] != "sts")], "a test", [],
                        source_identity=SOURCE_IDENTITY, requests=STS_REQUESTS)
     assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
@@ -3559,6 +3561,39 @@ def test_the_vendored_trusts_give_a_scrapers_request_for_its_target_role():
     found = r.resource_requests(REQUEST_DOCUMENTS, r.load_service_principal_grants())
     assert found["aps"]["scraper"] == {"action": "sts:AssumeRole",
                                        "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}
+
+
+def role_chain(policy: str = "sts:AssumeRole", trust: str = "sts:AssumeRole", conditions: dict | None = None) -> dict:
+    return {"roleChains": [{"service": "redshift", "page": "chaining", "policies": [
+        {"principals": [], "actions": [policy], "resources": ["arn:aws:iam::111122223333:role/RoleB"],
+         "conditions": {}}], "trusts": [
+        {"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": [trust], "resources": [],
+         "conditions": conditions or {}}]}]}
+
+
+def test_a_chain_of_roles_gives_the_action_each_assumes_the_next_with():
+    found = r.role_chains(REQUEST_DOCUMENTS, role_chain())
+    assert found == {"redshift": "sts:AssumeRole"}
+    assert r.role_chains(REQUEST_DOCUMENTS, None) == {}
+    assert r.role_chains(GRANT_DOCUMENTS, role_chain()) == {}
+    document = anchored()
+    document["roleChains"] = found
+    assert r.validate(document, []) == []
+    document["roleChains"] = {"redshift": "AssumeRole"}
+    assert any("roleChains" in problem for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("chain", [
+    role_chain(trust="sts:TagSession"), role_chain("sts:AssumeRoles", "sts:AssumeRoles"),
+    role_chain("ses:SendEmail", "ses:SendEmail"),
+    role_chain(conditions={"StringEquals": {"sts:ExternalId": "id"}})])
+def test_a_chain_of_roles_allowing_anything_but_one_unconditioned_action_on_a_role_fails(chain):
+    with pytest.raises(ValueError, match="chaining gives the roles of a chain"):
+        r.role_chains(REQUEST_DOCUMENTS, chain)
+
+
+def test_the_vendored_chain_gives_redshifts_hop():
+    assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == {"redshift": "sts:AssumeRole"}
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"

@@ -3,17 +3,17 @@ package io.floci.aws.services.redshift.proxy;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3ConditionKeys;
@@ -27,7 +27,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +42,8 @@ public final class RedshiftRoleAccess {
 
     private static final String SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501";
     private static final String SQLSTATE_INTERNAL = "XX000";
+    /** The action the policies Amazon Redshift's guide gives the roles of a chain allow each hop. */
+    private static final String CHAIN_HOP_ACTION = IamAuthorizedActions.roleChainAction("redshift");
     /** Amazon Redshift allows chaining up to 10 IAM roles in a single comma-separated {@code IAM_ROLE} value. */
     public static final int MAX_ROLE_CHAIN_LENGTH = 10;
 
@@ -215,60 +216,27 @@ public final class RedshiftRoleAccess {
         return new RoleSession(accessKeyId, secretAccessKey, sessionToken, terminalRoleArn);
     }
 
+    /**
+     * Has IAM decide the source role assuming the target one, as it decides any role a service has assume another. The
+     * proxy knows no Region the assumption is called in, so the request has no {@code aws:RequestedRegion}.
+     */
     private static void verifyChainHop(String sourceRoleArn, String targetRoleArn, IamService iamService) {
-        AwsArnUtils.Arn sourceArn = AwsArnUtils.parse(sourceRoleArn);
-        AwsArnUtils.Arn targetArn = AwsArnUtils.parse(targetRoleArn);
-        if (!sourceArn.partition().equals(targetArn.partition())) {
+        String refused = "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn + "': ";
+        if (!AwsArnUtils.parse(sourceRoleArn).partition().equals(AwsArnUtils.parse(targetRoleArn).partition())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn
-                            + "': cannot assume role across partitions", null);
+                    refused + "cannot assume role across partitions", null);
         }
-        Optional<IamRole> sourceRole = findRole(sourceRoleArn, iamService);
-        if (sourceRole.isEmpty()) {
-            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    "IAM Role '" + sourceRoleArn + "' could not be assumed: role does not exist", null);
-        }
-        Optional<IamRole> targetRole = findRole(targetRoleArn, iamService);
-        if (targetRole.isEmpty()) {
-            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    "IAM Role '" + targetRoleArn + "' could not be assumed: role does not exist", null);
-        }
-        // The caller and request context RoleAssumptionAuthorizer gives a role assuming another. The proxy knows no
-        // Region the assumption is called in, so the context has no aws:RequestedRegion.
-        CallerArns sourceCaller = RoleResourceAccessAuthorizer.serviceSession(sourceRole.get(), iamService);
-        Map<String, List<String>> assumeContext = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
-                IamConditionContextResolver.withGlobalContext(Map.of(), targetRoleArn, null,
-                        sourceArn.accountId(), targetArn.accountId()),
-                IamConditionContextResolver.resourceTagKeys(targetRoleArn, targetRole.get().getTags())));
-        sourceCaller.putPrincipalKeys(assumeContext);
-
-        AssumeRolePolicyEvaluator.TrustDecision trust = ROLE_TRUST_POLICY_EVALUATOR.decide(
-                targetRole.get().getAssumeRolePolicyDocument(), sourceCaller, sourceArn.accountId(), assumeContext);
-        if (trust != AssumeRolePolicyEvaluator.TrustDecision.ALLOW
-                && trust != AssumeRolePolicyEvaluator.TrustDecision.ALLOW_ACCOUNT) {
-            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn
-                            + "': trust policy does not allow sts:AssumeRole", null);
-        }
-
-        CallerContext sourceContext;
+        Optional<String> refusal;
         try {
-            sourceContext = iamService.resolvePrincipalContext(sourceRoleArn);
+            refusal = new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR)
+                    .refusal(sourceRoleArn, CHAIN_HOP_ACTION, targetRoleArn, null, Map.of());
         } catch (AwsException e) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    "IAM Role '" + sourceRoleArn + "' could not assume '" + targetRoleArn + "': " + e.getMessage(), e);
+                    refused + e.getMessage(), e);
         }
-        List<List<String>> sourceScps = iamService.effectiveScpLevels(sourceArn.accountId());
-        CallerContext cappedSource = sourceScps == null ? sourceContext : sourceContext.withScpLevels(sourceScps);
-        ResourcePolicyDecision trustDecision = trust == AssumeRolePolicyEvaluator.TrustDecision.ALLOW
-                ? ResourcePolicyDecision.ALLOW : ResourcePolicyDecision.ALLOW_ACCOUNT;
-        ResourceAccountRelationship relationship = sourceArn.accountId().equals(targetArn.accountId())
-                ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;
-        if (ROLE_POLICY_EVALUATOR.evaluateResolvedResourcePolicy(cappedSource, trustDecision, relationship,
-                "sts:AssumeRole", targetRoleArn, assumeContext) != IamPolicyEvaluator.Decision.ALLOW) {
+        if (refusal.isPresent()) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    "IAM Role '" + sourceRoleArn + "' is not authorized to perform sts:AssumeRole on '"
-                            + targetRoleArn + "'", null);
+                    refused + refusal.get(), null);
         }
     }
 

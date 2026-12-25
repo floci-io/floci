@@ -5271,6 +5271,27 @@ def resource_requests(documents: list[dict], source: dict | None) -> dict[str, d
     return {namespace: dict(sorted(types.items())) for namespace, types in sorted(found.items())}
 
 
+def role_chains(documents: list[dict], source: dict | None) -> dict[str, str]:
+    """The action each role of a chain a service takes assumes the next with, by the service, from the policy and the
+    trust its guide gives the two roles of a hop (`source`'s `roleChains`, `load_service_principal_grants`): Amazon
+    Redshift's RoleA has a policy allowing "sts:AssumeRole" on RoleB, which trusts RoleA for it. Every statement has to
+    allow the same one action, which the reference lists on a role, with no condition: a condition would be a key the
+    service gives the request, which this leaves out. A namespace the reference gives no document of gives none."""
+    by_name = {document.get("Name"): document for document in documents}
+    found = {}
+    for chain in (source or {}).get("roleChains") or []:
+        statements = chain["policies"] + chain["trusts"]
+        actions = {action for statement in statements for action in statement["actions"]}
+        if not {action.split(":", 1)[0] for action in actions} <= set(by_name):
+            continue
+        listed, types = _action_and_types(by_name, next(iter(actions))) if len(actions) == 1 else (None, None)
+        if listed is None or "role" not in types or any(statement["conditions"] for statement in statements):
+            raise ValueError(f"{chain['page']} gives the roles of a chain policies allowing {sorted(actions)}, not one "
+                             f"action the reference lists on a role with no condition")
+        found[chain["service"]] = next(iter(actions))
+    return dict(sorted(found.items()))
+
+
 def _stepfunctions_assumed_role(by_name: dict[str, dict], roles: list[dict]) -> dict:
     """The action Step Functions assumes a task's role with and the condition keys it gives it, from the trust policy
     each of the guide's pages gives such a role ("The `sts:ExternalId` field further controls who can assume the
@@ -6244,6 +6265,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
+        "roleChains": role_chains(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
@@ -6594,6 +6616,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for kind, request in types.items()):
             problems.append(f"resourceRequests {namespace} is not the request made for each resource type, with the "
                             f"condition keys holding that resource's ARN")
+    for service, action in (document.get("roleChains") or {}).items():
+        if not NAMESPACE_RE.match(service) or not ACTION_RE.match(str(action)):
+            problems.append(f"roleChains {service} is not the action each role of a chain assumes the next with")
     post = document.get("postObject")
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
@@ -7727,6 +7752,7 @@ def main(argv: list[str] | None = None) -> int:
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
+                    "roleChains": role_chains(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
