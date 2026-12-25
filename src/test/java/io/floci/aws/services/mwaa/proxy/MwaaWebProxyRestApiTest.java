@@ -1,10 +1,10 @@
 package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.AuthorizedValues;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;

@@ -1,7 +1,7 @@
 package io.floci.aws.services.docdb;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.core.docker.ContainerExec;
 
 final class DocDbTestShell {
     private DocDbTestShell() {}
