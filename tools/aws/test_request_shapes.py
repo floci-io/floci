@@ -956,3 +956,39 @@ def test_payment_cryptography_shapes_take_the_key_an_arn_only_member_names():
     assert doc["shapes"]["KeyArn"]["pattern"].endswith("key/[0-9a-zA-Z]{16,64}")
     assert "alias/" not in doc["shapes"]["KeyArn"]["pattern"]
     assert "alias/" in doc["shapes"]["KeyArnOrKeyAliasType"]["pattern"]
+
+
+WALKED = {
+    "Root": {"type": "structure", "members": {"Items": {"shape": "Items"}, "Tags": {"shape": "Tags"}}},
+    "Items": {"type": "list", "member": {"shape": "Root"}},
+    "Tags": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Value"}},
+    "Key": {"type": "string"},
+    "Value": {"type": "string"},
+    "Unused": {"type": "string"},
+}
+
+
+def test_referred_names_a_maps_keys_only_when_asked():
+    assert r.referred(WALKED["Root"]) == ["Items", "Tags"]
+    assert r.referred(WALKED["Items"]) == ["Root"]
+    assert r.referred(WALKED["Tags"]) == ["Value"]
+    assert r.referred(WALKED["Tags"], keys=True) == ["Key", "Value"]
+    assert r.referred(WALKED["Key"]) == []
+
+
+def test_reached_names_each_shape_once_through_a_cycle():
+    names = r.reached(["Root", "Root"], lambda name: r.referred(WALKED[name]))
+
+    assert sorted(names) == ["Items", "Root", "Tags", "Value"]
+
+
+def test_build_refuses_an_input_with_located_members_inside_another_shape():
+    shapes = {
+        "Outer": {"type": "structure", "members": {"Inner": {"shape": "Inner"}}},
+        "Inner": {"type": "structure", "members": {"Id": {"shape": "Text", "location": "uri"}}},
+        "Text": {"type": "string"},
+    }
+    operations = {"A": {"input": {"shape": "Outer"}}, "B": {"input": {"shape": "Inner"}}}
+
+    with pytest.raises(ValueError, match="Outer holds Inner"):
+        r.build({"operations": operations, "shapes": shapes}, "botocore", "generator")
