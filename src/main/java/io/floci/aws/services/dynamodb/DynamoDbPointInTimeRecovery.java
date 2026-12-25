@@ -33,7 +33,24 @@ import java.util.function.Supplier;
  */
 final class DynamoDbPointInTimeRecovery {
 
+    static final long DEFAULT_MAX_HISTORY_BYTES = 16L * 1024 * 1024;
+    static final long CHANGE_OVERHEAD_BYTES = 1024;
+
     record RestoreWindow(Instant earliest, Instant latest) {}
+
+    /** The requested time needs history that the history size cap already dropped. */
+    static final class HistoryUnavailableException extends RuntimeException {
+        private final Instant earliest;
+
+        HistoryUnavailableException(Instant earliest) {
+            super("point-in-time history is only available from " + earliest);
+            this.earliest = earliest;
+        }
+
+        Instant earliest() {
+            return earliest;
+        }
+    }
 
     /** {@code oldItem} or {@code newItem} is null when the item did not exist then. */
     record ItemChange(JsonNode oldItem, JsonNode newItem, Instant lastWrite) {}
@@ -42,6 +59,9 @@ final class DynamoDbPointInTimeRecovery {
     private static final class Changes {
         private final ArrayDeque<PointInTimeChange> list = new ArrayDeque<>();
         private long nextSequence;
+        private long bytes;
+        private Instant historyStart;
+        private int activeReaders;
         private boolean dropped;
         // itemsAt leaves out a change recorded after it read the list, so that change must fall after its time.
         private Instant notBefore = Instant.MIN;
@@ -49,14 +69,25 @@ final class DynamoDbPointInTimeRecovery {
 
     private final StorageBackend<String, PointInTimeChange> store;
     private final Duration latestLag;
+    private final long maxHistoryBytes;
     private final Clock clock;
     // Keyed like DynamoDbService.itemsByTable: "<account>/<region>::<table>".
     private final ConcurrentHashMap<String, Changes> changesByTable = new ConcurrentHashMap<>();
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
                                 Duration latestLag, Clock clock) {
+        this(store, defaultAccountId, latestLag, DEFAULT_MAX_HISTORY_BYTES, clock);
+    }
+
+    DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
+                                Duration latestLag, long maxHistoryBytes, Clock clock) {
+        if (maxHistoryBytes < 1) {
+            throw new IllegalArgumentException(
+                    "Point-in-time recovery keeps at least one byte of history, not " + maxHistoryBytes);
+        }
         this.store = store;
         this.latestLag = latestLag;
+        this.maxHistoryBytes = maxHistoryBytes;
         this.clock = clock;
         Map<String, PointInTimeChange> stored = new HashMap<>();
         if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
@@ -66,14 +97,30 @@ final class DynamoDbPointInTimeRecovery {
                 store.get(key).ifPresent(change -> stored.put(defaultAccountId + "/" + key, change));
             }
         }
+        Map<String, List<PointInTimeChange>> changesByScopedTable = new HashMap<>();
         stored.entrySet().stream()
                 .sorted(Comparator.comparingLong(entry -> entry.getValue().getSequence()))
-                .forEach(entry -> changesByTable
+                .forEach(entry -> changesByScopedTable
                         .computeIfAbsent(entry.getKey().substring(0, entry.getKey().lastIndexOf('#')),
-                                ignored -> new Changes())
-                        .list.add(entry.getValue()));
-        for (Changes changes : changesByTable.values()) {
+                                ignored -> new ArrayList<>())
+                        .add(entry.getValue()));
+        for (Map.Entry<String, List<PointInTimeChange>> entry : changesByScopedTable.entrySet()) {
+            String scopedKey = entry.getKey();
+            Changes changes = new Changes();
+            for (PointInTimeChange change : entry.getValue()) {
+                changes.list.addLast(change);
+                changes.bytes += changeSize(change);
+                changes.historyStart = laterNullable(changes.historyStart, change.getHistoryStartDateTime());
+            }
             changes.nextSequence = changes.list.getLast().getSequence() + 1;
+            String accountId = accountOf(scopedKey);
+            String storageKey = storageKeyOf(scopedKey);
+            List<PointInTimeChange> trimmed = new ArrayList<>();
+            collectTrimmed(changes, trimmed);
+            if (!trimmed.isEmpty()) {
+                persistTrimmed(accountId, storageKey, changes, trimmed);
+            }
+            changesByTable.put(scopedKey, changes);
         }
     }
 
@@ -138,19 +185,39 @@ final class DynamoDbPointInTimeRecovery {
             Instant now = later(clock.instant().truncatedTo(ChronoUnit.MILLIS), changes.notBefore);
             PointInTimeChange change = new PointInTimeChange(changes.nextSequence++, now, itemKey,
                     oldItem != null ? oldItem.deepCopy() : null);
-            changes.list.add(change);
-            put(accountId, storageKey, change);
+            changes.list.addLast(change);
+            changes.bytes += changeSize(change);
             Instant cutoff = now.minus(recoveryPeriod(table));
-            while (changes.list.getFirst().getTime().isBefore(cutoff)) {
-                delete(accountId, storageKey, changes.list.removeFirst());
+            List<PointInTimeChange> removed = new ArrayList<>();
+            while (changes.list.size() > 1 && changes.list.getFirst().getTime().isBefore(cutoff)) {
+                PointInTimeChange expired = changes.list.removeFirst();
+                changes.bytes -= changeSize(expired);
+                removed.add(expired);
             }
+            if (changes.activeReaders == 0) {
+                collectTrimmed(changes, removed);
+            }
+            persistTrimmed(accountId, storageKey, changes, removed);
         }
     }
 
-    /** AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. */
-    RestoreWindow window(TableDefinition table) {
+    RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
+        Changes changes = changesByTable.get(key(accountId, storageKey));
+        Instant historyStart = null;
+        if (changes != null) {
+            synchronized (changes) {
+                historyStart = changes.historyStart;
+            }
+        }
+        return window(table, historyStart);
+    }
+
+    private RestoreWindow window(TableDefinition table, Instant historyStart) {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
+        if (historyStart != null) {
+            earliest = later(earliest, historyStart);
+        }
         return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
     }
 
@@ -167,36 +234,48 @@ final class DynamoDbPointInTimeRecovery {
         Set<String> undone = new HashSet<>();
         Set<String> written = new HashSet<>();
         long seen;
-        synchronized (changes) {
-            seen = changes.nextSequence;
-            changes.notBefore = later(changes.notBefore, time.truncatedTo(ChronoUnit.MILLIS).plusMillis(1));
-            for (PointInTimeChange change : changes.list) {
-                String itemKey = change.getItemKey();
-                if (!change.getTime().isAfter(time)) {
-                    written.add(itemKey);
-                    continue;
+        boolean reading = false;
+        try {
+            synchronized (changes) {
+                if (changes.historyStart != null && time.isBefore(changes.historyStart)) {
+                    throw new HistoryUnavailableException(changes.historyStart);
                 }
-                if (!undone.add(itemKey)) {
-                    continue;
+                changes.activeReaders++;
+                reading = true;
+                seen = changes.nextSequence;
+                changes.notBefore = later(changes.notBefore, time.truncatedTo(ChronoUnit.MILLIS).plusMillis(1));
+                for (PointInTimeChange change : changes.list) {
+                    String itemKey = change.getItemKey();
+                    if (!change.getTime().isAfter(time)) {
+                        written.add(itemKey);
+                        continue;
+                    }
+                    if (!undone.add(itemKey)) {
+                        continue;
+                    }
+                    if (change.getOldItem() == null) {
+                        items.remove(itemKey);
+                    } else {
+                        items.put(itemKey, change.getOldItem());
+                    }
                 }
-                if (change.getOldItem() == null) {
+            }
+            written.removeAll(undone);
+            ValuesBefore valuesBefore = new ValuesBefore(changes, seen, liveItems);
+            for (String itemKey : written) {
+                JsonNode item = underItemLock.apply(itemKey, () -> valuesBefore.of(itemKey));
+                if (item == null) {
                     items.remove(itemKey);
                 } else {
-                    items.put(itemKey, change.getOldItem());
+                    items.put(itemKey, item);
                 }
             }
-        }
-        written.removeAll(undone);
-        ValuesBefore valuesBefore = new ValuesBefore(changes, seen, liveItems);
-        for (String itemKey : written) {
-            JsonNode item = underItemLock.apply(itemKey, () -> valuesBefore.of(itemKey));
-            if (item == null) {
-                items.remove(itemKey);
-            } else {
-                items.put(itemKey, item);
+            return new ArrayList<>(items.values());
+        } finally {
+            if (reading) {
+                endRead(accountId, storageKey, changes);
             }
         }
-        return new ArrayList<>(items.values());
     }
 
     /**
@@ -215,31 +294,43 @@ final class DynamoDbPointInTimeRecovery {
         Map<String, Instant> lastWrites = new HashMap<>();
         Map<String, JsonNode> after = new HashMap<>();
         long seen;
-        synchronized (changes) {
-            seen = changes.nextSequence;
-            for (PointInTimeChange change : changes.list) {
-                String itemKey = change.getItemKey();
-                if (change.getTime().isBefore(from)) {
-                    continue;
+        boolean reading = false;
+        try {
+            synchronized (changes) {
+                if (changes.historyStart != null && from.isBefore(changes.historyStart)) {
+                    throw new HistoryUnavailableException(changes.historyStart);
                 }
-                if (change.getTime().isBefore(to)) {
-                    if (!before.containsKey(itemKey)) {
-                        before.put(itemKey, change.getOldItem());
+                changes.activeReaders++;
+                reading = true;
+                seen = changes.nextSequence;
+                for (PointInTimeChange change : changes.list) {
+                    String itemKey = change.getItemKey();
+                    if (change.getTime().isBefore(from)) {
+                        continue;
                     }
-                    lastWrites.put(itemKey, change.getTime());
-                } else if (before.containsKey(itemKey) && !after.containsKey(itemKey)) {
-                    after.put(itemKey, change.getOldItem());
+                    if (change.getTime().isBefore(to)) {
+                        if (!before.containsKey(itemKey)) {
+                            before.put(itemKey, change.getOldItem());
+                        }
+                        lastWrites.put(itemKey, change.getTime());
+                    } else if (before.containsKey(itemKey) && !after.containsKey(itemKey)) {
+                        after.put(itemKey, change.getOldItem());
+                    }
                 }
             }
+            List<ItemChange> result = new ArrayList<>();
+            ValuesBefore valuesBefore = new ValuesBefore(changes, seen, liveItems);
+            before.forEach((itemKey, oldItem) -> {
+                JsonNode newItem = after.containsKey(itemKey) ? after.get(itemKey)
+                        : underItemLock.apply(itemKey, () -> valuesBefore.of(itemKey));
+                result.add(new ItemChange(oldItem, newItem, lastWrites.get(itemKey)));
+            });
+            return result;
+        } finally {
+            if (reading) {
+                endRead(accountId, storageKey, changes);
+            }
         }
-        List<ItemChange> result = new ArrayList<>();
-        ValuesBefore valuesBefore = new ValuesBefore(changes, seen, liveItems);
-        before.forEach((itemKey, oldItem) -> {
-            JsonNode newItem = after.containsKey(itemKey) ? after.get(itemKey)
-                    : underItemLock.apply(itemKey, () -> valuesBefore.of(itemKey));
-            result.add(new ItemChange(oldItem, newItem, lastWrites.get(itemKey)));
-        });
-        return result;
     }
 
     /** The value that the first change of each item from sequence {@code since} replaced, or the live item. */
@@ -297,6 +388,64 @@ final class DynamoDbPointInTimeRecovery {
 
     private static Duration recoveryPeriod(TableDefinition table) {
         return Duration.ofDays(table.getPointInTimeRecoveryRecoveryPeriodInDays());
+    }
+
+    /** Collects the oldest changes until the history fits the cap, keeping at least one change. */
+    private void collectTrimmed(Changes changes, List<PointInTimeChange> trimmed) {
+        while (changes.bytes > maxHistoryBytes && changes.list.size() > 1) {
+            PointInTimeChange oldest = changes.list.removeFirst();
+            changes.bytes -= changeSize(oldest);
+            changes.historyStart = laterNullable(changes.historyStart, oldest.getTime().plusMillis(1));
+            trimmed.add(oldest);
+        }
+    }
+
+    /** Saves the new bound before deleting changes, so a reload never advertises missing history. */
+    private void persistTrimmed(String accountId, String storageKey, Changes changes,
+                                List<PointInTimeChange> trimmed) {
+        PointInTimeChange newest = changes.list.getLast();
+        if (changes.historyStart != null) {
+            newest.setHistoryStartDateTime(changes.historyStart);
+        }
+        put(accountId, storageKey, newest);
+        for (PointInTimeChange dropped : trimmed) {
+            delete(accountId, storageKey, dropped);
+        }
+    }
+
+    private void endRead(String accountId, String storageKey, Changes changes) {
+        synchronized (changes) {
+            if (--changes.activeReaders > 0 || changes.dropped) {
+                return;
+            }
+            List<PointInTimeChange> trimmed = new ArrayList<>();
+            collectTrimmed(changes, trimmed);
+            if (!trimmed.isEmpty()) {
+                persistTrimmed(accountId, storageKey, changes, trimmed);
+            }
+        }
+    }
+
+    private static long changeSize(PointInTimeChange change) {
+        return DynamoDbItemSize.calculateItemSize(change.getOldItem()) + CHANGE_OVERHEAD_BYTES;
+    }
+
+    private static Instant laterNullable(Instant a, Instant b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return later(a, b);
+    }
+
+    private static String accountOf(String scopedKey) {
+        return scopedKey.substring(0, scopedKey.indexOf('/'));
+    }
+
+    private static String storageKeyOf(String scopedKey) {
+        return scopedKey.substring(scopedKey.indexOf('/') + 1);
     }
 
     private static Instant later(Instant a, Instant b) {
