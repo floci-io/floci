@@ -2595,20 +2595,10 @@ public class IamConditionContextResolver {
      * One condition context per target after the first, for the EC2 actions that accept several
      * resource ids in one request. An untagged target yields an empty context rather than none,
      * so a policy scoped through {@code aws:ResourceTag} fails to match it. Requests naming a
-     * single target get an empty list. Single-item DynamoDB writes also use separate contexts
-     * for distinct return modes, so every requested output must be authorized on the same resource.
+     * single target get an empty list.
      */
     public List<Map<String, List<String>>> resolveRemainingTargets(String credentialScope, String action,
                                                                    ContainerRequestContext ctx) {
-        if ("dynamodb".equals(credentialScope)) {
-            JsonNode body = bufferedJsonBody(ctx);
-            if (DynamoDbConditionKeys.returnValues(action, body).size() < 2) {
-                return List.of();
-            }
-            List<Map<String, List<String>>> contexts = DynamoDbConditionKeys.perReturnMode(action, body,
-                    dynamoDbConditionContext(action, ctx));
-            return contexts.subList(1, contexts.size());
-        }
         if (!"ec2".equals(credentialScope)) {
             return List.of();
         }
@@ -3241,10 +3231,7 @@ public class IamConditionContextResolver {
             return dynamoDbBatchConditionContext(action, ctx, null);
         }
         TableDefinition table = describeTargetTable(targetTableName(body));
-        DynamoDbConditionKeys.Result keys = dynamoDbKeys(action, body, table, ctx);
-
-        Map<String, List<String>> conditions = DynamoDbConditionKeys.perReturnMode(action, body, keys.conditionKeys())
-                .getFirst();
+        Map<String, List<String>> conditions = dynamoDbKeys(action, body, table, ctx).conditionKeys();
         return conditions.isEmpty() ? null : new LinkedHashMap<>(conditions);
     }
 
@@ -3334,8 +3321,9 @@ public class IamConditionContextResolver {
      * {@link #resolveRemainingTargets}): the keys the request condition key table reads
      * ({@link #requestConditions(String, SentRequest, String, String)}), such as {@code sns:Protocol}, and DynamoDB's
      * own, which a table's partition key decides ({@code dynamodb:LeadingKeys}), with {@code dynamodb:Attributes},
-     * {@code dynamodb:Select} and {@code dynamodb:ReturnValues}: one set for each return mode a write asks for, and a
-     * batch's those of its entries for the table {@code resource} names. The table is found in {@code region} of
+     * {@code dynamodb:Select} and those the generated table reads from one member of the request, such as
+     * {@code dynamodb:ReturnValues}, and a batch's those of its entries for the table {@code resource} names, each
+     * sharing the batch's other members. The table is found in {@code region} of
      * {@code accountId}, the caller's. A request whose entries AWS authorizes one by one gives a set for each entry
      * ({@link #entryConditions}). One empty set when the request gives none.
      */
@@ -3349,7 +3337,7 @@ public class IamConditionContextResolver {
                     ? batchEntryContexts(body, AwsArnUtils.isArn(resource) ? resource : null,
                             (entry, reference) -> DynamoDbConditionKeys.extract(action, entry,
                                     describeTable(reference, region, accountId)))
-                    : DynamoDbConditionKeys.perReturnMode(action, body, DynamoDbConditionKeys.extract(action, body,
+                    : List.of(DynamoDbConditionKeys.extract(action, body,
                             describeTable(targetTableName(body), region, accountId)).conditionKeys());
         }
         List<Map<String, List<String>>> contexts = new ArrayList<>();

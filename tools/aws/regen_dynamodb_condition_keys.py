@@ -4,9 +4,17 @@
 AWS Service Reference supplies every action's condition keys and resource types. Pinned
 botocore supplies request paths; semantic condition keys (LeadingKeys, Attributes, Select)
 are derived from the corresponding request members rather than a member named after the key.
+A key AWS's emulator of DynamoDB gives from one member of an operation's request, for the
+action the operation is authorized as, is read from that member (`requestValues`), the
+member's value, or the default the emulator gives it where the request names none
+(tools/aws/fetch_dynamodb_request_keys.py vendors which: `dynamodb:ReturnValues` from
+PutItem's, UpdateItem's and DeleteItem's `ReturnValues`, `NONE` where it is left out, and
+`dynamodb:ReturnConsumedCapacity` from each item operation's `ReturnConsumedCapacity`), for
+a key the Service Reference gives that action. A member the emulator passes for an action
+of another name (a transaction's item) is not read here.
 --check re-derives members offline; --verify compares the complete action/key and
-action/resource type mappings with AWS, including newly added keys. --source permits a
-saved reference document.
+action/resource type mappings with AWS, including newly added keys, and the vendored
+emulator reading with the emulator. --source permits a saved reference document.
 """
 from __future__ import annotations
 
@@ -16,11 +24,13 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import fetch_dynamodb_request_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
 OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/dynamodb-condition-keys.json"
 URL = "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json"
+REQUEST_KEYS = fetch_dynamodb_request_keys.OUTPUT
 # These keys describe values derived from request structures, not scalar members.
 DERIVED = {
     "Attributes": {"Key", "Keys", "Item", "AttributesToGet", "ProjectionExpression",
@@ -75,6 +85,31 @@ def request_members(model, keys):
     return result
 
 
+def request_values(model, keys, source):
+    """Each key of each operation the vendored emulator reading gives from a member of its request for the action
+    named as the operation: the member, and the default the key takes where the request names none."""
+    values = {}
+    for handler in source["handlers"]:
+        operation = handler["operation"]
+        members = model["shapes"][model["operations"][operation]["input"]["shape"]]["members"]
+        for call in handler["calls"]:
+            if call.get("action") != f"dynamodb:{operation}" or "member" not in call:
+                continue
+            method = source["methods"][call["method"]]
+            if method["key"] not in keys.get(call["action"], []):
+                continue
+            if call["member"] not in members:
+                raise ValueError(f"{operation}'s request has no member {call['member']}, which the emulator passes "
+                                 f"for {method['key']}")
+            if method["key"] in values.get(operation, {}):
+                raise ValueError(f"the emulator passes {operation} two values for {method['key']}")
+            entry = {"member": call["member"]}
+            if "default" in method:
+                entry["default"] = method["default"]
+            values.setdefault(operation, {})[method["key"]] = entry
+    return {operation: dict(sorted(entries.items())) for operation, entries in sorted(values.items())}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -89,6 +124,9 @@ def main(argv=None):
         if (document["members"] != expected
                 or document["attributesToGetMinimum"] != model["shapes"]["AttributeNameList"]["min"]):
             raise ValueError("DynamoDB condition request members differ from pinned botocore")
+        source = json.loads(REQUEST_KEYS.read_text())
+        if document["requestValues"] != request_values(model, document["actions"], source):
+            raise ValueError("DynamoDB condition request values differ from the vendored emulator reading")
     else:
         if args.source:
             reference = json.loads(args.source.read_text())
@@ -101,11 +139,15 @@ def main(argv=None):
             document = json.loads(OUTPUT.read_text())
             if document["actions"] != keys or document["resourceTypes"] != types:
                 raise ValueError("DynamoDB condition actions differ from AWS Service Reference")
+            if fetch_dynamodb_request_keys.stale(json.loads(REQUEST_KEYS.read_text()),
+                                                 fetch_dynamodb_request_keys.read_all()):
+                raise ValueError("tools/aws/sources/dynamodb-request-keys.json differs from AWS's emulator of DynamoDB")
         else:
             data, provenance = resolve_botocore_data(args.botocore_data)
             model = load_model(latest_model_dir(data, "dynamodb"))
             document = {"source": URL, "botocore": provenance, "actions": keys, "resourceTypes": types,
                         "members": request_members(model, keys),
+                        "requestValues": request_values(model, keys, json.loads(REQUEST_KEYS.read_text())),
                         "attributesToGetMinimum": model["shapes"]["AttributeNameList"]["min"]}
             OUTPUT.write_text(json.dumps(document, indent=2) + "\n")
     return 0

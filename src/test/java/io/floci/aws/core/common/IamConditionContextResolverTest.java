@@ -2749,42 +2749,76 @@ class IamConditionContextResolverTest {
         }
     }
 
+    /**
+     * A single-item write is checked once, with the {@code dynamodb:ReturnValues} its {@code ReturnValues} names or
+     * {@code NONE}: its {@code ReturnValuesOnConditionCheckFailure} gives the key no value, as AWS's emulator of
+     * DynamoDB reads the request.
+     */
     @Test
-    void requestedReturnModesUseSeparateCompleteContextsWithoutNoneOrDuplicates() {
+    void aSingleItemWriteIsCheckedOnceWithItsReturnValuesAlone() {
         when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(fgacTable()));
-        Map<String, List<String>> cases = Map.of(
-                "", List.of("NONE"),
-                ",\"ReturnValues\":null,\"ReturnValuesOnConditionCheckFailure\":null", List.of("NONE"),
-                ",\"ReturnValues\":\"NONE\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"", List.of("ALL_OLD"),
-                ",\"ReturnValues\":\"ALL_OLD\",\"ReturnValuesOnConditionCheckFailure\":\"NONE\"", List.of("ALL_OLD"),
-                ",\"ReturnValues\":\"ALL_OLD\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"", List.of("ALL_OLD"),
-                ",\"ReturnValues\":\"UPDATED_NEW\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"",
-                List.of("UPDATED_NEW", "ALL_OLD"));
-        for (Map.Entry<String, List<String>> entry : cases.entrySet()) {
+        Map<String, String> cases = Map.of(
+                "", "NONE",
+                ",\"ReturnValues\":null,\"ReturnValuesOnConditionCheckFailure\":null", "NONE",
+                ",\"ReturnValues\":\"NONE\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"", "NONE",
+                ",\"ReturnValues\":\"ALL_OLD\",\"ReturnValuesOnConditionCheckFailure\":\"NONE\"", "ALL_OLD",
+                ",\"ReturnValues\":\"UPDATED_NEW\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"", "UPDATED_NEW");
+        for (Map.Entry<String, String> entry : cases.entrySet()) {
             ContainerRequestContext request = mock(ContainerRequestContext.class);
             when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
                     "{\"TableName\":\"FgacTable\",\"Key\":{\"PK\":{\"S\":\"USER_alice\"}}"
                             + entry.getKey() + "}"));
             Map<String, List<String>> primary = resolver.resolve("dynamodb", "dynamodb:UpdateItem", request);
-            List<Map<String, List<String>>> remaining =
-                    resolver.resolveRemainingTargets("dynamodb", "dynamodb:UpdateItem", request);
-            assertEquals(List.of(entry.getValue().getFirst()), primary.get("dynamodb:ReturnValues"));
-            assertEquals(entry.getValue().size() - 1, remaining.size());
+            assertEquals(List.of(entry.getValue()), primary.get("dynamodb:ReturnValues"), entry.getKey());
             assertEquals(List.of("USER_alice"), primary.get("dynamodb:LeadingKeys"));
-            for (int i = 0; i < remaining.size(); i++) {
-                assertEquals(List.of(entry.getValue().get(i + 1)), remaining.get(i).get("dynamodb:ReturnValues"));
-                assertEquals(primary.get("dynamodb:LeadingKeys"), remaining.get(i).get("dynamodb:LeadingKeys"));
-                assertEquals(primary.get("dynamodb:Attributes"), remaining.get(i).get("dynamodb:Attributes"));
-            }
+            assertEquals(List.of(), resolver.resolveRemainingTargets("dynamodb", "dynamodb:UpdateItem", request));
         }
     }
 
     /**
-     * A JSON request sent as a role gives its check the sets a direct request's do: one for each return mode a write
-     * asks for, each with the item's leading keys, its table found in the Region given.
+     * {@code dynamodb:ReturnConsumedCapacity} holds the {@code ReturnConsumedCapacity} an item operation names, as
+     * given, and is absent where it names none; a batch's is its every table's, and a transaction's is not its items'.
      */
     @Test
-    void aJsonRequestGivesASetOfKeysForEachReturnMode() {
+    void returnConsumedCapacityIsTheMemberAsGivenAndAbsentWithout() {
+        for (String action : List.of("GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "Scan")) {
+            for (String value : List.of("TOTAL", "INDEXES", "NONE")) {
+                ContainerRequestContext request = mock(ContainerRequestContext.class);
+                when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                        "{\"ReturnConsumedCapacity\":\"" + value + "\"}"));
+                assertEquals(List.of(value), resolver.resolve("dynamodb", "dynamodb:" + action, request)
+                        .get("dynamodb:ReturnConsumedCapacity"), action);
+            }
+            ContainerRequestContext request = mock(ContainerRequestContext.class);
+            when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{}"));
+            Map<String, List<String>> context = resolver.resolve("dynamodb", "dynamodb:" + action, request);
+            assertFalse(context != null && context.containsKey("dynamodb:ReturnConsumedCapacity"), action);
+        }
+        when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(fgacTable()));
+        JsonNode batch = json("{\"RequestItems\":{\"FgacTable\":{\"Keys\":[{\"PK\":{\"S\":\"USER_alice\"}}]}},"
+                + "\"ReturnConsumedCapacity\":\"TOTAL\"}");
+        assertEquals(List.of(List.of("TOTAL")), resolver.requestContexts("dynamodb:BatchGetItem",
+                        SentRequest.json(batch), "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1",
+                        "000000000000").stream().map(context -> context.get("dynamodb:ReturnConsumedCapacity"))
+                .toList());
+        ContainerRequestContext transaction = mock(ContainerRequestContext.class);
+        JsonNode body = json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"FgacTable\","
+                + "\"Item\":{\"PK\":{\"S\":\"USER_alice\"}}}}],\"ReturnConsumedCapacity\":\"TOTAL\"}");
+        when(transaction.getProperty("floci.bufferedJsonBody")).thenReturn(body);
+        Map<String, List<String>> part = resolver.resolvePart("dynamodb", "dynamodb:PutItem",
+                "dynamodb:TransactWriteItems", transaction, body.path("TransactItems").path(0).path("Put"),
+                "us-east-1");
+        assertFalse(part.containsKey("dynamodb:ReturnConsumedCapacity"));
+        assertFalse(part.containsKey("dynamodb:ReturnValues"));
+    }
+
+    /**
+     * A JSON request sent as a role gives its check the set a direct request's does: a write's
+     * {@code dynamodb:ReturnValues} from its {@code ReturnValues} alone, with the item's leading keys, its table found
+     * in the Region given.
+     */
+    @Test
+    void aJsonRequestGivesTheSetOfKeysOfItsReturnValues() {
         when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(fgacTable()));
         JsonNode update = json("{\"TableName\":\"FgacTable\",\"Key\":{\"PK\":{\"S\":\"USER_alice\"}},"
                 + "\"ReturnValues\":\"UPDATED_NEW\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"}");
@@ -2793,7 +2827,7 @@ class IamConditionContextResolverTest {
                 SentRequest.json(update), "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1",
                 "000000000000");
 
-        assertEquals(List.of(List.of("UPDATED_NEW"), List.of("ALL_OLD")),
+        assertEquals(List.of(List.of("UPDATED_NEW")),
                 contexts.stream().map(context -> context.get("dynamodb:ReturnValues")).toList());
         contexts.forEach(context -> assertEquals(List.of("USER_alice"), context.get("dynamodb:LeadingKeys")));
     }

@@ -255,21 +255,31 @@ class TaskPermissionsTest {
     }
 
     /**
-     * A write asking for two return modes is checked once per mode, as a direct request is, so a policy refusing the
-     * mode returned on a failed condition refuses the task.
+     * A write is checked once, as a direct request is, with the return values its {@code ReturnValues} names: its
+     * {@code ReturnValuesOnConditionCheckFailure} gives the key no value.
      */
     @ParameterizedTest
     @ValueSource(strings = {"dynamodb:updateItem", "aws-sdk:dynamodb:updateItem"})
-    void aWriteWithTwoReturnModesIsCheckedForEach(String resource) throws Exception {
+    void aWriteIsCheckedOnceWithItsReturnValuesAlone(String resource) throws Exception {
         List<Permission> permissions = dynamoDbPermissions(resource, """
                 {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"UpdateExpression":"SET total = :t",
                  "ExpressionAttributeValues":{":t":{"N":"1"}},"ReturnValues":"UPDATED_NEW",
                  "ReturnValuesOnConditionCheckFailure":"ALL_OLD"}""");
 
-        assertEquals(List.of(List.of("UPDATED_NEW"), List.of("ALL_OLD")),
+        assertEquals(List.of(List.of("UPDATED_NEW")),
                 permissions.stream().map(permission -> permission.conditionKeys().get("dynamodb:ReturnValues")).toList());
-        assertEquals(List.of(table("orders"), table("orders")),
-                permissions.stream().map(Permission::resourceArn).toList());
+        assertEquals(List.of(table("orders")), permissions.stream().map(Permission::resourceArn).toList());
+    }
+
+    /** A task's item request offers the capacity report it asks for, as a direct one does, and none without one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"dynamodb:getItem", "aws-sdk:dynamodb:getItem"})
+    void anItemRequestOffersTheCapacityReportItAsksFor(String resource) throws Exception {
+        assertEquals(List.of("INDEXES"), dynamoDbPermissions(resource, """
+                {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"ReturnConsumedCapacity":"INDEXES"}""")
+                .getFirst().conditionKeys().get("dynamodb:ReturnConsumedCapacity"));
+        assertFalse(dynamoDbPermissions(resource, "{\"TableName\":\"orders\",\"Key\":{\"pk\":{\"S\":\"o-1\"}}}")
+                .getFirst().conditionKeys().containsKey("dynamodb:ReturnConsumedCapacity"));
     }
 
     /** A table DynamoDB does not have has no partition key to read, so the request offers no leading key. */

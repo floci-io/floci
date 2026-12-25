@@ -53,6 +53,15 @@ table of that name, the one DynamoDB acts on.
   as each read and write action the
   [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)
   allow beside it: `dynamodb:PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `Scan` and `BatchWriteItem`.
+- `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
+  [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
+  gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB
+  condition key table records it: `ReturnValues` on a `PutItem`, `UpdateItem` or `DeleteItem`, `NONE` when the
+  request leaves it out, and `ReturnConsumedCapacity` on a `GetItem`, `BatchGetItem`, `BatchWriteItem`, `PutItem`,
+  `UpdateItem`, `DeleteItem`, `Query` or `Scan`, absent when the request leaves it out. A single-item write's
+  `ReturnValuesOnConditionCheckFailure` gives neither, and neither does a 2011-12-05 request. The items of a
+  transaction and the statements of a PartiQL request keep the keys described above; the transaction's
+  `ReturnConsumedCapacity` is not given to its items.
 
 ## Supported Actions
 

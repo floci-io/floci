@@ -1,6 +1,6 @@
 {
   "source": "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json",
-  "botocore": "botocore 1.45.5 (local/aws/botocore)",
+  "botocore": "botocore 1.45.5 (installed package)",
   "actions": {
     "dynamodb:AssociateTableReplica": [
       "aws:ResourceTag/${TagKey}"
@@ -1421,6 +1421,60 @@
       "dynamodb:ReturnConsumedCapacity": [],
       "dynamodb:ReturnValues": [],
       "dynamodb:Select": []
+    }
+  },
+  "requestValues": {
+    "BatchGetItem": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
+    },
+    "BatchWriteItem": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
+    },
+    "DeleteItem": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      },
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValues",
+        "default": "NONE"
+      }
+    },
+    "GetItem": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
+    },
+    "PutItem": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      },
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValues",
+        "default": "NONE"
+      }
+    },
+    "Query": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
+    },
+    "Scan": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
+    },
+    "UpdateItem": {
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      },
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValues",
+        "default": "NONE"
+      }
     }
   },
   "attributesToGetMinimum": 1

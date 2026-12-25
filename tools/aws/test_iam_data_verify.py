@@ -321,6 +321,10 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("iam-authorized-actions-verify", calls)
 
+    def test_the_dynamodb_condition_keys_check_covers_the_emulator_source_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_dynamodb_condition_keys", "dynamodb-condition-keys",
+                                                 "fetch_dynamodb_request_keys")
+
     def test_the_kms_request_shapes_check_covers_the_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_kms_shapes", "kms-request-shapes",
                                                  "fetch_kms_parameter_windows")
