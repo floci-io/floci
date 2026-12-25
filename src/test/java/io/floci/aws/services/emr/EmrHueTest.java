@@ -1,0 +1,181 @@
+package io.floci.aws.services.emr;
+
+import io.floci.aws.core.common.JacksonConfig;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class EmrHueTest {
+
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+
+    @Test
+    void flocisIniPointsHueAtTheClustersHdfsAndYarnOnThePrimaryNodeWithASigningKeyOfItsOwn() {
+        assertEquals("""
+                [desktop]
+                secret_key=k3y
+                http_host=0.0.0.0
+                http_port=8888
+                [hadoop]
+                [[hdfs_clusters]]
+                [[[default]]]
+                fs_defaultfs=hdfs://ip-10-0-0-1.ec2.internal:8020
+                webhdfs_url=http://ip-10-0-0-1.ec2.internal:9870/webhdfs/v1
+                [[yarn_clusters]]
+                [[[default]]]
+                resourcemanager_host=ip-10-0-0-1.ec2.internal
+                resourcemanager_api_url=http://ip-10-0-0-1.ec2.internal:8088
+                proxy_api_url=http://ip-10-0-0-1.ec2.internal:8088
+                history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
+                spark_history_server_url=http://ip-10-0-0-1.ec2.internal:18080
+                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", true));
+        // No Spark History Server where the cluster runs none.
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false)
+                .endsWith("history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888\n"));
+    }
+
+    @Test
+    void aClustersHueIniIsTheSectionsItsNestedClassificationsNameAsTheReleaseGuidesExamplesNestThem() {
+        // "Using Hue with a remote database in Amazon RDS".
+        EmrHue.Section database = hueIni("""
+                [{"Classification": "hue-ini", "Properties": {}, "Configurations": [{"Classification": "desktop",
+                  "Properties": {}, "Configurations": [{"Classification": "database", "Properties": {"name": "dbname",
+                  "user": "username", "password": "password", "host": "RDS instance hostname", "port": "3306",
+                  "engine": "mysql"}, "Configurations": []}]}]}]""");
+        assertEquals("""
+                [desktop]
+                [[database]]
+                name=dbname
+                user=username
+                password=password
+                host=RDS instance hostname
+                port=3306
+                engine=mysql
+                """, EmrHue.clusterIni(database));
+        // "Configure Hue for LDAP users": a section's own properties before its subsections, which Hue's ini format
+        // would otherwise read them in, and a base DN's commas in quotes, as Hue's hue.ini writes one.
+        EmrHue.Section ldap = hueIni("""
+                [{"Classification": "hue-ini", "Configurations": [{"Classification": "desktop", "Properties": {},
+                  "Configurations": [{"Classification": "ldap", "Properties": {}, "Configurations": [
+                    {"Classification": "ldap_servers", "Properties": {}, "Configurations": [
+                      {"Classification": "yourcompany", "Properties": {"base_dn": "DC=yourcompany,DC=hue,DC=com",
+                        "ldap_url": "ldap://ldapurl", "search_bind_authentication": "true"}}]}]},
+                    {"Classification": "auth", "Properties": {"backend": "desktop.auth.backend.LdapBackend"}}],
+                  "Properties": {"time_zone": "UTC"}}]}]""");
+        assertEquals("""
+                [desktop]
+                time_zone=UTC
+                [[ldap]]
+                [[[ldap_servers]]]
+                [[[[yourcompany]]]]
+                base_dn="DC=yourcompany,DC=hue,DC=com"
+                ldap_url=ldap://ldapurl
+                search_bind_authentication=true
+                [[auth]]
+                backend=desktop.auth.backend.LdapBackend
+                """, EmrHue.clusterIni(ldap));
+    }
+
+    @Test
+    void aLaterHueIniConfigurationWinsAndAValueOfMoreThanOneLineGoesInTripleQuotes() {
+        EmrHue.Section merged = hueIni("""
+                [{"Classification": "hue-ini", "Configurations": [{"Classification": "desktop",
+                  "Properties": {"time_zone": "UTC", "http_port": "8889"}}]},
+                 {"Classification": "core-site", "Properties": {"fs.trash.interval": "60"}},
+                 {"Classification": "hue-ini", "Properties": {"top": "1"}, "Configurations": [
+                   {"Classification": "desktop", "Properties": {"time_zone": "Europe/Paris",
+                    "banner_top_html": "<b>one</b>\\n<i>two</i>"}},
+                   {"Classification": "notebook", "Properties": {"show_notebooks": "true"}}]}]""");
+
+        assertEquals("""
+                top=1
+                [desktop]
+                time_zone=Europe/Paris
+                http_port=8889
+                banner_top_html='''<b>one</b>
+                <i>two</i>'''
+                [notebook]
+                show_notebooks=true
+                """, EmrHue.clusterIni(merged));
+        assertEquals(8889, EmrHue.port(merged));
+    }
+
+    @Test
+    void aValueHuesConfigObjWouldReadAsAListACommentOrLessIsQuotedAsConfigObjQuotesIt() {
+        // A # starts a comment and a comma makes a list where a value is not quoted, and quotes or spaces at either end
+        // are dropped; a value with a line break or both quotes needs triple quotes.
+        EmrHue.Section values = hueIni("""
+                [{"Classification": "hue-ini", "Configurations": [{"Classification": "desktop", "Configurations": [
+                  {"Classification": "database", "Properties": {"password": "ab#cd", "options": "a,b",
+                    "quoted": "say \\"hi\\", ok", "apostrophe": "it's", "padded": " lead", "empty": "",
+                    "both": "it's \\"x\\"", "engine": "mysql"}}]}]}]""");
+
+        assertEquals("""
+                [desktop]
+                [[database]]
+                password="ab#cd"
+                options="a,b"
+                quoted='say "hi", ok'
+                apostrophe=it's
+                padded=" lead"
+                empty=""
+                both='''it's "x"'''
+                engine=mysql
+                """, EmrHue.clusterIni(values));
+    }
+
+    @Test
+    void huesPortIsItsHueIniDesktopHttpPortOrHuesOwn() {
+        assertEquals(8888, EmrHue.port(hueIni("[]")));
+        assertEquals(8888, EmrHue.port(hueIni("""
+                [{"Classification": "hue-ini", "Properties": {"http_port": "9999"}}]""")));
+        assertEquals(18888, EmrHue.port(hueIni("""
+                [{"Classification": "hue-ini", "Configurations": [{"Classification": "desktop",
+                  "Properties": {"http_port": " 18888 "}}]}]""")));
+        for (String notAPort : List.of("not-a-port", "0", "65536")) {
+            assertEquals(8888, EmrHue.port(hueIni("""
+                    [{"Classification": "hue-ini", "Configurations": [{"Classification": "desktop",
+                      "Properties": {"http_port": "%s"}}]}]""".formatted(notAPort))), notAPort);
+        }
+    }
+
+    @Test
+    void huesImageIsTheTemplateWithTheReleasesHueVersion() {
+        assertEquals("gethue/hue:4.11.0", EmrHue.image("gethue/hue:%s", "4.11.0"));
+        assertEquals("mirror/hue:pinned", EmrHue.image("mirror/hue:pinned", "4.11.0"));
+    }
+
+    @Test
+    void huesContainerWritesFlocisFileThenTheClustersAfterItsImagesOwnBeforeItStarts() {
+        // Hue reads its configuration folder's .ini files in the order of their names, a later one winning: the
+        // image's hue.ini and z-hue-overrides.ini, then Floci's, then the cluster's.
+        List<String> files = new ArrayList<>(List.of(EmrHue.CLUSTER_INI, "hue.ini", EmrHue.FLOCI_INI,
+                "z-hue-overrides.ini"));
+        files.sort(null);
+        assertEquals(List.of("hue.ini", "z-hue-overrides.ini", EmrHue.FLOCI_INI, EmrHue.CLUSTER_INI), files);
+        assertEquals("""
+                printf '%s\\n' "$FLOCI_HUE_INI" > /usr/share/hue/desktop/conf/zy-floci.ini || exit
+                printf '%s\\n' "$FLOCI_HUE_CLUSTER_INI" > /usr/share/hue/desktop/conf/zz-cluster.ini || exit
+                exec ./startup.sh
+                """, EmrHue.ENTRYPOINT);
+    }
+
+    @Test
+    void theClustersNodesLetHuesUserActForAnyUserFromAnyHost() {
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("hadoop.proxyuser.hue.hosts", "*");
+        expected.put("hadoop.proxyuser.hue.groups", "*");
+        assertEquals(List.copyOf(expected.entrySet()), List.copyOf(EmrHue.PROXY_USER.entrySet()));
+    }
+
+    private static EmrHue.Section hueIni(String configurations) {
+        return EmrSparkSteps.hueIni(configurations, JSON);
+    }
+}

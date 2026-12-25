@@ -62,7 +62,7 @@ final class EmrOozie {
      * The properties the cluster's nodes' {@code core-site.xml} gets, which let the server act for the users whose
      * workflows it runs, as Oozie does for each action: "hadoop.proxyuser.oozie.hosts" and "groups".
      */
-    static final Map<String, String> PROXY_USER = proxyUser();
+    static final Map<String, String> PROXY_USER = ClusterStorage.Yarn.proxyUser(USER);
     /** The {@code export} lines of the cluster's {@code oozie-env}, which follow Floci's in {@code oozie-env.sh}. */
     static final String ENV_VARIABLE = "FLOCI_OOZIE_ENV";
     /** The whole {@code oozie-site.xml} ({@link #site}). */
@@ -196,13 +196,6 @@ final class EmrOozie {
         site.put("oozie.service.SparkConfigurationService.spark.configurations", "*=" + SPARK_CONF);
         site.put(LIBPATH_PROPERTY, "/user/" + USER + "/share/lib");
         return Collections.unmodifiableMap(site);
-    }
-
-    private static Map<String, String> proxyUser() {
-        Map<String, String> properties = new LinkedHashMap<>();
-        properties.put("hadoop.proxyuser." + USER + ".hosts", "*");
-        properties.put("hadoop.proxyuser." + USER + ".groups", "*");
-        return Collections.unmodifiableMap(properties);
     }
 
     private static Map<String, List<String>> sharelibSources() {

@@ -83,6 +83,7 @@ class EmrServiceContainerStepsTest {
     private static final String FLINK = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Flink\"}]";
     private static final String SQOOP = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
+    private static final String HUE = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Spark\"}, {\"Name\": \"Hue\"}]";
     // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
     private static final String HBASE_ON_S3 = """
             [{"Classification": "hbase", "Properties": {"hbase.emr.storageMode": "s3"}},
@@ -2593,6 +2594,92 @@ class EmrServiceContainerStepsTest {
         assertEquals(EmrOozie.PROXY_USER, fixture.clusterStorage.yarns.get(0).coreSite());
         // Its server is the cluster's Oozie's alone.
         assertEquals(Optional.empty(), withOozie.zeppelinCluster(id));
+    }
+
+    @Test
+    void aClusterWithFlocisHueStartsItsPrimaryNodeAndHueOfItsReleaseAsItBecomesReadyWithItsHueIni() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications(HUE);
+        requested.setConfigurations("[{\"Classification\": \"hue-ini\", \"Configurations\": [{\"Classification\":"
+                + " \"desktop\", \"Properties\": {\"http_port\": \"8889\"}, \"Configurations\": [{\"Classification\":"
+                + " \"database\", \"Properties\": {\"engine\": \"mysql\"}}]}]}]");
+
+        String clusterId = withHue.runJobFlow(requested, REGION).getId();
+
+        assertEquals("WAITING", withHue.describeCluster(clusterId).getState());
+        // On a thread of its own, which starts the node as an application UI link does, by running nothing on it.
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(List.of("true"), runner.jobs.get(0).command());
+        // The release's Hue, at the port its hue-ini names, with that hue-ini's sections.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n"), yarn.hue());
+        // The NameNode lets Hue's user act for those signed in to it.
+        assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersHueIsFoundByItsIdAtHuesPortAndRefusedWithIamEnforcementOnWhereNoneRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        EmrCluster hue = cluster("hue", true);
+        hue.setApplications(HUE);
+        String hueId = withHue.runJobFlow(hue, REGION).getId();
+        String sparkId = withHue.runJobFlow(cluster("spark", true), REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hueId, "WAITING", 8888,
+                null)), withHue.hueCluster(hueId));
+        assertEquals(Optional.empty(), withHue.hueCluster(sparkId));
+        assertEquals(Optional.empty(), withHue.hueCluster("j-NOSUCHCLUSTER"));
+        // Off, there is no Hue of Floci's to reach.
+        assertEquals(Optional.empty(), service.hueCluster(hueId));
+        // Its first sign-in makes its superuser, so IAM enforcement refuses it.
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hueId, "WAITING", 8888,
+                String.format(EmrHue.UI_REFUSED, hueId))), fixture.withHue(true).hueCluster(hueId));
+        // At the port its hue-ini names; a value that names no port leaves it at Hue's.
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications(HUE);
+        moved.setConfigurations("[{\"Classification\": \"hue-ini\", \"Configurations\": [{\"Classification\":"
+                + " \"desktop\", \"Properties\": {\"http_port\": \"18888\"}}]}]");
+        assertEquals(18888, withHue.hueCluster(withHue.runJobFlow(moved, REGION).getId()).orElseThrow().port());
+        EmrCluster unmoved = cluster("unmoved", true);
+        unmoved.setApplications(HUE);
+        unmoved.setConfigurations("[{\"Classification\": \"hue-ini\", \"Configurations\": [{\"Classification\":"
+                + " \"desktop\", \"Properties\": {\"http_port\": \"not-a-port\"}}]}]");
+        assertEquals(8888, withHue.hueCluster(withHue.runJobFlow(unmoved, REGION).getId()).orElseThrow().port());
+    }
+
+    @Test
+    void aClusterRunsNoHueWithIamEnforcementOnAndOtherwiseTheHueOfItsRelease() {
+        fixture.clusterStorage.ownNetwork = true;
+        // None starts with the primary node, and its nodes let no Hue act for anyone.
+        EmrCluster refused = cluster("refused", true, sparkStep("step", "CONTINUE"));
+        refused.setApplications(HUE);
+        fixture.withHue(true).runJobFlow(refused, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        assertFalse(fixture.clusterStorage.yarns.isEmpty());
+        fixture.clusterStorage.yarns.forEach(yarn -> {
+            assertNull(yarn.hue());
+            assertEquals(Map.of(), yarn.coreSite());
+        });
+        // A cluster of emr-5.36.2 runs its release's Hue, 4.10.0.
+        fixture.clusterStorage.yarns.clear();
+        EmrCluster older = cluster("older", true, sparkStep("step", "CONTINUE"));
+        older.setApplications(HUE);
+        older.setReleaseLabel("emr-5.36.2");
+        fixture.withHue(false).runJobFlow(older, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        assertFalse(fixture.clusterStorage.yarns.isEmpty());
+        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals("gethue/hue:4.10.0", yarn.hue().image()));
     }
 
     /**

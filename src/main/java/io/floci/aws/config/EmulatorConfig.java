@@ -2701,6 +2701,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Apache Oozie's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
         EmrOozieConfig oozie();
 
+        /**
+         * Hue on a {@code docker} cluster, from the Hue project's image, as no AWS image carries it; off unless
+         * enabled.
+         */
+        EmrHueConfig hue();
+
         /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
         EmrFlinkConfig flink();
 
@@ -2825,6 +2831,35 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("2048")
         int workerMemoryMb();
+    }
+
+    interface EmrHueConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Hue runs it beside its primary node, from
+         * the Hue project's image, its HDFS file browser and YARN job browser on the cluster's. Off by default, as the
+         * image is a pull of about 600 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HUE_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image Hue runs from, {@code %s} the Hue version of the cluster's release as the Release Guide gives it.
+         * One with no {@code %s} serves every release.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HUE_IMAGE
+         */
+        @WithDefault("gethue/hue:%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container Hue runs in.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HUE_MEMORY_MB
+         */
+        @WithDefault("1024")
+        int memoryMb();
     }
 
     interface EmrHbaseConfig {

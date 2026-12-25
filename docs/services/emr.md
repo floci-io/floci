@@ -1310,6 +1310,30 @@ holding the driver and its executors, or a command or a script. The cluster itse
   server. "Apache Oozie will be removed from Amazon EMR release 8.x series", and Floci runs none on a release of the
   AWS runtime for Apache Spark. A nightly check runs a workflow with a shell action and a Spark action on an
   `emr-7.5.0` cluster's YARN through the cluster's host.
+* **Hue**: "Hue (Hadoop User Experience) is an open-source, web-based, graphical user interface for use with Amazon EMR
+  and Apache Hadoop". No AWS image carries Hue, so Floci runs it only with `hue.enabled` on
+  (`FLOCI_SERVICES_EMR_HUE_ENABLED=true`), off by default, on a cluster whose `Applications` name Hue and that runs YARN
+  (see **YARN**): from the Hue project's image of the Hue version the Release Guide gives the release,
+  `gethue/hue:4.11.0` for `emr-6.14.0` and later, `gethue/hue:4.10.0` for `emr-5.36.2`, a pull of about 600 MB, in a
+  container of its own that shares the primary node's network, as a daemon of that node does, which starts with the
+  primary node as the cluster becomes ready. Hue reads its image's configuration, then Floci's, which names the
+  cluster's HDFS, its NameNode and WebHDFS, and YARN, its ResourceManager, its JobHistory server and, on a cluster
+  with Spark, its Spark History Server, on the primary node, and gives each cluster's Hue a session signing key of its
+  own in place of the one every container of the image shares, then the cluster's `hue-ini`, which "Change values in
+  Hue's ini file", a later setting winning. Each classification nested in `hue-ini` is a section of the file, one
+  nested in it a subsection, as the Release Guide nests `database` in `desktop` for Hue's `[desktop]` `[[database]]`.
+  Each value reaches Hue as given, quoted where Hue's ini format would read a comma as a list or a `#` as a comment.
+  The nodes' `core-site.xml` lets the `hue` user act for any user from any host, as Hue asks WebHDFS as the user
+  signed in. It listens on 8888, or the `http_port` the cluster's `hue-ini` sets in `desktop`, and a browser reaches it
+  at `http://<cluster-id>.emr-hue.<floci-host>:<port>/`, which Floci's certificate covers with `*.emr-hue.localhost`
+  and `*.emr-hue.localhost.floci.io`, as for HBase. Until its container runs, the host answers with a `503`, and
+  starts the primary node where none runs. As on EMR, whoever signs in to it first creates Hue's superuser, and on AWS
+  only those who reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`
+  Floci starts none and the host answers with a `403`. Its file browser and job browser show the cluster's HDFS and
+  YARN; its Hive editor, Spark notebook, Oozie editor and S3 browser do not reach the cluster's (see **Known
+  limitations**). A nightly check signs in to an `emr-7.5.0` cluster's Hue through the cluster's host, at the port the
+  cluster's `hue-ini` sets, finds a step's Spark application in Hue's job browser, and reads a file a step put in the
+  cluster's HDFS through Hue's file browser with a token from Hue's API.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1624,6 +1648,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars where its image has them. The
   server serves plain HTTP, and a client reaches it over HTTPS only through Floci with its TLS on. An `emr-5.36.2`
   cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
+- **Hue runs from the Hue project's image, beside the primary node, and only with `hue.enabled`.** Its database is
+  SQLite in its container, where EMR's is MySQL on the primary node, so its users and saved documents go with the
+  container, at its cluster's end or Floci's. Its Hive editor finds no HiveServer2, which Floci's clusters do not run;
+  its Spark notebook and Oozie editor are not pointed at the cluster's Livy and Oozie servers, and its S3 browser is
+  not pointed at Floci's S3. The image is built for amd64 alone, so an arm64 Docker host runs it emulated. It serves
+  plain HTTP, and a browser reaches it over HTTPS only through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one
@@ -1868,6 +1898,9 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_OOZIE_SHA512` | `85f86241345f3a83d1f4f9ffa23928908d93d7cb9a87e0aa85cae784c9975bb7f4c18d8553cbc9b1dc441cf9f2000cc2129fd9fd9ca56763b77b9d3c0297b873`, `oozie-5.2.1-2.el8.noarch.rpm`'s | The SHA-512 the server package must have; set it with another package |
 | `FLOCI_SERVICES_EMR_OOZIE_CLIENT_URLS` | `https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm` | Where Floci downloads Bigtop's Oozie client package from, the first that answers |
 | `FLOCI_SERVICES_EMR_OOZIE_CLIENT_SHA512` | `47df2f0b4346bf5ab91749027f608112586a7bd12ca5bd1cdae238581a7fee14fb41e62e59ef802340fa023ddca96a55b35837b58b7ef2ebf7f3f719e566becc`, `oozie-client-5.2.1-2.el8.noarch.rpm`'s | The SHA-512 the client package must have; set it with another package |
+| `FLOCI_SERVICES_EMR_HUE_ENABLED` | `false` | Run Hue, from the Hue project's image, beside the primary node of a `docker` cluster whose `Applications` name Hue, its file and job browsers on the cluster's HDFS and YARN (see [Running steps](#running-steps)); the image is about 600 MB |
+| `FLOCI_SERVICES_EMR_HUE_IMAGE` | `gethue/hue:%s` | The image Hue runs from, `%s` the Hue version of the cluster's release; one with no `%s` serves every release |
+| `FLOCI_SERVICES_EMR_HUE_MEMORY_MB` | `1024` | The memory of Hue's container, in MiB |
 | `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
