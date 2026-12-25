@@ -175,17 +175,19 @@ def test_copies_the_policy_and_the_trust_of_a_hop_of_a_chain_of_roles():
         "policies": [{"principals": [], "actions": ["sts:AssumeRole"],
                       "resources": ["arn:aws:iam::111122223333:role/RoleB"], "conditions": {}}],
         "trusts": [{"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": ["sts:AssumeRole"],
+                    "resources": [], "conditions": {}},
+                   {"principals": ["arn:aws:iam::123456789012:root"], "actions": ["sts:AssumeRole"],
                     "resources": [], "conditions": {}}]}]
     site = pages()
     site[CHAINING] = ROLE_CHAIN.replace("role/RoleA\"", "role/Other\"")
     assert f.stale(document, site)
 
 
-@pytest.mark.parametrize("missing", ['"Resource": "arn:aws:iam::111122223333:role/RoleB"',
-                                     '"Principal": {"AWS": "arn:aws:iam::111122223333:role/RoleA"}'])
-def test_refuses_a_page_on_chains_of_roles_missing_either_half_of_a_hop(missing):
+@pytest.mark.parametrize(("old", "new"), [('"Resource": "arn:aws:iam::111122223333:role/RoleB"', '"Sid": "Gone"'),
+                                          ('"AWS":', '"Service":')])
+def test_refuses_a_page_on_chains_of_roles_missing_either_half_of_a_hop(old, new):
     site = pages()
-    site[CHAINING] = ROLE_CHAIN.replace(missing, '"Sid": "Gone"')
+    site[CHAINING] = ROLE_CHAIN.replace(old, new)
     with pytest.raises(ValueError, match="does not give both"):
         f.build(site.__getitem__)
 

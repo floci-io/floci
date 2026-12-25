@@ -46,11 +46,12 @@ guide's cross-account setup does:
     https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html
 
 A service that takes a chain of roles, each assuming the next, gives the two halves of a hop on one page: the policy of
-the role assuming, on the role it assumes, and the trust of the role assumed, for the role assuming it, as the Amazon
-Redshift management guide does for RoleA and RoleB:
+the role assuming, on the role it assumes, and the trust of the role assumed, for the role assuming it or the AWS
+account owning that role, as the Amazon Redshift management guide does for RoleA and RoleB:
 
     {"Effect": "Allow", "Action": ["sts:AssumeRole"], "Resource": "arn:aws:iam::111122223333:role/RoleB"}
     {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "arn:aws:iam::111122223333:role/RoleA"}}
+    {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}}
 
     https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html
 
@@ -264,9 +265,9 @@ def read_aws_principal_grants(url: str, page: str) -> list[dict]:
 
 
 def read_role_chain(service: str, url: str, page: str) -> dict:
-    """The statements of the page on `service`'s chains of roles that allow a role as their principal, the trust of the
-    role a hop assumes, or name no principal and act on a role, the policy of the role assuming it, with the
-    principals, actions, resources and conditions each names."""
+    """The statements of the page on `service`'s chains of roles that allow an AWS principal (`"Principal": {"AWS": ...}`),
+    the trust of the role a hop assumes (for the role assuming it or its account), or name no principal and act on a
+    role, the policy of the role assuming it, with the principals, actions, resources and conditions each names."""
     trusts, policies = [], []
     for statement in _page_statements(url, page):
         principal = statement.get("Principal")
@@ -274,7 +275,7 @@ def read_role_chain(service: str, url: str, page: str) -> dict:
         resources = _strings(statement.get("Resource"))
         entry = {"principals": principals, "actions": _strings(statement.get("Action")), "resources": resources,
                  "conditions": statement.get("Condition") or {}}
-        if any(map(ROLE_ARN_RE.match, principals)):
+        if isinstance(principal, dict) and "AWS" in principal:
             trusts.append(entry)
         elif principal is None and any(map(ROLE_ARN_RE.match, resources)):
             policies.append(entry)

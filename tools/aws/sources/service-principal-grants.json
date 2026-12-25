@@ -1343,6 +1343,16 @@
           ],
           "resources": [],
           "conditions": {}
+        },
+        {
+          "principals": [
+            "arn:aws:iam::123456789012:root"
+          ],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [],
+          "conditions": {}
         }
       ]
     }
