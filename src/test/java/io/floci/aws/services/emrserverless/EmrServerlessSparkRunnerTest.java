@@ -13,6 +13,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
@@ -107,6 +108,9 @@ class EmrServerlessSparkRunnerTest {
     // The same, on its cluster's YARN, with a step's AWS environment for its containers.
     private static final SparkJobRunner.Storage ON_YARN = STORAGE.withYarn("ip-10-0-0-1.ec2.internal",
             "http://floci:4566");
+    // Its primary node, in a network namespace of its own, where what runs reaches Floci as the node does.
+    private static final SparkJobRunner.PrimaryNode PRIMARY_NODE = new SparkJobRunner.PrimaryNode(
+            "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs", "http://floci-on-node:4566");
     private static final List<String> AWS_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIASTEP",
             "AWS_ENDPOINT_URL=http://floci:4566");
     // The environment of a step whose image has EMR's Flink, added by Floci.
@@ -1171,6 +1175,141 @@ class EmrServerlessSparkRunnerTest {
         verify(spec).withCmd(argThat((List<String> arguments) ->
                 arguments.contains("spark.hadoop.fs.s3a.endpoint=http://floci-on-cluster:4566")
                         && arguments.contains("spark.executorEnv.AWS_ACCESS_KEY_ID=ASIASTEP")));
+    }
+
+    @Test
+    void aServerOnItsClustersPrimaryNodeRunsInTheNodesNamespaceAndIsReachedAtTheNodesBindingOfItsPort() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 8998, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 40998));
+        when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci-on-node:4566", Optional.empty(),
+                "123456789012")).thenReturn(List.of("AWS_ENDPOINT_URL=http://floci-on-node:4566"));
+
+        runner.run(job, progress);
+
+        // In the namespace of the node's container, by its id, with none of a network, a name or a port of its own.
+        verify(spec).withNetworkMode("container:c0ffee");
+        verify(spec, never()).withDockerNetwork(any());
+        verify(spec, never()).withEmbeddedDns();
+        verify(spec, never()).withHostDockerInternalOnLinux();
+        verify(spec, never()).withExtraHost(anyString(), anyString());
+        verify(spec, never()).withLoopbackPortBinding(8998, 0);
+        verify(lifecycle, never()).ensureConnected(anyString(), anyString(), anyString(), any());
+        verify(lifecycle, never()).connectToNetwork(anyString(), anyString(), any());
+        // Reached at the node's binding of its port, and its Spark's driver at the node's name.
+        verify(progress).listening("127.0.0.1", 40998);
+        verify(spec).withEnv(eq("FLOCI_SPARK_DEFAULTS"),
+                argThat(file -> file.contains("spark.driver.host ip-10-0-0-1.ec2.internal")
+                        && file.contains("spark.hadoop.fs.s3a.endpoint http://floci-on-node:4566")));
+        // It, and its driver, reach Floci as the node does, the node's resolver being theirs.
+        verify(spec).withEnv(List.of("AWS_ENDPOINT_URL=http://floci-on-node:4566",
+                "PYSPARK_PYTHON=/usr/bin/python3.11"));
+        // Where the node shares the steps' namespace, it runs in a container of its own, as a step does.
+        assertFalse(EmrServerlessSparkRunner.onPrimaryNode(job.onStorage(ON_YARN)));
+    }
+
+    @Test
+    void aServerOnItsClustersPrimaryNodeStopsAsTheNodeStopsSoItStartsAgainOnTheNodeInItsPlace() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 8998, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 40998));
+        // A driver that would end of itself at its third look.
+        when(docker.inspectContainerCmd("driver").exec().getState().getRunning()).thenReturn(true, true, false);
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        SparkJobRunner.Outcome outcome = runner.run(job, progress);
+
+        // Stopped, not ended of itself, its container going with it.
+        assertEquals(SparkJobRunner.Outcome.halted(), outcome);
+        verify(lifecycle).stopAndRemove(eq("driver"), any(), anyInt());
+    }
+
+    @Test
+    void aServerThatExitedAsItsPrimaryNodeStoppedHasNotEndedOfItself() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 8998, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 40998));
+        // Its driver has exited by its first look, its node stopped too.
+        when(docker.inspectContainerCmd("driver").exec().getState().getExitCodeLong()).thenReturn(143L);
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), runner.run(job, progress));
+
+        // With its node running, it ended of itself.
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.RUNNING);
+        assertEquals(SparkJobRunner.Outcome.exitedWith(143), runner.run(job, progress));
+    }
+
+    @Test
+    void aServerWhosePrimaryNodeHasGoneByItsStartStopsWithoutAContainerSoItStartsAgainOnTheNodeInItsPlace() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        when(docker.inspectContainerCmd("floci-aws-emr-j-2AXXXXXXGAPLF-hdfs").exec())
+                .thenThrow(new NotFoundException("No such container"));
+
+        SparkJobRunner.Outcome outcome = runner.run(job, progress);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), outcome);
+        verify(lifecycle, never()).create(any());
+    }
+
+    @Test
+    void aServerWhosePrimaryNodeHasStoppedByItsStartStopsWithoutAContainer() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        // There, but stopped, whose namespace Docker would refuse to start it in.
+        when(docker.inspectContainerCmd("floci-aws-emr-j-2AXXXXXXGAPLF-hdfs").exec().getId()).thenReturn("c0ffee");
+        when(docker.inspectContainerCmd("floci-aws-emr-j-2AXXXXXXGAPLF-hdfs").exec().getState().getRunning())
+                .thenReturn(false);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), runner.run(job, progress));
+        verify(lifecycle, never()).create(any());
+    }
+
+    @Test
+    void aServerWhosePrimaryNodeStopsAsItStartsStopsRatherThanFailingToStart() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.create(any())).thenThrow(new IllegalStateException("cannot join network namespace of a non"
+                + " running container"));
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), runner.run(job, progress));
+
+        // Refused with its node running, it could not start.
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.RUNNING);
+        assertFalse(runner.run(job, progress).stopped());
     }
 
     @Test
@@ -2738,6 +2877,12 @@ class EmrServerlessSparkRunnerTest {
                 SPARK, null, null, "floci-network", "arn:aws:iam::123456789012:role/job", Map.of(),
                 List.of("s3://bucket/jobs/app.jar"), null, Duration.ZERO, null, null, Map.of(), archives, null,
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
+    }
+
+    // The container of PRIMARY_NODE runs, with the id c0ffee.
+    private void primaryNodeRuns() {
+        when(docker.inspectContainerCmd(PRIMARY_NODE.container()).exec().getId()).thenReturn("c0ffee");
+        when(docker.inspectContainerCmd(PRIMARY_NODE.container()).exec().getState().getRunning()).thenReturn(true);
     }
 
     private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults) {

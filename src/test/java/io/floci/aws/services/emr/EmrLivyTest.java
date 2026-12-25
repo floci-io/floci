@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
@@ -27,17 +26,17 @@ class EmrLivyTest {
         livyConf.put(EmrLivy.PORT_PROPERTY, "8999");
 
         Map<String, String> variables = EmrLivy.environment(livyConf, Map.of("LIVY_SERVER_JAVA_OPTS", "-Xmx1g"),
-                Map.of("log4j.rootCategory", "DEBUG"), "livy-j-2AXXXXXXGAPLF-1");
+                Map.of("log4j.rootCategory", "DEBUG"), "ip-10-0-0-1.ec2.internal");
 
         assertEquals("livy.spark.deploy-mode = cluster\nlivy.server.port = 8999",
                 variables.get(EmrLivy.CONF_VARIABLE));
         assertEquals("export LIVY_SERVER_JAVA_OPTS='-Xmx1g'", variables.get(EmrLivy.ENV_VARIABLE));
         assertEquals("log4j.rootCategory = DEBUG", variables.get(EmrLivy.LOG4J_VARIABLE));
         assertEquals("8999", variables.get(EmrLivy.PORT_VARIABLE));
-        assertEquals(EmrServerlessSparkRunner.driverHost("livy-j-2AXXXXXXGAPLF-1"),
-                variables.get(EmrLivy.HOST_VARIABLE));
-        assertEquals(Map.of(EmrLivy.PORT_VARIABLE, "8998", EmrLivy.HOST_VARIABLE, "livy-j-1"),
-                EmrLivy.environment(Map.of(), Map.of(), Map.of(), "livy-j-1"));
+        // The primary node's name, as the server runs there.
+        assertEquals("ip-10-0-0-1.ec2.internal", variables.get(EmrLivy.HOST_VARIABLE));
+        assertEquals(Map.of(EmrLivy.PORT_VARIABLE, "8998", EmrLivy.HOST_VARIABLE, "ip-10-0-0-2.ec2.internal"),
+                EmrLivy.environment(Map.of(), Map.of(), Map.of(), "ip-10-0-0-2.ec2.internal"));
     }
 
     @Test

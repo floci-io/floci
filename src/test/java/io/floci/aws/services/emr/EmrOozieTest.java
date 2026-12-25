@@ -67,14 +67,14 @@ class EmrOozieTest {
         Map<String, String> sparkEnvironment = Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11");
 
         Map<String, String> variables = EmrOozie.environment(sparkEnvironment, Map.of("OOZIE_HEAPSIZE", "2048"),
-                Map.of(), "emr-7.5.0", "OOZIE-J-1-0");
+                Map.of(), "emr-7.5.0", "ip-10-0-0-1.ec2.internal");
 
         assertEquals("/usr/bin/python3.11", variables.get("PYSPARK_PYTHON"));
         assertEquals("export OOZIE_HEAPSIZE='2048'", variables.get(EmrOozie.ENV_VARIABLE));
-        assertEquals(EmrOozie.site(Map.of(), EmrServerlessSparkRunner.driverHost("OOZIE-J-1-0")),
-                variables.get(EmrOozie.SITE_VARIABLE));
-        assertTrue(variables.get(EmrOozie.SITE_VARIABLE).contains("http://oozie-j-1-0:11000/oozie"));
-        assertFalse(EmrOozie.environment(sparkEnvironment, Map.of(), Map.of(), "emr-7.5.0", "oozie-j-1-0")
+        // Called back at the primary node's name, as the server runs there.
+        assertEquals(EmrOozie.site(Map.of(), "ip-10-0-0-1.ec2.internal"), variables.get(EmrOozie.SITE_VARIABLE));
+        assertTrue(variables.get(EmrOozie.SITE_VARIABLE).contains("http://ip-10-0-0-1.ec2.internal:11000/oozie"));
+        assertFalse(EmrOozie.environment(sparkEnvironment, Map.of(), Map.of(), "emr-7.5.0", "ip-10-0-0-1.ec2.internal")
                 .containsKey(EmrOozie.ENV_VARIABLE));
         assertEquals("/user/oozie/share/lib", variables.get(EmrOozie.LIBPATH_VARIABLE));
     }

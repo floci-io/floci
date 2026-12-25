@@ -2018,6 +2018,48 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void thePrimaryNodePublishesThePortsOfTheServersOfTheClustersApplicationsWhichRunInItsNamespace() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-7", Map.of()));
+        when(lifecycle.probeContainer("c-7")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-7", hdfsName)).thenReturn("172.18.0.8");
+        ContainerExecStubs.completeEveryExec(docker, "c-7", 0L, "", "");
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withServerPorts(List.of(EmrLivy.PORT, 8890, 11000)),
+                NOT_STOPPED);
+
+        // Livy's, Zeppelin's and Oozie's, on the host's loopback interface alone, as Floci reaches them there.
+        verify(spec).withLoopbackPortBinding(EmrLivy.PORT, 0);
+        verify(spec).withLoopbackPortBinding(8890, 0);
+        verify(spec).withLoopbackPortBinding(11000, 0);
+        // The node is on the steps' network, with their resolver, so the servers reach Floci as the steps do.
+        assertEquals(new SparkJobRunner.PrimaryNode("c-7", "http://floci:4566"), started.primaryNode());
+    }
+
+    @Test
+    void theServersOnAPrimaryNodeOffTheStepsNetworkReachFlociAtItsAddressOnTheClustersNetwork() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-7", Map.of()));
+        when(lifecycle.probeContainer("c-7")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-7", hdfsName)).thenReturn("172.18.0.8");
+        ContainerExecStubs.completeEveryExec(docker, "c-7", 0L, "", "");
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
+        when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", METASTORE,
+                () -> new ClusterStorage.Yarn(4096, 4).withServerPorts(List.of(EmrLivy.PORT)), NOT_STOPPED);
+
+        // Its metastore keeps it off the steps' network, so they reach Floci as the metastore does.
+        verify(spec, never()).withJoinedNetwork(any());
+        assertEquals(new SparkJobRunner.PrimaryNode("c-7", "http://host.docker.internal:4566"),
+                started.primaryNode());
+    }
+
+    @Test
     void aClusterWithHadoopAndTezHasItsPrimaryNodeRunTheTimelineServerAndTheTezUi() {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-7", Map.of()));

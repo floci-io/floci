@@ -48,9 +48,8 @@ final class EmrLivy {
     /** The port the server listens on ({@link #port}). */
     static final String PORT_VARIABLE = "FLOCI_LIVY_PORT";
     /**
-     * The name the server's container has on the cluster's network
-     * ({@link EmrServerlessSparkRunner#driverHost(String)}), which a cluster-mode session's driver, on a core node,
-     * calls the server back at.
+     * The name of the cluster's primary node, whose network the server shares, as it runs there on EMR, which a
+     * cluster-mode session's driver, on a core node, calls the server back at.
      */
     static final String HOST_VARIABLE = "FLOCI_LIVY_HOST";
     /** The folder of the cluster's image holding Floci's command for the server, and its name. */
@@ -132,11 +131,11 @@ final class EmrLivy {
 
     /**
      * The variables the server's command runs with ({@link #SERVER_COMMAND}): the cluster's {@code livy-conf}, {@code
-     * livy-env} and {@code livy-log4j}, each where it has any, the port the server listens on, and the name {@code
-     * runId}'s container has on the cluster's network.
+     * livy-env} and {@code livy-log4j}, each where it has any, the port the server listens on, and {@code host}, the
+     * name of the cluster's primary node, which the server runs on.
      */
     static Map<String, String> environment(Map<String, String> livyConf, Map<String, String> livyEnvironment,
-                                           Map<String, String> livyLog4j, String runId) {
+                                           Map<String, String> livyLog4j, String host) {
         Map<String, String> variables = new LinkedHashMap<>();
         if (!livyConf.isEmpty()) {
             variables.put(CONF_VARIABLE, EmrServerlessSparkRunner.propertiesLines(livyConf));
@@ -148,7 +147,7 @@ final class EmrLivy {
             variables.put(LOG4J_VARIABLE, EmrServerlessSparkRunner.propertiesLines(livyLog4j));
         }
         variables.put(PORT_VARIABLE, String.valueOf(port(livyConf)));
-        variables.put(HOST_VARIABLE, EmrServerlessSparkRunner.driverHost(runId));
+        variables.put(HOST_VARIABLE, host);
         return variables;
     }
 }

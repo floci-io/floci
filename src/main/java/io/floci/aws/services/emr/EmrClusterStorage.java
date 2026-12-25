@@ -1122,6 +1122,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
             }
             SparkJobRunner.Storage storage = volumes(clusterId).withHdfs(host, address(clusterId, containerId), name);
+            // The servers of its applications run in the node's network namespace, as on that node on EMR, so they
+            // reach Floci as the node does: as the steps do where it is on their network too, else at Floci's address
+            // on the cluster's network, as its metastore and the executors YARN runs there do.
+            if (yarn != null && !yarn.serverPorts().isEmpty()) {
+                storage = storage.withPrimaryNode(new SparkJobRunner.PrimaryNode(containerId,
+                        primaryJoinsSteps(clusterId, network, hiveMetastore, yarn) ? awsEnv.flociEndpoint()
+                                : flociEndpointOn(name)));
+            }
             if (hiveMetastore != null) {
                 storage = storage.withHiveMetastore("thrift://" + host + ":" + HIVE_METASTORE_PORT);
             }
@@ -1390,6 +1398,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // listens on, so either would serve every network the node is on, another cluster's steps reaching it.
     private static boolean primaryAlone(HiveMetastore hiveMetastore, Yarn yarn) {
         return hiveMetastore != null || runsPhoenix(yarn);
+    }
+
+    // Whether a cluster's primary node joins the steps' network, with Floci's DNS, as its other nodes do: unless it
+    // stays off it (primaryAlone), the steps have no network of Floci's, or Docker does not say its own's subnet.
+    private boolean primaryJoinsSteps(String clusterId, String network, HiveMetastore hiveMetastore, Yarn yarn) {
+        return network != null && !primaryAlone(hiveMetastore, yarn) && clusterSubnet(clusterId) != null;
     }
 
     // What a node's HBase daemons run with: the cluster's hbase-env exports, before Floci's own, site as their
@@ -1834,11 +1848,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (!shared) {
             // Its core and task nodes reach it by its name on the network, which a new address does not change.
             spec.withDnsName(host);
-            // With its metastore, which Hive 3 lets listen on every address alone, or Phoenix's Query Server, which
-            // has no setting for its address either, it stays off the steps' network.
-            String subnet = network != null && !primaryAlone(hiveMetastore, yarn) ? clusterSubnet(clusterId) : null;
-            if (subnet != null) {
-                spec.withJoinedNetwork(network).withEmbeddedDns().withEnv(SUBNET_VARIABLE, subnet);
+            if (primaryJoinsSteps(clusterId, network, hiveMetastore, yarn)) {
+                spec.withJoinedNetwork(network).withEmbeddedDns().withEnv(SUBNET_VARIABLE, clusterSubnet(clusterId));
             }
             String address = nodeAddress(clusterId, name, PRIMARY_NODE);
             if (address != null) {
@@ -1867,6 +1878,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.hue() != null) {
                 // Hue's, as its container shares the node's network (see hueInterface).
                 spec.withLoopbackPortBinding(yarn.hue().port(), 0);
+            }
+            // The ports of its applications' servers, Livy's, Zeppelin's and Oozie's, whose containers share its
+            // network too.
+            for (int port : yarn.serverPorts()) {
+                spec.withLoopbackPortBinding(port, 0);
             }
             if (yarn.timelineServer()) {
                 spec.withLoopbackPortBinding(TIMELINE_WEB_PORT, 0);
