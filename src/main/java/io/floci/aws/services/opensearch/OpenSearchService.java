@@ -234,6 +234,22 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }, Thread::startVirtualThread);
     }
 
+    /**
+     * Stores the domain as processing, then starts its container while the caller waits, so a read or a retry meanwhile
+     * finds the domain, as it does on AWS. It ends as a start after an image download does: a delete meanwhile finishes
+     * once the start is through, and a container that does not start leaves no domain, the failure reaching the caller.
+     */
+    private void startWhileCallerWaits(Domain domain, String accountId, String key, String region) {
+        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
+        restoringDomains.add(starting.lockKey());
+        domainStore.putForAccount(accountId, key, domain);
+        try {
+            restoreDomain(starting);
+        } finally {
+            endRestore(starting);
+        }
+    }
+
     private void restoreDomain(RestoringDomain restoring) {
         Domain domain = restoring.domain();
         Object lock = storedDomainLock(restoring.accountId(), restoring.key());
@@ -450,10 +466,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 return domain;
             } else {
                 domain.setProcessing(true);
-                if (!domainManager.tryStartDomain(domain)) {
-                    domain.setProcessing(false);
-                    domain.setEndpoint(synthesizedEndpoint(domain, region));
-                }
+                startWhileCallerWaits(domain, accountId, storageKey(region, domainName), region);
+                LOG.infov("Created OpenSearch domain: {0}", domainName);
+                return domain;
             }
             domainStore.putForAccount(accountId, storageKey(region, domainName), domain);
         } finally {

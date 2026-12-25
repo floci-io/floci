@@ -201,6 +201,52 @@ class OpenSearchServiceTest {
     }
 
     @Test
+    void createDomainIsDescribableAndListedWhileItsContainerStarts() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            starting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the start");
+            return true;
+        });
+
+        CompletableFuture<Domain> create = CompletableFuture.supplyAsync(() -> service.createDomain(
+                "starting-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+        try {
+            assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+            assertTrue(service.describeDomain("starting-domain", US_EAST_1).isProcessing());
+            assertTrue(service.findDomain("starting-domain", US_EAST_1).isPresent());
+        } finally {
+            release.countDown();
+        }
+        create.get(10, TimeUnit.SECONDS);
+        assertTrue(service.describeDomain("starting-domain", US_EAST_1).isProcessing());
+    }
+
+    @Test
+    void deleteDuringTheStartOfACreateRemovesTheDomainOnceItIsUp() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            starting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the start");
+            return true;
+        });
+
+        CompletableFuture<Domain> create = CompletableFuture.supplyAsync(() -> service.createDomain(
+                "deleted-while-starting", "OpenSearch_2.11", null, null, null, US_EAST_1));
+        try {
+            assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+            service.deleteDomain("deleted-while-starting", US_EAST_1);
+        } finally {
+            release.countDown();
+        }
+        create.get(10, TimeUnit.SECONDS);
+        assertTrue(service.findDomain("deleted-while-starting", US_EAST_1).isEmpty());
+        verify(domainManager).removeDomainContainers(any());
+    }
+
+    @Test
     void createDomainAnswersWhileItsImageIsDownloadedAndADeleteMeanwhileRemovesIt() throws Exception {
         CountDownLatch downloaded = new CountDownLatch(1);
         when(domainManager.needsImagePull(any())).thenReturn(true);
