@@ -287,10 +287,11 @@ public interface StoredResourceArns {
 
     /**
      * Whether the service holds the resource stored under {@code arn}, in the account and Region the ARN names, tagged
-     * or not: the question of whether its tags are the service's own ({@link #storedTags}) or the Resource Groups
-     * Tagging API's store's ({@link TaggingStoreTags}). Empty where the service cannot say: by default it holds a
-     * resource it keeps a record of ({@link #heldRecord}) or tags on, and cannot say for any other, which may be one it
-     * holds untagged. A service that can tell the two apart overrides it.
+     * or not; empty when it cannot tell. Only an exact "no" lets the tags the Resource Groups Tagging API's store keeps
+     * ({@link TaggingStoreTags}) stand for the resource's own, so an ARN the service does not read, of a type it keeps
+     * no record of or in a form it does not know, is one it cannot tell of. By default it holds the resource where it
+     * keeps a record of it ({@link #heldRecord}) or tags on it, and cannot tell otherwise: a service that keeps neither
+     * for a resource it holds untagged looks the same as one without the resource.
      */
     default Optional<Boolean> holds(String arn) {
         return heldRecord(arn).isPresent() || !storedTags(arn).isEmpty() ? Optional.of(true) : Optional.empty();

@@ -540,9 +540,21 @@ public class TransferService {
         return readHeldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
-    /** Whether this service holds the server or user the ARN names, tagged or not, found as {@link #heldTags} does. */
-    public boolean holds(String arn) {
-        return readHeldTags(arn).isPresent();
+    /**
+     * Whether this service holds the server or user the ARN names, tagged or not, found as {@link #heldTags} finds it;
+     * empty for an ARN of another account, of any other kind (a connector) or in another form, which it does not read.
+     */
+    public Optional<Boolean> holds(String arn) {
+        if (readHeldTags(arn).isPresent()) {
+            return Optional.of(true);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "transfer") ? AwsArnUtils.parse(arn) : null;
+        if (parsed == null || !parsed.accountId().equals(currentAccount())) {
+            return Optional.empty();
+        }
+        String[] parts = parsed.resource().split("/");
+        boolean read = parts[0].equals("server") && parts.length == 2 || parts[0].equals("user") && parts.length == 3;
+        return read ? Optional.of(false) : Optional.empty();
     }
 
     private Optional<Map<String, String>> readHeldTags(String arn) {

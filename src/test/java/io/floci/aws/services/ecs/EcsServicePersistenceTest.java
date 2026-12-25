@@ -142,21 +142,33 @@ class EcsServicePersistenceTest {
     }
 
     /**
-     * A resource ECS keeps is held tagged or not, so the tags another store keeps for its ARN are not read in place of
-     * its own; an ARN of another account, of no resource or of another service is not held.
+     * A resource ECS keeps is held tagged or not, and one of a kind it finds by its ARN is not there where it finds
+     * none. Of any other ARN ECS cannot tell: another account's or service's, one of a kind it keeps no tags of, or a
+     * service's without its cluster.
      */
     @Test
-    void holdsAResourceTheArnNamesWhetherOrNotItIsTagged() {
+    void holdsAResourceTheArnNamesAndSaysWhereItCannotTell() {
         EcsService service = serviceWithStorage(new SharedStorageFactory());
         String tagged = service.createCluster("tagged", Map.of("team", "web"), REGION).getClusterArn();
         String untagged = service.createCluster("untagged", Map.of(), REGION).getClusterArn();
+        String prefix = untagged.substring(0, untagged.indexOf("cluster/"));
 
         assertEquals(Optional.of(true), service.holds(tagged));
         assertEquals(Optional.of(true), service.holds(untagged));
         assertTrue(service.storedTags(untagged).isEmpty());
-        assertEquals(Optional.of(false), service.holds(untagged + "0"));
-        assertEquals(Optional.of(false), service.holds(untagged.replace(":000000000000:", ":111122223333:")));
-        assertEquals(Optional.of(false), service.holds("arn:aws:s3:::untagged"));
+        for (String missing : List.of("cluster/untagged0", "service/untagged/web", "task-definition/web:1",
+                "task/untagged/0", "task-set/untagged/web/0", "container-instance/untagged/0",
+                "capacity-provider/web")) {
+            assertEquals(Optional.of(false), service.holds(prefix + missing), missing);
+        }
+        for (String unread : List.of("service/web", "task/0", "container-instance/0", "cluster", "cluster/a/b",
+                "task-set/untagged/0", "service/untagged/web/0",
+                "service-deployment/untagged/web/0", "daemon/untagged/web", "gateway/web/0")) {
+            assertEquals(Optional.empty(), service.holds(prefix + unread), unread);
+        }
+        assertEquals(Optional.empty(), service.holds(untagged.replace(":000000000000:", ":111122223333:")));
+        assertEquals(Optional.empty(), service.holds("arn:aws:s3:::untagged"));
+        assertEquals(Optional.empty(), service.holds("untagged"));
     }
 
     /**

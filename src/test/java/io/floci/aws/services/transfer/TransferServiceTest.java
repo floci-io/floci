@@ -486,9 +486,9 @@ class TransferServiceTest {
         assertSame(cleanupFailure, failure.getSuppressed()[0]);
     }
 
-    /** A server or a user is held tagged or not, so tags kept elsewhere for its ARN are not read in place of its own. */
+    /** A server or a user is held tagged or not; of another account's ARN, or a connector's, Transfer cannot tell. */
     @Test
-    void holdsAServerOrAUserWhetherOrNotItIsTagged() {
+    void holdsAServerOrAUserAndSaysWhereItCannotTell() {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, new HashMap<>());
         User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
@@ -498,8 +498,12 @@ class TransferServiceTest {
         assertEquals(Map.of(), arns.storedTags(user.getArn()));
         assertEquals(Optional.of(true), arns.holds(server.getArn()));
         assertEquals(Optional.of(true), arns.holds(user.getArn()));
+        assertEquals(Optional.of(false), arns.holds(server.getArn() + "x"));
         assertEquals(Optional.of(false), arns.holds(user.getArn() + "x"));
-        assertEquals(Optional.of(false), arns.holds(user.getArn().replace("111111111111", "222222222222")));
-        assertEquals(Optional.of(false), arns.holds("arn:aws:s3:::alice"));
+        assertEquals(Optional.empty(), arns.holds(user.getArn().replace("111111111111", "222222222222")));
+        assertEquals(Optional.empty(), arns.holds(server.getArn().replace(":server/", ":connector/")));
+        assertEquals(Optional.empty(), arns.holds(user.getArn().replace(server.getServerId() + "/", "")));
+        assertEquals(Optional.empty(), arns.holds("arn:aws:s3:::alice"));
+        assertEquals(Optional.empty(), arns.holds("alice"));
     }
 }

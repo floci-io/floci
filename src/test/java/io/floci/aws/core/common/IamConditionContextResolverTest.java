@@ -2708,28 +2708,31 @@ class IamConditionContextResolverTest {
 
         assertEquals(List.of("blue"), tagged.get("aws:ResourceTag/team"));
         assertNull(reading.withResourceContext(Map.of(), "ecs:UntagResource", cluster).get("aws:ResourceTag/team"));
-        assertNull(only(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "eu-west-1",
-                "123456789012")).get("aws:ResourceTag/team"));
-        assertNull(only(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1",
-                "999999999999")).get("aws:ResourceTag/team"));
+        IamConditionContextResolver savedInAnotherRegion = resolverReading(
+                ecsHolding("arn:aws:ecs:us-east-1:123456789012:cluster/other", Map.of()),
+                taggingStoreKeeping("eu-west-1", cluster, Map.of("team", "blue")));
+        assertNull(only(savedInAnotherRegion.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster,
+                "us-east-1", "123456789012")).get("aws:ResourceTag/team"));
     }
 
     @Test
-    void aResourceAServiceHoldsHasItsOwnTagsAloneAndAStoreCopyIsIgnored() {
+    void aResourceAServiceHoldsHasItsOwnValueOfATagAndIsCheckedWithoutAndWithOneOnlyTheStoreHas() {
         String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/live";
         TaggingStoreTags stale = taggingStoreKeeping("us-east-1", cluster, Map.of("team", "stale"));
 
         Map<String, List<String>> own = only(resolverReading(ecsHolding(cluster, Map.of("team", "red")), stale)
                 .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012"));
-        Map<String, List<String>> untagged = only(resolverReading(ecsHolding(cluster, Map.of()), stale)
-                .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012"));
+        List<Map<String, List<String>>> untagged = resolverReading(ecsHolding(cluster, Map.of()), stale)
+                .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012");
 
         assertEquals(List.of("red"), own.get("aws:ResourceTag/team"));
-        assertNull(untagged.get("aws:ResourceTag/team"));
+        assertEquals(2, untagged.size());
+        assertNull(untagged.getFirst().get("aws:ResourceTag/team"));
+        assertEquals(List.of("stale"), untagged.getLast().get("aws:ResourceTag/team"));
     }
 
     @Test
-    void aResourceOfAServiceWithNoFinderHasTheTaggingStoresTags() {
+    void aResourceOfAServiceWithNoFinderIsCheckedWithoutAndWithTheTaggingStoresTags() {
         String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
         IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
             @Override
@@ -2743,14 +2746,18 @@ class IamConditionContextResolverTest {
             }
         }, taggingStoreKeeping("us-east-1", cluster, Map.of("team", "blue")));
 
-        assertEquals(List.of("blue"), only(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource",
-                cluster, "us-east-1", "123456789012")).get("aws:ResourceTag/team"));
+        List<Map<String, List<String>>> contexts = reading.withTaggingApiResourceContext(Map.of(),
+                "ecs:UntagResource", cluster, "us-east-1", "123456789012");
+
+        assertEquals(2, contexts.size());
+        assertNull(contexts.getFirst().get("aws:ResourceTag/team"));
+        assertEquals(List.of("blue"), contexts.getLast().get("aws:ResourceTag/team"));
     }
 
     /**
      * A service that keeps nothing for a resource it holds untagged cannot say it holds it: the policies must allow the
      * write with its own tags, none, and with the store's copy, so a copy that may be out of date grants nothing and a
-     * deny on it still refuses. One with tags of its own is held, and its copy is not read.
+     * deny on it still refuses. One with tags of its own is held, and has its own value of a tag both have.
      */
     @Test
     void aResourceItsServiceCannotAnswerForIsCheckedWithItsOwnTagsAndWithTheTaggingStores() {

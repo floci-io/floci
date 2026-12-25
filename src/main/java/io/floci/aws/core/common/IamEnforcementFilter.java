@@ -2315,13 +2315,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * resource it names so, with the tags it writes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}. The
      * resource's keys are read as a request naming it directly reads them: an EC2 resource's own keys
      * ({@link IamConditionContextResolver#withEc2EntryContext}, a network interface's {@code ec2:Vpc}), then its
-     * tags as {@code aws:ResourceTag/<key>} ({@link IamConditionContextResolver#withTaggingApiResourceContext}): the
-     * owning service's where it holds the resource, the Resource Groups Tagging API's store's where it does not, and
-     * where it cannot say the policies must allow the action with each. The caller is the one this filter authorized the request for, looked up by the credential
-     * {@code authorizationHeader} names and never verified a second time. An account's root key is decided as its
-     * account's root: its identity allows every action, and the resource's own policy and the service control
-     * policies still refuse it by an explicit Deny. Empty when the policies allow the action or nothing is checked
-     * ({@link #checksCaller}). A key that can no longer be used is thrown.
+     * tags as {@code aws:ResourceTag/<key>}, of which the policies have to allow the action with each set the resource
+     * may have, the owning service's and those the Resource Groups Tagging API's store keeps
+     * ({@link IamConditionContextResolver#withTaggingApiResourceContext}). The caller is the one this filter authorized
+     * the request for, looked up by the credential {@code authorizationHeader} names and never verified a second time.
+     * An account's root key is decided as its account's root: its identity allows every action, and the resource's own
+     * policy and the service control policies still refuse it by an explicit Deny. Empty when the policies allow the
+     * action or nothing is checked ({@link #checksCaller}). A key that can no longer be used is thrown.
      */
     public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
                                                 Map<String, List<String>> requestConditions) {

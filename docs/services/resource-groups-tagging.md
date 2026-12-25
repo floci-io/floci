@@ -99,6 +99,21 @@ it does not apply. Identity policies, resource policies, permissions
 boundaries, session policies and service control policies all apply to each
 check, as they do to the owning service's own request.
 
+A tag this API wrote may be in the tagging store rather than in the owning
+service, so `aws:ResourceTag/<key>` is read from both:
+
+- Where the owning service says it does not hold the resource, the tagging
+  store's tags are the resource's. ECS and Transfer Family can say so, for their
+  resources in the caller's account and Region.
+- For every other ARN, including one of another account or Region and one of a
+  service that cannot tell, the policies must allow the action twice: with the
+  service's own tags alone, and with the tagging store's added to them. A
+  `Deny` on a tag therefore refuses the call wherever the tag is kept, while a
+  tag that only the tagging store holds never grants it, because that copy may
+  be older than the resource. When the service holds the resource and a tag of
+  the same key, its value counts, as in `GetResources`. An allowed
+  `UntagResources` call clears the copy.
+
 An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`
 rather than that service's validation error. With IAM enforcement off, or for a

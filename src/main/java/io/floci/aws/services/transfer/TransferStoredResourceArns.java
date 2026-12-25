@@ -42,9 +42,9 @@ public class TransferStoredResourceArns implements StoredResourceArns {
         return StoredResourceArns.withEmptyValues(transfer.heldTags(arn));
     }
 
-    /** A server or a user held without tags is held too, so a copy the tagging store kept of its tags is not its own. */
+    /** Exact for a server or a user, held without tags too. */
     @Override
     public Optional<Boolean> holds(String arn) {
-        return Optional.of(AwsArnUtils.isArnFor(arn, "transfer") && transfer.holds(arn));
+        return transfer.holds(arn);
     }
 }

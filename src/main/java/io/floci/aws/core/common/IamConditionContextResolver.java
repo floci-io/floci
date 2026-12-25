@@ -238,7 +238,13 @@ public class IamConditionContextResolver {
      */
     public static Map<String, List<String>> resourceTags(String resource,
                                                          Function<String, Map<String, String>> tagsOf) {
-        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, tagsOf)),
+        return resourceTags(resource, tagsOf.apply(resource), tagsOf);
+    }
+
+    /** As {@link #resourceTags(String, Function)}, with {@code own} for the tags of the resource itself. */
+    private static Map<String, List<String>> resourceTags(String resource, Map<String, String> own,
+                                                          Function<String, Map<String, String>> tagsOf) {
+        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, own, tagsOf)),
                 containerTagKeys(resource, tagsOf));
     }
 
@@ -258,13 +264,12 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The tags {@code stored} holds on the resource {@code resource} names, laid over those of the resource the
+     * The tags {@code own} of the resource {@code resource} names, laid over those {@code tagsOf} gives the one the
      * request-resources table gives it as its tag parent ({@code tagParents}), its own taking precedence, as API
      * Gateway's Developer Guide says of a stage's tags and its REST API's; its own alone when it has no parent.
      */
-    private static Map<String, String> withInheritedTags(String resource,
+    private static Map<String, String> withInheritedTags(String resource, Map<String, String> own,
                                                          Function<String, Map<String, String>> tagsOf) {
-        Map<String, String> own = tagsOf.apply(resource);
         Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
         if (parent.isEmpty()) {
             return own;
@@ -523,43 +528,56 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be
-     * the API's own store's ({@link TaggingStoreTags}): the sets of condition keys the policies must each allow the
-     * request with. Where a service holds the resource ({@link StoredResourceArns#holds}) that is one set, with the
-     * service's own tags as the {@code aws:ResourceTag/<key>} keys, and a copy left in the store is not read. Where
-     * none holds it, it is one set with the tags the store keeps for it in {@code accountId} and {@code region}, so a
-     * grant or a deny scoped to a tag the write saved there holds as it does for a tag a service saved. Where its
-     * service cannot say whether it holds the resource, it is both: a grant needs more than a copy that may be out of
-     * date, and a deny on the copy still refuses.
+     * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be in
+     * that API's own store ({@link TaggingStoreTags}): each set of condition keys the policies must allow the write
+     * with, so that a Deny on a tag refuses it wherever the tag is kept. Where the service that owns the resource says
+     * it does not hold it ({@link StoredResourceArns#holds}), the store's tags are the resource's, and one set has
+     * them. Otherwise the first set has the service's own tags alone and the next the store's beside them. The store
+     * takes the tags of a resource whose service has no part in the tagging API, but its copy may also be left from
+     * before the resource was made, so it can refuse the write and never grants it. The service's value of a tag both
+     * have is the resource's where the service holds it, as GetResources returns it, and not where it cannot tell.
+     *
+     * <p>A service answers for the caller's own account and Region: for an ARN of another its answer counts as unknown,
+     * and the tags the store keeps under the ARN's account and Region are read beside those it keeps under
+     * {@code accountId} and {@code region}.
      */
     public List<Map<String, List<String>>> withTaggingApiResourceContext(Map<String, List<String>> context,
                                                                          String action, String resource,
                                                                          String region, String accountId) {
-        StoredResourceArns owner = AwsArnUtils.isArn(resource)
-                ? storedResourceArns(AwsArnUtils.parse(resource).service()) : null;
-        Optional<Boolean> held = owner == null ? Optional.of(false) : owner.holds(resource);
-        Map<String, List<String>> saved = held.orElse(false) ? null
-                : taggingStoreTags(action, resource, region, accountId);
-        if (saved == null) {
-            return List.of(withResourceContext(context, action, resource));
-        }
-        Map<String, List<String>> withSaved = withResourceTags(withResourceTags(context, saved),
-                resourceKeys(action, resource));
-        return held.isPresent() ? List.of(withSaved)
-                : List.of(withResourceContext(context, action, resource), withSaved);
-    }
-
-    /**
-     * The condition keys the tags the Resource Groups Tagging API's store keeps for {@code resource} give a request
-     * for {@code action}, as {@link #resourceTags(String, String)} gives those a service holds; null when the store
-     * keeps no tag the table gives the type a key for.
-     */
-    private Map<String, List<String>> taggingStoreTags(String action, String resource, String region,
-                                                       String accountId) {
+        Map<String, List<String>> own = withResourceContext(context, action, resource);
         if (!AwsArnUtils.isArn(resource) || taggingStore == null || !taggingStore.isResolvable()) {
-            return null;
+            return List.of(own);
         }
-        return readTags(action, resourceTagKeys(resource, taggingStore.get().storedTags(accountId, region, resource)));
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        String arnAccount = arn.accountId().isBlank() ? accountId : arn.accountId();
+        String arnRegion = arn.region().isBlank() ? region : arn.region();
+        boolean elsewhere = !Objects.equals(arnAccount, accountId) || !Objects.equals(arnRegion, region);
+        TaggingStoreTags store = taggingStore.get();
+        List<Map<String, String>> copies = new ArrayList<>(List.of(store.storedTags(accountId, region, resource)));
+        if (elsewhere) {
+            copies.add(store.storedTags(arnAccount, arnRegion, resource));
+        }
+        copies.removeIf(Map::isEmpty);
+        if (copies.isEmpty()) {
+            return List.of(own);
+        }
+        // A service without a finder cannot tell either.
+        StoredResourceArns owner = storedResourceArns(arn.service());
+        Optional<Boolean> held = elsewhere || owner == null ? Optional.empty() : owner.holds(resource);
+        // A set, as a service that keeps its own tags in the tagging store gives the same keys twice.
+        Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
+        if (held.orElse(true)) {
+            contexts.add(own);
+        }
+        Function<String, Map<String, String>> tagsOf = owner == null ? ignored -> Map.of() : owner::storedTags;
+        Map<String, String> ownTags = tagsOf.apply(resource);
+        for (Map<String, String> copy : copies) {
+            Map<String, String> tags = new LinkedHashMap<>(ownTags);
+            copy.forEach(held.orElse(false) ? tags::putIfAbsent : tags::put);
+            contexts.add(withResourceTags(withResourceTags(context,
+                    readTags(action, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
+        }
+        return List.copyOf(contexts);
     }
 
     /**

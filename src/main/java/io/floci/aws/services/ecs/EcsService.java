@@ -4031,13 +4031,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Whether ECS holds the cluster, task definition, service, capacity provider, task set, task or container instance
-     * whose ARN is {@code arn}, tagged or not, so that a copy of its tags the Resource Groups Tagging API's store kept
-     * from before it was created is not read as its own.
+     * Exact for an ARN of the request's account of a kind {@link #storedTags} finds, tagged or not. ECS cannot tell of
+     * a kind it keeps no tags of (a service deployment), nor of an ARN in another form than its kind's (a service's
+     * without the cluster).
      */
     @Override
     public Optional<Boolean> holds(String arn) {
-        return Optional.of(heldTags(arn).isPresent());
+        if (heldTags(arn).isPresent()) {
+            return Optional.of(true);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "ecs") ? AwsArnUtils.parse(arn) : null;
+        if (parsed == null || !parsed.accountId().equals(regionResolver.getAccountId())) {
+            return Optional.empty();
+        }
+        String[] parts = parsed.resource().split("/");
+        boolean found = switch (parts[0]) {
+            case "cluster", "task-definition", "capacity-provider" -> parts.length == 2;
+            case "service", "task", "container-instance" -> parts.length == 3;
+            case "task-set" -> parts.length == 4;
+            default -> false;
+        };
+        return found ? Optional.of(false) : Optional.empty();
     }
 
     private Optional<Map<String, String>> heldTags(String arn) {

@@ -191,7 +191,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     /**
-     * A cluster ECS holds has its own tags alone for those conditions: a copy the store kept from before the cluster
+     * A cluster ECS holds has its own value of a tag for those conditions: one the store kept from before the cluster
      * existed is not read, so a grant on the stale value refuses the untag and one on the cluster's own value allows
      * it.
      */
@@ -209,6 +209,34 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
         assertAccessDenied(untag(stale, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
         assertTrue(untag(own, List.of(cluster), List.of("team")).isEmpty());
+    }
+
+    /**
+     * A tag the tagging API writes on a cluster ECS holds goes to the tagging store, as ECS takes none from it: a Deny
+     * on it refuses, as one on the cluster's own tag does. The store's tag grants nothing, the cluster's own does.
+     */
+    @Test
+    void aDenyOnATagTheStoreHoldsForAClusterEcsHoldsRefusesTheUntag() {
+        String name = uniqueName(12);
+        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + name;
+        try (EcsClient ecs = ecs()) {
+            ecs.createCluster(r -> r.clusterName(name).tags(t -> t.key("team").value("red")));
+        }
+        registerDelete(this::ecs, owner -> owner.deleteCluster(r -> r.cluster(name)));
+        tag(ACCOUNT, List.of(cluster), Map.of("env", "prod", "owner", "x"));
+        String deniedOnCopy = user(ACCOUNT, statement("ecs:UntagResource", cluster),
+                untagWhere("Deny", "ecs:UntagResource", "env", "prod"));
+        String deniedOnOwn = user(ACCOUNT, statement("ecs:UntagResource", cluster),
+                untagWhere("Deny", "ecs:UntagResource", "team", "red"));
+        String grantOnCopy = user(ACCOUNT, untagWhere("Allow", "ecs:UntagResource", "env", "prod"));
+        String grantOnOwn = user(ACCOUNT, untagWhere("Allow", "ecs:UntagResource", "team", "red"));
+
+        for (String caller : List.of(deniedOnCopy, deniedOnOwn, grantOnCopy)) {
+            assertAccessDenied(untag(caller, List.of(cluster), List.of("owner")), cluster, "ecs:UntagResource");
+        }
+        assertEquals(Map.of("team", "red", "env", "prod", "owner", "x"), listedTags(cluster));
+        assertTrue(untag(grantOnOwn, List.of(cluster), List.of("owner")).isEmpty());
+        assertEquals(Map.of("team", "red", "env", "prod"), listedTags(cluster));
     }
 
     /**
@@ -669,6 +697,13 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         return """
                 {"Effect":"Allow","Action":"ecs:UntagResource","Resource":"%s",
                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"%s"}}}""".formatted(cluster, value);
+    }
+
+    /** A statement of {@code effect} on {@code action} for what is tagged {@code key} with {@code value}. */
+    private static String untagWhere(String effect, String action, String key, String value) {
+        return """
+                {"Effect":"%s","Action":"%s","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/%s":"%s"}}}""".formatted(effect, action, key, value);
     }
 
     private static String statement(String action, String resource) {
