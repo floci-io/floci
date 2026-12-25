@@ -80,7 +80,6 @@ def test_each_operation_s_sentences_are_copied_as_they_stand_with_the_resources_
 
 @pytest.mark.parametrize("changed, problem", [
     ({"minimum": "<p>You need tag:TagResources and the service's own permission.</p>"}, "in one sentence"),
-    ({"what": "tagging and reading"}, "in one sentence"),
     ({"verb": "label"}, "one example"),
     ({"action": "PutBucketTagging"}, "one other action"),
     ({"action": "s3:PutBucketTagging"}, "no resource of the service the Service Reference names s3 for"),

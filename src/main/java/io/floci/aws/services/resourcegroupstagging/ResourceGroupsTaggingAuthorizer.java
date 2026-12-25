@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiFunction;
 
 /**
  * The check of each resource a Resource Groups Tagging API write names: "In addition to the tag:TagResources
@@ -32,10 +33,18 @@ import java.util.Optional;
 public class ResourceGroupsTaggingAuthorizer {
 
     private final IamEnforcementFilter filter;
+    private final BiFunction<String, TaggingApiActions.Side, Optional<TaggingApiActions.Needed>> needed;
 
     @Inject
     public ResourceGroupsTaggingAuthorizer(IamEnforcementFilter filter) {
+        this(filter, TaggingApiActions::needed);
+    }
+
+    ResourceGroupsTaggingAuthorizer(IamEnforcementFilter filter,
+                                    BiFunction<String, TaggingApiActions.Side, Optional<TaggingApiActions.Needed>>
+                                            needed) {
         this.filter = filter;
+        this.needed = needed;
     }
 
     /** The check of each ARN a TagResources request signed by {@code authorization} names, writing {@code tags}. */
@@ -63,8 +72,8 @@ public class ResourceGroupsTaggingAuthorizer {
         List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
         return arn -> {
             for (TaggingApiActions.Side side : sides) {
-                Optional<AwsException> refused = TaggingApiActions.needed(arn, side)
-                        .flatMap(needed -> refusal(authorization, needed, tags, keys));
+                Optional<AwsException> refused = needed.apply(arn, side)
+                        .flatMap(wanted -> refusal(authorization, wanted, tags, keys));
                 if (refused.isPresent()) {
                     return refused;
                 }

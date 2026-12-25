@@ -2,6 +2,9 @@ package io.floci.aws.services.resourcegroupstagging;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.TaggingApiActions;
+import io.floci.aws.core.common.TaggingApiActions.Needed;
+import io.floci.aws.core.common.TaggingApiActions.Side;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,14 +27,19 @@ import static org.mockito.Mockito.when;
 
 /**
  * Each resource a tagging API write names is checked for the tagging permission of the service that owns it: any one
- * of its type's candidates and every action it also needs, and nothing for a type whose permission is not known.
+ * of its type's candidates and every action it also needs, and nothing for a type whose permission is not known. The
+ * generated table has no type with several candidates or an {@code also}, so those two are read from entries built
+ * here, as {@link TaggingApiActions#parse} reads them from the file.
  */
 class ResourceGroupsTaggingAuthorizerTest {
 
     private static final String AUTHORIZATION = "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261220/us-east-1/tagging/"
             + "aws4_request, SignedHeaders=host, Signature=0";
     private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
-    private static final String BUCKET = "arn:aws:s3:::my-bucket";
+    private static final String SEVERAL = "arn:aws:memorydb:us-east-1:000000000000:reservednode/r1";
+    private static final String BY_METHOD = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
+    private static final String BY_METHOD_TAGS = "arn:aws:apigateway:us-east-1::/tags/"
+            + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fa1b2c3";
     private static final IamEnforcementFilter.CallerRefusal REFUSED = new IamEnforcementFilter.CallerRefusal(
             "arn:aws:iam::000000000000:user/u", "because no identity-based policy allows the action",
             "User: arn:aws:iam::000000000000:user/u is not authorized to perform: ecs:TagResource on resource: "
@@ -45,7 +53,24 @@ class ResourceGroupsTaggingAuthorizerTest {
         filter = mock(IamEnforcementFilter.class);
         when(filter.checksCaller(AUTHORIZATION)).thenReturn(true);
         when(filter.entryRefusal(eq(AUTHORIZATION), anyString(), anyString(), any())).thenReturn(Optional.empty());
-        authorizer = new ResourceGroupsTaggingAuthorizer(filter);
+        authorizer = new ResourceGroupsTaggingAuthorizer(filter, ResourceGroupsTaggingAuthorizerTest::needed);
+    }
+
+    /**
+     * The table's entry for any ARN but two: one of a type with two candidates and an action it also needs, as
+     * {@code SEVERAL}, and one an API Gateway tags resource checks, as {@code BY_METHOD}.
+     */
+    private static Optional<Needed> needed(String arn, Side side) {
+        boolean tag = side == Side.TAG;
+        if (SEVERAL.equals(arn)) {
+            return Optional.of(new Needed(side, SEVERAL, List.of("memorydb:TagResource", "memorydb:Tag"),
+                    List.of("memorydb:ListTags"), SEVERAL, Map.of()));
+        }
+        if (BY_METHOD.equals(arn)) {
+            return Optional.of(new Needed(side, BY_METHOD_TAGS, List.of(tag ? "apigateway:PUT" : "apigateway:DELETE"),
+                    List.of("apigateway:PATCH"), BY_METHOD, Map.of()));
+        }
+        return TaggingApiActions.needed(arn, side);
     }
 
     /** The check of a TagResources request, which the filter has matched to its operation. */
@@ -79,61 +104,60 @@ class ResourceGroupsTaggingAuthorizerTest {
         assertEquals(REFUSED.message(), refused.getMessage());
     }
 
-    /** Any one of a bucket's native tagging actions will do, and reading its tags is needed beside it. */
+    /** Any one of a type's candidates will do, and every action it also needs is needed beside it. */
     @Test
     void anyOneCandidateWillDoButEveryAlsoActionIsNeeded() {
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:TagResource"), eq(BUCKET), any()))
+        when(filter.entryRefusal(eq(AUTHORIZATION), eq("memorydb:TagResource"), eq(SEVERAL), any()))
                 .thenReturn(Optional.of(REFUSED));
-        assertEquals(Optional.empty(), tagging(Map.of("k", "v")).refusal(BUCKET));
+        assertEquals(Optional.empty(), tagging(Map.of("k", "v")).refusal(SEVERAL));
 
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), eq(BUCKET), any()))
+        when(filter.entryRefusal(eq(AUTHORIZATION), eq("memorydb:ListTags"), eq(SEVERAL), any()))
                 .thenReturn(Optional.of(REFUSED));
-        assertEquals("AccessDeniedException", tagging(Map.of("k", "v")).refusal(BUCKET)
+        assertEquals("AccessDeniedException", tagging(Map.of("k", "v")).refusal(SEVERAL)
                 .orElseThrow().getErrorCode());
     }
 
     /**
-     * An API Gateway resource is tagged by method on its tags resource and also needs {@code apigateway:PATCH} on the
-     * resource itself, where its own tags decide: a PATCH refused there refuses the write, on either side.
+     * An entry whose candidates are checked on one resource and its {@code also} on the ARN itself, as an API Gateway
+     * resource's tagging is by method on its tags resource: a refusal of the also on either side refuses the write.
      */
     @Test
-    void anApiGatewayResourceAlsoNeedsPatchOnItself() {
-        String api = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
-        String tags = "arn:aws:apigateway:us-east-1::/tags/"
-                + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fa1b2c3";
-        assertEquals(Optional.empty(), tagging(Map.of("k", "v")).refusal(api));
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PUT"), eq(tags), any());
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any());
-        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(tags), any());
+    void anAlsoCheckedOnTheArnIsRefusedOnEitherSide() {
+        assertEquals(Optional.empty(), tagging(Map.of("k", "v")).refusal(BY_METHOD));
+        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PUT"), eq(BY_METHOD_TAGS), any());
+        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(BY_METHOD), any());
+        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(BY_METHOD_TAGS), any());
 
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any()))
+        when(filter.entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(BY_METHOD), any()))
                 .thenReturn(Optional.of(REFUSED));
-        assertEquals("AccessDeniedException", tagging(Map.of("k", "v")).refusal(api)
+        assertEquals("AccessDeniedException", tagging(Map.of("k", "v")).refusal(BY_METHOD)
                 .orElseThrow().getErrorCode());
-        assertEquals("AccessDeniedException", untagging(List.of("k")).refusal(api)
+        assertEquals("AccessDeniedException", untagging(List.of("k")).refusal(BY_METHOD)
                 .orElseThrow().getErrorCode());
     }
 
     @Test
     void whenEveryCandidateIsRefusedTheFirstRefusalIsTheAnswer() {
         IamEnforcementFilter.CallerRefusal second = new IamEnforcementFilter.CallerRefusal("c", "r", "second");
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:PutBucketTagging"), eq(BUCKET), any()))
+        when(filter.entryRefusal(eq(AUTHORIZATION), eq("memorydb:TagResource"), eq(SEVERAL), any()))
                 .thenReturn(Optional.of(REFUSED));
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:TagResource"), eq(BUCKET), any()))
+        when(filter.entryRefusal(eq(AUTHORIZATION), eq("memorydb:Tag"), eq(SEVERAL), any()))
                 .thenReturn(Optional.of(second));
 
-        assertEquals(REFUSED.message(), tagging(Map.of("k", "v")).refusal(BUCKET).orElseThrow().getMessage());
-        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), anyString(), any());
+        assertEquals(REFUSED.message(), tagging(Map.of("k", "v")).refusal(SEVERAL).orElseThrow().getMessage());
+        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("memorydb:ListTags"), anyString(), any());
     }
 
     /**
      * A resource the table gives no action for needs only the operation's own action, which the filter has checked: a
-     * queue and a Glue connection, whose tagging actions no vendored source says tag or untag it, one of a namespace
-     * the table does not have, and an S3 object.
+     * queue and a Glue connection, whose tagging actions no vendored source says tag or untag it, a bucket, a log
+     * group and an API Gateway REST API, whose service's pages do not give the side of each of their actions in a form
+     * the sources read, one of a namespace the table does not have, and an S3 object.
      */
     @ParameterizedTest
     @ValueSource(strings = {"arn:aws:sqs:us-east-1:000000000000:q1",
-            "arn:aws:glue:us-east-1:000000000000:connection/c1",
+            "arn:aws:glue:us-east-1:000000000000:connection/c1", "arn:aws:s3:::my-bucket",
+            "arn:aws:logs:us-east-1:000000000000:log-group:g1", "arn:aws:apigateway:us-east-1::/apis/a1",
             "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1", "arn:aws:s3:::my-bucket/key.txt"})
     void aResourceTheTableHasNoActionForIsNotRefused(String arn) {
         when(filter.entryRefusal(eq(AUTHORIZATION), anyString(), anyString(), any())).thenReturn(Optional.of(REFUSED));
@@ -173,15 +197,5 @@ class ResourceGroupsTaggingAuthorizerTest {
 
         verify(filter).entryRefusal(eq(AUTHORIZATION), eq("ecs:UntagResource"), eq(CLUSTER), any());
         verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("ecs:TagResource"), anyString(), any());
-    }
-
-    /** API Gateway's tagging is checked as the method of the API's own TagResource, on its tags resource. */
-    @Test
-    void anHttpApiIsCheckedAsAPostOnItsTagsResource() {
-        String api = "arn:aws:apigateway:us-east-1::/apis/a1";
-        tagging(Map.of("k", "v")).refusal(api);
-
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:POST"),
-                eq("arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fa1"), any());
     }
 }

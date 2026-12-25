@@ -29,7 +29,6 @@ import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import fetch_smithy_tagging_operations
-import fetch_tagging_api_exceptions
 import fetch_tagging_api_permissions
 import fetch_tagging_api_request_keys
 import vendored_sources
@@ -40,7 +39,7 @@ FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_ro
             fetch_glue_iceberg_rest_translations, fetch_iam_access_denied_messages, fetch_iam_principal_types,
             fetch_iam_slr_refusals, fetch_instance_scheduler_permissions, fetch_lambda_permissions,
             fetch_resource_policy_requirements, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,
-            fetch_s3tables_iceberg_rest_translations, fetch_smithy_tagging_operations, fetch_tagging_api_exceptions,
+            fetch_s3tables_iceberg_rest_translations, fetch_smithy_tagging_operations,
             fetch_tagging_api_permissions, fetch_tagging_api_request_keys)
 
 

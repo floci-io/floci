@@ -481,14 +481,6 @@ tagging-api-request-keys-fetch: ## Read the request-tag keys the Service Referen
 tagging-api-request-keys-verify: ## Fail when the Service Reference no longer lists the request-tag keys tools/aws/sources/tagging-api-request-keys.json does (network)
 	$(PYTHON) tools/aws/fetch_tagging_api_request_keys.py --verify
 
-.PHONY: tagging-api-exceptions-fetch
-tagging-api-exceptions-fetch: ## Read what AWS's pages say of the types and actions the Service Reference does not decide for the tagging API action table into tools/aws/sources/tagging-api-exceptions.json (network; commit the result, then make iam-tagging-api-actions-sync)
-	$(PYTHON) tools/aws/fetch_tagging_api_exceptions.py
-
-.PHONY: tagging-api-exceptions-verify
-tagging-api-exceptions-verify: ## Fail when a page tools/aws/sources/tagging-api-exceptions.json vendors no longer says what the file does (network)
-	$(PYTHON) tools/aws/fetch_tagging_api_exceptions.py --verify
-
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
 
@@ -1213,8 +1205,7 @@ IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.
 	tools/aws/test_fetch_smithy_tagging_operations.py tools/aws/fetch_smithy_required_actions.py \
 	tools/aws/sources/tagging-api-request-keys.json tools/aws/fetch_tagging_api_request_keys.py \
 	tools/aws/test_fetch_tagging_api_request_keys.py \
-	tools/aws/sources/tagging-api-exceptions.json tools/aws/fetch_tagging_api_exceptions.py \
-	tools/aws/test_fetch_tagging_api_exceptions.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/fetch_eks_conditions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/rest-routes.json \
 	src/main/resources/aws/iam-authorized-actions.json src/main/resources/aws/iam-global-condition-keys.json \
 	src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_authorized_actions.py \
@@ -1525,22 +1516,19 @@ SMITHY_TAGGING_OPERATIONS_PATHS := tools/aws/sources/smithy-tagging-operations.j
 	tools/aws/fetch_smithy_tagging_operations.py tools/aws/test_fetch_smithy_tagging_operations.py \
 	tools/aws/fetch_smithy_required_actions.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 # The fetcher reads the namespaces the request resources table maps, the request-tag keys the global condition key table
-# gives, the namespaces the authorized actions table gives as authorized by method, and the actions the other two
-# sources say a type also needs.
+# gives, the namespaces the authorized actions table gives as authorized by method, and the actions the tagging API
+# permissions source says a type also needs.
 TAGGING_API_REQUEST_KEYS_PATHS := tools/aws/sources/tagging-api-request-keys.json \
 	tools/aws/fetch_tagging_api_request_keys.py tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json \
 	src/main/resources/aws/iam-global-condition-keys.json src/main/resources/aws/iam-authorized-actions.json \
-	tools/aws/sources/tagging-api-permissions.json tools/aws/sources/tagging-api-exceptions.json
-TAGGING_API_EXCEPTIONS_PATHS := tools/aws/sources/tagging-api-exceptions.json \
-	tools/aws/fetch_tagging_api_exceptions.py tools/aws/test_fetch_tagging_api_exceptions.py \
-	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+	tools/aws/sources/tagging-api-permissions.json
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; smithytagging=0; taggingrequestkeys=0; taggingexceptions=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; smithytagging=0; taggingrequestkeys=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1691,9 +1679,6 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(TAGGING_API_REQUEST_KEYS_PATHS)" "the request-tag keys of the tagging API action table"; then \
 		$(MAKE) --no-print-directory tagging-api-request-keys-verify || taggingrequestkeys=$$?; \
 	fi; \
-	if covers "$(TAGGING_API_EXCEPTIONS_PATHS)" "what AWS's pages say of the types and actions of the tagging API action table"; then \
-		$(MAKE) --no-print-directory tagging-api-exceptions-verify || taggingexceptions=$$?; \
-	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1708,7 +1693,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ] \
 			|| [ $$taggingapi -ne 0 ] \
-			|| [ $$smithytagging -ne 0 ] || [ $$taggingrequestkeys -ne 0 ] || [ $$taggingexceptions -ne 0 ]; then \
+			|| [ $$smithytagging -ne 0 ] || [ $$taggingrequestkeys -ne 0 ]; then \
 		echo ""; \
 		echo "error: verification failed for the following vendored IAM data:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1770,7 +1755,6 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$taggingapi -ne 0 ]; then echo "       the tagging actions each resource needs through the tagging API, see its message above"; fi; \
 		if [ $$smithytagging -ne 0 ]; then echo "       the tagging operations AWS's Smithy models name, see its message above"; fi; \
 		if [ $$taggingrequestkeys -ne 0 ]; then echo "       the request-tag keys of the tagging API action table, see its message above"; fi; \
-		if [ $$taggingexceptions -ne 0 ]; then echo "       what AWS's pages say of the types and actions of the tagging API action table, see its message above"; fi; \
 		exit 1; \
 	fi
 

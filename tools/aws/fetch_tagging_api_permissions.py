@@ -15,14 +15,15 @@ The Service Reference lists only `tag:TagResources` (or `tag:UntagResources`) fo
     https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_TagResources.html
     https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_UntagResources.html
 
-This script copies, for each operation, the first sentence as it stands, the example's resource and the two
-permissions it lists, and each "you must also have" sentence of the note with the resource it names and the action it
-adds. A resource is named in the page's words, the vendor, the service and the type ("Amazon EC2 instance"), which give
-the IAM namespace and resource type the generators key on from the Service Reference document of the namespace of the
-action the same sentence names: the document must name the service so (`ServiceName`, "EC2"), and the type is the one
-of the action's resource types the last word names, in any case. A page naming a resource otherwise, wording either
-sentence otherwise, or giving an action of another service than its resource's is refused, so a reworded page fails
-rather than giving permissions. Nothing in the output is written by hand. The authorized-actions generator reads the
+An operation's side of the tagging API actions table, `tag` for TagResources and `untag` for UntagResources, is the
+operation's own: no word of a page gives it. This script copies, for each operation, the first sentence as it stands,
+the example's resource and the two permissions it lists, and each "you must also have" sentence of the note with the
+resource it names and the action it adds. A resource is named in the page's words, the vendor, the service and the
+type ("Amazon EC2 instance"), which give the IAM namespace and resource type the generators key on from the Service
+Reference document of the namespace of the action the same sentence names: the document must name the service so
+(`ServiceName`, "EC2"), and the type is the one of the action's resource types the last word names, in any case. A page
+naming a resource otherwise, wording either sentence otherwise, or giving an action of another service than its
+resource's is refused, so a reworded page fails rather than giving permissions. Nothing in the output is written by hand. The authorized-actions generator reads the
 first sentence to give each operation an action on each entry chosen by the entry's resource type (`perEntry`,
 `byResourceType`), and the tagging API actions generator reads the rest: the example as a check of what it generates,
 and each note as an action the resource also needs.
@@ -44,10 +45,10 @@ from pathlib import Path
 import vendored_sources
 
 API_PAGE = "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_{operation}.html"
-# The operations whose pages are read. Each page's minimum permissions sentence says the side of the tagging API actions
-# table it needs, the owning service's tagging or untagging actions, in these words.
-OPERATIONS = ("TagResources", "UntagResources")
-SIDES = {"tagging": "tag", "remove tags": "untag"}
+# The operations whose pages are read, each with the side of the tagging API actions table it is: the owning service's
+# tagging actions for TagResources and its untagging actions for UntagResources. The side is the operation's own, not a
+# reading of its page's words.
+OPERATIONS = {"TagResources": "tag", "UntagResources": "untag"}
 SOURCES = tuple(API_PAGE.format(operation=operation) for operation in OPERATIONS)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
@@ -60,8 +61,7 @@ SERVICE = "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{name
 RESOURCE_RE = re.compile(r"^(?:Amazon|AWS) (?P<service>\S+) (?P<type>[A-Za-z0-9-]+)$")
 ACTION = r"[a-z0-9-]+:[A-Za-z0-9]+"
 MINIMUM_RE = re.compile(rf"^In addition to the (?P<own>{ACTION}) permission required by this operation, you must "
-                        rf"also have the (?P<what>{'|'.join(map(re.escape, SIDES))}) permission defined by the "
-                        rf"service that created the resource\.$")
+                        rf"also have the [a-z ]+ permission defined by the service that created the resource\.$")
 EXAMPLE_RE = re.compile(r"^For example, to (?:tag|remove the tags from) an? (?P<resource>[A-Za-z0-9 ]+?) using the "
                         r"(?P<operation>[A-Za-z]+) operation, you must have both of the following permissions:$")
 NOTE_RE = re.compile(r"^In addition, some services might have specific requirements for (?:tagging|untagging) some "
@@ -157,7 +157,7 @@ def _parse_operation(operation: str, page: str) -> dict:
         also.append({"resource": found.group("resource"), "action": found.group("action"), "sentence": sentence})
     if not also:
         raise ValueError(f"{url} no longer names any action a type of resource also needs: its wording changed")
-    return {"action": own, "side": SIDES[minimum[0].group("what")], "sentence": minimum[0].group(0),
+    return {"action": own, "side": OPERATIONS[operation], "sentence": minimum[0].group(0),
             "example": {"resource": example.group("resource"), "permissions": following,
                         "sentence": example.group(0)},
             "also": also}

@@ -318,20 +318,17 @@ class RequestChecksTest {
     /**
      * A Resource Groups Tagging API write needs, beside its own action on {@code *}, the tagging permission of the
      * service owning each resource it names, as its handler checks it ("you must also have the tagging permission
-     * defined by the service that created the resource"): any one of the type's candidates, each with the request-tag
-     * keys it takes, and every action the type also needs.
+     * defined by the service that created the resource"): the type's candidate, with the request-tag keys it takes.
      */
     @Test
     void aTaggingApiWriteIsCheckedOnEachResourceForItsOwningServicesTaggingAction() throws Exception {
         String cluster = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
-        String bucket = "arn:aws:s3:::b1";
+        String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
         Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
         assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
                         new RequestChecks.Check("ecs:TagResource", cluster, tagged, null, "tag " + cluster),
-                        new RequestChecks.Check("s3:PutBucketTagging", bucket, Map.of(), null, "tag " + bucket),
-                        new RequestChecks.Check("s3:TagResource", bucket, tagged, null, "tag " + bucket),
-                        new RequestChecks.Check("s3:GetBucketTagging", bucket, Map.of())),
-                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + cluster + "\",\"" + bucket + "\"],"
+                        new RequestChecks.Check("ec2:CreateTags", instance, tagged, null, "tag " + instance)),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + cluster + "\",\"" + instance + "\"],"
                         + "\"Tags\":{\"team\":\"a\"}}"));
     }
 
@@ -372,26 +369,16 @@ class RequestChecksTest {
     }
 
     /**
-     * An API Gateway resource is tagged by method on its tags resource and also needs {@code apigateway:PATCH} on the
-     * resource itself, so the role path checks the PATCH where the resource's own tags decide it.
+     * A resource the table gives no action for is checked for the write's own action alone, as in its handler: among
+     * them a bucket, a log group and an API Gateway REST API, whose tagging actions' sides the vendored sources do not
+     * give.
      */
-    @Test
-    void aTaggingApiWriteOnAnApiGatewayResourceAlsoChecksPatchOnTheResource() throws Exception {
-        String api = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
-        String tags = "arn:aws:apigateway:us-east-1::/tags/"
-                + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fd4e5f6";
-        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
-        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
-                        new RequestChecks.Check("apigateway:POST", tags, tagged, null, "tag " + api),
-                        new RequestChecks.Check("apigateway:PATCH", api, tagged)),
-                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + api + "\"],\"Tags\":{\"team\":\"a\"}}"));
-    }
-
-    /** A resource the table gives no action for is checked for the write's own action alone, as in its handler. */
     @Test
     void aTaggingApiWriteOnAResourceTheTableHasNoActionForIsCheckedForItsOwnActionAlone() throws Exception {
         String arns = "\"ResourceARNList\":[\"arn:aws:sqs:us-east-1:000000000000:q1\","
-                + "\"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1\",\"arn:aws:s3:::b1/key.txt\"]";
+                + "\"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1\",\"arn:aws:s3:::b1/key.txt\","
+                + "\"arn:aws:s3:::b1\",\"arn:aws:logs:us-east-1:000000000000:log-group:g1\","
+                + "\"arn:aws:apigateway:us-east-1::/restapis/a1b2c3\"]";
         assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
                 checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"k\":\"v\"}}"));
         assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of())),

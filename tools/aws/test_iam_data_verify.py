@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(46, len(calls))
+        self.assertEqual(45, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(46, len(calls))
+        self.assertEqual(45, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -83,7 +83,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
                           "iam-passed-network-connectors-verify", "iam-tag-on-create-verify",
-                          "iam-request-resources-verify", "s3control-tag-condition-keys-verify",
+                          "iam-request-resources-verify", "iam-tagging-api-actions-verify",
+                          "s3control-tag-condition-keys-verify",
                           "request-condition-keys-verify", "documented-routes-verify", "aps-prometheus-apis-verify",
                           "aps-quotas-verify", "aps-default-scraper-configuration-verify",
                           "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
@@ -544,16 +545,13 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_sources_of_the_tagging_api_actions_have_checks_covering_their_files_and_each_starts_the_workflow(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for name in ("smithy-tagging-operations", "tagging-api-request-keys", "tagging-api-exceptions"):
+        for name in ("smithy-tagging-operations", "tagging-api-request-keys"):
             fetcher = f"fetch_{name.replace('-', '_')}"
             for path in (f"tools/aws/sources/{name}.json", f"tools/aws/{fetcher}.py", f"tools/aws/test_{fetcher}.py"):
                 self.calls.unlink(missing_ok=True)
                 result, calls = self.run_gate(self.changed_file(path + "\n"))
                 self.assertEqual(0, result.returncode, result.stderr)
-                # The request keys fetcher reads the exceptions file for the actions a type also needs, whose keys it
-                # holds.
-                readers = ["tagging-api-request-keys-verify"] if path.endswith("/tagging-api-exceptions.json") else []
-                self.assertEqual(["iam-tagging-api-actions-verify", *readers, f"{name}-verify"], calls, path)
+                self.assertEqual(["iam-tagging-api-actions-verify", f"{name}-verify"], calls, path)
                 self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_smithy_tagging_operations_check_covers_the_fetcher_its_fetcher_reads_the_models_with(self):

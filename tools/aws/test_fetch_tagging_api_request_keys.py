@@ -49,20 +49,16 @@ def test_an_action_a_type_also_needs_that_the_reference_does_not_give_is_refused
 @pytest.fixture
 def served(monkeypatch, tmp_path):
     """The Service Reference of `KEYED`'s namespaces, with the request resources table that maps them and the vendored
-    sources naming what a type also needs."""
-    table, authorized, permissions, exceptions = (tmp_path / name for name in (
-        "table.json", "authorized.json", "permissions.json", "exceptions.json"))
+    source naming what a type also needs."""
+    table, authorized, permissions = (tmp_path / name for name in ("table.json", "authorized.json", "permissions.json"))
     table.write_text(json.dumps({"arnFormats": {
         "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}"},
         "apigateway": {"Tags": "arn:${Partition}:apigateway:${Region}::/tags/${Tag}"}}}))
     authorized.write_text(json.dumps({"authorizedByMethod": {"apigateway": ["TagResource", "UntagResource"]}}))
     permissions.write_text(json.dumps({"operations": [{"also": [{"action": "s3:GetBucketTagging"}]}]}))
-    exceptions.write_text(json.dumps({"exceptions": [{"kind": "also", "action": "apigateway:PUT"},
-                                                     {"kind": "anyOf", "actions": ["s3:NotRead"]}]}))
     monkeypatch.setattr(f, "REQUEST_RESOURCES", table)
     monkeypatch.setattr(f, "AUTHORIZED_ACTIONS", authorized)
     monkeypatch.setattr(f, "PERMISSIONS", permissions)
-    monkeypatch.setattr(f, "EXCEPTIONS", exceptions)
     return {f.SERVICE.format(namespace=namespace): json.dumps(document) for namespace, document in KEYED.items()}
 
 

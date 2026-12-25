@@ -404,23 +404,17 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     /**
-     * Any one of a type's tagging actions will do on the role path too, and every action it also needs is needed: a
-     * bucket is tagged with S3's classic actions alone, and refused without reading its tags.
+     * A bucket's tagging actions are in the table's gap, whose sides the vendored sources do not give: the role path
+     * checks the write's own {@code tag:} action alone for it, as it does for any resource the table has no action for.
      */
     @Test
-    void aTaggingApiWriteAsARoleTakesAnyOneOfABucketsTagActions() {
-        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":["s3:PutBucketTagging","s3:GetBucketTagging"],"Resource":"%s"}]}"""
-                .formatted(BUCKET))));
+    void aTaggingApiWriteAsARoleOnABucketIsCheckedForTheTagActionAlone() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY)));
+
         assertThat(taggingRefusal("tag:TagResources", BUCKET, "\"Tags\":{\"team\":\"a\"}"),
                 equalTo(Optional.empty()));
-
-        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"s3:PutBucketTagging","Resource":"%s"}]}""".formatted(BUCKET))));
-        assertThat(taggingRefusal("tag:TagResources", BUCKET, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
-                containsString("s3:GetBucketTagging"));
+        assertThat(taggingRefusal("tag:UntagResources", BUCKET, "\"TagKeys\":[\"team\"]"),
+                equalTo(Optional.empty()));
     }
 
     private static final String INTERFACE = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":network-interface/eni-0a1b2c3d";

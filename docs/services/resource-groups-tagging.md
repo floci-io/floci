@@ -73,28 +73,21 @@ The permission each resource type needs comes from
 `src/main/resources/aws/iam-tagging-api-actions.json`, which
 `make iam-tagging-api-actions-sync` generates. AWS's Service Reference lists
 the tagging actions of each type but not whether one tags or untags, so a type
-is checked only where another AWS source says which: the tagging API's own
-pages, AWS's Smithy models, or the service's API reference. A type whose service
-lists several tagging actions, such as a CloudWatch Logs log group
-(`logs:TagLogGroup`, `logs:TagResource`), takes any one of them, and an S3 bucket
-takes `s3:PutBucketTagging` or `s3:TagResource` and also needs
-`s3:GetBucketTagging` to tag it.
+is checked only where a vendored AWS source says which: the examples on the
+tagging API's own pages, or the tagging operations of the `tagEnabled` services
+in AWS's Smithy models. Nothing else decides an action's side: not its name, not its condition
+keys, not a sentence of a service's guide. The types so decided are the ones of
+Amazon EC2, Amazon ECS, Elastic Load Balancing, AWS Transfer Family, CloudWatch
+Observability Admin and AWS Billing and Cost Management Pricing Calculator.
 
 Every other type needs `tag:TagResources` (or `tag:UntagResources`) alone, where
 AWS also requires the owning service's permission. The file lists the ones the
-Service Reference gives tagging actions as `undecided`, SQS queues, Lambda
-functions, Glue resources and KMS keys among them; the rest are the types it
-lists none for and every ARN of a service the generated IAM tables give no ARN
-formats, such as Auto Scaling.
-
-API Gateway is checked as its own `TagResource` is, by method on
-`arn:aws:apigateway:<region>::/tags/<URL-encoded ARN>`: `apigateway:PUT` for a
-REST API resource, `apigateway:POST` for an apigatewayv2 resource
-(`/apis/<id>`, `/portals/<id>`, `/portalproducts/<id>`), and
-`apigateway:DELETE` to untag. Both also need `apigateway:PATCH` on the resource
-itself, with that resource's own tags as `aws:ResourceTag/<key>`, as the API
-Gateway guide says: "To update the tags for a resource, the user must have
-PATCH permissions for that resource."
+Service Reference gives tagging actions but no source decides as `undecided`: an
+S3 bucket, a CloudWatch Logs log group, SQS queues, Lambda functions, Glue
+resources and KMS keys among them. An API Gateway resource has no entry, because
+the API Gateway model carries no `tagEnabled` trait. The rest are the types
+the Service Reference lists no action for and every ARN of a service the
+generated IAM tables give no ARN formats, such as Auto Scaling.
 
 Each check carries the condition keys a direct request to the owning service
 would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the

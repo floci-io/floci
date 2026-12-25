@@ -9,9 +9,9 @@ them, as Floci reads them), from the document of each namespace the request reso
 (`arnFormats` in src/main/resources/aws/iam-request-resources.json):
 
 - `actions`: for each action the table may name, none among them: every action the reference marks as only tagging
-  (`IsTaggingOnly`), every action tools/aws/sources/tagging-api-permissions.json or
-  tools/aws/sources/tagging-api-exceptions.json says a type also needs, and every action of a namespace authorized by
-  HTTP method (`authorizedByMethod` in src/main/resources/aws/iam-authorized-actions.json);
+  (`IsTaggingOnly`), every action tools/aws/sources/tagging-api-permissions.json says a type also needs, and every
+  action of a namespace authorized by HTTP method (`authorizedByMethod` in
+  src/main/resources/aws/iam-authorized-actions.json);
 - `types`: for each resource type that lists any.
 
 The tagging API action generator's offline check derives every entry's `requestKeys` from them.
@@ -36,9 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 GLOBAL_KEYS = REPO_ROOT / "src/main/resources/aws/iam-global-condition-keys.json"
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
-# The vendored sources naming the actions a type also needs, whose request-tag keys this file holds too.
+# The vendored source naming the actions a type also needs, whose request-tag keys this file holds too.
 PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
-EXCEPTIONS = REPO_ROOT / "tools/aws/sources/tagging-api-exceptions.json"
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-request-keys.json"
 # What --verify compares, the file's date aside.
 FIELDS = ("actions", "types")
@@ -70,11 +69,9 @@ def method_namespaces(source: Path | None = None) -> set[str]:
     return set(json.loads((source or AUTHORIZED_ACTIONS).read_text(encoding="utf-8"))["authorizedByMethod"])
 
 
-def also_actions(permissions: dict, exceptions: dict) -> set[str]:
-    """The actions the vendored tagging API sources say a type also needs: the notes of the tagging API's pages and the
-    `also` records."""
-    found = {also["action"] for operation in permissions["operations"] for also in operation["also"]}
-    return found | {record["action"] for record in exceptions["exceptions"] if record["kind"] == "also"}
+def also_actions(permissions: dict) -> set[str]:
+    """The actions the vendored tagging API source says a type also needs: the notes of the tagging API's pages."""
+    return {also["action"] for operation in permissions["operations"] for also in operation["also"]}
 
 
 def request_keys(documents: dict[str, dict], also: set[str], methods: set[str]) -> dict:
@@ -123,8 +120,7 @@ def read_all(fetch) -> dict[str, str]:
 
 def build(fetch) -> dict:
     documents = {namespace: json.loads(fetch(SERVICE.format(namespace=namespace))) for namespace in namespaces()}
-    also = also_actions(json.loads(PERMISSIONS.read_text(encoding="utf-8")),
-                        json.loads(EXCEPTIONS.read_text(encoding="utf-8")))
+    also = also_actions(json.loads(PERMISSIONS.read_text(encoding="utf-8")))
     return {
         "_source": {
             "pages": [SERVICE.format(namespace="{namespace}")],

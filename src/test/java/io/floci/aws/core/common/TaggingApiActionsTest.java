@@ -24,7 +24,14 @@ class TaggingApiActionsTest {
 
     private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
     private static final String INSTANCE = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
-    private static final String BUCKET = "arn:aws:s3:::my-bucket";
+
+    /** What a by-method namespace's single entry carries: its method per path prefix, its tags resource, an also. */
+    private static final String BY_METHOD = """
+            {"namespaces": {"apigateway": {"*": {"tag": ["apigateway:PUT"], "untag": ["apigateway:DELETE"],
+              "also": {"tag": ["apigateway:PATCH"], "untag": ["apigateway:PATCH"]}, "alsoOn": "arn",
+              "on": "arn:${Partition}:apigateway:${Region}::/tags/${UrlEncodedResourceARN}",
+              "byPath": {"/apis/": {"tag": ["apigateway:POST"]}, "/portals/": {"tag": ["apigateway:POST"]}},
+              "requestKeys": {"apigateway:PUT": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}}}}}""";
 
     /** AWS's Smithy models give ECS's tagging operations: its {@code aws.api#tagEnabled} takes the default ones. */
     @Test
@@ -50,30 +57,44 @@ class TaggingApiActionsTest {
     }
 
     /**
-     * A bucket takes either of S3's own tagging actions and also needs reading its tags, as the TagResources page
-     * says: "to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission".
+     * An entry takes any one of its candidates and also needs every action it lists for the side, as the TagResources
+     * page's notes say of an action a tag needs beside the service's own ("you must also have the ... permission").
      */
     @Test
-    void aBucketTakesEitherNativeActionAndAlsoNeedsGetBucketTagging() {
-        assertNeeds(BUCKET, Side.TAG, List.of("s3:PutBucketTagging", "s3:TagResource"),
-                List.of("s3:GetBucketTagging"));
-        assertNeeds(BUCKET, Side.UNTAG, List.of("s3:PutBucketTagging", "s3:UntagResource"), List.of());
+    void anEntryTakesAnyOneCandidateAndAlsoNeedsEveryActionListedForTheSide() throws IOException {
+        TaggingApiActions.Table table = parse("""
+                {"namespaces": {"memorydb": {"reservednode": {"tag": ["memorydb:TagResource", "memorydb:Tag"],
+                  "untag": ["memorydb:UntagResource"], "also": {"tag": ["memorydb:ListTags", "memorydb:GetTags"]}}}}}""");
+        String node = "arn:aws:memorydb:us-east-1:000000000000:reservednode/r1";
+        Needed tag = table.needed(node, Side.TAG).orElseThrow();
+        assertEquals(List.of("memorydb:TagResource", "memorydb:Tag"), tag.candidates());
+        assertEquals(List.of("memorydb:ListTags", "memorydb:GetTags"), tag.also());
+        assertEquals(node, tag.checkedOn());
+        assertEquals(node, tag.alsoOn());
+        Needed untag = table.needed(node, Side.UNTAG).orElseThrow();
+        assertEquals(List.of("memorydb:UntagResource"), untag.candidates());
+        assertEquals(List.of(), untag.also());
     }
 
     /**
      * The table gives nothing for a resource it has no action for, so the write needs its own {@code tag:} permission
      * alone: a type whose tagging actions no vendored source says tag or untag it ({@code undecided}: a queue, a
-     * function, a hosted zone, a KMS key, a Cloud Map namespace, and a Glue connection, whose
-     * {@code glue:GetConnection} is not checked on its own either), a type of a namespace the table does not have, one
-     * the tagging API does not tag (an S3 object, a schedule), an ARN of the tagging API's own namespace, and what is
-     * no ARN.
+     * function, a hosted zone, a KMS key, a Cloud Map namespace, a Glue connection, an S3 bucket, a log group, a
+     * Kinesis stream, an EFS file system and a Kinesis Video Streams stream), API Gateway's resources, whose models
+     * name no tagging operation, a type of a namespace the table does not have, one the tagging API does not tag (an S3
+     * object, a schedule), an ARN of the tagging API's own namespace, and what is no ARN.
      */
     @ParameterizedTest
     @ValueSource(strings = {"arn:aws:sqs:us-east-1:000000000000:q1",
             "arn:aws:lambda:us-east-1:000000000000:function:f1", "arn:aws:route53:::hostedzone/Z123",
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
             "arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1",
-            "arn:aws:glue:us-east-1:000000000000:connection/c1",
+            "arn:aws:glue:us-east-1:000000000000:connection/c1", "arn:aws:s3:::my-bucket",
+            "arn:aws:logs:us-east-1:000000000000:log-group:g1",
+            "arn:aws:kinesis:us-east-1:000000000000:stream/s1",
+            "arn:aws:elasticfilesystem:us-east-1:000000000000:file-system/fs-1",
+            "arn:aws:kinesisvideo:us-east-1:000000000000:stream/v1/1700000000000",
+            "arn:aws:apigateway:us-east-1::/restapis/a1b2c3", "arn:aws:apigateway:us-east-1::/apis/d4e5f6",
             "arn:aws:nosuchservice:us-east-1:000000000000:x/y", "arn:aws:s3:::my-bucket/key.txt",
             "arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly",
             "arn:aws:tag:us-east-1:000000000000:anything", "not-an-arn"})
@@ -105,47 +126,29 @@ class TaggingApiActionsTest {
     }
 
     /**
-     * API Gateway authorizes tagging by method on {@code /tags/<URL-encoded ARN>}: a REST API's TagResource is a PUT,
-     * an HTTP or WebSocket API's a POST, and both untag with DELETE.
+     * An entry for a namespace authorized by method gives the candidates of the path prefix an ARN starts with, checked
+     * on the tags resource (the ARN URL-encoded into the format), and an also checked on the resource itself.
      */
     @Test
-    void apiGatewayIsCheckedByItsClientsMethodOnTheTagsResource() {
+    void anEntryByMethodTakesTheMethodOfThePathPrefixAndChecksItsAlsoOnTheResource() throws IOException {
+        TaggingApiActions.Table table = parse(BY_METHOD);
         String restApi = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
         String httpApi = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
-        Needed rest = need(restApi, Side.TAG);
+        Needed rest = table.needed(restApi, Side.TAG).orElseThrow();
         assertEquals(List.of("apigateway:PUT"), rest.candidates());
         assertEquals("arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fa1b2c3",
                 rest.checkedOn());
-        assertEquals(List.of("apigateway:POST"), need(httpApi, Side.TAG).candidates());
-        assertEquals(List.of("apigateway:DELETE"), need(httpApi, Side.UNTAG).candidates());
-        assertEquals(List.of("apigateway:DELETE"), need(restApi, Side.UNTAG).candidates());
-        // A portal and a portal product are apigatewayv2's too, whose TagResource is a POST.
-        for (String resource : List.of("arn:aws:apigateway:us-east-1::/portals/p1a2b3",
-                "arn:aws:apigateway:us-east-1::/portalproducts/q4r5s6")) {
-            assertEquals(List.of("apigateway:POST"), need(resource, Side.TAG).candidates());
-        }
-    }
-
-    /**
-     * Tagging an API Gateway resource also updates it, which API Gateway authorizes on the resource itself: "To update
-     * the tags for a resource, the user must have PATCH permissions for that resource". So both sides also need
-     * {@code apigateway:PATCH}, checked on the ARN, not on the tags resource the method is checked on, and every
-     * other type's also stays where its candidates are checked.
-     */
-    @Test
-    void apiGatewayAlsoNeedsPatchOnTheResourceItself() {
-        String restApi = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
-        String httpApi = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
+        assertEquals(List.of("apigateway:POST"), table.needed(httpApi, Side.TAG).orElseThrow().candidates());
+        assertEquals(List.of("apigateway:POST"),
+                table.needed("arn:aws:apigateway:us-east-1::/portals/p1a2b3", Side.TAG).orElseThrow().candidates());
+        assertEquals(List.of("apigateway:DELETE"), table.needed(httpApi, Side.UNTAG).orElseThrow().candidates());
         for (String api : List.of(restApi, httpApi)) {
             for (Side side : Side.values()) {
-                Needed needed = need(api, side);
+                Needed needed = table.needed(api, side).orElseThrow();
                 assertEquals(List.of("apigateway:PATCH"), needed.also(), api + " " + side);
                 assertEquals(api, needed.alsoOn(), api + " " + side);
             }
         }
-        Needed bucket = need(BUCKET, Side.TAG);
-        assertEquals(List.of("s3:GetBucketTagging"), bucket.also());
-        assertEquals(bucket.checkedOn(), bucket.alsoOn());
     }
 
     /**
@@ -164,11 +167,11 @@ class TaggingApiActionsTest {
 
     /**
      * Each action takes the request-tag keys the Service Reference lists for it: a tag gives
-     * {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, an untag {@code aws:TagKeys} alone, and S3's
-     * {@code PutBucketTagging}, which lists neither, none. Nothing a create has, such as {@code ec2:CreateAction}.
+     * {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, an untag {@code aws:TagKeys} alone, and an action that
+     * lists neither none. Nothing a create has, such as {@code ec2:CreateAction}.
      */
     @Test
-    void eachActionTakesTheRequestTagKeysListedForIt() {
+    void eachActionTakesTheRequestTagKeysListedForIt() throws IOException {
         Map<String, String> tags = Map.of("team", "a");
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
                 need(CLUSTER, Side.TAG).conditions("ecs:TagResource", tags, null));
@@ -176,7 +179,11 @@ class TaggingApiActionsTest {
                 need(CLUSTER, Side.UNTAG).conditions("ecs:UntagResource", null, List.of("team")));
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
                 need(INSTANCE, Side.TAG).conditions("ec2:CreateTags", tags, null));
-        assertEquals(Map.of(), need(BUCKET, Side.TAG).conditions("s3:PutBucketTagging", tags, null));
+        TaggingApiActions.Table listsNone = parse("""
+                {"namespaces": {"memorydb": {"reservednode": {"tag": ["memorydb:TagResource"], "untag": [],
+                  "requestKeys": {"memorydb:TagResource": []}}}}}""");
+        assertEquals(Map.of(), listsNone.needed("arn:aws:memorydb:us-east-1:000000000000:reservednode/r1", Side.TAG)
+                .orElseThrow().conditions("memorydb:TagResource", tags, null));
     }
 
     @ParameterizedTest
