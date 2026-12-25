@@ -8,12 +8,16 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Action coverage and resource types from AWS Service Reference and request member paths from pinned botocore. */
+/**
+ * Action coverage and resource types from AWS Service Reference, request member paths from pinned botocore, and the
+ * member of a request AWS's emulator of DynamoDB gives a key from.
+ */
 final class DynamoDbConditionKeyMembers {
 
     private static final JsonNode TABLE = VendoredResources.read("aws/dynamodb-condition-keys.json",
@@ -22,6 +26,7 @@ final class DynamoDbConditionKeyMembers {
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("resourceTypes").isObject() || document.path("resourceTypes").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()
+                        || !document.path("requestValues").isObject() || document.path("requestValues").isEmpty()
                         || JsonNodes.asInt(document.path("attributesToGetMinimum"), 0) < 1) {
                     throw new IllegalStateException("Malformed DynamoDB IAM condition key table");
                 }
@@ -53,6 +58,23 @@ final class DynamoDbConditionKeyMembers {
             }
         }
         return actions;
+    }
+
+    /**
+     * Each key the table reads from one member of the operation's request, by name: the member's value, or the default
+     * the key takes where the request gives none; a key with neither is left out.
+     */
+    static Map<String, String> requestValues(String operation, JsonNode body) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> key : TABLE.path("requestValues").path(operation).properties()) {
+            JsonNode given = body == null ? null : body.get(JsonNodes.asText(key.getValue().path("member")));
+            if (given != null && given.isString()) {
+                values.put(key.getKey(), JsonNodes.asText(given));
+            } else if (key.getValue().hasNonNull("default")) {
+                values.put(key.getKey(), JsonNodes.asText(key.getValue().path("default")));
+            }
+        }
+        return values;
     }
 
     static List<JsonNode> values(String operation, String key, String member, JsonNode body) {

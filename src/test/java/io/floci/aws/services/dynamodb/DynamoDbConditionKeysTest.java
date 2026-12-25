@@ -156,6 +156,22 @@ class DynamoDbConditionKeysTest {
         assertTrue(deletes.attributes().isEmpty());
     }
 
+    /**
+     * A 2011-12-05 request has no {@code ReturnConsumedCapacity}: one sending it gives no
+     * {@code dynamodb:ReturnConsumedCapacity}, while the same 2012-08-10 request gives it.
+     */
+    @Test
+    void aLegacyRequestGivesNoRequestValues() {
+        String query = "{\"TableName\":\"missing\",\"HashKeyValue\":{\"S\":\"USER_bob\"},"
+                + "\"ReturnConsumedCapacity\":\"INDEXES\"}";
+        assertTrue(DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(query), null).requestValues().isEmpty());
+        assertFalse(DynamoDbConditionKeys.extractLegacy("dynamodb:BatchWriteItem",
+                json("{\"RequestItems\":{},\"ReturnConsumedCapacity\":\"INDEXES\"}"), null).conditionKeys()
+                .containsKey("dynamodb:ReturnConsumedCapacity"));
+        assertEquals(List.of("INDEXES"), DynamoDbConditionKeys.extract("dynamodb:Query", json(query), null)
+                .conditionKeys().get("dynamodb:ReturnConsumedCapacity"));
+    }
+
     @Test
     void getItemExposesTheKeyValueAndTheKeyAttributeNames() {
         DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract(

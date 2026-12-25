@@ -389,13 +389,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     /**
      * The DynamoDB condition keys a direct request for {@code action} offers: {@code dynamodb:LeadingKeys} by the
      * partition key of the table it names, which a table DynamoDB does not have leaves out, {@code dynamodb:Attributes}
-     * and {@code dynamodb:Select}, and a single-item write's {@code dynamodb:ReturnValues}. A write asking for two
-     * return modes gets one context for each, as {@code IamConditionContextResolver.resolveRemainingTargets} gives the
-     * direct request, so every output it can return is authorized.
+     * and {@code dynamodb:Select}, and those the generated table reads from one member of the request, such as a
+     * single-item write's {@code dynamodb:ReturnValues}.
      */
     private static List<Map<String, List<String>>> dynamoDbConditionKeys(String action, JsonNode request,
                                                                          String region, RequestLookups lookups) {
-        return DynamoDbConditionKeys.perReturnMode(action, request, DynamoDbConditionKeys.extract(action, request,
+        return List.of(DynamoDbConditionKeys.extract(action, request,
                 dynamoDbTable(request.path("TableName"), region, lookups)).conditionKeys());
     }
 

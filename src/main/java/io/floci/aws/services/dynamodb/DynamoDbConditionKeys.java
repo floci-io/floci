@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
 
 /**
  * Extracts the DynamoDB IAM condition keys - {@code dynamodb:LeadingKeys},
- * {@code dynamodb:Attributes} and {@code dynamodb:Select} - from a request body.
+ * {@code dynamodb:Attributes} and {@code dynamodb:Select}, and those the generated table reads from one member of the
+ * request - from a request body.
  *
  * <p>Public and static, following the precedent of {@link DynamoDbPartiQLParser}, which the
  * IAM package already calls across the package boundary.
@@ -48,7 +49,7 @@ public final class DynamoDbConditionKeys {
      */
     public static Result extract(String action, JsonNode body, TableDefinition table) {
         if (body == null || !body.isObject()) {
-            return new Result(List.of(), List.of(), null);
+            return new Result(List.of(), List.of(), null, Map.of());
         }
         body = DynamoDbLoneSurrogates.replace(body);
         String pkName = partitionKeyName(table);
@@ -142,13 +143,18 @@ public final class DynamoDbConditionKeys {
         addAttributeNames(attributes, body.get("Expected"));
         addAttributeNames(attributes, body.get("ScanFilter"));
 
-        return result(action, leadingKeys, attributes, effectiveSelect(action, body));
+        return result(action, leadingKeys, attributes, effectiveSelect(action, body),
+                DynamoDbConditionKeyMembers.requestValues(
+                        action == null ? "" : action.substring(action.indexOf(':') + 1), body));
     }
 
-    /** Condition keys for the separately routed 2011-12-05 JSON requests. */
+    /**
+     * Condition keys for the separately routed 2011-12-05 JSON requests. The generated table reads the members of the
+     * 2012-08-10 requests, so a 2011-12-05 request gives no request values.
+     */
     public static Result extractLegacy(String action, JsonNode body, TableDefinition table) {
         if (body == null || !body.isObject()) {
-            return new Result(List.of(), List.of(), null);
+            return new Result(List.of(), List.of(), null, Map.of());
         }
         body = DynamoDbLoneSurrogates.replace(body);
         String pkName = partitionKeyName(table);
@@ -179,14 +185,15 @@ public final class DynamoDbConditionKeys {
                 }
             }
         }
-        return result(action, leadingKeys, attributes, legacySelect(action, body));
+        return result(action, leadingKeys, attributes, legacySelect(action, body), Map.of());
     }
 
-    private static Result result(String action, List<String> leadingKeys, Set<String> attributes, String select) {
+    private static Result result(String action, List<String> leadingKeys, Set<String> attributes, String select,
+                                 Map<String, String> requestValues) {
         return new Result(DynamoDbConditionKeyMembers.supports(action, "dynamodb:LeadingKeys")
                 ? List.copyOf(leadingKeys) : List.of(),
                 DynamoDbConditionKeyMembers.supports(action, "dynamodb:Attributes")
-                        ? List.copyOf(attributes) : List.of(), select);
+                        ? List.copyOf(attributes) : List.of(), select, Map.copyOf(requestValues));
     }
 
     /** Transaction Get uses its modeled member paths while IAM authorizes the GetItem action. */
@@ -301,11 +308,16 @@ public final class DynamoDbConditionKeys {
     /**
      * The extracted keys. {@code leadingKeys} holds partition-key values in request order
      * (duplicates preserved), {@code attributes} holds attribute names in first-seen order
-     * with duplicates removed, {@code select} includes Query/Scan defaults, and is otherwise the raw value or {@code null}.
+     * with duplicates removed, {@code select} includes Query/Scan defaults, and is otherwise the raw value or {@code null},
+     * and {@code requestValues} the keys the generated table reads from one member of the request, by name.
      */
-    public record Result(List<String> leadingKeys, List<String> attributes, String select) {
+    public record Result(List<String> leadingKeys, List<String> attributes, String select,
+                         Map<String, String> requestValues) {
 
-        /** The condition keys resolved: {@code dynamodb:LeadingKeys}, {@code dynamodb:Attributes} and {@code dynamodb:Select}. */
+        /**
+         * The condition keys resolved: {@code dynamodb:LeadingKeys}, {@code dynamodb:Attributes},
+         * {@code dynamodb:Select} and the request values.
+         */
         public Map<String, List<String>> conditionKeys() {
             Map<String, List<String>> conditions = new LinkedHashMap<>();
             if (!leadingKeys.isEmpty()) {
@@ -317,28 +329,14 @@ public final class DynamoDbConditionKeys {
             if (select != null) {
                 conditions.put("dynamodb:Select", List.of(select));
             }
+            requestValues.forEach((key, value) -> conditions.put(key, List.of(value)));
             return conditions;
         }
-    }
 
-    /**
-     * One condition context for each mode a single-item write asks for ({@link #returnValues}): {@code context} with
-     * that mode's {@code dynamodb:ReturnValues}, so every output the request can return is authorized; {@code context}
-     * alone for any other request.
-     */
-    public static List<Map<String, List<String>>> perReturnMode(String action, JsonNode body,
-                                                                Map<String, List<String>> context) {
-        List<String> modes = returnValues(action, body);
-        if (modes.isEmpty()) {
-            return List.of(Map.copyOf(context));
+        /** The keys of a part of another request, which has no members of the operation's own request to read. */
+        public Result ofPart() {
+            return new Result(leadingKeys, attributes, select, Map.of());
         }
-        List<Map<String, List<String>>> contexts = new ArrayList<>();
-        for (String mode : modes) {
-            Map<String, List<String>> withMode = new LinkedHashMap<>(context);
-            withMode.put("dynamodb:ReturnValues", List.of(mode));
-            contexts.add(Map.copyOf(withMode));
-        }
-        return List.copyOf(contexts);
     }
 
     /**
@@ -368,25 +366,6 @@ public final class DynamoDbConditionKeys {
     }
 
     /**
-     * The {@code dynamodb:ReturnValues} of a single-item write: each mode its {@code ReturnValues} and
-     * {@code ReturnValuesOnConditionCheckFailure} ask for, or {@code NONE}; empty for any other request.
-     */
-    public static List<String> returnValues(String action, JsonNode body) {
-        if (!("dynamodb:PutItem".equals(action) || "dynamodb:UpdateItem".equals(action)
-                || "dynamodb:DeleteItem".equals(action)) || body == null || !body.isObject()) {
-            return List.of();
-        }
-        Set<String> modes = new LinkedHashSet<>();
-        for (String field : List.of("ReturnValues", "ReturnValuesOnConditionCheckFailure")) {
-            String mode = JsonNodes.asText(body.path(field), "NONE");
-            if (!"NONE".equals(mode)) {
-                modes.add(mode);
-            }
-        }
-        return modes.isEmpty() ? List.of("NONE") : List.copyOf(modes);
-    }
-
-    /**
      * The condition keys of one part of a request {@code enclosing} names, which AWS authorizes as {@code action}: a
      * PartiQL statement's, with {@code dynamodb:EnclosingOperation} for a transaction's, or a transaction item's with
      * {@code dynamodb:EnclosingOperation} and a write's {@code dynamodb:ReturnValues} on a failed condition.
@@ -404,7 +383,7 @@ public final class DynamoDbConditionKeys {
                 context.put("dynamodb:EnclosingOperation", List.of(enclosing));
             }
             context.putAll(extract(action, part, tables.apply(DynamoDbPartiQLParser.extractTable(statement)))
-                    .conditionKeys());
+                    .ofPart().conditionKeys());
             return context;
         }
         boolean read = "TransactGetItems".equals(enclosing);
@@ -418,7 +397,8 @@ public final class DynamoDbConditionKeys {
             table = null;
         }
         context.put("dynamodb:EnclosingOperation", List.of(enclosing));
-        context.putAll((read ? extractTransactionGet(part, table) : extract(action, part, table)).conditionKeys());
+        context.putAll((read ? extractTransactionGet(part, table) : extract(action, part, table)).ofPart()
+                .conditionKeys());
         if (!read && part.hasNonNull("ReturnValuesOnConditionCheckFailure")) {
             context.put("dynamodb:ReturnValues", List.of(JsonNodes.asText(part.path("ReturnValuesOnConditionCheckFailure"))));
         }
