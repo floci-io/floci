@@ -30,9 +30,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import vendored_sources
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -99,9 +100,7 @@ def build(fetch) -> dict:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return vendored_sources.fetch_bytes(url).decode("utf-8")
 
 
 def stale(vendored: dict, page: str) -> bool:

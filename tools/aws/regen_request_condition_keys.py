@@ -227,7 +227,6 @@ import importlib
 import json
 import re
 import sys
-import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -259,6 +258,7 @@ import fetch_ses_mail_manager_conditions
 import fetch_ses_sending_conditions
 import fetch_stepfunctions_version_permissions
 import fetch_sts_source_identity
+import vendored_sources
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_no_auth_operations import served_unsigned
 from regen_iam_request_resources import CREATING_RE, USED_TO_RE, _filling, _lead, stem
@@ -1941,9 +1941,8 @@ def validate(document: dict) -> list[str]:
 def _reference(namespace: str, source_dir: Path | None) -> dict:
     if source_dir is not None:
         return json.loads((source_dir / f"{namespace}.json").read_text(encoding="utf-8"))
-    request = urllib.request.Request(url(namespace), headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    return json.loads(vendored_sources.fetch_bytes(url(namespace), headers={"Accept": "application/json"},
+                                                   timeout=30))
 
 
 @functools.cache
