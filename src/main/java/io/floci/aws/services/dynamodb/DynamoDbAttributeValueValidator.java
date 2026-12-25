@@ -268,41 +268,6 @@ final class DynamoDbAttributeValueValidator {
 
     static final String EMPTY_ATTRIBUTE_NAME = "Empty attribute name";
 
-    static void requireNonEmptyNames(JsonNode attributes) {
-        if (attributes != null && attributes.has("")) {
-            throw validationEx(EMPTY_ATTRIBUTE_NAME);
-        }
-    }
-
-    static void requireNonEmptyMemberNames(JsonNode values) {
-        if (values == null) {
-            return;
-        }
-        for (JsonNode value : values) {
-            if (hasEmptyMemberName(value)) {
-                throw validationEx(EMPTY_ATTRIBUTE_NAME);
-            }
-        }
-    }
-
-    private static boolean hasEmptyMemberName(JsonNode value) {
-        JsonNode members = value.path("M");
-        if (members.has("")) {
-            return true;
-        }
-        for (JsonNode member : members) {
-            if (hasEmptyMemberName(member)) {
-                return true;
-            }
-        }
-        for (JsonNode element : value.path("L")) {
-            if (hasEmptyMemberName(element)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
     static boolean needsOlderValidator(JsonNode value) {
         if (!value.isObject()) {

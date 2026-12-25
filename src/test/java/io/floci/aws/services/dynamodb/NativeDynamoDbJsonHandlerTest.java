@@ -3954,16 +3954,13 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @Test
-    void transactWriteItemsRejectsAnUnusedValueWithALeafAtLevel34() {
+    void transactWriteItemsIgnoresTheValuesOfAnActionWithoutAnExpression() throws Exception {
         createUsersTable("eu-west-1");
         ObjectNode delete = mapper.createObjectNode();
         delete.set("Key", item("userId", "u1"));
         delete.set("ExpressionAttributeValues", mapper.createObjectNode().set(":deep", nestedMaps(33)));
 
-        AwsException ex = assertThrows(AwsException.class,
-                () -> handler.handle("TransactWriteItems", transactWrite("Delete", delete), "eu-west-1"));
-        assertEquals("Nesting Levels have exceeded supported limits: "
-                + "Attributes in the item have nested levels beyond supported limit", ex.getMessage());
+        assertEquals(200, handler.handle("TransactWriteItems", transactWrite("Delete", delete), "eu-west-1").getStatus());
     }
 
     @Test
@@ -4764,6 +4761,17 @@ class NativeDynamoDbJsonHandlerTest {
             PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"S":"x","N":"1"}}} | ExpressionAttributeValues contains invalid value: Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes for key :v
             Query | {"TableName":"Missing","KeyConditionExpression":"pk = :v","ExpressionAttributeValues":{":v":{}}} | ExpressionAttributeValues contains invalid value: Supplied AttributeValue is empty, must contain exactly one of the supported datatypes for key :v
             TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"n":{"L":[{}]}}}},{}]} | Invalid Request: TransactWriteRequest should contain Delete or Put or Update request
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"L":[{"N":"abc"},"DEEP"]}},"ProjectionExpression":"a = ="}}]} | The parameter cannot be converted to a numeric value: abc
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}}}}]} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}},"ProjectionExpression":"a = ="}}]} | Invalid ProjectionExpression: Syntax error; token: "=", near: "a = ="
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}}}},{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a = ="}}]} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"#a","ExpressionAttributeNames":{"#a":null}}}]} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #a
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"L":[{"N":"abc"},"DEEP"]}}}}]} | The parameter cannot be converted to a numeric value: abc
+            TransactWriteItems | {"TransactItems":[{"Delete":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}},"ConditionExpression":"a = ="}}]} | Invalid ConditionExpression: Syntax error; token: "=", near: "= ="
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"a":"b"},"ExpressionAttributeValues":{":v":{"N":"abc"}}}}]} | The parameter cannot be converted to a numeric value: abc
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"N":"abc"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null}}}]} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ExpressionAttributeValues":{":v":null}}},{}]} | Invalid Request: TransactWriteRequest should contain Delete or Put or Update request
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"N":"abc"}},"ConditionExpression":"a = ="}},{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ExpressionAttributeNames":{"#a":null}}}]} | Invalid ConditionExpression: Syntax error; token: "=", near: "= ="
             """)
     void aValueIsReadFromStartToEndAndWithoutOneTypeByTheOlderValidator(String operation, String request,
             String message) throws Exception {
@@ -4819,7 +4827,7 @@ class NativeDynamoDbJsonHandlerTest {
             [{"ConditionCheck":{"TableName":"Missing","Key":{},"ConditionExpression":"d = :deep","ExpressionAttributeValues":{":deep":"DEEP"}}}] | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :deep
             [{"Put":{"TableName":"Missing","Item":{"d":"DEEP"},"ConditionExpression":"a = :n","ExpressionAttributeValues":{":n":{"N":"abc"}}}}] | ExpressionAttributeValues contains invalid value: The parameter cannot be converted to a numeric value: abc for key :n
             [{"Put":{"TableName":"Missing","Item":{},"ExpressionAttributeValues":{":deep":"DEEP"}}}] | Requested resource not found
-            [{"Put":{"TableName":"Missing","Item":{"d":"DEEP","":{"S":"x"}}}}] | Empty attribute name
+            [{"Put":{"TableName":"Missing","Item":{"":{"S":"x"},"d":"DEEP"}}}] | Empty attribute name
             [{"Put":{"TableName":"Missing","Item":{"d":"DEEP","m":{"M":{"":{"S":"x"}}}}}}] | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
             [{"Put":{"TableName":"Missing","Item":{"":{"S":"x"},"d":"DEEP"},"ConditionExpression":"a = = b"}}] | Invalid ConditionExpression: Syntax error; token: "=", near: "= = b"
             [{"Put":{"TableName":"Missing","Item":{"d":"DEEP"},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"M":{"":{"S":"x"}}}}}}] | ExpressionAttributeValues contains invalid value: Empty attribute name for key :v
