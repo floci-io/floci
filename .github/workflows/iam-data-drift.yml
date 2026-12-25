@@ -700,6 +700,9 @@ jobs:
       - name: Check the vendored IAM files still match upstream
         env:
           EVENT_NAME: ${{ github.event_name }}
+          # The job's read-only token. The Smithy check sends it to api.github.com alone, where an anonymous request
+          # shares a rate limit with every other runner; it is never printed.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT_NAME" = pull_request ]; then
             changed_file="$RUNNER_TEMP/iam-changed-paths.txt"
