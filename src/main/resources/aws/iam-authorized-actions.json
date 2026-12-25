@@ -422,6 +422,18 @@
       "UploadPart": "s3:PutObject",
       "UploadPartCopy": "s3:PutObject"
     },
+    "s3-object-lambda": {
+      "CompleteMultipartUpload": "s3-object-lambda:PutObject",
+      "CopyObject": "s3-object-lambda:PutObject",
+      "CreateMultipartUpload": "s3-object-lambda:PutObject",
+      "HeadObject": "s3-object-lambda:GetObject",
+      "ListMultipartUploads": "s3-object-lambda:ListBucketMultipartUploads",
+      "ListObjectVersions": "s3-object-lambda:ListBucketVersions",
+      "ListObjects": "s3-object-lambda:ListBucket",
+      "ListObjectsV2": "s3-object-lambda:ListBucket",
+      "ListParts": "s3-object-lambda:ListMultipartUploadParts",
+      "UploadPart": "s3-object-lambda:PutObject"
+    },
     "s3express": {
       "AbortMultipartUpload": "s3express:CreateSession",
       "CompleteMultipartUpload": "s3express:CreateSession",

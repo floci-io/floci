@@ -1,8 +1,8 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;

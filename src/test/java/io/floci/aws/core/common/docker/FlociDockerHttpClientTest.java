@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerRetry;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
 import org.apache.hc.core5.util.TimeValue;
 import org.junit.jupiter.api.Test;

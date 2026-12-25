@@ -1,0 +1,90 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3-object-lambda.html",
+    "also": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-use.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-security.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-policies.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_object_lambda.py",
+    "retrieved": "2026-12-24",
+    "note": "The S3 user guide's sentence saying a request through an Object Lambda access point works as one through other access points; each action the Service Authorization Reference links to a page of the S3 API reference, with the page; each it links elsewhere, with its link; the security page's sentences on what such a request has S3 ask as the caller; and each statement of the policies page's example policies conditioned on aws:CalledVia."
+  },
+  "through": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-use.html",
+      "sentence": "Making requests through Amazon S3 Object Lambda Access Points works the same as making requests through other access points."
+    }
+  ],
+  "links": {
+    "s3-object-lambda:AbortMultipartUpload": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html",
+    "s3-object-lambda:DeleteObject": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html",
+    "s3-object-lambda:DeleteObjectTagging": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjectTagging.html",
+    "s3-object-lambda:DeleteObjectVersion": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html",
+    "s3-object-lambda:DeleteObjectVersionTagging": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjectTagging.html",
+    "s3-object-lambda:GetObject": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html",
+    "s3-object-lambda:GetObjectAcl": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAcl.html",
+    "s3-object-lambda:GetObjectLegalHold": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLegalHold.html",
+    "s3-object-lambda:GetObjectRetention": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectRetention.html",
+    "s3-object-lambda:GetObjectTagging": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTagging.html",
+    "s3-object-lambda:GetObjectVersion": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html",
+    "s3-object-lambda:GetObjectVersionAcl": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAcl.html",
+    "s3-object-lambda:ListBucket": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html",
+    "s3-object-lambda:ListBucketMultipartUploads": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html",
+    "s3-object-lambda:ListBucketVersions": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html",
+    "s3-object-lambda:ListMultipartUploadParts": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html",
+    "s3-object-lambda:PutObject": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html",
+    "s3-object-lambda:PutObjectAcl": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectAcl.html",
+    "s3-object-lambda:PutObjectLegalHold": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLegalHold.html",
+    "s3-object-lambda:PutObjectRetention": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectRetention.html",
+    "s3-object-lambda:PutObjectTagging": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectTagging.html",
+    "s3-object-lambda:PutObjectVersionAcl": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectAcl.html",
+    "s3-object-lambda:PutObjectVersionTagging": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectTagging.html",
+    "s3-object-lambda:RestoreObject": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_RestoreObject.html",
+    "s3-object-lambda:WriteGetObjectResponse": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_WriteGetObjectResponse.html"
+  },
+  "unlinked": {
+    "s3-object-lambda:GetObjectVersionTagging": "https://docs.aws.amazon.com/AmazonS3/latest/dev/setting-repl-config-perm-overview.html"
+  },
+  "delegation": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-security.html",
+      "sentence": "When you make a request to an Object Lambda Access Point, S3 either invokes Lambda on your behalf, or it delegates the request to the supporting access point, depending upon the S3 Object Lambda configuration."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-security.html",
+      "sentence": "When invoking requests through an Object Lambda Access Point, you must have the lambda:InvokeFunction permission for the configured Lambda function."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-security.html",
+      "sentence": "Similarly, when invoking other API operations through an Object Lambda Access Point, you must have the required s3:* permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-security.html",
+      "sentence": "Without these permissions, requests to invoke Lambda or delegate to S3 will fail with HTTP 403 (Forbidden) errors."
+    }
+  ],
+  "calledVia": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-policies.html",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resource": "arn:aws:lambda:us-east-1:111122223333:function:MyObjectLambdaFunction:1",
+      "calledVia": [
+        "s3-object-lambda.amazonaws.com"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-policies.html",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resource": "arn:aws:s3:us-east-1:111122223333:accesspoint/my-access-point/*",
+      "calledVia": [
+        "s3-object-lambda.amazonaws.com"
+      ]
+    }
+  ]
+}

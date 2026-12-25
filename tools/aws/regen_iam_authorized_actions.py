@@ -368,6 +368,14 @@ REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-pe
 # with operations (`with_vendored_operations`): S3 Express One Zone's, as tools/aws/fetch_s3express_permissions.py
 # copies the user guide's table of directory bucket operations and each operation's API reference page.
 VENDORED_OPERATION_SOURCES = {"s3express": REPO_ROOT / "tools/aws/sources/s3express-permissions.json"}
+# Namespaces whose Service Reference document lists no operation and whose requests are another service's operations
+# made through their endpoint, each with the vendored pages saying so (`with_listed_operations`): S3 Object Lambda's, as
+# tools/aws/fetch_s3_object_lambda.py copies the S3 user guide's sentence and the Service Authorization Reference's
+# links from each action to the S3 API reference.
+LISTED_OPERATION_SOURCES = {"s3-object-lambda": REPO_ROOT / "tools/aws/sources/s3-object-lambda.json"}
+# The page of an S3 API reference operation, named after it.
+API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/API_(?P<operation>[A-Z][A-Za-z0-9]+)"
+                         r"\.html")
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -659,11 +667,12 @@ def _get_json(url: str):
 
 def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
     """Every service's reference document and a provenance label for where they came from, a document listing no
-    operation given those its vendored pages pair its actions with (`with_vendored_operations`)."""
+    operation given those its vendored pages pair its actions with (`with_vendored_operations`) or those the other
+    documents list its actions for (`with_listed_operations`)."""
     if source_dir is not None:
         documents = [json.loads(path.read_text(encoding="utf-8"))
                      for path in sorted(source_dir.glob("*.json")) if not path.name.startswith("_")]
-        return with_vendored_operations(documents), f"--source-dir {source_dir}"
+        return with_listed_operations(with_vendored_operations(documents)), f"--source-dir {source_dir}"
     index = _get_json(INDEX_URL)
     if not isinstance(index, list) or not index:
         raise ValueError("the Service Reference index must be a non-empty list")
@@ -674,7 +683,7 @@ def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
         urls.append(entry["url"])
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         documents = list(pool.map(_get_json, urls))
-    return with_vendored_operations(documents), INDEX_URL
+    return with_listed_operations(with_vendored_operations(documents)), INDEX_URL
 
 
 def vendored_operations(namespace: str, source: dict, published: set[str]) -> list[dict]:
@@ -732,6 +741,68 @@ def with_vendored_operations(documents: list[dict],
             published = {f"{document['Name']}:{action['Name']}" for action in document.get("Actions") or []}
             document = {**document, "Operations": vendored_operations(
                 document["Name"], json.loads(path.read_text(encoding="utf-8")), published)}
+        found.append(document)
+    return found
+
+
+def listed_operations(namespace: str, source: dict, documents: list[dict], published: set[str]) -> list[dict]:
+    """The operations of a namespace whose requests are another service's operations made through its endpoint
+    (`source`'s `through`: "Making requests through Amazon S3 Object Lambda Access Points works the same as making
+    requests through other access points"): each operation another document lists as authorized by one of the
+    namespace's actions, with that action and the clients the listing gives (HeadObject's `s3-object-lambda:GetObject`),
+    and the operation of each S3 API reference page the Service Authorization Reference links one of its actions to
+    (`links`) that no listing pairs with one, with that action and the one client of the listed operations
+    (`s3-object-lambda:WriteGetObjectResponse`'s). An action linked to the page of an operation the listing pairs with
+    another of its actions is left out: the listing answers that operation. A source no longer saying requests are
+    made through the namespace, an operation listed with several of its actions or twice with different ones, listed
+    operations of several clients, a link to no operation's page and an action the namespace does not publish are
+    refused."""
+    if not source.get("through"):
+        raise ValueError(f"{namespace}: the vendored pages no longer say its requests are made through it")
+    found: dict[str, dict] = {}
+    for document in documents:
+        if document.get("Name") == namespace:
+            continue
+        for operation in document.get("Operations") or []:
+            mine = sorted(f"{namespace}:{action['Name']}" for action in operation.get("AuthorizedActions") or []
+                          if action.get("Service") == namespace)
+            if not mine:
+                continue
+            listed = found.get(operation["Name"])
+            if len(mine) != 1 or mine[0] not in published or listed is not None and listed["action"] != mine[0]:
+                raise ValueError(f"{namespace}: {document['Name']} lists {operation['Name']} as authorized by {mine}, "
+                                 f"not one action the namespace publishes")
+            found[operation["Name"]] = {"action": mine[0], "SDK": [dict(sdk) for sdk in operation.get("SDK") or []]}
+    clients = {sdk["Name"] for entry in found.values() for sdk in entry["SDK"]}
+    if len(clients) != 1:
+        raise ValueError(f"{namespace}: the operations listed with its actions are of the clients {sorted(clients)}, "
+                         f"not one")
+    client = clients.pop()
+    for action, url in sorted(source["links"].items()):
+        page = API_PAGE_RE.fullmatch(url)
+        if action not in published or page is None:
+            raise ValueError(f"{namespace}: the reference links {action} to {url}, not a published action to the page "
+                             f"of an operation")
+        found.setdefault(page.group("operation"), {"action": action, "SDK": [{"Name": client, "Package": "Boto3"}]})
+    return [{"Name": operation, "AuthorizedActions": [{"Name": entry["action"].split(":", 1)[1], "Service": namespace}],
+             "SDK": entry["SDK"]} for operation, entry in sorted(found.items())]
+
+
+def with_listed_operations(documents: list[dict],
+                           sources: dict[str, Path] = LISTED_OPERATION_SOURCES) -> list[dict]:
+    """`documents`, each of a namespace `sources` gives vendored pages for given the operations the others list its
+    actions for (`listed_operations`). A namespace whose document lists operations of its own is refused: the Service
+    Reference then pairs them."""
+    found = []
+    for document in documents:
+        path = sources.get(document.get("Name"))
+        if path is not None:
+            if document.get("Operations"):
+                raise ValueError(f"the Service Reference now lists operations for {document['Name']}: read them "
+                                 f"instead of {path.name}")
+            published = {f"{document['Name']}:{action['Name']}" for action in document.get("Actions") or []}
+            document = {**document, "Operations": listed_operations(
+                document["Name"], json.loads(path.read_text(encoding="utf-8")), documents, published)}
         found.append(document)
     return found
 
@@ -7480,6 +7551,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_required_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
+                import fetch_s3_object_lambda
                 import fetch_s3_post_object_permissions
                 import fetch_s3express_permissions
                 import fetch_s3tables_required_permissions
@@ -7498,6 +7570,10 @@ def main(argv: list[str] | None = None) -> int:
                     (VENDORED_OPERATION_SOURCES["s3express"], load_vendored_operation_sources()["s3express"],
                      fetch_s3express_permissions, fetch_s3express_permissions.fetch_all,
                      "S3 user guide and API reference"),
+                    (LISTED_OPERATION_SOURCES["s3-object-lambda"],
+                     load_vendored_operation_sources(LISTED_OPERATION_SOURCES)["s3-object-lambda"],
+                     fetch_s3_object_lambda, lambda: (fetch_s3_object_lambda.fetch_all(),),
+                     "Service Authorization Reference and S3 user guide"),
                     (DYNAMODB_REQUIRED_PERMISSIONS, dynamodb_required_permissions, fetch_dynamodb_required_permissions,
                      lambda: (fetch_dynamodb_required_permissions.fetch_all(),), "Amazon DynamoDB API reference"),
                     (STEPFUNCTIONS_VERSION_PERMISSIONS, stepfunctions_version_permissions,

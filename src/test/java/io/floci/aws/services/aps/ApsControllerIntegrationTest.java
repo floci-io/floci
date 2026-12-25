@@ -4,10 +4,13 @@ import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -29,14 +32,22 @@ class ApsControllerIntegrationTest {
     @InjectMock
     CortexAdminClient cortex;
 
+    /** The workspaces the test created, deleted after it, as an account's workspaces in a Region are counted. */
+    private final List<String> created = new ArrayList<>();
+
     // Region comes from the SigV4 credential scope; requests without the header use the default us-east-1.
     private static String auth(String region) {
         return "AWS4-HMAC-SHA256 Credential=AKID/20260827/" + region
                 + "/aps/aws4_request, SignedHeaders=host, Signature=abc";
     }
 
+    @AfterEach
+    void deleteCreatedWorkspaces() {
+        created.forEach(workspaceId -> ApsSignedRequests.deleteWorkspace(auth("us-east-1"), workspaceId));
+    }
+
     private String createWorkspace(String alias) {
-        return given()
+        String workspaceId = given()
             .contentType("application/json")
             .body("""
                 {"alias": "%s", "tags": {"team": "devops"}, "clientToken": "%s"}
@@ -50,6 +61,8 @@ class ApsControllerIntegrationTest {
             .body("status.statusCode", equalTo("ACTIVE"))
             .body("tags.team", equalTo("devops"))
             .extract().path("workspaceId");
+        created.add(workspaceId);
+        return workspaceId;
     }
 
     @Test

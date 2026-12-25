@@ -203,12 +203,18 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
   tracker clusters, request size, query samples, series, bytes and time range, and the
   Alertmanager's definition size, templates, aggregation groups, alerts and silences. Samples
-  older than an hour are refused, as the page says. A workspace may hold at most 2000 rules
-  (`ServiceQuotaExceededException`, `L-3D15CDB4`), and a namespace's file at most 1,000,000 bytes.
-  AMP counts its query limits per 24 hours of a range query, Cortex per query, so a range query
-  is held to the limit of one instant query. The API rates, the out-of-order ingestion rate, the
-  minimum rule evaluation interval, the inhibition rules and routing tree nodes of a definition,
-  and the workspaces per Region are not applied.
+  older than an hour are refused, as the page says. Floci applies the quotas Cortex has no limit
+  for as it takes the request, each a `ServiceQuotaExceededException` (402) naming its code: an
+  account has at most 25 workspaces in a Region (`L-8873DB23`; the refusal names no resource, as
+  nothing documents one for a count of workspaces), a workspace holds at most 2000 rules
+  (`L-3D15CDB4`), a rule group is evaluated at most every 30 seconds (`L-8DEDEE8E`; an interval of
+  0 is the default one), and a definition holds at most 100 inhibition rules (`L-46D5E194`) and
+  100 routing tree nodes, the top route among them (`L-E3E60B3E`). A setting a YAML merge key
+  (`<<`) gives is counted as Cortex reads it, in a rule group and in a definition alike. A
+  namespace's file is at most
+  1,000,000 bytes. AMP counts its query limits per 24 hours of a range query, Cortex per query, so
+  a range query is held to the limit of one instant query. The API rates and the out-of-order
+  ingestion rate are not applied.
 - **Without Docker, contents are kept.** If no Cortex can be started, a namespace or definition
   is stored without being checked, as Floci did before Cortex ran them, and reported `ACTIVE`.
   Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and
@@ -457,11 +463,31 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
+- **The user guide's scraper limitations apply.** `tools/aws/regen_aps_scraper_limitations.py`
+  fetches the limitations the managed collector page lists, those of a scraper's configuration and
+  those of the scrapers, into `src/main/resources/aws/aps-scraper-limitations.json`
+  (`make aps-scraper-limitations-sync`). `CreateScraper` and `UpdateScraper` refuse, as a
+  `ValidationException` (`FIELD_VALIDATION_FAILED`), a configuration whose scrape interval, global
+  or a job's, is under 30 seconds; whose `static_configs` name a target by a host other than an IP
+  address or `kubernetes.default.svc`; or whose job authorizes other than with Bearer and the
+  service account token file: an `authorization` other than the one the guide prints (its `type`
+  may be left out, as Bearer is the default), a `bearer_token_file` naming another file, or
+  `bearer_token`, `basic_auth` or `oauth2`. A configuration that is no YAML mapping, or a value
+  Prometheus cannot read, is left to the collector, which fails the scraper with Prometheus's
+  reason. A create past an account's 10 scrapers in a Region is a `ServiceQuotaExceededException`
+  (402) with the guide's sentence, as the guide says the limit can be raised; it names no quota
+  code, as neither the guide nor the service quotas page gives one. A cluster or workspace in
+  another Region than the scraper fails the scraper with the guide's Region limitation. Every
+  collector holds a response to 50 MB: the configuration's global `body_size_limit` becomes 50MB
+  unless it is smaller, and so does a job's that is larger, 0 or null. Sizes are read as Prometheus
+  reads them (`1.5GB` and `1GB512MB` included), and a setting a YAML merge key (`<<`) gives is
+  checked and limited as Prometheus reads it.
 - **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
   policy applies in the cluster only under IAM enforcement (without it, a session of the cluster's
   account has `system:masters`, so the collector reads more than the policy gives; see
-  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
-  IP targets, Bearer authorization) are not enforced.
+  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)), and the 30,000 `/metrics`
+  endpoints the user guide lets a scraper scrape are not counted, as Prometheus limits the targets
+  of a job, not of a configuration.
 
 ### VPC source and the managed Kafka exporter
 

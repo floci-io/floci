@@ -5,6 +5,7 @@ import io.floci.aws.services.aps.RcfSidecarClient.ScoredPoint;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +53,11 @@ class ApsAnomalyDetectorIntegrationTest {
     RcfSidecarClient rcf;
 
     private String workspaceId;
+
+    @AfterEach
+    void deleteWorkspace() {
+        ApsSignedRequests.deleteWorkspace(APS, workspaceId);
+    }
 
     @BeforeEach
     void setUp() {

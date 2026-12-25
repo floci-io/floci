@@ -15,7 +15,6 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
@@ -35,6 +34,7 @@ import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -221,6 +221,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         Cluster cluster = null;
         if (network.isObject()) {
             String clusterArn = network.path("clusterArn").asString();
+            Optional<String> elsewhere = ScraperLimits.otherRegion("Amazon EKS cluster", clusterArn, region);
+            if (elsewhere.isPresent()) {
+                return elsewhere;
+            }
             cluster = cluster(eks, accountId, region, clusterArn).orElse(null);
             if (cluster == null) {
                 return Optional.of("The Amazon EKS cluster " + clusterArn + " does not exist.");
@@ -251,8 +255,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             if (missingDataset.isPresent()) {
                 return missingDataset;
             }
-        } else if (!aps.workspaceExists(workspaceArn)) {
-            return Optional.of("The workspace " + workspaceArn + " does not exist.");
+        } else {
+            Optional<String> elsewhere = ScraperLimits.otherRegion("workspace", workspaceArn, region);
+            if (elsewhere.isPresent()) {
+                return elsewhere;
+            }
+            if (!aps.workspaceExists(workspaceArn)) {
+                return Optional.of("The workspace " + workspaceArn + " does not exist.");
+            }
         }
         if (cluster != null && cluster.getContainerId() == null) {
             // EKS's metadata-only mode runs no API server: there is nothing to scrape.
@@ -1012,7 +1022,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     /**
      * The scraper's configuration with Floci's {@code remote_write} in place of any it has: the workspace's remote
      * write endpoint, signed SigV4 in the workspace's Region, and, for a scraper with a managed exporter, the
-     * exporter's job {@link ManagedExporter#pointJob pointed} at it. Empty when the configuration is no YAML mapping.
+     * exporter's job {@link ManagedExporter#pointJob pointed} at it, every response held to the user guide's size
+     * ({@link ScraperLimits#limitResponses}). Empty when the configuration is no YAML mapping.
      */
     static Optional<String> configuration(Scraper scraper, String workspaceArn, String flociBaseUrl,
                                           ManagedExporter exporter) {
@@ -1050,6 +1061,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         if (exporter != null) {
             exporter.pointJob(mapping, kept, tls);
         }
+        ScraperLimits.limitResponses(mapping);
         return Optional.of(CortexYaml.serialize(mapping));
     }
 

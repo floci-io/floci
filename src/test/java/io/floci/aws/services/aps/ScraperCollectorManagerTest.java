@@ -76,8 +76,8 @@ class ScraperCollectorManagerTest {
         String configuration = configuration("global:\n  scrape_interval: 30s\nscrape_configs:\n"
                 + "  - job_name: pod_exporter\n    kubernetes_sd_configs:\n      - role: pod\n").orElseThrow();
 
-        assertEquals("global:\n  scrape_interval: 30s\nscrape_configs:\n- job_name: pod_exporter\n"
-                + "  kubernetes_sd_configs:\n  - role: pod\nremote_write:\n"
+        assertEquals("global:\n  scrape_interval: 30s\n  body_size_limit: 50MB\nscrape_configs:\n"
+                + "- job_name: pod_exporter\n  kubernetes_sd_configs:\n  - role: pod\nremote_write:\n"
                 + "- url: http://floci:4566/workspaces/ws-1/api/v1/remote_write\n  sigv4:\n    region: eu-west-1\n",
                 configuration);
     }

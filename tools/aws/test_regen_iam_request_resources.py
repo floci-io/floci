@@ -889,6 +889,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
     monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
+    monkeypatch.setattr(r, "RECORD_FORWARDED_SOURCES", {})
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
@@ -5448,6 +5449,41 @@ def test_a_name_documented_as_an_identifier_finds_a_generated_id():
         {"type": "proxy", "fill": {}, "find": ["ProxyName"]}]
 
 
+
+POINT_FORMATS = {"point": "arn:${Partition}:svc::${Account}:point/${PointAlias}"}
+
+
+def test_a_member_holding_another_part_of_a_thing_fills_none_and_finds_it_by_that_part():
+    # S3 Control's GetMultiRegionAccessPoint takes a `Name` holding a `MultiRegionAccessPointName`, and the model
+    # declares the `MultiRegionAccessPointAlias` the ARN's `${AccessPointAlias}` is apart from it.
+    assert r.another_part("PointName", "PointAlias", {"PointName", "PointAlias"}) == "Name"
+    assert r.another_part("PointId", "PointAlias", {"PointId", "PointAlias"}) == "Id"
+    # Lambda's `Name` holds the one `Alias` shape, its `${Alias}`; a variable saying its kind is read by its kind.
+    assert r.another_part("Alias", "Alias", {"Alias"}) is None
+    assert r.another_part("PointId", "PointName", {"PointId", "PointName"}) is None
+    modeled = model({"GetPoint": {"Name": "PointName"}})
+    modeled["shapes"]["PointName"] = {"type": "string", "pattern": "^[a-z0-9][-a-z0-9]{1,48}[a-z0-9]$"}
+    assert r.read_resources("svc:GetPoint", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"type": "point", "fill": {"PointAlias": "Name"}}]
+    modeled["shapes"]["PointAlias"] = {"type": "string", "pattern": "^[a-z][a-z0-9]*[.]mrap$"}
+    assert r.read_resources("svc:GetPoint", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"type": "point", "fill": {}, "find": ["Name"]}]
+
+
+def test_a_member_documented_whole_as_a_types_arn_holds_its_arn():
+    # S3 Control's GetMultiRegionAccessPointRoutes' `Mrap`, "The Multi-Region Access Point ARN.", whose pattern takes
+    # more than an ARN and whose name says none.
+    modeled = model({"GetPointRoutes": {"Mrap": "PointId"}})
+    modeled["shapes"]["PointId"] = {"type": "string", "pattern": "^[a-zA-Z0-9\\:.-]{3,200}$"}
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The point ARN.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == {"Mrap"}
+    assert r.read_resources("svc:GetPointRoutes", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"types": ["point"], "arn": "Mrap"}]
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The point ARN or name.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The role ARN.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
+
 def test_an_arn_identifying_a_type_replaces_the_identifier_name_mapping():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (
@@ -8568,6 +8604,104 @@ def test_a_vendored_access_point_format_is_the_one_reference_type_it_fills():
         r.vendored_format_type("arn:aws:s3:{region}:{account-id}:job/{resource}", ACCESS_POINT_FORMATS)
 
 
+
+def test_a_vendored_format_with_no_region_is_each_reference_type_it_fills():
+    # A Multi-Region Access Point's ARN has no Region, which the reader matches empty where the reference has one.
+    formats = {**ACCESS_POINT_FORMATS,
+               "multiregionaccesspoint": "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}"}
+    assert r.vendored_format_types("arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}",
+                                   formats) == [
+        ("accesspoint", {"account-id": "Account", "MultiRegionAccessPoint_alias": "AccessPointName"}),
+        ("multiregionaccesspoint", {"account-id": "Account", "MultiRegionAccessPoint_alias": "AccessPointAlias"})]
+
+
+MRAP_FORMATS = {**ACCESS_POINT_FORMATS,
+                "multiregionaccesspoint": "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}"}
+MRAP_OPERATIONS = {"s3:GetObject": {"types": ["accesspointobject", "object"]},
+                   "s3:ListObjectsV2": {"types": ["accesspoint", "bucket"]},
+                   "s3:ListMultipartUploads": {"types": ["bucket"]},
+                   "s3:CopyObject": {"types": ["accesspointobject", "object"]},
+                   "s3:UploadPartCopy": {"types": ["accesspointobject", "object"]},
+                   "s3:GetMultiRegionAccessPoint": {"types": ["multiregionaccesspoint"]}}
+COPY_NOTE = ("supports copy operations using Multi-Region Access Points only as a destination when using the "
+             "Multi-Region Access Point ARN.")
+# What a request through an access point holds for each key (`access_points`).
+POINT_KEYS = {"s3": {"keys": {"s3:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                              "s3:DataAccessPointAccount": {"variable": "Account"},
+                              "s3:DataAccessPointArn": {"arn": "accesspoint"}}}}
+
+
+def multi_region_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on Multi-Region Access Points say, as
+    tools/aws/fetch_s3_multi_region_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3_multi_region_access_points.py"},
+            "permit": [{"policies": ["The Multi-Region Access Point policy",
+                                     "The underlying AWS Identity and Access Management (IAM) policy",
+                                     "The underlying bucket policy (where the request is routed to)"]}],
+            "routed": [{"sentence": "Amazon S3 evaluates only the bucket policy of the bucket that the Multi-Region "
+                                    "Access Point routes the request to."}],
+            "formats": [{"format": "arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}"},
+                        {"format": "arn:aws:s3::{account_id}:accesspoint/{MultiRegionAccessPoint_alias}/object/{key}"}],
+            "conditions": [{"key": "s3:DataAccessPointArn",
+                            "value": "arn:aws:s3::{111122223333}:accesspoint/{example-multi-region-access-point}"},
+                           {"key": "s3:DataAccessPointAccount", "value": "{444455556666}"}],
+            "operations": [{"operation": "GetObject"}, {"operation": "ListObjectsV2"},
+                           {"operation": "ListMultipartUploads"}],
+            "copy": [{"sentence": "Multi-Region Access Points " + COPY_NOTE}],
+            "control": [{"operation": "GetMultiRegionAccessPoint"}],
+            **changed}
+
+
+def multi_region_access_points(tmp_path, monkeypatch, vendored=None, operations=None, points=None):
+    """`multi_region_access_points` on the vendored pages and an S3 model whose CopyObject is documented to take one
+    only as a destination, as botocore's is, and whose UploadPartCopy is not."""
+    source = tmp_path / "s3-multi-region-access-points.json"
+    source.write_text(json.dumps(multi_region_vendored() if vendored is None else vendored), encoding="utf-8")
+    monkeypatch.setattr(r, "MULTI_REGION_ACCESS_POINT_SOURCES", {"s3": source})
+    write_models(tmp_path, {"s3": {"metadata": {"protocol": "rest-xml"}, "shapes": {}, "operations": {
+        "CopyObject": {"documentation": f"<p>Creates a copy. Amazon S3 {COPY_NOTE}</p>"},
+        "UploadPartCopy": {"documentation": "<p>Uploads a part by copying data.</p>"}}}})
+    return r.multi_region_access_points({"s3": MRAP_FORMATS}, MRAP_OPERATIONS if operations is None else operations,
+                                        tmp_path, {"s3": ["s3"]}, POINT_KEYS if points is None else points)
+
+
+def test_a_request_through_a_multi_region_access_point_is_checked_as_one_through_an_access_point(tmp_path,
+                                                                                                monkeypatch):
+    # Its ARN is an access point's with no Region, the type of the two it fills that the listed operations act on;
+    # CopyObject is read from botocore's documentation of it, UploadPartCopy, documented otherwise, is not; the
+    # bucket's is the underlying policy, the one whose bucket the request is routed to; and each key the examples
+    # compare holds what it does through an access point.
+    assert multi_region_access_points(tmp_path, monkeypatch) == {"s3": {
+        "type": "accesspoint",
+        "operations": {"s3:CopyObject": {"object": "accesspointobject"},
+                       "s3:GetObject": {"object": "accesspointobject"},
+                       "s3:ListMultipartUploads": {}, "s3:ListObjectsV2": {"bucket": "accesspoint"}},
+        "copies": ["s3:CopyObject"],
+        "underlying": "bucket",
+        "keys": {"s3:DataAccessPointAccount": {"variable": "Account"},
+                 "s3:DataAccessPointArn": {"arn": "accesspoint"}}}}
+
+
+@pytest.mark.parametrize("changed, refusal", [
+    ({"vendored": multi_region_vendored(operations=[{"operation": "SelectObjectContent"}])},
+     "which the request resources table does not read"),
+    ({"vendored": multi_region_vendored(control=[{"operation": "PutMultiRegionAccessPointPolicy"}])},
+     "which the request resources table does not read"),
+    ({"vendored": multi_region_vendored(formats=[{"format": "arn:aws:s3::{account-id}:job/{id}"}])},
+     "is the format of"),
+    ({"vendored": multi_region_vendored(routed=[{"sentence": "Amazon S3 evaluates only the object policy of the "
+                                                             "object that the point routes the request to."}])},
+     "not one"),
+    ({"vendored": multi_region_vendored(conditions=[{"key": "s3:DataAccessPointArn", "value": "{111122223333}"}])},
+     "no ARN of accesspoint the example fits"),
+    ({"vendored": multi_region_vendored(conditions=[{"key": "s3:AccessPointNetworkOrigin", "value": "VPC"}])},
+     "no ARN of accesspoint the example fits"),
+    ({"points": {}}, "no ARN of accesspoint the example fits"),
+])
+def test_a_multi_region_access_point_page_read_no_way_or_several_is_refused(tmp_path, monkeypatch, changed, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        multi_region_access_points(tmp_path, monkeypatch, **changed)
+
 def test_a_request_through_an_access_point_is_checked_on_each_resource_and_its_access_point_form(tmp_path,
                                                                                                 monkeypatch):
     source = tmp_path / "s3-access-points.json"
@@ -8708,3 +8842,107 @@ def test_the_generated_table_pairs_s3s_object_and_bucket_reads_with_their_access
     assert "s3:GetObject" in points["attached"]["Amazon S3 recovery point in AWS Backup"]
     assert "s3:PutObject" not in points["attached"]["Amazon S3 recovery point in AWS Backup"]
     assert document["tagParents"]["s3"]["accesspointobject"]["type"] == "accesspoint"
+
+
+
+def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_path):
+    # An access point source's fetcher gives its pages in order; the Object Lambda one, written with vendored_sources,
+    # by URL, and its source names a `page` and those it `also` reads.
+    ordered = tmp_path / "ordered.json"
+    ordered.write_text(json.dumps({"_source": {"pages": ["https://a", "https://b"], "fetcher": "fetch_a.py"}}))
+    by_url = tmp_path / "by-url.json"
+    by_url.write_text(json.dumps({"_source": {"page": "https://c", "also": ["https://d"], "fetcher": "fetch_c.py"}}))
+    seen = []
+    fetchers = {
+        "a": SimpleNamespace(fetch_all=lambda: ["A", "B"], stale=lambda source, *pages: seen.append(pages) or True),
+        "c": SimpleNamespace(fetch_all=lambda: {"https://c": "C", "https://d": "D"},
+                             stale=lambda source, pages: seen.append(pages) or False)}
+    assert r.verify_sources({"a": ordered, "c": by_url}, fetchers) == [
+        "https://a and https://b and the pages they link to no longer give what ordered.json holds for a: run "
+        "fetch_a.py"]
+    assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
+
+RECORD_STATEMENTS = [
+    {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
+     "calledVia": ["view.amazonaws.com"]},
+    {"page": "p", "actions": ["store:Get*"], "resource": "arn:aws:store:us-east-1:111122223333:point/p/*",
+     "calledVia": ["view.amazonaws.com"]},
+]
+
+
+def record_models(operations: tuple[str, ...] = ("Get",), function: str = r"arn:aws:fn:[^:]+:\d{12}:function:.*"):
+    return {
+        "store": {"metadata": {"endpointPrefix": "store"}, "operations": {}, "shapes": {}},
+        "control": {"metadata": {"endpointPrefix": "control"},
+                    "operations": {"GetViewConfiguration": {"output": {"shape": "Out"}}},
+                    "shapes": {"Out": {"type": "structure", "members": {"Configuration": {"shape": "Config"}}},
+                               "Config": {"type": "structure", "members": {"Point": {"shape": "PointArn"},
+                                                                           "Steps": {"shape": "Steps"}}},
+                               "PointArn": {"type": "string", "pattern": r"arn:[^:]+:store:[^:]*:\d{12}:point/.*"},
+                               "Steps": {"type": "list", "member": {"shape": "Step"}},
+                               "Step": {"type": "structure", "members": {"Operations": {"shape": "Operations"},
+                                                                         "Function": {"shape": "FunctionArn"}}},
+                               "Operations": {"type": "list", "member": {"shape": "Operation"}},
+                               "Operation": {"type": "string", "enum": list(operations)},
+                               "FunctionArn": {"type": "string", "pattern": function}}},
+    }
+
+
+def record_documents(invoke: str = "Invoke"):
+    return [
+        {"Name": "view", "Actions": [{"Name": "Get", "Resources": [{"Name": "viewpoint"}]},
+                                     {"Name": "Put", "Resources": [{"Name": "viewpoint"}]}]},
+        {"Name": "store", "Actions": [{"Name": "GetViewConfiguration", "Resources": [{"Name": "viewpoint"}]}],
+         "Operations": [{"Name": "GetViewConfiguration", "SDK": [{"Name": "control"}],
+                         "AuthorizedActions": [{"Name": "GetViewConfiguration", "Service": "store"}]}]},
+        {"Name": "fn", "Actions": [{"Name": invoke, "Resources": [{"Name": "function"}]}]},
+    ]
+
+
+# The store's requests a request may make through one of its access points: its `Answer`, which a function makes to
+# the view, is none (S3's WriteGetObjectResponse).
+RECORD_POINTS = {"store": {"operations": {"store:Get": {}, "store:Put": {}}}}
+
+
+def record_forwarded(monkeypatch, tmp_path, statements=None, models=None, documents=None, points=None):
+    source = tmp_path / "view.json"
+    source.write_text(json.dumps({"delegation": [{"page": "p", "sentence": "s"}],
+                                  "calledVia": RECORD_STATEMENTS if statements is None else statements}))
+    monkeypatch.setattr(r, "RECORD_FORWARDED_SOURCES", {"view": source})
+    found = record_models() if models is None else models
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {c: found[c] for c in clients if c in found})
+    return r.record_forwarded(record_documents() if documents is None else documents,
+                              {"view:Get": {}, "view:Put": {}, "view:Answer": {}}, {"view": ["store"]}, tmp_path,
+                              RECORD_POINTS if points is None else points)
+
+
+def test_a_request_asks_what_the_record_of_its_resource_holds_for_it_and_is_delegated_otherwise(monkeypatch, tmp_path):
+    asked = {"of": "viewpoint", "record": "control:GetViewConfiguration", "calledVia": "view.amazonaws.com"}
+    assert record_forwarded(monkeypatch, tmp_path) == {
+        "view:Get": {**asked, "forwarded": [{"action": "fn:Invoke", "type": "function",
+                                             "member": "Configuration.Steps[].Function",
+                                             "for": "Configuration.Steps[].Operations"}],
+                     "delegated": "Configuration.Point"},
+        # The steps name Get alone, so a Put is always delegated.
+        "view:Put": {**asked, "delegated": "Configuration.Point"},
+    }
+    # A request the store takes through none of its access points is made to no view.
+    assert set(record_forwarded(monkeypatch, tmp_path, points={"store": {"operations": {"store:Get": {}}}})) == {
+        "view:Get"}
+
+
+@pytest.mark.parametrize("changed, refusal", [
+    ({"statements": [RECORD_STATEMENTS[0], dict(RECORD_STATEMENTS[1], calledVia=["other.amazonaws.com"])]},
+     "not one service"),
+    ({"models": record_models(function=r"arn:aws:lambda:.*")}, "not one"),
+    ({"statements": [RECORD_STATEMENTS[0], dict(RECORD_STATEMENTS[1], actions=["fn:Get"])]},
+     "not one statement of its own service's actions"),
+    ({"models": record_models(operations=("Get", "Delete"))}, "is in no one list"),
+    ({"documents": record_documents(invoke="Run")}, "no action the Service Reference lists"),
+    ({"models": {**record_models(), "store": {"metadata": {"endpointPrefix": "elsewhere"}, "operations": {},
+                                               "shapes": {}}}}, r"to \[\], not one service"),
+])
+def test_a_record_forwarded_request_no_page_or_model_gives_whole_is_refused(monkeypatch, tmp_path, changed, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        record_forwarded(monkeypatch, tmp_path, **changed)
+

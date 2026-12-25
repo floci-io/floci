@@ -330,6 +330,51 @@ class ApsServiceCortexTest {
         service.putRuleGroupsNamespace(REGION, workspaceId, "many", TWO_GROUPS);
     }
 
+    // Catches: a rule group evaluated more often than AMP's minimum interval accepted by a create or a put, or refused
+    // as anything but the adjustable quota with its code; a group at the minimum, with no interval or with 0 refused.
+    @Test
+    void aRuleGroupEvaluatedMoreOftenThanTheQuotaAllowsIsRefused() {
+        AwsException created = assertThrows(AwsException.class, () -> service.createRuleGroupsNamespace(REGION,
+                workspaceId, "fast", evaluatedEvery("fast", "15s"), null));
+        service.createRuleGroupsNamespace(REGION, workspaceId, "steady", evaluatedEvery("steady", "30s"), null);
+        AwsException put = assertThrows(AwsException.class, () -> service.putRuleGroupsNamespace(REGION, workspaceId,
+                "steady", evaluatedEvery("steady", "500ms")));
+        service.putRuleGroupsNamespace(REGION, workspaceId, "steady", evaluatedEvery("steady", "0s"));
+        service.putRuleGroupsNamespace(REGION, workspaceId, "steady", TWO_GROUPS);
+
+        assertEquals("ServiceQuotaExceededException", created.getErrorCode());
+        assertEquals(402, created.getHttpStatus());
+        assertEquals("Rule evaluation interval is 30 seconds: the rule group fast is evaluated every 15000 "
+                + "milliseconds.", created.getMessage());
+        assertEquals(Map.of("resourceId", workspaceId, "resourceType", "Workspace", "serviceCode", "aps",
+                "quotaCode", "L-8DEDEE8E"), created.getExtendedData());
+        assertEquals("L-8DEDEE8E", put.getExtendedData().get("quotaCode"));
+        assertTrue(put.getMessage().endsWith("the rule group steady is evaluated every 500 milliseconds."),
+                put.getMessage());
+    }
+
+    // Catches: a definition with more inhibition rules or routing tree nodes than AMP's quotas accepted by a create or
+    // a put, or refused as anything but those adjustable quotas with their codes; one at both quotas refused.
+    @Test
+    void anAlertManagerDefinitionPastItsQuotasIsRefused() {
+        AwsException inhibitions = assertThrows(AwsException.class,
+                () -> service.createAlertManagerDefinition(REGION, workspaceId, definition(101, 1)));
+        AwsException routes = assertThrows(AwsException.class,
+                () -> service.createAlertManagerDefinition(REGION, workspaceId, definition(0, 101)));
+        service.createAlertManagerDefinition(REGION, workspaceId, definition(100, 100));
+        AwsException put = assertThrows(AwsException.class,
+                () -> service.putAlertManagerDefinition(REGION, workspaceId, definition(0, 101)));
+
+        assertEquals("ServiceQuotaExceededException", inhibitions.getErrorCode());
+        assertEquals(402, inhibitions.getHttpStatus());
+        assertEquals("Inhibition rules in alert manager definition file is 100: 101 exceeds it.",
+                inhibitions.getMessage());
+        assertEquals("L-46D5E194", inhibitions.getExtendedData().get("quotaCode"));
+        assertEquals("Nodes in alert manager routing tree is 100: 101 exceeds it.", routes.getMessage());
+        assertEquals("L-E3E60B3E", routes.getExtendedData().get("quotaCode"));
+        assertEquals("L-E3E60B3E", put.getExtendedData().get("quotaCode"));
+    }
+
     @Test
     void anAlertManagerDefinitionPublishesToFlociAndDescribesAsSent() {
         AlertManagerDefinition created = service.createAlertManagerDefinition(REGION, workspaceId, DEFINITION);
@@ -688,6 +733,37 @@ class ApsServiceCortexTest {
 
     private static String rules(String rules) {
         return encoded(rules);
+    }
+
+    /** A namespace of one rule group, {@code name}, evaluated every {@code interval}. */
+    private static String evaluatedEvery(String name, String interval) {
+        return rules("groups:\n  - name: " + name + "\n    interval: " + interval + "\n    rules:\n"
+                + "      - record: r\n        expr: up\n");
+    }
+
+    /**
+     * A definition of {@code inhibitions} inhibition rules and a routing tree of {@code routes} nodes: the top route
+     * and the routes under it.
+     */
+    private static String definition(int inhibitions, int routes) {
+        StringBuilder config = new StringBuilder("route:\n  receiver: default\n");
+        if (routes > 1) {
+            config.append("  routes:\n");
+            for (int node = 1; node < routes; node++) {
+                config.append("    - receiver: default\n");
+            }
+        }
+        config.append("receivers:\n  - name: default\n    sns_configs:\n")
+                .append("      - topic_arn: arn:aws:sns:us-east-1:000000000000:alerts\n")
+                .append("        sigv4:\n          region: us-east-1\n");
+        if (inhibitions > 0) {
+            config.append("inhibit_rules:\n");
+            for (int rule = 0; rule < inhibitions; rule++) {
+                config.append("  - source_matchers: ['a=\"").append(rule).append("\"']\n")
+                        .append("    target_matchers: ['b=\"").append(rule).append("\"']\n");
+            }
+        }
+        return encoded("alertmanager_config: |\n" + config.toString().indent(2));
     }
 
     private static String encoded(String text) {

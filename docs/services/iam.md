@@ -4268,10 +4268,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
-  than `aws:RequestTag/<key>`. Service-specific request tag keys not named after a type, such as
-  `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
-  requests are read as any REST service's are. A REST service is read once Floci routes its requests by
-  operation, as Inspector2 is; one it does not route yet is not read.
+  than `aws:RequestTag/<key>`. DMS's own key for a request's tags, `dms:req-tag/<key>`, is not set.
+  S3's `CreateBucket` and S3 Control's requests are read as any REST service's are. A REST service is read once
+  Floci routes its requests by operation, as Inspector2 is; one it does not route yet is not read.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
   documented "The tag-set must be encoded as URL Query parameters." IoT's `CreateTopicRule` sends a rule's `tags`
   in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". The
@@ -4285,6 +4284,13 @@ As with passed roles, an operation Floci does not serve is in the table too.
   with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
   only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
   read for them.
+- RDS's own key for a request's tags, `rds:req-tag/<key>`, holds each of them beside `aws:RequestTag/<key>`. Its row in
+  the Service Authorization Reference says it "Filters access by the set of tag keys and values that can be used to tag
+  a resource", vendored by `tools/aws/fetch_rds_conditions.py`, and the table's `requestTagActions` lists the actions
+  the Service Reference gives it: `rds:AddTagsToResource` and most creates, but not `rds:CreateDBProxy` nor
+  `rds:ModifyDBInstance`, whose tags are checked under it on `rds:AddTagsToResource` alone. `RemoveTagsFromResource`
+  takes the key too, but its request carries tag keys without values, so the key is not set there: a policy allowing a
+  removal only under `rds:req-tag/<key>` refuses it. AWS does not say what the key holds on a removal.
 - Request tag keys of a namespace's own: where an action takes no `aws:RequestTag` nor `aws:TagKeys`, the request's
   tags are checked under the keys a vendored page of the service names for them (the table's `requestTagNames`). S3
   alone has one: its user guide's page on tagging and access control policies names `s3:RequestObjectTag/<tag-key>`
@@ -4336,7 +4342,43 @@ same name". Creating a directory bucket or one of its access points with tags al
 the guide's pages on tagging them say "To allow tagging during the CreateBucket API operation, you must create a policy
 that includes both the s3express:TagResource and s3express:CreateBucket actions". A vendored source,
 `tools/aws/sources/s3express-permissions.json`, written by `tools/aws/fetch_s3express_permissions.py`, copies those
-pages, and refuses a sentence naming an action in words it does not read. An
+pages, and refuses a sentence naming an action in words it does not read. S3 Object Lambda's `s3-object-lambda` lists
+no operation either, while the Service Reference's `s3` document lists most S3 object operations as authorized by an
+`s3-object-lambda` action beside their `s3` ones (HeadObject by `s3-object-lambda:GetObject`). The S3 user guide says
+those are the operations a request through an Object Lambda access point makes: "Making requests through Amazon S3
+Object Lambda Access Points works the same as making requests through other access points". So the generators read
+them as `s3-object-lambda` operations, with the operation of each S3 API reference page the Service Authorization
+Reference links one of its actions to that the `s3` document pairs with none (`ListObjectVersions` with
+`s3-object-lambda:ListBucketVersions`, `WriteGetObjectResponse` with `s3-object-lambda:WriteGetObjectResponse`);
+`tools/aws/fetch_s3_object_lambda.py` copies that sentence and those links into
+`tools/aws/sources/s3-object-lambda.json`. A namespace a served client signs one of its operations for is read as
+served too (botocore signs S3's `WriteGetObjectResponse` for `s3-object-lambda`), so the request resources,
+tag-on-create and passed-roles tables read `s3-object-lambda` as well. The action an Object Lambda access point's
+request is checked as when it names a version (`s3-object-lambda:GetObjectVersion`) is not read: no page says a
+`versionId` chooses it, as the S3 required permissions page does for S3's own. What such a request has S3 ask as the
+caller is read too: the user guide says "S3 either invokes Lambda on your behalf, or it delegates the request to the
+supporting access point, depending upon the S3 Object Lambda configuration", and its example policy grants both under
+`aws:CalledVia` `s3-object-lambda.amazonaws.com`, so the request resources table's `recordForwarded` gives each
+operation whose S3 request may be made through an access point (all but WriteGetObjectResponse, the function's answer)
+`lambda:InvokeFunction` on the function the access point's configuration (S3 Control's
+GetAccessPointConfigurationForObjectLambda) names for it, where a transformation names the operation (GetObject,
+HeadObject, ListObjects, ListObjectsV2), and otherwise the operation's own request through the supporting access point
+it names. Floci stores no Object Lambda access point, so nothing checks them yet. A request through a Multi-Region
+Access Point is read as one through an access point is, from the S3 user guide's pages on their
+[permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html),
+[requests](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointRequests.html) and
+[operations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html), vendored by
+`tools/aws/fetch_s3_multi_region_access_points.py` (`multiRegionAccessPoints.s3` of the request resource table): its
+ARN, `arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}`, is an access point's with no Region; each
+operation the operations page says "can accept Multi-Region Access Point ARNs", and CopyObject, which botocore and
+that page say takes one "only as a destination", is checked on the resource its request names and on that resource's
+access point form; the underlying policy is that of the bucket the request is routed to; and `s3:DataAccessPointArn`
+and `s3:DataAccessPointAccount` hold what they do through an access point. Its control plane operations are read as
+any others: GetMultiRegionAccessPoint and its policy reads find the point by its `Name`, the routes operations by the
+ARN their `Mrap` holds. The Block Public Access settings the permissions page lists are not read, and
+`s3:ListAllMyBuckets`, which the operations page says a request managing one needs, is not put: the Service
+Reference, botocore and the S3 required permissions table give each control plane operation its own action alone.
+Floci serves no Multi-Region Access Point, so nothing checks them yet. An
 operation the Service Reference authorizes as its own name under another namespace is checked as that namespace's
 operation: the IoT Jobs Data plane's `StartCommandExecution` is `iot:StartCommandExecution`, on the command and the
 thing its request names, and Glue's `GetCatalogDiscovery` and `PutCatalogDiscovery` are `aws-catalog:` actions.

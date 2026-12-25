@@ -5,7 +5,6 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.msk.MskDnsRecordSource;
 import io.floci.aws.services.msk.MskService;
@@ -18,6 +17,7 @@ import io.floci.aws.testing.EksVpcNetworksProfile;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -123,7 +123,8 @@ class ApsScraperDockerNightlyIntegrationTest {
 
     /**
      * The managed Kafka exporter's job, which Floci points at the exporter whatever its own targets, and another job
-     * aimed at the exporter, which it refuses.
+     * aimed at the exporter, which it refuses: at the loopback address it listens on, as a static target must be an IP
+     * address.
      */
     private static final String KAFKA_CONFIGURATION = """
             global:
@@ -135,8 +136,9 @@ class ApsScraperDockerNightlyIntegrationTest {
                 tls_config:
                   insecure_skip_verify: true
                 static_configs:
-                  - targets: ["%s"]
-            """.formatted(ManagedExporter.Kind.KAFKA.target());
+                  - targets: ["127.0.0.1:%s"]
+            """.formatted(ManagedExporter.Kind.KAFKA.target().substring(
+            ManagedExporter.Kind.KAFKA.target().lastIndexOf(':') + 1));
 
     /** The managed OpenSearch exporter's job, which has no targets of its own: "you do not specify scrape targets". */
     private static final String OPENSEARCH_CONFIGURATION = """

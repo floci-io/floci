@@ -2,12 +2,12 @@ package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;

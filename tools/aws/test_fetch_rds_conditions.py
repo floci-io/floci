@@ -91,6 +91,14 @@ def test_the_tag_keys_are_those_attached_to_a_resource():
         ("rds:pg-tag/", "DB parameter group")]
 
 
+def test_the_request_tag_key_is_the_one_whose_row_says_what_can_tag_a_resource():
+    row = ROWS["rds:req-tag/${TagKey}"]
+    assert f.build(pages(), MODEL)["requestTagKey"] == {"prefix": "rds:req-tag/", "row": row}
+    for rows in ({**ROWS, "rds:req-tag/${TagKey}": "Filters access by tags"}, {**ROWS, "rds:new-tag/${TagKey}": row}):
+        with pytest.raises(ValueError, match="the tags of a request: its wording changed"):
+            f.build(pages(rows), MODEL)
+
+
 def test_the_keys_on_every_resource_are_those_the_guides_policies_need_there():
     assert f.build(pages(), MODEL)["everyResource"] == {"operation": "CreateDBInstance",
                                                         "keys": ["rds:DatabaseClass", "rds:MultiAz"]}

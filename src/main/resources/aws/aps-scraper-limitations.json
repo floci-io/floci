@@ -1,0 +1,80 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+    "generator": "tools/aws/regen_aps_scraper_limitations.py",
+    "retrieved": "2026-12-24",
+    "note": "The limitations of a scraper's configuration the Scraper configuration section lists after its sample, and those of the scrapers the Scraper limitations section lists: each bullet's name, sentences, code values, example and note, as printed, and the one number its sentences give as its value."
+  },
+  "configuration": [
+    {
+      "name": "Scrape interval",
+      "text": "The scraper config can't specify a scrape interval of less than 30 seconds.",
+      "code": [],
+      "value": 30
+    },
+    {
+      "name": "Targets",
+      "text": "Targets in the static_config must be specified as IP addresses.",
+      "code": [
+        "static_config"
+      ],
+      "value": null
+    },
+    {
+      "name": "DNS resolution",
+      "text": "Related to the target name, the only server name that is recognized in this config is the Kubernetes api server, kubernetes.default.svc. All other machines names must be specified by IP address.",
+      "code": [
+        "kubernetes.default.svc"
+      ],
+      "value": null
+    },
+    {
+      "name": "Authorization",
+      "text": "Omit if no authorization is needed. If it is needed, the authorization must be Bearer, and must point to the file /var/run/secrets/kubernetes.io/serviceaccount/token. In other words, if used, the authorization section must look like the following:",
+      "code": [
+        "Bearer",
+        "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      ],
+      "value": null,
+      "listing": "    authorization:\n      type: Bearer\n      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
+      "note": "type: Bearer is the default, so can be omitted."
+    }
+  ],
+  "scrapers": [
+    {
+      "name": "Region",
+      "text": "Your EKS cluster, managed scraper, and Amazon Managed Service for Prometheus workspace must all be in the same AWS Region.",
+      "code": [],
+      "value": null
+    },
+    {
+      "name": "Collectors",
+      "text": "You can have a maximum of 10 Amazon Managed Service for Prometheus scrapers per region per account.",
+      "code": [],
+      "value": 10,
+      "note": "You can request an increase to this limit by requesting a quota increase."
+    },
+    {
+      "name": "Metrics response",
+      "text": "The body of a response from any one /metrics endpoint request cannot be more than 50 megabytes (MB).",
+      "code": [
+        "/metrics"
+      ],
+      "value": 50
+    },
+    {
+      "name": "Endpoints per scraper",
+      "text": "A scraper can scrape a maximum of 30,000 /metrics endpoints.",
+      "code": [
+        "/metrics"
+      ],
+      "value": 30000
+    },
+    {
+      "name": "Scrape interval",
+      "text": "The scraper config can't specify a scrape interval of less than 30 seconds.",
+      "code": [],
+      "value": 30
+    }
+  ]
+}

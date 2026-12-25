@@ -35,6 +35,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerRetry;
+import io.floci.core.docker.RetryingTarCopier;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

@@ -1,12 +1,12 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;

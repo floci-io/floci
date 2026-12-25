@@ -756,6 +756,101 @@ class RequestResourceMembersTest {
     }
 
     @Test
+    void aRequestAsksWhatTheRecordOfItsResourceHoldsForItAndIsDelegatedOtherwise() throws Exception {
+        RequestResourceMembers.RecordUse invoke = new RequestResourceMembers.RecordUse("lambda:InvokeFunction",
+                "function", "Configuration.TransformationConfigurations[].ContentTransformation.AwsLambda.FunctionArn",
+                "Configuration.TransformationConfigurations[].Actions");
+        assertEquals(new RequestResourceMembers.RecordForwarded("objectlambdaaccesspoint",
+                        "s3control:GetAccessPointConfigurationForObjectLambda", "s3-object-lambda.amazonaws.com",
+                        List.of(invoke), "Configuration.SupportingAccessPoint"),
+                RequestResourceMembers.table().recordForwarded().get("s3-object-lambda:GetObject"));
+        // A transformation names GetObject, HeadObject, ListObjects and ListObjectsV2 alone.
+        assertEquals(List.of(), RequestResourceMembers.table().recordForwarded().get("s3-object-lambda:PutObject")
+                .forwarded());
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {"namespaces":{"example":["example"]},"arnFormats":{"example":{
+                "view":"arn:${Partition}:example:${Region}:${Account}:view/${ViewName}"}},
+                "operations":{"example:Get":{"types":["view"],"resources":[]}},
+                "recordForwarded":{"example:Get":{"of":"view","record":"control:GetView",
+                "calledVia":"example.amazonaws.com","forwarded":[{"action":"fn:Invoke","type":"function",
+                "member":"Steps[].Function","for":"Steps[].Operations"}],"delegated":"Store"}}}
+                """);
+        assertEquals(new RequestResourceMembers.RecordForwarded("view", "control:GetView",
+                "example.amazonaws.com", List.of(new RequestResourceMembers.RecordUse("fn:Invoke", "function",
+                "Steps[].Function", "Steps[].Operations")), "Store"),
+                parse(document.toString()).recordForwarded().get("example:Get"));
+        for (String invalid : List.of(
+                "{\"of\":\"gadget\",\"record\":\"control:GetView\","
+                        + "\"calledVia\":\"example.amazonaws.com\",\"delegated\":\"Store\"}",
+                "{\"of\":\"view\",\"record\":\"GetView\","
+                        + "\"calledVia\":\"example.amazonaws.com\",\"delegated\":\"Store\"}",
+                "{\"of\":\"view\",\"record\":\"control:GetView\","
+                        + "\"calledVia\":\"\",\"delegated\":\"Store\"}",
+                "{\"of\":\"view\",\"record\":\"control:GetView\","
+                        + "\"calledVia\":\"example.amazonaws.com\"}",
+                "{\"of\":\"view\",\"record\":\"control:GetView\","
+                        + "\"calledVia\":\"example.amazonaws.com\",\"delegated\":\"Store\",\"other\":true}",
+                "{\"of\":\"view\",\"record\":\"control:GetView\","
+                        + "\"calledVia\":\"example.amazonaws.com\",\"forwarded\":[{\"action\":\"example:Invoke\","
+                        + "\"type\":\"function\",\"member\":\"Steps[].Function\",\"for\":\"Steps[].Operations\"}]}",
+                "{\"of\":\"view\",\"record\":\"control:GetView\","
+                        + "\"calledVia\":\"example.amazonaws.com\",\"forwarded\":[{\"action\":\"fn:Invoke\","
+                        + "\"type\":\"function\",\"member\":\"Function\",\"for\":\"Steps[].Operations\"}]}")) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("recordForwarded")).set("example:Get", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+    }
+
+    @Test
+    void aRequestThroughAMultiRegionAccessPointIsCheckedAsOneThroughAnAccessPointOverTheRoutedBucket()
+            throws Exception {
+        RequestResourceMembers.MultiRegionAccessPoints s3 = RequestResourceMembers.table().multiRegionAccessPoints()
+                .get("s3");
+        assertEquals("accesspoint", s3.type());
+        assertEquals("bucket", s3.underlying());
+        assertEquals(Map.of("object", "accesspointobject"), s3.operations().get("s3:GetObject"));
+        assertEquals(Map.of("bucket", "accesspoint"), s3.operations().get("s3:ListObjectsV2"));
+        // CopyObject takes one only as the destination its request names.
+        assertEquals(Set.of("s3:CopyObject"), s3.copies());
+        assertEquals(new RequestResourceMembers.AccessPointKey(null, "Account", null),
+                s3.keys().get("s3:DataAccessPointAccount"));
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {"namespaces":{"example":["example"]},"arnFormats":{"example":{
+                "point":"arn:${Partition}:example:${Region}:${Account}:point/${PointName}",
+                "pointthing":"arn:${Partition}:example:${Region}:${Account}:point/${PointName}/thing/${ThingName}",
+                "thing":"arn:${Partition}:example:::${StoreName}/${ThingName}",
+                "store":"arn:${Partition}:example:::${StoreName}"}},
+                "operations":{"example:Get":{"types":["pointthing","thing"],"resources":[]},
+                "example:Copy":{"types":["pointthing","thing"],"resources":[]}},
+                "multiRegionAccessPoints":{"example":{"type":"point","operations":{
+                "example:Get":{"thing":"pointthing"},"example:Copy":{"thing":"pointthing"}},
+                "copies":["example:Copy"],"underlying":"store","keys":{"example:PointArn":{"arn":"point"},
+                "example:PointAccount":{"variable":"Account"}}}}}
+                """);
+        RequestResourceMembers.MultiRegionAccessPoints parsed = parse(document.toString()).multiRegionAccessPoints()
+                .get("example");
+        assertEquals(new RequestResourceMembers.MultiRegionAccessPoints("point",
+                Map.of("example:Get", Map.of("thing", "pointthing"), "example:Copy", Map.of("thing", "pointthing")),
+                Set.of("example:Copy"), "store", Map.of(
+                        "example:PointArn", new RequestResourceMembers.AccessPointKey("point", null, null),
+                        "example:PointAccount", new RequestResourceMembers.AccessPointKey(null, "Account", null))),
+                parsed);
+        for (Map.Entry<String, String> invalid : List.of(
+                Map.entry("type", "\"gadget\""),
+                Map.entry("underlying", "\"gadget\""),
+                Map.entry("operations", "{\"example:Get\":{\"store\":\"pointthing\"}}"),
+                Map.entry("copies", "[\"example:Put\"]"),
+                Map.entry("keys", "{\"example:PointArn\":{\"arn\":\"point\",\"variable\":\"Account\"}}"),
+                Map.entry("keys", "{\"example:PointAccount\":{\"variable\":\"ThingName\"}}"))) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("multiRegionAccessPoints").path("example")).set(invalid.getKey(),
+                    MAPPER.readTree(invalid.getValue()));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid.toString());
+        }
+    }
+
+    @Test
     void aRouteTypeIsReadAsAReferenceTypeAndNeverUnderOneOfItsNames() throws Exception {
         // API Gateway's developer guide gives the paths of resources the Service Reference gives no type, and an API
         // Gateway v2 path label holds a hyphen.

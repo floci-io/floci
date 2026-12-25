@@ -6,6 +6,7 @@ import com.github.dockerjava.transport.DockerHttpClient.Request;
 import com.github.dockerjava.transport.DockerHttpClient.Response;
 import io.floci.aws.core.common.docker.DockerCircuitBreaker.PingResult;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerRetry;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;

@@ -31,12 +31,28 @@ def test_each_descriptor_gives_the_credential_scopes_after_its_target_prefixes()
     assert s.credential_scopes(CATALOG) == [{"sqs"}, {"s3", "s3express"}, {"monitoring"}]
 
 
-def test_a_scope_is_read_as_the_namespace_the_vendored_table_authorizes_it_under(tmp_path):
+def written(tmp_path, signed: dict[str, dict]) -> tuple:
+    """The catalog, a vendored table authorizing `monitoring` under `cloudwatch`, and routes whose models sign the
+    operations `signed` gives elsewhere."""
     catalog = tmp_path / "ResolvedServiceCatalog.java"
     catalog.write_text(CATALOG, encoding="utf-8")
     authorized = tmp_path / "iam-authorized-actions.json"
     authorized.write_text(json.dumps({"scopeNamespaces": {"monitoring": "cloudwatch"}}), encoding="utf-8")
-    assert s.served_namespaces(catalog, authorized) == ("cloudwatch", "s3", "s3express", "sqs")
+    routes = tmp_path / "rest-routes.json"
+    routes.write_text(json.dumps({"models": {client: {"credentialScope": scope, "signedElsewhere": elsewhere}
+                                             for client, (scope, elsewhere) in signed.items()}}), encoding="utf-8")
+    return catalog, authorized, routes
+
+
+def test_a_scope_is_read_as_the_namespace_the_vendored_table_authorizes_it_under(tmp_path):
+    assert s.served_namespaces(*written(tmp_path, {})) == ("cloudwatch", "s3", "s3express", "sqs")
+
+
+def test_a_name_a_served_client_signs_an_operation_for_is_read_and_an_unserved_clients_is_not(tmp_path):
+    signed = {"s3": ("s3", {"WriteGetObjectResponse": "s3-object-lambda"}),
+              "other": ("other", {"Elsewhere": "unserved-elsewhere"})}
+    assert s.served_namespaces(*written(tmp_path, signed)) == ("cloudwatch", "s3", "s3-object-lambda", "s3express",
+                                                               "sqs")
 
 
 def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
@@ -50,5 +66,5 @@ def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
 
 def test_the_catalog_floci_serves_from_is_read():
     served = s.served_namespaces()
-    assert {"sqs", "s3", "s3express", "cloudwatch", "iot", "dynamodb"} <= set(served)
+    assert {"sqs", "s3", "s3express", "s3-object-lambda", "cloudwatch", "iot", "dynamodb"} <= set(served)
     assert "monitoring" not in served

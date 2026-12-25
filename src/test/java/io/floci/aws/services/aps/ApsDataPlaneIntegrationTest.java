@@ -2,6 +2,7 @@ package io.floci.aws.services.aps;
 
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -55,6 +56,11 @@ class ApsDataPlaneIntegrationTest {
         workspaceId = ApsSignedRequests.createWorkspace(APS, "{}");
     }
 
+    @AfterEach
+    void deleteWorkspace() {
+        ApsSignedRequests.deleteWorkspace(APS, workspaceId);
+    }
+
     @Test
     void aSignedQueryReachesCortexAsTheWorkspacesTenantAndCortexsAnswerComesBack() {
         when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
@@ -93,17 +99,22 @@ class ApsDataPlaneIntegrationTest {
     void aPresignedRequestReachesTheWorkspaceInTheRegionItsCredentialNames() {
         String euWorkspace = ApsSignedRequests.createWorkspace(ApsSignedRequests.authorization("aps", "eu-west-1"),
                 "{}");
-        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
-                "{\"status\":\"success\",\"data\":[]}"));
+        try {
+            when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(
+                    reply(200, "{\"status\":\"success\",\"data\":[]}"));
 
-        given().urlEncodingEnabled(false)
-                .when().get("/workspaces/" + euWorkspace + "/api/v1/labels?X-Amz-Algorithm=AWS4-HMAC-SHA256"
-                        + "&X-Amz-Credential=test%2F20261219%2Feu-west-1%2Faps%2Faws4_request"
-                        + "&X-Amz-Date=20261219T000000Z&X-Amz-SignedHeaders=host&X-Amz-Signature=0000")
-                .then().statusCode(200);
+            given().urlEncodingEnabled(false)
+                    .when().get("/workspaces/" + euWorkspace + "/api/v1/labels?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+                            + "&X-Amz-Credential=test%2F20261219%2Feu-west-1%2Faps%2Faws4_request"
+                            + "&X-Amz-Date=20261219T000000Z&X-Amz-SignedHeaders=host&X-Amz-Signature=0000")
+                    .then().statusCode(200);
 
-        verify(cortex).forward(any(), eq(ACCOUNT + "_" + euWorkspace), eq("GET"), eq("api/v1/labels"), anyString(), any(),
-                isNull());
+            verify(cortex).forward(any(), eq(ACCOUNT + "_" + euWorkspace), eq("GET"), eq("api/v1/labels"),
+                    anyString(), any(), isNull());
+        } finally {
+            // Deleted whatever the checks find, as the Region's workspaces are counted against AMP's quota.
+            ApsSignedRequests.deleteWorkspace(ApsSignedRequests.authorization("aps", "eu-west-1"), euWorkspace);
+        }
     }
 
     @Test

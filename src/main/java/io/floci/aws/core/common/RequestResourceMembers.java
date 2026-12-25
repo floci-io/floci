@@ -65,9 +65,12 @@ final class RequestResourceMembers {
             + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
             + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
             + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|\\.[A-Za-z][A-Za-z0-9_]*(\\[]|\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?)?");
+    /** A path of members, at any depth, each a structure or a list of them, a list's element after {@code []}. */
+    private static final String MEMBER_PATH = "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*";
+    /** A name qualified by its namespace: {@code <namespace>:<Name>}. */
+    private static final String QUALIFIED_NAME = "[a-z0-9-]+:[A-Za-z0-9]+";
     /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
-    private static final Pattern EC2_QUERY_MEMBER =
-            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*");
+    private static final Pattern EC2_QUERY_MEMBER = Pattern.compile(MEMBER_PATH);
     /** The names an EC2 Query request sends a path's steps under, joined by {@code .}. */
     private static final Pattern EC2_QUERY_WIRE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*");
     /** A list a Query request sends its members of under botocore's name for them: its path, past lists before it. */
@@ -94,10 +97,17 @@ final class RequestResourceMembers {
      * header.
      */
     private static final Pattern LOCATED_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
+    /** A member of an operation's output, at any depth, a list's element after {@code []}. */
+    private static final Pattern OUTPUT_PATH = Pattern.compile(MEMBER_PATH);
+    /** An operation of a client, {@code <client>:<Operation>}. */
+    private static final Pattern RECORD_OPERATION = Pattern.compile(QUALIFIED_NAME);
+    private static final Set<String> RECORD_FORWARDED_KEYS = Set.of("of", "record", "calledVia", "forwarded",
+            "delegated");
+    private static final Set<String> RECORD_USE_KEYS = Set.of("action", "type", "member", "for");
     /** A member of a resource's record, a structure's member after the structure's: {@code models.modelArn}. */
     private static final Pattern RECORD_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*");
     /** A condition key, as a policy names it: {@code bedrock:InferenceProfileArn}. */
-    private static final Pattern CONDITION_KEY = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
+    private static final Pattern CONDITION_KEY = Pattern.compile(QUALIFIED_NAME);
     /** An action, as a policy names it: {@code bedrock:InvokeModel}. */
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Z][A-Za-z0-9]*");
     /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
@@ -683,6 +693,18 @@ final class RequestResourceMembers {
     }
 
     /**
+     * What a request made through a Multi-Region Access Point of a namespace is checked on (the table's
+     * {@code multiRegionAccessPoints}, from the user guide's pages on them and botocore): {@code type} is its own type;
+     * {@code operations} gives each operation a request may make through one, with the access point type of each type
+     * its request names that the operation's action acts on an access point type in place of; {@code copies} the
+     * operations taking one only as the destination their request names; {@code underlying} the type of the resource
+     * the request is routed to, whose policy must permit it too; {@code keys} what each condition key holds.
+     */
+    record MultiRegionAccessPoints(String type, Map<String, Map<String, String>> operations, Set<String> copies,
+                                   String underlying, Map<String, AccessPointKey> keys) {
+    }
+
+    /**
      * What a request naming a thing in {@code through} is checked on besides it, by the type of the thing (the
      * table's {@code routes}, from the user guide's pages on inference profiles: Converse's {@code modelId}, naming an
      * inference profile, whose foundation models it is checked on too).
@@ -831,6 +853,25 @@ final class RequestResourceMembers {
     record Unless(Member member, boolean header) {
     }
 
+    /**
+     * What a request has its service ask, as the caller with {@code aws:CalledVia} naming {@code calledVia}, for what
+     * the record of the resource of type {@code of} it acts on holds, that record being the output of {@code record}
+     * ({@code <client>:<operation>}): each of {@code forwarded} where the record names the operation, the request being
+     * delegated otherwise, as its own request, through the resource the record names in {@code delegated}, if any. S3
+     * Object Lambda's user guide: "S3 either invokes Lambda on your behalf, or it delegates the request to the
+     * supporting access point, depending upon the S3 Object Lambda configuration".
+     */
+    record RecordForwarded(String of, String record, String calledVia, List<RecordUse> forwarded, String delegated) {
+    }
+
+    /**
+     * {@code action}, on the resource of {@code type} the record names in {@code member}, for the operations the list
+     * {@code forOperations} of the same element of the record names: a transformation's function, for the operations
+     * its {@code Actions} name.
+     */
+    record RecordUse(String action, String type, String member, String forOperations) {
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -847,7 +888,9 @@ final class RequestResourceMembers {
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
                  Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
                  Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
-                 Map<String, AccessPoints> accessPoints) {
+                 Map<String, AccessPoints> accessPoints,
+                 Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
+                 Map<String, RecordForwarded> recordForwarded) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -979,7 +1022,7 @@ final class RequestResourceMembers {
         if (!operations.isObject() || operations.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
-        Set<String> namespaces = Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList());
+        Set<String> namespaces = keys(document.path("namespaces"));
         validateVariables("integerVariables", document.path("integerVariables"), document.path("arnFormats"));
         validateVariables("withoutLeadingSlash", document.path("withoutLeadingSlash"), document.path("arnFormats"));
         validateVariables("lowercasedVariables", document.path("lowercasedVariables"), document.path("arnFormats"));
@@ -1288,14 +1331,64 @@ final class RequestResourceMembers {
                 Map.copyOf(resourceTagKeys), identityPolicyTagKeys(document, resourceTagKeys), resourceKeys,
                 madeResourceKeys(document, resourceKeys, entries),
                 namespaces,
-                Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
+                keys(document.path("notCovered")),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
                 keyResources(document.path("keyResources"), entries, formats, actsOn),
-                accessPoints(document.path("accessPoints"), actsOn, formats));
+                accessPoints(document.path("accessPoints"), actsOn, formats),
+                multiRegionAccessPoints(document.path("multiRegionAccessPoints"), actsOn, formats),
+                recordForwarded(document.path("recordForwarded"), actsOn));
+    }
+
+    /**
+     * By operation, what its request has its service ask as the caller for what the record of its resource holds
+     * ({@link RecordForwarded}); refused unless the operation acts on the record's type, the record is an operation of
+     * a client, the request is called via a service, each use is another namespace's action on a type from a member in
+     * the element of the list naming the operations it is for, and something is asked.
+     */
+    private static Map<String, RecordForwarded> recordForwarded(JsonNode node, Map<String, List<String>> actsOn) {
+        Map<String, RecordForwarded> found = new LinkedHashMap<>();
+        node.properties().forEach(operation -> {
+            JsonNode entry = operation.getValue();
+            String of = JsonNodes.asText(entry.path("of"), "");
+            String record = JsonNodes.asText(entry.path("record"), "");
+            String calledVia = JsonNodes.asText(entry.path("calledVia"), "");
+            String delegated = JsonNodes.asText(entry.path("delegated"), null);
+            List<RecordUse> uses = new ArrayList<>();
+            for (JsonNode use : entry.path("forwarded")) {
+                uses.add(recordUse(operation.getKey(), use));
+            }
+            if (!entry.isObject() || !RECORD_FORWARDED_KEYS.containsAll(keys(entry))
+                    || !actsOn.getOrDefault(operation.getKey(), List.of()).contains(of)
+                    || !RECORD_OPERATION.matcher(record).matches() || calledVia.isEmpty()
+                    || delegated != null && !OUTPUT_PATH.matcher(delegated).matches()
+                    || uses.isEmpty() && delegated == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " recordForwarded gives " + operation.getKey() + " "
+                        + entry + ", no request asked for what the record of a type it acts on holds");
+            }
+            found.put(operation.getKey(), new RecordForwarded(of, record, calledVia, List.copyOf(uses), delegated));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static RecordUse recordUse(String operation, JsonNode use) {
+        String action = JsonNodes.asText(use.path("action"), "");
+        String member = JsonNodes.asText(use.path("member"), "");
+        String forOperations = JsonNodes.asText(use.path("for"), "");
+        int colon = action.indexOf(':');
+        int element = forOperations.lastIndexOf("[]");
+        if (!use.isObject() || !RECORD_USE_KEYS.containsAll(keys(use)) || colon <= 0 || action.endsWith(":")
+                || action.substring(0, colon + 1).equals(operation.substring(0, operation.indexOf(':') + 1))
+                || JsonNodes.asText(use.path("type"), "").isEmpty() || !OUTPUT_PATH.matcher(member).matches()
+                || !OUTPUT_PATH.matcher(forOperations).matches() || element < 0
+                || !member.startsWith(forOperations.substring(0, element + 2) + ".")) {
+            throw new IllegalStateException(RESOURCE_NAME + " recordForwarded has " + operation + " ask " + use
+                    + ", no other service's action on a member of the element naming the operations it is for");
+        }
+        return new RecordUse(action, JsonNodes.asText(use.path("type"), ""), member, forOperations);
     }
 
     /**
@@ -1316,31 +1409,9 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " accessPoints gives " + namespace.getKey()
                         + " the access point type " + type + ", which it has no format for");
             }
-            Map<String, Map<String, String>> operations = new LinkedHashMap<>();
-            entry.path("operations").properties().forEach(operation -> {
-                Map<String, String> paired = new LinkedHashMap<>();
-                operation.getValue().properties().forEach(pair -> paired.put(pair.getKey(),
-                        JsonNodes.asText(pair.getValue(), "")));
-                List<String> acted = actsOn.getOrDefault(operation.getKey(), List.of());
-                if (!operation.getKey().startsWith(namespace.getKey() + ":") || !acted.containsAll(paired.keySet())
-                        || !acted.containsAll(paired.values())) {
-                    throw new IllegalStateException(RESOURCE_NAME + " accessPoints pairs " + paired + " for "
-                            + operation.getKey() + ", types it does not act on");
-                }
-                operations.put(operation.getKey(), Map.copyOf(paired));
-            });
-            Map<String, AccessPointKey> keys = new LinkedHashMap<>();
-            entry.path("keys").properties().forEach(key -> {
-                AccessPointKey held = new AccessPointKey(text(key.getValue(), "arn"), text(key.getValue(), "variable"),
-                        text(key.getValue(), "member"));
-                long given = Stream.of(held.arn(), held.variable(), held.member()).filter(Objects::nonNull).count();
-                if (given != 1 || held.arn() != null && !kinds.containsKey(held.arn())
-                        || held.variable() != null && !own.format().contains("${" + held.variable() + "}")) {
-                    throw new IllegalStateException(RESOURCE_NAME + " accessPoints gives " + key.getKey() + " as "
-                            + key.getValue() + ", not one thing of an access point");
-                }
-                keys.put(key.getKey(), held);
-            });
+            Map<String, Map<String, String>> operations = pairedOperations("accessPoints", namespace.getKey(),
+                    entry.path("operations"), actsOn);
+            Map<String, AccessPointKey> keys = accessPointKeys("accessPoints", entry.path("keys"), kinds, own);
             Map<String, Map<String, MadeAccessPointKey>> made = new LinkedHashMap<>();
             entry.path("made").properties().forEach(operation -> {
                 Map<String, MadeAccessPointKey> held = new LinkedHashMap<>();
@@ -1360,6 +1431,82 @@ final class RequestResourceMembers {
                     Map.copyOf(made), List.copyOf(confined)));
         });
         return Map.copyOf(found);
+    }
+
+    /**
+     * By namespace, what a request made through a Multi-Region Access Point is checked on
+     * ({@link MultiRegionAccessPoints}); refused unless its own type and the underlying type are types of the
+     * namespace, each type an operation's request names and the access point type it pairs it with is a type the
+     * operation acts on, each operation taking one only as a destination is one of them, and each key holds one
+     * thing, a variable its type's format has.
+     */
+    private static Map<String, MultiRegionAccessPoints> multiRegionAccessPoints(JsonNode node,
+            Map<String, List<String>> actsOn, Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, MultiRegionAccessPoints> found = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> {
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
+            JsonNode entry = namespace.getValue();
+            String type = JsonNodes.asText(entry.path("type"), "");
+            String underlying = JsonNodes.asText(entry.path("underlying"), "");
+            ArnFormat own = kinds.get(type);
+            if (own == null || !kinds.containsKey(underlying)) {
+                throw new IllegalStateException(RESOURCE_NAME + " multiRegionAccessPoints gives " + namespace.getKey()
+                        + " the type " + type + " over " + underlying + ", which it has no formats for");
+            }
+            Map<String, Map<String, String>> operations = pairedOperations("multiRegionAccessPoints",
+                    namespace.getKey(), entry.path("operations"), actsOn);
+            Set<String> copies = names(entry.path("copies"));
+            if (!operations.keySet().containsAll(copies)) {
+                throw new IllegalStateException(RESOURCE_NAME + " multiRegionAccessPoints copies through "
+                        + copies + ", operations no request makes through one");
+            }
+            found.put(namespace.getKey(), new MultiRegionAccessPoints(type, operations, copies, underlying,
+                    accessPointKeys("multiRegionAccessPoints", entry.path("keys"), kinds, own)));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * By operation of {@code namespace}, the access point type each type its request names is paired with; refused
+     * unless the operation acts on both.
+     */
+    private static Map<String, Map<String, String>> pairedOperations(String section, String namespace, JsonNode node,
+                                                                     Map<String, List<String>> actsOn) {
+        Map<String, Map<String, String>> operations = new LinkedHashMap<>();
+        node.properties().forEach(operation -> {
+            Map<String, String> paired = new LinkedHashMap<>();
+            operation.getValue().properties().forEach(pair -> paired.put(pair.getKey(),
+                    JsonNodes.asText(pair.getValue(), "")));
+            List<String> acted = actsOn.getOrDefault(operation.getKey(), List.of());
+            if (!operation.getKey().startsWith(namespace + ":") || !acted.containsAll(paired.keySet())
+                    || !acted.containsAll(paired.values())) {
+                throw new IllegalStateException(RESOURCE_NAME + " " + section + " pairs " + paired + " for "
+                        + operation.getKey() + ", types it does not act on");
+            }
+            operations.put(operation.getKey(), Map.copyOf(paired));
+        });
+        return Map.copyOf(operations);
+    }
+
+    /**
+     * What each condition key of an access point holds ({@link AccessPointKey}); refused unless it holds one thing, an
+     * ARN of a type of the namespace or a variable the access point's own format {@code own} has.
+     */
+    private static Map<String, AccessPointKey> accessPointKeys(String section, JsonNode node,
+                                                               Map<String, ArnFormat> kinds, ArnFormat own) {
+        Map<String, AccessPointKey> keys = new LinkedHashMap<>();
+        node.properties().forEach(key -> {
+            AccessPointKey held = new AccessPointKey(text(key.getValue(), "arn"), text(key.getValue(), "variable"),
+                    text(key.getValue(), "member"));
+            long given = Stream.of(held.arn(), held.variable(), held.member()).filter(Objects::nonNull).count();
+            if (given != 1 || held.arn() != null && !kinds.containsKey(held.arn())
+                    || held.variable() != null && !own.format().contains("${" + held.variable() + "}")) {
+                throw new IllegalStateException(RESOURCE_NAME + " " + section + " gives " + key.getKey() + " as "
+                        + key.getValue() + ", not one thing of an access point");
+            }
+            keys.put(key.getKey(), held);
+        });
+        return Map.copyOf(keys);
     }
 
     /** The text of {@code node}'s field {@code name}; null where it has none. */
@@ -1946,6 +2093,10 @@ final class RequestResourceMembers {
                     + ", no recorded action on a member of the record of a type it acts on");
         }
         return new Forwarded(action, type, of, member, endpoint, viaService);
+    }
+
+    private static Set<String> keys(JsonNode object) {
+        return Set.copyOf(object.propertyStream().map(Map.Entry::getKey).toList());
     }
 
     private static Set<String> names(JsonNode list) {

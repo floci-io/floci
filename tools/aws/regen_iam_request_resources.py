@@ -298,6 +298,13 @@ one the reference lists for the operation, which a rule would read instead: a Re
 Redshift Serverless restore asks KMS to decrypt with the snapshot's key. `forwardedActions` records what the
 reference gives each such action, the type it acts on, that type's ARN format and the `ViaService` key, which
 `--verify` checks against AWS.
+A namespace whose requests have its service ask, as the caller, for what the record of their resource holds, as a
+request through an S3 Object Lambda access point either invokes the function the access point's configuration names
+for the operation or is delegated to its supporting access point, is read from the vendored pages saying so
+(`RECORD_FORWARDED_SOURCES`, `recordForwarded`): the record is the output botocore gives of the operation authorized
+on the namespace's type that holds a member matching each resource the pages' example policy grants under
+`aws:CalledVia`, and the operations a forwarded request is for are those the record's list in the same element names.
+Floci stores no Object Lambda access point, so nothing reads it yet.
 An operation whose request carries a statement its service runs against another service as the caller (Athena's
 `StartQueryExecution`, whose DDL statements Athena runs against the Glue Data Catalog with the caller's identity) is
 also checked, when its service runs the statement, as the requests that statement makes (`statements`). Neither
@@ -465,6 +472,8 @@ import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_access_points
 import fetch_s3express_access_points
+import fetch_s3_multi_region_access_points
+import fetch_s3_object_lambda
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
 import fetch_secretsmanager_required_permissions
@@ -3372,6 +3381,33 @@ def pattern_arn_members(patterns: dict[str, set[str | None]], types: list[str]) 
             and values and all(only_arn(value) for value in values)}
 
 
+
+# A member's documentation saying, whole, that it is the ARN of a thing it names before the word: S3 Control's `Mrap`,
+# "The Multi-Region Access Point ARN."
+NAMED_ARN_RE = re.compile(r"(?:the )?(?P<thing>[a-z0-9][a-z0-9 -]*?) arn")
+
+
+def documented_arn_members(models: dict[str, dict], operation: str, types: list[str],
+                           formats: dict[str, str]) -> set[str]:
+    """The top-level members of the operation's request, of a client whose requests are read (`_reading`), whose whole
+    documentation is the ARN of a thing it names as a type the action acts on (`NAMED_ARN_RE`, `doc_names`): S3
+    Control's `GetMultiRegionAccessPointRoutes`' `Mrap`, "The Multi-Region Access Point ARN.", whose pattern is none
+    of an ARN's alone and whose name says no ARN."""
+    found = set()
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) is None:
+            continue
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
+                continue
+            text = _lead_text(member.get("documentation")).removesuffix(".")
+            said = NAMED_ARN_RE.fullmatch(text)
+            if said and any(doc_names(f"the name of the {said['thing']}", kind, formats)
+                            for kind in types if kind in formats):
+                found.add(name)
+    return found
+
 def only_arn(pattern: str | None) -> bool:
     """A required ARN prefix, with no top-level alternative that could instead name another value; a pattern one group
     encloses whole is read inside it (DetectModerationLabels' `ProjectVersion`, `(^arn:...$)`)."""
@@ -4432,18 +4468,47 @@ def compatible(member: str, variable: str) -> bool:
     return not member_kind or not variable_kind or member_kind == variable_kind or member_kind == "identifier"
 
 
+def declared_shapes(models: dict[str, dict]) -> set[str]:
+    """The name of every shape botocore's models of the clients declare."""
+    return {shape for model in models.values() for shape in model.get("shapes", {})}
+
+
+def another_part(shape: str | None, variable: str, declared: set[str]) -> str | None:
+    """The other part of a thing than a variable whose name says no kind (`kind_of`) a member holding botocore's
+    `shape` holds, by its word: where the models declare a shape named as the thing and the variable's last word,
+    beside the member's own, named as the thing and another one word. S3 Control declares `MultiRegionAccessPointAlias`
+    beside the `MultiRegionAccessPointName` a `GetMultiRegionAccessPoint`'s `Name` holds, its `Name`, and the
+    `MultiRegionAccessPointId` a `GetMultiRegionAccessPointRoutes`' `Mrap` holds, its `Id`, so neither fills a
+    Multi-Region Access Point's `${AccessPointAlias}`; Lambda's `Name` holds the `Alias` its `${Alias}` is, the one
+    shape so named. None where the member holds no other part."""
+    words = CAMEL_WORD_RE.findall(variable)
+    if not shape or not words or kind_of(variable):
+        return None
+    for named in sorted(declared):
+        if named == shape or not named.endswith(variable):
+            continue
+        thing = named[:-len(words[-1])]
+        rest = shape[len(thing):] if thing and shape.startswith(thing) else ""
+        if CAMEL_WORD_RE.fullmatch(rest) and rest != words[-1]:
+            return rest
+    return None
+
+
 def resources_for(operation: str, types: list[str], formats: dict[str, str], members: dict[str, str],
                   arn_members: set[str] | None = None, labels: dict[str, str] | None = None,
                   shapes: dict[str, str] | None = None, aliased: set[str] | None = None,
                   foreign: set[str] | None = None, routed: dict[str, str] | None = None,
-                  elements: dict[str, str] | None = None, spelled: dict[str, str] | None = None) -> list[dict]:
+                  elements: dict[str, str] | None = None, spelled: dict[str, str] | None = None,
+                  declared: set[str] | None = None) -> list[dict]:
     """The resources the rule finds the operation's request naming, as vendored entries. `labels` gives the path
     segment before each bare member a REST request carries as a path label, stemmed (`path_labels`), `shapes` the
     botocore shape each member holds (`member_shapes`), `foreign` the members holding another service's ARN
     (`foreign_arn_members`), which name nothing of the namespace, `routed` the literal segment a REST route puts
     before each path label (`route_segments`), `elements` the shape each member or each element of its list
-    holds (`member_shapes` with `elements`), whose kind a member named with none takes, and `spelled` the member
-    filling each variable of a format the request's route spells out (`spelled_variables`)."""
+    holds (`member_shapes` with `elements`), whose kind a member named with none takes, `spelled` the member
+    filling each variable of a format the request's route spells out (`spelled_variables`), and `declared` the shapes
+    the models declare (`declared_shapes`), by which a member holding another part of a thing fills no variable
+    (`another_part`)."""
     members = {member: path for member, path in members.items() if member not in (foreign or set())}
     name = operation.split(":", 1)[1]
     created = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
@@ -4453,6 +4518,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     names = {member: path for member, path in members.items() if member not in arns}
     by_arn: dict[str, list[str]] = {}
     filled: dict[str, dict[str, str]] = {}
+    finding: dict[str, str] = {}
     used: dict[str, str] = {}
     complete: dict[str, bool] = {}
     # A type named exactly as what the operation makes is the one it makes, so another only ending with that name is
@@ -4505,7 +4571,8 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             eligible = {m: p for m, p in names.items() if m not in fill.values()
                         and not ("." not in p
                                  and any(stem(m).endswith(stem(v)) and compatible(m, v) for v in qualified))
-                        and (kind_of(m) or compatible((elements or {}).get(m, ""), variable))}
+                        and (kind_of(m) or compatible((elements or {}).get(m, ""), variable))
+                        and not another_part((elements or {}).get(m), variable, declared or set())}
             choice = _filling(variable, kind_stem, len(variables), eligible,
                               bare=bare, aliased=aliased, word_stem=word_stem,
                               shapes=shapes if not held else None)
@@ -4517,6 +4584,16 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             if choice is not None:
                 fill[variable] = choice
                 used[kind] = choice
+            elif len(variables) == 1:
+                # A member that would fill the type's one variable but holds its name or id instead finds it by its
+                # service: a `GetMultiRegionAccessPoint`'s `Name`, not its `${AccessPointAlias}`.
+                other = {m: p for m, p in names.items() if m not in eligible
+                         and (kind_of(m) or compatible((elements or {}).get(m, ""), variable))
+                         and kind_of(another_part((elements or {}).get(m), variable, declared or set()) or "")}
+                found = _filling(variable, kind_stem, 1, other, bare=bare, aliased=aliased, word_stem=word_stem,
+                                 shapes=shapes if not held else None) if other else None
+                if found is not None and not names[found].endswith("[]"):
+                    finding[kind] = names[found]
         fill = {variable: names[member] for variable, member in fill.items()}
         if len([path for path in fill.values() if path.endswith("[]")]) > 1:
             fill = {variable: path for variable, path in fill.items() if not path.endswith("[]")}
@@ -4547,8 +4624,9 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             or not any(other != kind and other in formats and format_within(formats[kind], formats[other])
                        for other in types)]
     specs = [{"types": kinds, "arn": arns[member]} for member, kinds in sorted(by_arn.items())]
+    finds = [{"type": kind, "fill": {}, "find": [path]} for kind, path in finding.items() if kind not in filled]
     return specs + [{"type": kind, "fill": dict(sorted(filled[kind].items()))} for kind in types if kind in kept] + \
-        also_filled(types, members, filled, kept, used, aliased or set(), shapes)
+        finds + also_filled(types, members, filled, kept, used, aliased or set(), shapes)
 
 
 RESOURCE_PART_RE = re.compile(r"^arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][A-Za-z0-9-]*)(.*)$")
@@ -7568,12 +7646,15 @@ def format_thing(row: dict) -> str | None:
     return row["things"][:-len(" ARNs")] if row["things"].endswith(" ARNs") else None
 
 
-def vendored_format_type(format_: str, kinds: dict[str, str]) -> tuple[str, dict[str, str]]:
-    """The one type of `kinds` whose reference format is the vendored `format_`, the user guide's `{placeholder}`s
+def vendored_format_types(format_: str, kinds: dict[str, str]) -> list[tuple[str, dict[str, str]]]:
+    """Each type of `kinds` whose reference format is the vendored `format_`, the user guide's `{placeholder}`s
     standing where the reference has a variable and its `aws` where the reference has `${Partition}` (the second part
     of every ARN), with each placeholder's variable. A part made of placeholders and literals stands where the
     reference has one variable and fills none: a directory bucket access point's `{myaccesspoint}--{zoneID}--xa-s3`,
-    its name. A format of no type, or of several, is refused."""
+    its name. An empty part stands where the reference has `${Region}`, which the reader matches empty
+    (`FORMAT_VARIABLE_CLASSES`): a Multi-Region Access Point's `arn:aws:s3::{account-id}:accesspoint/
+    {MultiRegionAccessPoint_alias}` is an `accesspoint`'s format with no Region, as it is a
+    `multiregionaccesspoint`'s."""
     parts = ARN_PART_RE.split(format_)
     found = []
     for kind, reference in kinds.items():
@@ -7582,16 +7663,25 @@ def vendored_format_type(format_: str, kinds: dict[str, str]) -> tuple[str, dict
             continue
         variables = {}
         for index, (part, other) in enumerate(zip(parts, referenced)):
-            placeholder = re.fullmatch(r"\{([a-z-]+)\}", part)
+            placeholder = re.fullmatch(r"\{([A-Za-z_-]+)\}", part)
             variable = re.fullmatch(r"\$\{(\w+)\}", other)
             if placeholder and variable:
                 variables[placeholder.group(1)] = variable.group(1)
             elif variable and "{" in part and re.fullmatch(r"(?:\{[A-Za-z-]+\}|[A-Za-z0-9-]+)+", part):
                 continue
+            elif not part and other == "${Region}":
+                continue
             elif part != other and not (index == 1 and other == "${Partition}" and part == "aws"):
                 break
         else:
             found.append((kind, variables))
+    return found
+
+
+def vendored_format_type(format_: str, kinds: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """The one type of `kinds` whose reference format is the vendored `format_` (`vendored_format_types`), with each
+    placeholder's variable. A format of no type, or of several, is refused."""
+    found = vendored_format_types(format_, kinds)
     if len(found) != 1:
         raise ValueError(f"the vendored access point format {format_} is the format of {len(found)} types, not one")
     return found[0]
@@ -7817,6 +7907,111 @@ def access_points(formats: dict[str, dict[str, str]], operations: dict[str, dict
                             "confined": access_point_confined(models, namespace)}
     return found
 
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MULTI_REGION_ACCESS_POINT_SOURCES: namespaces whose requests may be made through a Multi-Region Access Point, each
+# with the vendored pages of its user guide on them, read by `multi_region_access_points`: S3's
+# (tools/aws/fetch_s3_multi_region_access_points.py).
+# ---------------------------------------------------------------------------------------------------------------------
+MULTI_REGION_ACCESS_POINT_SOURCES = {"s3": fetch_s3_multi_region_access_points.OUTPUT}
+# The script that writes each namespace's source, whose pages `verify_sources` reads it against.
+MULTI_REGION_ACCESS_POINT_FETCHERS = {"s3": fetch_s3_multi_region_access_points}
+# A policy the vendored permissions page says must permit a request made through one, of a thing it underlies: "The
+# underlying bucket policy (where the request is routed to)".
+UNDERLYING_POLICY_RE = re.compile(r"^The underlying (?P<thing>.+?) policy\b")
+
+
+def placeholders_blank(format_: str) -> str:
+    """A vendored format, or an example of one, with each `{placeholder}` the user guide puts in it left blank."""
+    return re.sub(r"\{[^}]*\}", "{}", format_)
+
+
+def multi_region_access_points(formats: dict[str, dict[str, str]], operations: dict[str, dict], data: Path,
+                               namespaces: dict[str, list[str]], points: dict[str, dict]) -> dict[str, dict]:
+    """What a request made through a Multi-Region Access Point is checked on, by namespace, from its user guide's
+    vendored pages on them (`MULTI_REGION_ACCESS_POINT_SOURCES`) and botocore. The pages give the operations that
+    "can accept Multi-Region Access Point ARNs", and botocore an operation documented, as the copy page is, to take one
+    "only as a destination" (`copies`: S3's CopyObject, whose request names the destination where the others name
+    their resource). They give the format of "Multi-Region Access Point ARNs" and of "ARNs for objects that are
+    accessed through a Multi-Region Access Point", each the format of the one type of the namespace those operations'
+    actions act on that it fills (`vendored_format_types`: an empty Region standing for the reference's `${Region}`),
+    the one every other extends the Multi-Region Access Point's own (`type`). The request of each such operation is
+    checked, as one through an access point is, on the resources it names and, for each named one of a type its
+    action also acts on an access point type in place of, on that type's resource through the Multi-Region Access
+    Point (`operations`). The pages say "the underlying bucket policy (where the request is routed to)" must permit
+    the request, of the one type of the namespace a policy is the underlying policy of, which they say "evaluates
+    only the bucket policy of the bucket that the Multi-Region Access Point routes the request to" (`underlying`).
+    Each condition key their example policies compare holds what it does for a request through an access point of the
+    namespace (`points`), an ARN of the own type, the one their example fits, or a variable its format has (`keys`).
+    An operation the request resources table does not read, a format of no such type or of several, and a key held
+    otherwise are refused, as are control plane operations the table does not read."""
+    found = {}
+    for namespace, source in sorted(MULTI_REGION_ACCESS_POINT_SOURCES.items()):
+        if namespace not in namespaces or namespace not in formats:
+            continue
+        vendored = json.loads(source.read_text(encoding="utf-8"))
+        kinds = formats[namespace]
+        claims = {fetch_s3_multi_region_access_points.COPY_RE.fullmatch(row["sentence"]).group("claim")
+                  for row in vendored["copy"]}
+        copies = set()
+        for model in load_models(data, set(namespaces[namespace])).values():
+            for name, operation in model.get("operations", {}).items():
+                said = [fetch_s3_multi_region_access_points.COPY_RE.fullmatch(sentence)
+                        for sentence in fetch_s3_access_points.sentences(operation.get("documentation", ""))]
+                if any(match and match.group("claim") in claims for match in said):
+                    copies.add(f"{namespace}:{name}")
+        listed = {f"{namespace}:{row['operation']}" for row in vendored["operations"]} | copies
+        control = {f"{namespace}:{row['operation']}" for row in vendored["control"]}
+        unread = sorted(operation for operation in listed | control if operation not in operations)
+        if unread:
+            raise ValueError(f"{namespace}: the vendored pages on Multi-Region Access Points give {unread}, which the "
+                             f"request resources table does not read")
+        acted = {kind for operation in listed for kind in operations[operation].get("types", [])}
+        typed, variables_of = {}, {}
+        for row in vendored["formats"]:
+            fills = [(kind, variables) for kind, variables in vendored_format_types(row["format"], kinds)
+                     if kind in acted]
+            if len(fills) != 1:
+                raise ValueError(f"{namespace}: the vendored Multi-Region Access Point format {row['format']} is the "
+                                 f"format of {[kind for kind, _ in fills]} of the types its operations act on, not one")
+            typed[placeholders_blank(row["format"])], variables_of[fills[0][0]] = fills[0]
+        owns = [format_ for format_ in typed
+                if all(other.startswith(format_ + "/") for other in typed if other != format_)]
+        if len(owns) != 1 or len(set(typed.values())) != len(typed):
+            raise ValueError(f"{namespace}: the vendored Multi-Region Access Point formats give "
+                             f"{sorted(typed.values())}, of which {owns} every other extends, not one")
+        own = typed[owns[0]]
+        through = {}
+        for operation in sorted(listed):
+            types = operations[operation].get("types", [])
+            pointed = [kind for kind in types if kind in variables_of]
+            named = [kind for kind in types if kind not in variables_of]
+            if len(pointed) > 1 or pointed and len(named) != 1:
+                raise ValueError(f"{namespace}: {operation} acts on {types}, which pair no one type it names with one "
+                                 f"Multi-Region Access Point type")
+            through[operation] = {named[0]: pointed[0]} if pointed else {}
+        underlying = sorted({match.group("thing") for row in vendored["permit"] for policy in row["policies"]
+                             if (match := UNDERLYING_POLICY_RE.match(policy)) and match.group("thing") in kinds})
+        routed = {fetch_s3_multi_region_access_points.ROUTED_RE.fullmatch(row["sentence"]).group("thing")
+                  for row in vendored["routed"]}
+        if len(underlying) != 1 or routed != set(underlying):
+            raise ValueError(f"{namespace}: the vendored permissions page gives {underlying} as the types whose "
+                             f"underlying policy must permit a request, and {sorted(routed)} as those whose policy "
+                             f"it is evaluated on, not one")
+        held = points.get(namespace, {}).get("keys", {})
+        keys = {}
+        for row in vendored["conditions"]:
+            spec = held.get(row["key"], {})
+            if not (spec.get("arn") == own and placeholders_blank(row["value"]) == owns[0]
+                    or spec.get("variable") in variables_of[own].values()):
+                raise ValueError(f"{namespace}: the vendored pages compare {row['key']} with {row['value']}, which a "
+                                 f"request through an access point holds as {spec}, no ARN of {own} the example fits "
+                                 f"or variable of its format")
+            keys[row["key"]] = spec
+        found[namespace] = {"type": own, "operations": through, "copies": sorted(copies), "underlying": underlying[0],
+                            "keys": dict(sorted(keys.items()))}
+    return found
 
 def needed_routes(namespace: str, cross: str, kinds: dict[str, str], namespaces: dict[str, list[str]],
                   data: Path) -> list[tuple[set[str], dict]]:
@@ -8337,7 +8532,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     name = operation.split(":", 1)[1]
     members = request_members(models, name)
     patterns = string_patterns(models, name)
-    arn_members = pattern_arn_members(patterns, types)
+    arn_members = pattern_arn_members(patterns, types) | documented_arn_members(models, name, types, formats)
     labels = path_labels(models, name)
     resources = picked_by_enum(operation, types, formats, members, enum_members(models, name), models, arn_members, labels)
     if resources is None:
@@ -8348,7 +8543,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           foreign_arn_members(models, name, formats),
                                                                           route_segments(models, name),
                                                                           member_shapes(models, name, elements=True),
-                                                                          spelled_variables(models, name, formats)),
+                                                                          spelled_variables(models, name, formats),
+                                                                          declared_shapes(models)),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),
@@ -9670,6 +9866,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
     tag_keys = resource_tag_keys(documents, formats)
+    points = access_points(formats, operations, data, namespaces)
+    regions = multi_region_access_points(formats, operations, data, namespaces, points)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -9694,7 +9892,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
         "routes": inference_routes(formats, operations, data, namespaces),
-        "accessPoints": access_points(formats, operations, data, namespaces),
+        "accessPoints": points,
+        "multiRegionAccessPoints": regions,
+        "recordForwarded": record_forwarded(documents, operations, namespaces, data, points),
         "unqualified": unqualified,
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
@@ -9712,6 +9912,139 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "operations": operations,
         "unreadActions": unread_actions(documents, operations, *unread_tables()),
     }
+
+
+# RECORD_FORWARDED_SOURCES: namespaces whose requests have their service ask, as the caller, for what the record of the
+# resource they act on holds, each with the vendored pages saying so, read by `record_forwarded`: S3 Object Lambda's
+# (tools/aws/fetch_s3_object_lambda.py).
+RECORD_FORWARDED_SOURCES = {"s3-object-lambda": fetch_s3_object_lambda.OUTPUT}
+RECORD_FORWARDED_FETCHERS = {"s3-object-lambda": fetch_s3_object_lambda}
+
+
+def output_members(model: dict, shape: str, path: str = "", seen: tuple[str, ...] = ()) -> Iterator[tuple[str, dict]]:
+    """Each member of the shape, at any depth, with its path (`Configuration.TransformationConfigurations[].Actions`)
+    and its shape, a list's element after `[]`."""
+    node = model["shapes"][shape]
+    if shape in seen:
+        return
+    if node.get("type") == "list":
+        element = node["member"]["shape"]
+        yield path + "[]", model["shapes"][element]
+        yield from output_members(model, element, path + "[]", seen + (shape,))
+    elif node.get("type") == "structure":
+        for name, member in node.get("members", {}).items():
+            at = f"{path}.{name}" if path else name
+            yield at, model["shapes"][member["shape"]]
+            if model["shapes"][member["shape"]].get("type") in ("structure", "list"):
+                yield from output_members(model, member["shape"], at, seen + (shape,))
+
+
+def record_forwarded(documents: list[dict], operations: dict[str, dict], namespaces: dict[str, list[str]],
+                     data: Path, points: dict[str, dict]) -> dict[str, dict]:
+    """What a request of a namespace in `RECORD_FORWARDED_SOURCES` has its service ask, as the caller, for what the
+    record of the one type the namespace's actions act on (`of`) holds, by operation. The vendored security page says
+    "When you make a request to an Object Lambda Access Point, S3 either invokes Lambda on your behalf, or it delegates
+    the request to the supporting access point, depending upon the S3 Object Lambda configuration", and the policies
+    page grants each of those requests in a statement conditioned on `aws:CalledVia` naming one service, the
+    namespace's (`calledVia`). A request made to one is an operation of the namespace whose own, of the service its
+    requests are delegated to, may be made through an access point (`points`, the table's `accessPoints`): the use
+    page says "Making requests through Amazon S3 Object Lambda Access Points works the same as making requests through
+    other access points", and S3's WriteGetObjectResponse, the function's answer, is made to none.
+    The record is the output of the one operation the Service Reference authorizes as an
+    action on that type whose botocore output has, for each such statement, one member whose pattern the statement's
+    resource matches
+    (`record`, `<client>:<operation>`: S3 Control's GetAccessPointConfigurationForObjectLambda, its
+    `Configuration.SupportingAccessPoint` and each transformation's `ContentTransformation.AwsLambda.FunctionArn`). A
+    statement on a resource of the service the operations are requests of names what the request is delegated through
+    (`delegated`, the operation's own request on it); one on another service's resource names actions the service asks
+    on it (`forwarded`: each action, the one type the reference gives it and the member), only for the operations the
+    list of enum values in the same element of the record names, all of them operations of the namespace (`for`: a
+    transformation's `Actions`), the request being delegated for any other. A statement conditioned on another
+    service than the others, a resource no member or several match, an action the reference does not list or of
+    another namespace than its resource's, and a forwarded member with no one such list fail rather than dropping a
+    request."""
+    by_name = {document["Name"]: document for document in documents}
+    listed = {(sdk["Name"], operation["Name"]): {f"{action['Service']}:{action['Name']}"
+                                                 for action in operation.get("AuthorizedActions") or []}
+              for document in documents for operation in document.get("Operations", [])
+              for sdk in operation.get("SDK") or []}
+    acts = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
+            for document in documents for action in document.get("Actions", [])}
+    found = {}
+    for namespace, source in sorted(RECORD_FORWARDED_SOURCES.items()):
+        own = sorted(operation for operation in operations if namespace_of(operation) == namespace)
+        if namespace not in by_name or not own:
+            continue
+        vendored = json.loads(source.read_text(encoding="utf-8"))
+        services = {tuple(statement["calledVia"]) for statement in vendored["calledVia"]}
+        if not vendored.get("delegation") or len(services) != 1 or len(next(iter(services))) != 1:
+            raise ValueError(f"{source} gives no sentence on what {namespace}'s requests ask as the caller, or its "
+                             f"statements condition aws:CalledVia on {sorted(services)}, not one service")
+        called_via = next(iter(services))[0]
+        kinds = {kind for action in by_name[namespace]["Actions"] for kind in acts[f"{namespace}:{action['Name']}"]}
+        if len(kinds) != 1:
+            raise ValueError(f"{namespace}'s actions act on {sorted(kinds)}, not one type whose record holds what "
+                             f"its requests ask for")
+        of = next(iter(kinds))
+        clients = set(namespaces.get(namespace, []))
+        prefixes = {model["metadata"]["endpointPrefix"] for model in load_models(data, clients).values()}
+        records = []
+        for (client, name), actions in sorted(listed.items()):
+            if not actions or any(acts.get(action) != [of] for action in actions):
+                continue
+            model = load_models(data, {client}).get(client)
+            output = ((model or {}).get("operations", {}).get(name) or {}).get("output")
+            if output is None:
+                continue
+            members = list(output_members(model, output["shape"]))
+            matched = [[path for path, shape in members if shape.get("type") == "string" and shape.get("pattern")
+                        and re.fullmatch(shape["pattern"], statement["resource"])]
+                       for statement in vendored["calledVia"]]
+            if all(len(paths) == 1 for paths in matched):
+                records.append((f"{client}:{name}", members, [paths[0] for paths in matched]))
+        if len(records) != 1:
+            raise ValueError(f"{[record for record, _, _ in records]} are the operations authorized on {of} whose "
+                             f"output holds one member for each resource {source} names, not one")
+        record, members, held = records[0]
+        delegating = {statement["resource"].split(":")[2] for statement in vendored["calledVia"]} & prefixes
+        if len(delegating) != 1:
+            raise ValueError(f"{source} delegates {namespace}'s requests to {sorted(delegating)}, not one service")
+        through = {f"{namespace}:{operation.split(':', 1)[1]}"
+                   for operation in points.get(next(iter(delegating)), {}).get("operations", {})}
+        own = [operation for operation in own if operation in through]
+        delegated, uses = None, []
+        for statement, member in zip(vendored["calledVia"], held):
+            service = statement["resource"].split(":")[2]
+            if service in prefixes:
+                if any(namespace_of(action) != service for action in statement["actions"]) or delegated:
+                    raise ValueError(f"{source} delegates through {statement['resource']} with "
+                                     f"{statement['actions']}, not one statement of its own service's actions")
+                delegated = member
+                continue
+            within = member.rsplit("[]", 1)[0] + "[]" if "[]" in member else None
+            lists = [path for path, shape in members if within and path.startswith(within + ".")
+                     and path.endswith("[]") and shape.get("enum")
+                     and {f"{namespace}:{value}" for value in shape["enum"]} <= set(own)]
+            if len(lists) != 1:
+                raise ValueError(f"{record}'s {member} is in no one list of {namespace}'s operations naming those it "
+                                 f"is used for: {lists}")
+            for action in statement["actions"]:
+                if namespace_of(action) != service or len(acts.get(action, [])) != 1:
+                    raise ValueError(f"{source} has {namespace}'s service ask {action} on {statement['resource']}, "
+                                     f"no action the Service Reference lists on one type of that service")
+                enum = members[[path for path, _ in members].index(lists[0])][1]["enum"]
+                uses.append(({f"{namespace}:{value}" for value in enum},
+                             {"action": action, "type": acts[action][0], "member": member,
+                              "for": lists[0].removesuffix("[]")}))
+        for operation in own:
+            entry = {"of": of, "record": record, "calledVia": called_via}
+            applying = [use for named, use in uses if operation in named]
+            if applying:
+                entry["forwarded"] = applying
+            if delegated:
+                entry["delegated"] = delegated
+            found[operation] = entry
+    return found
 
 
 def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[str]],
@@ -10259,6 +10592,7 @@ def render(document: dict) -> str:
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "accessPoints",
+                "multiRegionAccessPoints", "recordForwarded",
                 "unqualified",
                 "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
@@ -11044,6 +11378,15 @@ def derive(document: dict, data: Path) -> list[str]:
     if document.get("accessPoints", {}) != points:
         problems.append(f"the file gives {json.dumps(document.get('accessPoints', {}))} as what a request through an "
                         f"access point is checked on, the vendored user guide and botocore give {json.dumps(points)}")
+    try:
+        regions = multi_region_access_points(document["arnFormats"], document["operations"], data,
+                                             document["namespaces"], points)
+    except ValueError as e:
+        return problems + [str(e)]
+    if document.get("multiRegionAccessPoints", {}) != regions:
+        problems.append(f"the file gives {json.dumps(document.get('multiRegionAccessPoints', {}))} as what a request "
+                        f"through a Multi-Region Access Point is checked on, the vendored user guide and botocore give "
+                        f"{json.dumps(regions)}")
     return problems
 
 
@@ -11128,17 +11471,21 @@ def verify_path_sources() -> list[str]:
 
 
 def verify_sources(sources: dict[str, Path], fetchers: dict) -> list[str]:
-    """A vendored source whose pages AWS has changed."""
+    """A vendored source whose pages AWS has changed. A fetcher's `fetch_all` gives its pages in the order its `stale`
+    takes them, or by URL, which its `stale` takes whole (`vendored_sources`); a source names its pages as `pages`, or
+    as its `page` and those it `also` reads."""
     untrue: list[str] = []
     for namespace, path in sorted(sources.items()):
         source = json.loads(path.read_text(encoding="utf-8"))
         fetcher = fetchers[namespace]
+        named = source["_source"].get("pages") or [source["_source"]["page"], *source["_source"].get("also", [])]
         try:
-            changed = fetcher.stale(source, *fetcher.fetch_all())
+            pages = fetcher.fetch_all()
+            changed = fetcher.stale(source, pages) if isinstance(pages, dict) else fetcher.stale(source, *pages)
         except (OSError, ValueError) as e:
-            raise OSError(f"could not read {' and '.join(source['_source']['pages'])} ({e})") from e
+            raise OSError(f"could not read {' and '.join(named)} ({e})") from e
         if changed:
-            untrue.append(f"{' and '.join(source['_source']['pages'])} and the pages they link to no longer give what "
+            untrue.append(f"{' and '.join(named)} and the pages they link to no longer give what "
                           f"{path.name} holds for {namespace}: run {source['_source']['fetcher']}")
     return untrue
 
@@ -11262,6 +11609,13 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("inheritedAs differs from AWS Service Reference and the vendored action rows")
         untrue += verify_route_keys(document, documents)
         untrue += verify_forwarded(document, documents)
+        try:
+            if document.get("recordForwarded", {}) != record_forwarded(documents, document["operations"],
+                                                                        document["namespaces"], botocore_data,
+                                                                        document.get("accessPoints", {})):
+                untrue.append("recordForwarded differs from AWS Service Reference, botocore and the vendored pages")
+        except ValueError as e:
+            untrue.append(str(e))
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)
         untrue += verify_api_actions(document, documents)
@@ -11286,6 +11640,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(ATTACHED_TAG_KEY_SOURCES, {"rds": fetch_rds_conditions})
             # A call of its own: S3 has a tag inheritance source too.
             untrue += verify_sources(ACCESS_POINT_SOURCES, ACCESS_POINT_FETCHERS)
+            untrue += verify_sources(MULTI_REGION_ACCESS_POINT_SOURCES, MULTI_REGION_ACCESS_POINT_FETCHERS)
+            untrue += verify_sources(RECORD_FORWARDED_SOURCES, RECORD_FORWARDED_FETCHERS)
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(VALUE_SOURCES, VALUE_FETCHERS)

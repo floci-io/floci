@@ -1,8 +1,8 @@
 package io.floci.aws.services.mwaa.proxy;
 
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.buffer.Buffer;

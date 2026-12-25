@@ -2,9 +2,9 @@ package io.floci.aws.services.rds.container;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.core.command.BuildImageResultCallback;
-import io.floci.aws.core.common.docker.ContainerExec;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.testing.TestDockerClients;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;

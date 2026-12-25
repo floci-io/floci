@@ -58,6 +58,30 @@ class ApsServiceTest {
                 () -> "http://floci.test:4566");
     }
 
+    // Catches: an account's workspace past AMP's quota per Region made, or refused as anything but the adjustable quota
+    // with its code; a workspace of another Region, a retried create, or a create after a delete refused at the limit.
+    @Test
+    void anAccountsWorkspacesInARegionStopAtTheQuota() {
+        long most = ApsQuotas.table().value(CortexLimits.WORKSPACES);
+        String first = service.createWorkspace(US_EAST_1, "first", null, null, "token-0").getWorkspaceId();
+        for (long made = 1; made < most; made++) {
+            service.createWorkspace(US_EAST_1, "more", null, null);
+        }
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createWorkspace(US_EAST_1, "past", null, null));
+
+        assertEquals("ServiceQuotaExceededException", refused.getErrorCode());
+        assertEquals(402, refused.getHttpStatus());
+        assertEquals("Workspaces per region per account is 25: 26 exceeds it.", refused.getMessage());
+        assertEquals(Map.of("serviceCode", "aps", "quotaCode", "L-8873DB23"), refused.getExtendedData());
+        assertEquals(most, service.listWorkspaces(US_EAST_1, null, null, null).items().size());
+        assertEquals(first, service.createWorkspace(US_EAST_1, "first", null, null, "token-0").getWorkspaceId());
+        service.createWorkspace(EU_WEST_1, "elsewhere", null, null);
+        service.deleteWorkspace(US_EAST_1, first);
+        service.createWorkspace(US_EAST_1, "again", null, null);
+    }
+
     @Test
     void createWorkspaceIsActiveWithArnAndEndpoint() {
         PrometheusWorkspace workspace =
@@ -234,8 +258,15 @@ class ApsServiceTest {
 
     @Test
     void listWorkspacesDefaultsToPagesOf100() {
+        // Stored as they are, as a Region's quota stops an account from creating this many.
+        @SuppressWarnings("unchecked")
+        StorageBackend<String, PrometheusWorkspace> workspaces =
+                (StorageBackend<String, PrometheusWorkspace>) backendsByFile.get("aps-workspaces.json");
         for (int i = 0; i < 101; i++) {
-            service.createWorkspace(US_EAST_1, "bulk-" + i, null, null);
+            PrometheusWorkspace workspace = new PrometheusWorkspace();
+            workspace.setWorkspaceId("ws-bulk-" + i);
+            workspace.setAlias("bulk-" + i);
+            workspaces.put(US_EAST_1 + "::" + workspace.getWorkspaceId(), workspace);
         }
 
         PaginatedResult<PrometheusWorkspace> page = service.listWorkspaces(US_EAST_1, null, null, null);

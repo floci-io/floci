@@ -275,9 +275,10 @@ class ApsCortexDockerNightlyIntegrationTest {
                 .then().statusCode(202)
                 .body("status.statusCode", equalTo("ACTIVE"));
 
-        // Two series that the rule's label makes one: Cortex evaluates the group every second and fails it each time.
+        // Two series that the rule's label makes one: Cortex fails the group each time it evaluates it, every 30
+        // seconds, the least AMP's rule evaluation interval quota allows, so the first comes within the log timeout.
         given().header("Authorization", APS).contentType("application/json")
-                .body(namespace("failing", "groups:\n  - name: duplicates\n    interval: 1s\n    rules:\n"
+                .body(namespace("failing", "groups:\n  - name: duplicates\n    interval: 30s\n    rules:\n"
                         + "      - record: floci_amp_nightly:duplicate\n"
                         + "        expr: label_replace(vector(1), \"a\", \"1\", \"\", \"\")"
                         + " or label_replace(vector(2), \"a\", \"2\", \"\", \"\")\n"
