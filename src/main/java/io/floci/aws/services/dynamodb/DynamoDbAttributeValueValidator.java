@@ -62,6 +62,15 @@ final class DynamoDbAttributeValueValidator {
     }
 
     private static String problemOf(JsonNode value) {
+        String problem = ownProblem(value);
+        if (problem != null) {
+            return problem;
+        }
+        problem = firstProblem(value.path("L"));
+        return problem != null ? problem : firstProblem(value.path("M"));
+    }
+
+    private static String ownProblem(JsonNode value) {
         if (hasFalseNull(value)) {
             return FALSE_NULL;
         }
@@ -79,8 +88,41 @@ final class DynamoDbAttributeValueValidator {
                 }
             }
         }
-        String problem = firstProblem(value.path("L"));
-        return problem != null ? problem : firstProblem(value.path("M"));
+        return null;
+    }
+
+    static void requireStorableInReadOrder(JsonNode value) {
+        requireStorableInReadOrder(value, MAX_NESTING_LEVELS);
+    }
+
+    // DynamoDB lets an expression or condition value nest one level deeper than an item attribute.
+    static void requireReadableInReadOrder(JsonNode value) {
+        requireStorableInReadOrder(value, MAX_NESTING_LEVELS + 1);
+    }
+
+    // DynamoDB reads a value from start to end and refuses the first fault it meets.
+    private static void requireStorableInReadOrder(JsonNode value, int levels) {
+        if (levels < 1) {
+            throw validationEx(NESTING_EXCEEDED + ": Attributes in the item have nested levels beyond supported limit");
+        }
+        String problem = ownProblem(value);
+        if (problem != null) {
+            throw validationEx(problem);
+        }
+        switch (typeOf(value)) {
+            case "L" -> value.get("L").forEach(element -> requireStorableInReadOrder(element, levels - 1));
+            case "M" -> NativeDynamoDbJsonHandler.inReadOrder(value.get("M")).forEach((name, member) -> {
+                requireName(name);
+                requireStorableInReadOrder(member, levels - 1);
+            });
+            default -> { }
+        }
+    }
+
+    static void requireName(String name) {
+        if (name.isEmpty()) {
+            throw validationEx(EMPTY_ATTRIBUTE_NAME);
+        }
     }
 
     // A number set is read in full before its members are compared by value.
@@ -261,17 +303,21 @@ final class DynamoDbAttributeValueValidator {
         return false;
     }
 
-    static boolean hasUnknownMember(JsonNode value) {
-        if (value.properties().stream().anyMatch(DynamoDbAttributeValueValidator::isUnknown)) {
+    // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
+    static boolean needsOlderValidator(JsonNode value) {
+        if (!value.isObject()) {
+            return false;
+        }
+        if (value.size() != 1 || isUnknown(value.properties().iterator().next())) {
             return true;
         }
         for (JsonNode member : value.path("M")) {
-            if (hasUnknownMember(member)) {
+            if (needsOlderValidator(member)) {
                 return true;
             }
         }
         for (JsonNode element : value.path("L")) {
-            if (hasUnknownMember(element)) {
+            if (needsOlderValidator(element)) {
                 return true;
             }
         }
