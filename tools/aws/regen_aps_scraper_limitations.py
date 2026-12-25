@@ -43,7 +43,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from regen_aps_prometheus_apis import body, fetch_url
+from regen_aps_prometheus_apis import body, fetch_url, inline_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/aps-scraper-limitations.json"
@@ -60,11 +60,6 @@ PRE_RE = re.compile(r"<pre\b[^>]*>(?P<pre>.*?)</pre>", re.S)
 CODE_RE = re.compile(r'<code class="code">(?P<code>.*?)</code>', re.S)
 LISTING_RE = re.compile(r"<code\b[^>]*>(?P<code>.*?)</code>", re.S)
 NUMBER_RE = re.compile(r"(?<![\w./:-])\d{1,3}(?:,\d{3})+(?![\w,])|(?<![\w./:,-])\d+(?![\w,])")
-
-
-def text(markup: str) -> str:
-    """The markup's text, its tags taken off and its runs of white space made one space."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", markup))).strip()
 
 
 def section(page: str, section_id: str) -> str:
@@ -90,7 +85,7 @@ def bullets(page: str, section_id: str, lead: str) -> list[dict]:
 def text_offset(markup: str, sentence: str) -> int:
     """Where in `markup` the paragraph holding `sentence` ends, or -1 when no paragraph holds it."""
     for paragraph in re.finditer(r"<p>(?P<p>.*?)</p>", markup, re.S):
-        if text(paragraph.group("p")) == sentence:
+        if inline_text(paragraph.group("p")) == sentence:
             return paragraph.end()
     return -1
 
@@ -103,22 +98,22 @@ def read_bullet(item: str) -> dict:
     named = NAME_RE.match(sentences_markup)
     if named is None:
         raise ValueError(f"{PAGE} lists a limitation without a bold name: its layout changed")
-    sentences = text(named.group("rest"))
+    sentences = inline_text(named.group("rest"))
     if not sentences:
-        raise ValueError(f"{PAGE} lists the limitation {text(named.group('name'))} without sentences")
-    words = text(CODE_RE.sub(" ", named.group("rest")))
+        raise ValueError(f"{PAGE} lists the limitation {inline_text(named.group('name'))} without sentences")
+    words = inline_text(CODE_RE.sub(" ", named.group("rest")))
     numbers = [int(number.replace(",", "")) for number in NUMBER_RE.findall(words)]
     bullet = {
-        "name": text(named.group("name")),
+        "name": inline_text(named.group("name")),
         "text": sentences,
-        "code": [text(code.group("code")) for code in CODE_RE.finditer(named.group("rest"))],
+        "code": [inline_text(code.group("code")) for code in CODE_RE.finditer(named.group("rest"))],
         "value": numbers[0] if len(numbers) == 1 else None,
     }
     if listing is not None:
         code = LISTING_RE.search(listing.group("pre"))
         bullet["listing"] = html.unescape(re.sub(r"<[^>]+>", "", code.group("code") if code else listing.group("pre")))
     if note is not None:
-        bullet["note"] = text(note.group("note"))
+        bullet["note"] = inline_text(note.group("note"))
     return bullet
 
 

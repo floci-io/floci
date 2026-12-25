@@ -650,6 +650,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      cloudwatch-metrics-enabled: false   # tests publish themselves, so no tick drains another test's evaluations
       endpoint-strategy: floci
     lakeformation:
       enabled: true

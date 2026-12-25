@@ -1087,6 +1087,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /**
+         * Publish the AWS/Prometheus CloudWatch metrics of every anomaly detector once a minute, as AMP does.
+         * Env: FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
          * When set, the Prometheus-compatible APIs are served by the Cortex at this URL, run with
          * {@code -auth.enabled=true}, and Floci manages no Cortex container.
          * Env: FLOCI_SERVICES_APS_CORTEX_URL

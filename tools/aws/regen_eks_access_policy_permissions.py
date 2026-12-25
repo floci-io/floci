@@ -53,8 +53,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from regen_aps_eks_access_entry import eks_enum, render, stale, text
-from regen_aps_prometheus_apis import body, fetch_url
+from regen_aps_eks_access_entry import eks_enum, render, stale
+from regen_aps_prometheus_apis import body, fetch_url, inline_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/eks-access-policy-permissions.json"
@@ -90,7 +90,7 @@ def eks_access_scope_types(botocore_data: Path | None = None) -> tuple[list[str]
 
 def typical_scope(section: str, scope_types: list[str], name: str) -> str | None:
     """The access scope a section says its policy typically has, or None when it says none."""
-    stated = TYPICAL_SCOPE_RE.findall(text(section))
+    stated = TYPICAL_SCOPE_RE.findall(inline_text(section))
     if len(stated) > 1:
         raise ValueError(f"{PAGE} states {len(stated)} typical access scopes for {name}: its layout changed")
     if not stated:
@@ -148,10 +148,10 @@ def cell(markup: str, name: str) -> tuple[list[str], str | None]:
     words = WORDS_RE.search(markup)
     qualifier = None
     if words is not None:
-        qualifier = text(words.group("words"))
+        qualifier = inline_text(words.group("words"))
         markup = markup[:words.start()] + markup[words.end():]
-    values = [text(code.group("code")) for code in CODE_RE.finditer(markup)]
-    rest = text(CODE_RE.sub("", markup)).replace(",", "").strip()
+    values = [inline_text(code.group("code")) for code in CODE_RE.finditer(markup)]
+    rest = inline_text(CODE_RE.sub("", markup)).replace(",", "").strip()
     if rest:
         raise ValueError(f"{PAGE} has words \"{rest}\" outside the values of a cell of {name}'s table: its layout "
                          f"changed")
@@ -165,7 +165,7 @@ def rules(table: str, shapes: list[list[str]], name: str) -> list[dict]:
         raise ValueError(f"{PAGE} has {len(headed)} rows of header cells in {name}'s table, not one row of them "
                          f"alone: its layout changed")
     header = rows.pop(headed[0])
-    columns = column_keys([text(match.group("header")) for match in HEADER_RE.finditer(header)], shapes, name)
+    columns = column_keys([inline_text(match.group("header")) for match in HEADER_RE.finditer(header)], shapes, name)
     found = []
     for row in rows:
         cells = [cell(match.group("cell"), name) for match in CELL_RE.finditer(row)]
@@ -190,7 +190,7 @@ def read(page: str, shapes: list[list[str]], scope_types: list[str]) -> tuple[li
     tabled, worded = [], []
     for section in SECTION_RE.finditer(body(page, PAGE)):
         arn = ARN_RE.search(section.group("section"))
-        name = text(section.group("heading"))
+        name = inline_text(section.group("heading"))
         if arn is None:
             if POLICY_NAME_RE.fullmatch(name):
                 raise ValueError(f"{PAGE} heads a section {name}, a name an access policy's ARN can end in, and gives "

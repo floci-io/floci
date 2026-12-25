@@ -41,7 +41,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from regen_aps_prometheus_apis import body, fetch_url
+from regen_aps_prometheus_apis import body, fetch_url, inline_text
 from regen_partitions import resolve_botocore_data, service_model, version_dirs
 from request_shapes import load_model
 
@@ -57,11 +57,6 @@ POLICY_RE = re.compile(r"<p><b>Access entry policy created</b></p>.*?<pre\b[^>]*
 CODE_RE = re.compile(r"<code\b[^>]*>(?P<code>.*?)</code>", re.S)
 
 
-def text(markup: str) -> str:
-    """The markup's text, its tags taken off and its runs of white space made one space."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", markup))).strip()
-
-
 def section(page: str) -> str:
     found = SECTION_RE.search(body(page, PAGE))
     if found is None:
@@ -71,7 +66,7 @@ def section(page: str) -> str:
 
 def read_modes(page: str, known: set[str]) -> list[str]:
     """The authentication modes the section's sentence names, each one EKS has."""
-    found = MODES_RE.search(text(section(page)))
+    found = MODES_RE.search(inline_text(section(page)))
     if found is None:
         raise ValueError(f"{PAGE} no longer says which authentication modes the cluster must have: its layout changed")
     modes = re.split(r",? or |, ", found.group("modes"))

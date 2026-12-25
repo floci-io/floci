@@ -145,6 +145,9 @@
 # src/main/resources/aws/aps-scraper-limitations.json, the limitations of AMP's scrapers and of their configurations,
 # is copied from the AMP user guide's managed collector page by tools/aws/regen_aps_scraper_limitations.py
 # (make aps-scraper-limitations-sync).
+# src/main/resources/aws/aps-cloudwatch-metrics.json, the metrics AMP vends to CloudWatch, is copied from the AMP user
+# guide's CloudWatch metrics page by tools/aws/regen_aps_cloudwatch_metrics.py, with the dimensions
+# src/main/resources/aws/cloudwatch-otel-enrichment.json gives them (make aps-cloudwatch-metrics-sync).
 # src/main/resources/aws/public-access-trusted-keys.json, the condition keys S3, Lambda and Aurora DSQL
 # trust to keep a resource policy that allows everyone from being public, is generated from each
 # service's block public access page and the data type AWS gives each key, which
@@ -246,6 +249,7 @@ PREFIX ?= $(HOME)/.local
         aps-eks-access-entry-sync aps-eks-access-entry-check aps-eks-access-entry-verify \
         eks-access-policy-permissions-sync eks-access-policy-permissions-check eks-access-policy-permissions-verify \
         aps-scraper-limitations-sync aps-scraper-limitations-check aps-scraper-limitations-verify \
+        aps-cloudwatch-metrics-sync aps-cloudwatch-metrics-check aps-cloudwatch-metrics-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         lambda-permission-conditions-sync lambda-permission-conditions-check lambda-permission-conditions-verify \
@@ -914,6 +918,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory aps-eks-access-entry-check
 	@$(MAKE) --no-print-directory eks-access-policy-permissions-check
 	@$(MAKE) --no-print-directory aps-scraper-limitations-check
+	@$(MAKE) --no-print-directory aps-cloudwatch-metrics-check
 	@$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sts-cloudtrail-shapes.json is out of date."; \
@@ -1383,6 +1388,10 @@ EKS_ACCESS_POLICY_PERMISSIONS_PATHS := src/main/resources/aws/eks-access-policy-
 APS_SCRAPER_LIMITATIONS_PATHS := src/main/resources/aws/aps-scraper-limitations.json \
 	tools/aws/regen_aps_scraper_limitations.py tools/aws/test_regen_aps_scraper_limitations.py \
 	tools/aws/regen_aps_prometheus_apis.py
+# The generator reads the dimensions from the OTel enrichment table, so that table is its source too.
+APS_CLOUDWATCH_METRICS_PATHS := src/main/resources/aws/aps-cloudwatch-metrics.json \
+	tools/aws/regen_aps_cloudwatch_metrics.py tools/aws/test_regen_aps_cloudwatch_metrics.py \
+	tools/aws/regen_aps_prometheus_apis.py src/main/resources/aws/cloudwatch-otel-enrichment.json
 SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
 	tools/aws/sources/sns-source-keys.json tools/aws/fetch_sns_source_keys.py \
 	tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
@@ -1473,7 +1482,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1552,6 +1561,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(APS_SCRAPER_LIMITATIONS_PATHS)" "the limitations of AMP's scrapers"; then \
 		$(MAKE) --no-print-directory aps-scraper-limitations-verify || apsscraperlimits=$$?; \
 	fi; \
+	if covers "$(APS_CLOUDWATCH_METRICS_PATHS)" "the metrics AMP vends to CloudWatch"; then \
+		$(MAKE) --no-print-directory aps-cloudwatch-metrics-verify || apscwmetrics=$$?; \
+	fi; \
 	if covers "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; then \
 		$(MAKE) --no-print-directory public-access-trusted-keys-verify || publicaccess=$$?; \
 	fi; \
@@ -1617,7 +1629,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
 			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] || [ $$apseksaccess -ne 0 ] \
-			|| [ $$eksaccesspolicies -ne 0 ] || [ $$apsscraperlimits -ne 0 ] \
+			|| [ $$eksaccesspolicies -ne 0 ] || [ $$apsscraperlimits -ne 0 ] || [ $$apscwmetrics -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
@@ -1662,6 +1674,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$apseksaccess -ne 0 ]; then echo "       the access entry AMP makes for a scraper, see its message above"; fi; \
 		if [ $$eksaccesspolicies -ne 0 ]; then echo "       the Kubernetes permissions EKS access policies give, see its message above"; fi; \
 		if [ $$apsscraperlimits -ne 0 ]; then echo "       the limitations of AMP's scrapers, see its message above"; fi; \
+		if [ $$apscwmetrics -ne 0 ]; then echo "       the metrics AMP vends to CloudWatch, see its message above"; fi; \
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
@@ -2245,3 +2258,17 @@ aps-scraper-limitations-check: ## CI gate (offline): the vendored limitations of
 
 aps-scraper-limitations-verify: ## CI gate (online): the vendored limitations of AMP's scrapers must still be what the AMP user guide says
 	$(PYTHON) tools/aws/regen_aps_scraper_limitations.py --verify
+
+aps-cloudwatch-metrics-sync: ## Regenerate src/main/resources/aws/aps-cloudwatch-metrics.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_aps_cloudwatch_metrics.py
+
+aps-cloudwatch-metrics-check: ## CI gate (offline): the vendored metrics AMP vends to CloudWatch must be well formed
+	@$(PYTHON) tools/aws/regen_aps_cloudwatch_metrics.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/aps-cloudwatch-metrics.json is malformed."; \
+		echo "       Run 'make aps-cloudwatch-metrics-sync' and commit the result."; \
+		exit 1; \
+	}
+
+aps-cloudwatch-metrics-verify: ## CI gate (online): the vendored metrics AMP vends to CloudWatch must still be what the AMP user guide says
+	$(PYTHON) tools/aws/regen_aps_cloudwatch_metrics.py --verify

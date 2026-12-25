@@ -1986,6 +1986,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .isPresent();
     }
 
+    /** The workspace of {@code accountId} in {@code region}, read outside a request of the account. */
+    Optional<PrometheusWorkspace> workspaceIn(String accountId, String region, String workspaceId) {
+        return AccountAwareStorageBackend.readInAccount(storage, accountId, key(region, workspaceId));
+    }
+
     /**
      * The resource policy of the workspace {@code workspaceArn} names, read in the account and Region the ARN names, as
      * PutResourcePolicy stored it; none when the workspace does not exist there or has none. IAM reads it for a
