@@ -58,10 +58,11 @@ import java.util.Set;
  * <p>A table's {@code TimeToLiveSpecification} is reconciled against what DescribeTimeToLive
  * reports, so UpdateTimeToLive is called only when the setting differs. Its
  * {@code KinesisStreamSpecification} is reconciled against the table's active Kinesis streaming
- * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} keeps the tags,
- * stream, TTL setting and Kinesis streaming destinations it replaces, so a failed stack update can
- * put all four back. {@code PointInTimeRecoverySpecification} is reconciled and restored too; a global
- * table takes it from its replica in the stack's region.
+ * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} or
+ * {@code AWS::DynamoDB::GlobalTable} keeps the settings it replaces, including a global table's
+ * replica regions, so a failed stack update can put them back.
+ * {@code PointInTimeRecoverySpecification} is reconciled and restored too; a global table takes it
+ * from its replica in the stack's region.
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -358,11 +359,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
                     || desiredPolicy != null
                     && !desiredPolicy.equals(r.getAttributes().get(APPLIED_POLICY_ATTR)));
-            if (inPlaceUpdate && TABLE.equals(r.getResourceType())) {
+            if (inPlaceUpdate) {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
-                snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, kinesisManaged,
+                snapshotBeforeUpdate(r, scope, tableName, plainTable, table, currentTags, currentTtl, kinesisManaged,
                         policyApplies, priorPolicy, recoveryManaged);
             }
 
@@ -915,23 +916,28 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the tags, stream setting, TTL setting, active Kinesis streaming destinations and the
-     * capacity of the table and its indexes the table has before an in-place update changes them, with
-     * the account and region that address it, and its resource policy when the update writes it, so {@link #rollbackUpdate} can put them back. Warm
-     * throughput is not kept, as it cannot be lowered.
+     * Keeps the tags, stream setting, TTL setting, recovery setting and active Kinesis streaming
+     * destinations a table or global table has before an in-place update changes them, plus the
+     * deletion protection, capacity and resource policy of a plain table or the replica regions of
+     * a global table, with the account and region that address it, so {@link #rollbackUpdate} can
+     * put them back. Warm throughput is not kept, as it cannot be lowered.
      */
-    private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
-                                             Map<String, String> tags, TimeToLive ttl, boolean kinesisManaged,
-                                             boolean policyApplies, String resourcePolicy, boolean recoveryManaged) {
+    private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, boolean plainTable,
+                                             TableDefinition table, Map<String, String> tags, TimeToLive ttl,
+                                             boolean kinesisManaged, boolean policyApplies, String resourcePolicy,
+                                             boolean recoveryManaged) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
         snapshot.put("tableName", tableName);
         ObjectNode tagsNode = snapshot.putObject("tags");
         tags.forEach(tagsNode::put);
-        snapshot.put(DELETION_PROTECTION, table.isDeletionProtectionEnabled());
+        if (plainTable) {
+            snapshot.put(DELETION_PROTECTION, table.isDeletionProtectionEnabled());
+        }
         snapshot.put("streamEnabled", table.isStreamEnabled());
         snapshot.put("streamViewType", table.getStreamViewType());
+        snapshot.put("streamArn", table.getStreamArn());
         snapshot.put("ttlEnabled", ttl.enabled());
         snapshot.put("ttlAttributeName", ttl.attributeName());
         if (recoveryManaged) {
@@ -943,7 +949,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put(RESOURCE_POLICY, resourcePolicy);
             snapshot.put(APPLIED_POLICY_ATTR, r.getAttributes().get(APPLIED_POLICY_ATTR));
         }
-        if (!PAY_PER_REQUEST.equals(table.getBillingMode()) && table.getProvisionedThroughput() != null) {
+        if (plainTable && !PAY_PER_REQUEST.equals(table.getBillingMode()) && table.getProvisionedThroughput() != null) {
             snapshot.set("tableCapacity", capacityNode(table.getProvisionedThroughput()));
             ObjectNode indexCapacities = snapshot.putObject("indexCapacities");
             for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
@@ -956,6 +962,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 destinations.addObject()
                         .put("streamArn", destination.streamArn())
                         .put("precision", destination.precision());
+            }
+        }
+        if (!plainTable) {
+            ArrayNode replicas = snapshot.putArray("replicaRegions");
+            for (String replicaRegion : table.getReplicaRegions()) {
+                replicas.add(replicaRegion);
             }
         }
         r.getAttributes().put(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
@@ -1008,13 +1020,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the tags, capacity, stream setting, TTL setting, resource policy and Kinesis streaming destinations an
-     * in-place table update changed. All of them go back or none is claimed: restoring one alone would report a
-     * rollback while the others stayed changed. A snapshot without destinations leaves them as they
-     * are. Only an in-place {@code AWS::DynamoDB::Table} update takes the snapshot; a replacing update is
-     * undone by its recorded replacement and a global table reports that rollback is not implemented. The
-     * snapshot is spent only once the restore succeeded: a restore that throws leaves it in place for the
-     * next attempt.
+     * Puts back the tags, capacity, deletion protection, stream setting, TTL setting, recovery
+     * setting, resource policy, Kinesis streaming destinations and replica regions an in-place
+     * {@code AWS::DynamoDB::Table} or {@code AWS::DynamoDB::GlobalTable} update changed. All of
+     * them go back or none is claimed: restoring one alone would report a rollback while the others
+     * stayed changed. A snapshot without destinations or replica regions leaves them as they are. A
+     * replacing update is undone by its recorded replacement. The snapshot is spent only once the
+     * restore succeeded: a restore that throws leaves it in place for the next attempt.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -1032,6 +1044,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         Scope scope = new Scope(JsonNodes.asText(snapshot.path("accountId")), JsonNodes.asText(snapshot.path("region")));
         String tableName = JsonNodes.asText(snapshot.path("tableName"));
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
+        List<String> currentReplicas = new ArrayList<>(table.getReplicaRegions());
 
         Map<String, String> tags = new LinkedHashMap<>();
         snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
@@ -1054,7 +1067,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {
-            table = dynamoDb.tables().enableStream(scope, tableName, snapshot.path("streamViewType").stringValue(null));
+            String priorStream = snapshot.path("streamArn").stringValue(null);
+            table = dynamoDb.tables().restoreStream(scope, tableName, priorStream,
+                    snapshot.path("streamViewType").stringValue(null));
+            if (priorStream != null && !priorStream.equals(table.getStreamArn())) {
+                LOG.warnv("The rollback of table {0} left it with stream {1}. A trigger that reads the earlier stream {2} "
+                        + "gets no new records until it is replaced", tableName, table.getStreamArn(), priorStream);
+            }
         } else if (table.isStreamEnabled()) {
             table = dynamoDb.tables().disableStream(scope, tableName);
         }
@@ -1089,6 +1108,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         JsonNodes.asText(destination.path("precision"))));
             }
             table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
+        }
+
+        if (snapshot.has("replicaRegions")) {
+            List<String> priorReplicas = new ArrayList<>();
+            for (JsonNode replicaRegion : snapshot.path("replicaRegions")) {
+                priorReplicas.add(JsonNodes.asText(replicaRegion));
+            }
+            reconcileReplicaRegions(scope, tableName, currentReplicas, priorReplicas);
         }
 
         publishStreamArn(resource, table);
@@ -1126,16 +1153,20 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // declares no other replica: DescribeTable then lists the home region as an ACTIVE replica,
         // the single-region global table AWS reports (and CDK TableV2 emits by default).
         dynamoDb.tables().ensureGlobalTable(scope, tableName);
-        List<String> existing = table.getReplicaRegions();
+        reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), declared);
+    }
+
+    private void reconcileReplicaRegions(Scope scope, String tableName, List<String> existing,
+                                         List<String> desired) {
         List<String> toAdd = new ArrayList<>();
-        for (String replicaRegion : declared) {
+        for (String replicaRegion : desired) {
             if (!existing.contains(replicaRegion)) {
                 toAdd.add(replicaRegion);
             }
         }
         List<String> toRemove = new ArrayList<>();
         for (String replicaRegion : existing) {
-            if (!declared.contains(replicaRegion)) {
+            if (!desired.contains(replicaRegion)) {
                 toRemove.add(replicaRegion);
             }
         }

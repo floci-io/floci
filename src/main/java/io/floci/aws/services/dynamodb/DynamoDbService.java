@@ -1177,24 +1177,43 @@ public class DynamoDbService {
      */
     public TableDefinition enableStream(String tableName, String viewType, String region) {
         synchronized (tableControlLock(tableName, region)) {
-            return enableStreamLocked(tableName, viewType, region);
+            return enableStreamLocked(tableName, describeTable(tableName, region), viewType, region);
         }
     }
 
-    private TableDefinition enableStreamLocked(String tableName, String viewType, String region) {
-        TableDefinition table = describeTable(tableName, region);
+    private TableDefinition enableStreamLocked(String tableName, TableDefinition table, String viewType,
+                                               String region) {
         if (streamService == null) {
             return table;
         }
         String effectiveViewType = (viewType == null || viewType.isBlank())
                 ? DEFAULT_STREAM_VIEW_TYPE
                 : viewType;
-        StreamDescription sd = streamService.enableStream(table, effectiveViewType, region);
+        return persistLiveStream(tableName, table, streamService.enableStream(table, effectiveViewType, region), region);
+    }
+
+    private TableDefinition persistLiveStream(String tableName, TableDefinition table, StreamDescription stream,
+                                              String region) {
         table.setStreamEnabled(true);
-        table.setStreamArn(sd.getStreamArn());
-        table.setStreamViewType(effectiveViewType);
+        table.setStreamArn(stream.getStreamArn());
+        table.setStreamViewType(stream.getStreamViewType());
         persistTable(tableName, table, region);
         return table;
+    }
+
+    /**
+     * Puts back the stream a table had before a stack update that is rolled back, so a trigger on that stream keeps
+     * receiving records. When the stream is gone, a new one with {@code viewType} takes its place.
+     */
+    public TableDefinition restoreStream(String tableName, String streamArn, String viewType, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            TableDefinition table = describeTable(tableName, region);
+            StreamDescription restored = streamService == null || streamArn == null ? null
+                    : streamService.restoreStream(table.getTableArn(), streamArn);
+            return restored == null
+                    ? enableStreamLocked(tableName, table, viewType, region)
+                    : persistLiveStream(tableName, table, restored, region);
+        }
     }
 
     /**

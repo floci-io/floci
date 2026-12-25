@@ -256,6 +256,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.restoreStream(tableName, streamArn, viewType, scope.region()));
+    }
+
+    @Override
     public TableDefinition disableStream(Scope scope, String tableName) {
         return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.disableStream(tableName, scope.region()));
     }

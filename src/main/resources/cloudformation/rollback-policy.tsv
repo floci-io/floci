@@ -85,7 +85,7 @@ AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
 AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
-AWS::DynamoDB::GlobalTable	unchecked:replaying the previous properties is not checked yet
+AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
 AWS::EC2::EIP	own
 AWS::EC2::EgressOnlyInternetGateway	own
