@@ -1635,6 +1635,10 @@ public class DynamoDbService {
                 .toList();
     }
 
+    // AWS paginates ListTables without being asked to: "each page returning a maximum of 100 table
+    // names", and an absent Limit means 100, which is also the largest Limit AWS accepts.
+    static final int MAX_TABLE_NAMES_PER_PAGE = 100;
+
     public ListTablesResult listTables(String region, Integer limit, String exclusiveStartTableName) {
         List<String> all = listTables(region);
 
@@ -1648,11 +1652,12 @@ public class DynamoDbService {
             }
         }
 
+        int pageSize = limit != null && limit > 0 ? limit : MAX_TABLE_NAMES_PER_PAGE;
         List<String> page = all.subList(startIdx, all.size());
         String lastEvaluatedTableName = null;
-        if (limit != null && limit > 0 && page.size() > limit) {
-            lastEvaluatedTableName = page.get(limit - 1);
-            page = page.subList(0, limit);
+        if (page.size() > pageSize) {
+            lastEvaluatedTableName = page.get(pageSize - 1);
+            page = page.subList(0, pageSize);
         }
         return new ListTablesResult(List.copyOf(page), lastEvaluatedTableName);
     }

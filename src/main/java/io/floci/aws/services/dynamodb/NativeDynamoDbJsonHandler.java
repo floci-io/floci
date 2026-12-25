@@ -710,7 +710,8 @@ public class NativeDynamoDbJsonHandler {
 
         List<String> violations = new ArrayList<>();
         if (limit != null) {
-            addIfPresent(violations, SmithyValidationErrors.outOfRange("limit", limit, 1, 100));
+            addIfPresent(violations, SmithyValidationErrors.outOfRange("limit", limit, 1,
+                    DynamoDbService.MAX_TABLE_NAMES_PER_PAGE));
         }
         if (exclusiveStart != null) {
             addIfPresent(violations,
