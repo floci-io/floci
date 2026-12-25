@@ -5,8 +5,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
-import java.util.UUID;
 
+import static io.floci.aws.services.s3.S3RestFixtures.createBucket;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -551,12 +551,6 @@ class S3AwsChunkedIntegrationTest {
             .statusCode(200);
 
         given().when().get("/" + bucket + "/object.txt").then().statusCode(200).body(equalTo("plain-content"));
-    }
-
-    private static String createBucket(String prefix) {
-        String bucket = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-        given().when().put("/" + bucket).then().statusCode(200);
-        return bucket;
     }
 
     private static void assertObjectAbsent(String bucket, String key) {
