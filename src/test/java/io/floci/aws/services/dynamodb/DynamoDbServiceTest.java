@@ -5436,6 +5436,38 @@ class DynamoDbServiceTest {
                 "Export period from time cannot be earlier than the Point in Time Recovery window");
     }
 
+    @Test
+    void incrementalExportStartsAtTheEarliestRestorableTimeAfterHistoryTrim() {
+        clock.advance(Duration.between(clock.instant(), Instant.now()).plusSeconds(60));
+        S3Service s3 = exportBucket();
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService setup = new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
+                mapper, 0, 0, 0, clock, Runnable::run);
+        setup.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
+        setup.updateContinuousBackups("Users", true, null, "us-east-1");
+        TableDefinition table = tables.get("us-east-1::Users").orElseThrow();
+        DynamoDbPointInTimeRecovery capped = new DynamoDbPointInTimeRecovery(changes, "000000000000",
+                Duration.ofMinutes(5), 1, clock);
+        capped.recordItem("000000000000", "us-east-1::Users", table, "k", item("userId", "u1"));
+        Instant firstChange = changes.get("us-east-1::Users#0").orElseThrow().getTime();
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem("000000000000", "us-east-1::Users", table, "k", item("userId", "u1"));
+        clock.advance(Duration.ofMinutes(20));
+
+        DynamoDbService svc = new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
+                mapper, 0, 0, 0, clock, Runnable::run);
+        Instant earliest = svc.describeContinuousBackups("Users", "us-east-1").window().earliest();
+
+        assertEquals(firstChange.plusMillis(1), earliest);
+        ExportDescription export = incrementalExport(svc, "Users", earliest, earliest.plus(Duration.ofMinutes(15)));
+        assertEquals("COMPLETED", svc.describeExport(export.getExportArn()).getExportStatus());
+    }
+
     private static void expectInvalidExportTime(DynamoDbService svc, String table, Instant from, Instant to,
                                                 String message) {
         AwsException e = assertThrows(AwsException.class, () -> incrementalExport(svc, table, from, to));
