@@ -405,6 +405,15 @@ class Ec2VolumeBlockDeviceManagerTest {
         return builder;
     }
 
+    @Test
+    void createsVolumeHelperWithoutANetwork(@TempDir Path directory) {
+        ContainerBuilder.Builder builder = helperToBeCreatedOn(directory);
+
+        manager.prepareHelper();
+
+        verify(builder).withNetworkMode("none");
+    }
+
     @ParameterizedTest
     @CsvSource({"current, false", "stale, true"})
     void flocisOwnHelperImageIsBuiltFromItsRecipeWhenItIsNotCurrent(String cached, boolean builds,
