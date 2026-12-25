@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.ApiGatewayRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
@@ -11,6 +12,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.ApiGatewayRequests.getRestApi;
+import static io.floci.aws.testing.ApiGatewayRequests.patchRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -35,8 +38,7 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
 
     @AfterEach
     void deleteApis() {
-        apiIds.forEach(id -> given().delete("/restapis/" + id).then().statusCode(202));
-        apiIds.clear();
+        ApiGatewayRequests.deleteRestApis(apiIds);
     }
 
     private ValidatableResponse create(Map<String, Object> body) {
@@ -51,16 +53,9 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
     }
 
     private String createApi(Map<String, Object> body) {
-        String id = create(body).statusCode(201).extract().path("id");
+        String id = ApiGatewayRequests.createRestApi(body);
         apiIds.add(id);
         return id;
-    }
-
-    @SafeVarargs
-    private ValidatableResponse patch(String apiId, Map<String, String>... operations) {
-        return given().contentType(ContentType.JSON)
-                .body(Map.of("patchOperations", List.of(operations)))
-                .patch("/restapis/" + apiId).then();
     }
 
     private static Map<String, String> replace(String path, String value) {
@@ -76,10 +71,6 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
         return Map.of("op", "replace", "path", path);
     }
 
-    private ValidatableResponse get(String apiId) {
-        return given().get("/restapis/" + apiId).then().statusCode(200);
-    }
-
     @Test
     void createRestApiKeepsTheSizeAndGetRestApiReportsIt() {
         Map<String, Object> body = Map.of("name", "compression-create", "minimumCompressionSize", 1024);
@@ -88,14 +79,14 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
                 .extract().path("id");
         apiIds.add(apiId);
 
-        get(apiId).body("minimumCompressionSize", equalTo(1024));
+        getRestApi(apiId).body("minimumCompressionSize", equalTo(1024));
     }
 
     @Test
     void zeroIsKeptBecauseItEnablesCompressionForEveryPayload() {
         String apiId = createApi("compression-zero", 0);
 
-        get(apiId).body("minimumCompressionSize", equalTo(0));
+        getRestApi(apiId).body("minimumCompressionSize", equalTo(0));
     }
 
     @Test
@@ -103,38 +94,38 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
         String omitted = createApi(Map.of("name", "compression-omitted"));
         String explicitNull = createApi("compression-null", null);
 
-        get(omitted).body("$", not(hasKey(MEMBER)));
-        get(explicitNull).body("$", not(hasKey(MEMBER)));
+        getRestApi(omitted).body("$", not(hasKey(MEMBER)));
+        getRestApi(explicitNull).body("$", not(hasKey(MEMBER)));
     }
 
     @Test
     void theBoundsOfTheRangeAreAccepted() {
         String apiId = createApi("compression-max", 10485760);
 
-        get(apiId).body("minimumCompressionSize", equalTo(10485760));
+        getRestApi(apiId).body("minimumCompressionSize", equalTo(10485760));
     }
 
     @Test
     void aPatchReplacesTheSizeAndAPatchWithoutAValueClearsIt() {
         String apiId = createApi("compression-patch", null);
 
-        patch(apiId, replace("/minimumCompressionSize", "2048")).statusCode(200)
+        patchRestApi(apiId, replace("/minimumCompressionSize", "2048")).statusCode(200)
                 .body("minimumCompressionSize", equalTo(2048));
-        get(apiId).body("minimumCompressionSize", equalTo(2048));
+        getRestApi(apiId).body("minimumCompressionSize", equalTo(2048));
 
         // Terraform clears minimum_compression_size by leaving the value out of the operation.
-        patch(apiId, replaceWithoutValue("/minimumCompressionSize")).statusCode(200)
+        patchRestApi(apiId, replaceWithoutValue("/minimumCompressionSize")).statusCode(200)
                 .body("$", not(hasKey(MEMBER)));
-        get(apiId).body("$", not(hasKey(MEMBER)));
+        getRestApi(apiId).body("$", not(hasKey(MEMBER)));
 
         // An explicit null or an empty value clears it the same way.
-        patch(apiId, replace("/minimumCompressionSize", "512")).statusCode(200);
-        patch(apiId, replace("/minimumCompressionSize", null)).statusCode(200)
+        patchRestApi(apiId, replace("/minimumCompressionSize", "512")).statusCode(200);
+        patchRestApi(apiId, replace("/minimumCompressionSize", null)).statusCode(200)
                 .body("$", not(hasKey(MEMBER)));
-        patch(apiId, replace("/minimumCompressionSize", "512")).statusCode(200);
-        patch(apiId, replace("/minimumCompressionSize", "")).statusCode(200)
+        patchRestApi(apiId, replace("/minimumCompressionSize", "512")).statusCode(200);
+        patchRestApi(apiId, replace("/minimumCompressionSize", "")).statusCode(200)
                 .body("$", not(hasKey(MEMBER)));
-        get(apiId).body("$", not(hasKey(MEMBER)));
+        getRestApi(apiId).body("$", not(hasKey(MEMBER)));
     }
 
     @Test
@@ -151,16 +142,16 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
     void aRefusedPatchLeavesTheApiAsItWas() {
         String apiId = createApi("compression-refused", 1024);
 
-        patch(apiId, replace("/minimumCompressionSize", "-1")).statusCode(400)
+        patchRestApi(apiId, replace("/minimumCompressionSize", "-1")).statusCode(400)
                 .body("message", equalTo(OUT_OF_RANGE));
-        patch(apiId, replace("/minimumCompressionSize", "10485761")).statusCode(400)
+        patchRestApi(apiId, replace("/minimumCompressionSize", "10485761")).statusCode(400)
                 .body("message", equalTo(OUT_OF_RANGE));
-        patch(apiId, replace("/minimumCompressionSize", "1k")).statusCode(400)
+        patchRestApi(apiId, replace("/minimumCompressionSize", "1k")).statusCode(400)
                 .body("message", equalTo(OUT_OF_RANGE));
         // The operations before the refused one in the same request are not applied either.
-        patch(apiId, replace("/name", "renamed"), replace("/minimumCompressionSize", "1k")).statusCode(400);
+        patchRestApi(apiId, replace("/name", "renamed"), replace("/minimumCompressionSize", "1k")).statusCode(400);
 
-        get(apiId).body("name", equalTo("compression-refused"), "minimumCompressionSize", equalTo(1024));
+        getRestApi(apiId).body("name", equalTo("compression-refused"), "minimumCompressionSize", equalTo(1024));
     }
 
     /** The size an OpenAPI definition sets through x-amazon-apigateway-minimum-compression-size, on import and on put. */
@@ -171,15 +162,15 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
                 .body(MEMBER, equalTo(2048))
                 .extract().path("id");
         apiIds.add(apiId);
-        get(apiId).body(MEMBER, equalTo(2048));
+        getRestApi(apiId).body(MEMBER, equalTo(2048));
 
         given().contentType(ContentType.JSON).body(definition("compression-merged", 512))
                 .put("/restapis/" + apiId + "?mode=merge").then().statusCode(200);
-        get(apiId).body(MEMBER, equalTo(512));
+        getRestApi(apiId).body(MEMBER, equalTo(512));
 
         given().contentType(ContentType.JSON).body(definition("compression-overwritten", 0))
                 .put("/restapis/" + apiId + "?mode=overwrite").then().statusCode(200);
-        get(apiId).body(MEMBER, equalTo(0));
+        getRestApi(apiId).body(MEMBER, equalTo(0));
     }
 
     @Test

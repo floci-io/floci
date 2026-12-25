@@ -184,6 +184,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String EPC_TYPES_PATH = "/endpointConfiguration/types/";
     private static final String EPC_VPC_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
+    private static final String BINARY_MEDIA_TYPES_PATH = "/binaryMediaTypes/";
     /** The largest {@code minimumCompressionSize} AWS accepts: 10 MiB. */
     private static final int MAX_MINIMUM_COMPRESSION_SIZE = 10_485_760;
     /** A stage's cache cluster size, in GB, when one is enabled without a size. */
@@ -4491,12 +4492,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Update Methods ────────────────────────────
 
-    public RestApi updateRestApi(String region, String apiId, List<Map<String, String>> patchOperations) {
+    public synchronized RestApi updateRestApi(String region, String apiId,
+                                              List<Map<String, String>> patchOperations) {
         RestApi api = getRestApi(region, apiId);
         if (patchOperations != null) {
             // Worked out before anything is set: the store hands back the live API, and a rejected
-            // endpoint change or API key source must leave it as it was.
+            // endpoint change, API key source or binary media type must leave it as it was.
             EndpointConfiguration endpointConfiguration = patchEndpointConfiguration(api, patchOperations, region);
+            List<String> binaryMediaTypes = patchBinaryMediaTypes(api.getBinaryMediaTypes(), patchOperations);
             for (Map<String, String> op : patchOperations) {
                 if (!"replace".equals(op.get("op"))) {
                     continue;
@@ -4533,9 +4536,39 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             if (endpointConfiguration != null) {
                 api.setEndpointConfiguration(endpointConfiguration);
             }
+            api.setBinaryMediaTypes(binaryMediaTypes);
         }
         apiStore.put(apiKey(region, apiId), api);
         return api;
+    }
+
+    /**
+     * The binary media types {@code patchOperations} leave an API with. {@code add}, {@code remove} and
+     * {@code replace /binaryMediaTypes/<type>} name the type in the path, escaped as in
+     * {@code image~1png}; a {@code replace} carries the new type as its value. A blank type is refused.
+     */
+    private static List<String> patchBinaryMediaTypes(List<String> current, List<Map<String, String>> patchOperations) {
+        List<String> types = new ArrayList<>(current);
+        for (Map<String, String> op : patchOperations) {
+            String path = op.getOrDefault("path", "");
+            if (!path.startsWith(BINARY_MEDIA_TYPES_PATH)) {
+                continue;
+            }
+            String type = unescapeJsonPointer(path.substring(BINARY_MEDIA_TYPES_PATH.length()));
+            String operation = op.get("op");
+            String value = op.get("value");
+            if (type.isBlank() || "replace".equals(operation) && (value == null || value.isBlank())) {
+                throw new AwsException("BadRequestException", "Invalid patch operation", 400);
+            }
+            if ("add".equals(operation) && !types.contains(type)) {
+                types.add(type);
+            } else if ("remove".equals(operation)) {
+                types.remove(type);
+            } else if ("replace".equals(operation) && types.contains(type)) {
+                types.set(types.indexOf(type), value);
+            }
+        }
+        return types.stream().distinct().toList();
     }
 
     /** True when a {@code /minimumCompressionSize} patch value turns compression off. */
