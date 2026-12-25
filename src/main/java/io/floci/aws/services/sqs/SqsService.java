@@ -799,6 +799,7 @@ public class SqsService implements Resettable, ResourceProvider {
             return withCurrentQueueUrl(existing, region);
         }
 
+        requireDeadLetterTarget(attributes, region);
         Queue queue = new Queue(queueName, queueUrl);
         queue.setAccountId(regionResolver.getAccountId());
         if (attributes != null) {
@@ -1419,6 +1420,16 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
+    /** Refuses a RedrivePolicy naming a queue that does not exist, which would lose every message it redrives. */
+    private void requireDeadLetterTarget(Map<String, String> attributes, String region) {
+        String dlqArn = attributes == null ? null : redriveDlqArn(attributes);
+        String dlqUrl = dlqArn == null ? null : queueUrlFromArn(dlqArn, region);
+        if (dlqUrl != null && !queueExists(dlqUrl, region)) {
+            throw new AwsException("InvalidParameterValue", "Value " + attributes.get("RedrivePolicy")
+                    + " for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.", 400);
+        }
+    }
+
     private static AwsException invalidPolicy() {
         return new AwsException("InvalidAttributeValue",
                 "Invalid value for the parameter Policy.", 400);
@@ -1780,11 +1791,12 @@ public class SqsService implements Resettable, ResourceProvider {
         String deadLetterTargetArn = rp != null ? rp.deadLetterTargetArn() : null;
         String dlqUrl = deadLetterTargetArn != null ? queueUrlFromArn(deadLetterTargetArn, region) : null;
 
-        // The claim takes dead-letter candidates out of the source, so only name a target that resolves
+        // The claim takes dead-letter candidates out of the source, so only name a target that exists: one deleted
+        // after the policy was set would lose them.
         GuardedMessageQueue guardedQueue = unexpiredMessages(storageKey, queue);
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
                 maxMessages, effectiveTimeout, queue.isFifo(), maxReceiveCount,
-                dlqUrl != null ? deadLetterTargetArn : null);
+                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null);
 
         List<Message> dlqCandidates = claimResult.dlqCandidates();
         if (!dlqCandidates.isEmpty()) {
@@ -1968,6 +1980,7 @@ public class SqsService implements Resettable, ResourceProvider {
         validateTimeoutAttributes(attributes);
         validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
+        requireDeadLetterTarget(attributes, region);
         if (attributes != null) {
             for (Map.Entry<String, String> entry : attributes.entrySet()) {
                 if (entry.getValue() == null || entry.getValue().isEmpty()) {
@@ -2246,7 +2259,11 @@ public class SqsService implements Resettable, ResourceProvider {
     }
 
     private static String redriveDlqArn(Queue queue) {
-        String raw = queue.getAttributes().get("RedrivePolicy");
+        return redriveDlqArn(queue.getAttributes());
+    }
+
+    private static String redriveDlqArn(Map<String, String> attributes) {
+        String raw = attributes.get("RedrivePolicy");
         if (raw == null) {
             return null;
         }
