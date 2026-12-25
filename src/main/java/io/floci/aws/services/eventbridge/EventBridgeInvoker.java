@@ -448,6 +448,7 @@ public class EventBridgeInvoker {
                 if (envelope.hasNonNull("resources") && envelope.get("resources").isArray()) {
                     entry.put("Resources", envelope.get("resources"));
                 }
+                entry.put(EventBridgeService.OTHER_FIELDS, EventBridgeService.otherFields(envelope));
                 // null routes through RequestContext, the only path carrying the legacy-key
                 // fallback; Arn.accountId() is "" when the ARN omits the account segment.
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
