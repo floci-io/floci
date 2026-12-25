@@ -117,7 +117,9 @@ final class DynamoDbPointInTimeRecovery {
             String storageKey = storageKeyOf(scopedKey);
             List<PointInTimeChange> trimmed = new ArrayList<>();
             collectTrimmed(changes, trimmed);
-            persistTrimmed(accountId, storageKey, changes, trimmed);
+            if (!trimmed.isEmpty()) {
+                persistTrimmed(accountId, storageKey, changes, trimmed);
+            }
             changesByTable.put(scopedKey, changes);
         }
     }
@@ -195,19 +197,8 @@ final class DynamoDbPointInTimeRecovery {
             if (changes.activeReaders == 0) {
                 collectTrimmed(changes, removed);
             }
-            if (changes.historyStart != null) {
-                change.setHistoryStartDateTime(changes.historyStart);
-            }
-            put(accountId, storageKey, change);
-            for (PointInTimeChange dropped : removed) {
-                delete(accountId, storageKey, dropped);
-            }
+            persistTrimmed(accountId, storageKey, changes, removed);
         }
-    }
-
-    /** AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. */
-    RestoreWindow window(TableDefinition table) {
-        return window(table, null);
     }
 
     RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
@@ -306,7 +297,7 @@ final class DynamoDbPointInTimeRecovery {
         boolean reading = false;
         try {
             synchronized (changes) {
-                if (changes.historyStart != null && !from.isAfter(changes.historyStart)) {
+                if (changes.historyStart != null && from.isBefore(changes.historyStart)) {
                     throw new HistoryUnavailableException(changes.historyStart);
                 }
                 changes.activeReaders++;
@@ -404,7 +395,7 @@ final class DynamoDbPointInTimeRecovery {
         while (changes.bytes > maxHistoryBytes && changes.list.size() > 1) {
             PointInTimeChange oldest = changes.list.removeFirst();
             changes.bytes -= changeSize(oldest);
-            changes.historyStart = laterNullable(changes.historyStart, oldest.getTime());
+            changes.historyStart = laterNullable(changes.historyStart, oldest.getTime().plusMillis(1));
             trimmed.add(oldest);
         }
     }
@@ -412,9 +403,6 @@ final class DynamoDbPointInTimeRecovery {
     /** Saves the new bound before deleting changes, so a reload never advertises missing history. */
     private void persistTrimmed(String accountId, String storageKey, Changes changes,
                                 List<PointInTimeChange> trimmed) {
-        if (trimmed.isEmpty()) {
-            return;
-        }
         PointInTimeChange newest = changes.list.getLast();
         if (changes.historyStart != null) {
             newest.setHistoryStartDateTime(changes.historyStart);
@@ -427,12 +415,14 @@ final class DynamoDbPointInTimeRecovery {
 
     private void endRead(String accountId, String storageKey, Changes changes) {
         synchronized (changes) {
-            if (--changes.activeReaders > 0) {
+            if (--changes.activeReaders > 0 || changes.dropped) {
                 return;
             }
             List<PointInTimeChange> trimmed = new ArrayList<>();
             collectTrimmed(changes, trimmed);
-            persistTrimmed(accountId, storageKey, changes, trimmed);
+            if (!trimmed.isEmpty()) {
+                persistTrimmed(accountId, storageKey, changes, trimmed);
+            }
         }
     }
 
