@@ -73,14 +73,8 @@ class LambdaForeignArnReadIntegrationTest {
     @MethodSource("reads")
     void aFullOrPartialArnOfAnotherAccountReadsThatAccountsFunction(Read read) {
         String name = "foreign-" + suffix();
-        createFunction(OWNER, name);
-        createFunction(CALLER, name);
 
-        for (String functionName : List.of(arn(OWNER, name), OWNER + ":function:" + name)) {
-            Response response = get(CALLER, read, functionName);
-            assertEquals(200, response.statusCode(), functionName + ": " + response.asString());
-            assertEquals(OWNER, read.account().apply(response), functionName);
-        }
+        assertReadsTheFunctionOf(OWNER, read, name, arn(OWNER, name), OWNER + ":function:" + name);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -127,13 +121,19 @@ class LambdaForeignArnReadIntegrationTest {
     @MethodSource("reads")
     void aNameOrAnArnOfTheCallersAccountReadsTheCallersFunction(Read read) {
         String name = "own-" + suffix();
-        createFunction(CALLER, name);
-        createFunction(OWNER, name);
 
-        for (String functionName : List.of(name, arn(CALLER, name), CALLER + ":function:" + name)) {
+        assertReadsTheFunctionOf(CALLER, read, name, name, arn(CALLER, name), CALLER + ":function:" + name);
+    }
+
+    /** Both accounts have a function of this name; each way to write it answers with the expected account's. */
+    private void assertReadsTheFunctionOf(String account, Read read, String name, String... functionNames) {
+        createFunction(OWNER, name);
+        createFunction(CALLER, name);
+
+        for (String functionName : functionNames) {
             Response response = get(CALLER, read, functionName);
             assertEquals(200, response.statusCode(), functionName + ": " + response.asString());
-            assertEquals(CALLER, read.account().apply(response), functionName);
+            assertEquals(account, read.account().apply(response), functionName);
         }
     }
 
