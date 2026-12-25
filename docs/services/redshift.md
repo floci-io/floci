@@ -1394,8 +1394,9 @@ DROP MODEL [IF EXISTS] [schema.]churn_model;
 - `IAM_ROLE default` resolves to the cluster's default IAM role; if no default role is configured, creation fails with
   SQLSTATE `22023`.
 - Registered models are listed in `svv_ml_model_info` with columns `database_name`, `schema_name`, `user_name`,
-  `model_name`, `life_cycle`, `is_refreshable`, and `model_state`. `SHOW MODEL <name>` returns Redshift metadata rows
-  including `Schema Name`, `Model State`, `SageMaker Endpoint`, `IAM Role`, and `Max Batch Rows`.
+  `model_name`, `life_cycle`, `is_refreshable`, and `model_state`, which is `Model is Ready` for a registered model.
+  `SHOW MODEL <name>` returns Redshift metadata rows including `Schema Name`, `Model State`, `SageMaker Endpoint`,
+  `IAM Role`, and `Max Batch Rows`.
 - `CREATE MODEL`, `DROP MODEL`, and `DROP SCHEMA` for a schema containing models fail with SQLSTATE `25001` inside an
   explicit transaction block.
 - `DROP FUNCTION` refuses to drop a function owned by a model with SQLSTATE `0A000`; use `DROP MODEL` instead.

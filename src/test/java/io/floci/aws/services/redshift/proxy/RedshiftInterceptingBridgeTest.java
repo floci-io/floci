@@ -1084,30 +1084,39 @@ class RedshiftInterceptingBridgeTest {
         when(interceptor.preparation()).thenReturn(preparation);
         when(preparation.isShowModel(sql)).thenReturn(true);
         openSockets();
-        s3Stub = Mockito.mock(S3Service.class);
+        // a held backend lock stands in for a busy backend; the short budget keeps the test from waiting out 2 s
+        ReentrantLock backendLock = new ReentrantLock(true);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
-                bridgeClientEnd, bridgeBackendEnd, interceptor, new ReentrantLock(true), 200L);
+                bridgeClientEnd, bridgeBackendEnd, interceptor, backendLock, 100);
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            backendLock.lock();
+            try {
+                held.countDown();
+                release.await();
+            } catch (InterruptedException expected) {
+                // Only an interrupt from outside the test ends the wait early; keep its status.
+                Thread.currentThread().interrupt();
+            } finally {
+                backendLock.unlock();
+            }
+        });
+        assertTrue(held.await(1, TimeUnit.SECONDS));
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
         testClientEnd.setSoTimeout(5000);
         testBackendEnd.setSoTimeout(5000);
 
         PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
         PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
-        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("SELECT 1"));
-        testClientEnd.getOutputStream().flush();
-        assertEquals('Q', backendIn.nextMessage().type());
-
         PostgresWireDecoder.ParseMessage parse = new PostgresWireDecoder.ParseMessage("", sql, List.of());
         testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parse, sql));
         testClientEnd.getOutputStream().flush();
         assertEquals('H', backendIn.nextMessage().type());
 
-        // Hold SELECT 1 open past the 200ms ownership budget, then finish it so writeParseSpectrumError can flush 58030.
-        Thread.sleep(400L);
-        writeBackendFrame('Z', new byte[]{'I'});
-        assertEquals('Z', clientIn.nextMessage().type());
-
         PostgresWireDecoder.FrontendMessage err = clientIn.nextMessage();
+        release.countDown();
+        holder.join(1000);
         assertNotNull(err);
         assertEquals('E', err.type());
         assertTrue(new String(err.body(), StandardCharsets.UTF_8).contains("58030"));

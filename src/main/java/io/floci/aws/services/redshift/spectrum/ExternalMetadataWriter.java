@@ -74,7 +74,7 @@ public class ExternalMetadataWriter {
 
     String upsertMlModelSql(ModelBinding binding) {
         return "SELECT floci_internal.upsert_ml_model(" + literal(binding.schemaName()) + ", "
-                + literal(binding.modelName()) + ", " + literal(binding.owner()) + ", 'READY', 'READY', 0)";
+                + literal(binding.modelName()) + ", " + literal(binding.owner()) + ", 'Model is Ready', 'READY', 0)";
     }
 
     String deleteMlModelSql(String schemaName, String modelName) {

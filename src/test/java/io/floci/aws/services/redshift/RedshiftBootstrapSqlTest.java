@@ -50,6 +50,11 @@ class RedshiftBootstrapSqlTest {
     }
 
     @Test
+    void exposesModelStateWithTheWidthRedshiftDocuments() throws IOException {
+        assertEquals(1, count(bootstrap(), "m.model_state::char(128) AS model_state"));
+    }
+
+    @Test
     void closesEveryDollarQuotedBodyItOpens() throws IOException {
         assertEquals(0, count(bootstrap(), "$floci$") % 2);
     }

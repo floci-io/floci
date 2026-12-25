@@ -132,7 +132,7 @@ class RedshiftMlDdlPreparationTest {
         assertEquals("alice", saved.owner());
         assertTrue(executedSql.stream().anyMatch(s -> s.contains("v_result::jsonb::pg_catalog.super")));
         assertTrue(executedSql.stream().anyMatch(s -> s.contains("floci_internal.upsert_ml_model")
-                && s.contains("'READY', 'READY', 0")));
+                && s.contains("'Model is Ready', 'READY', 0")));
 
         String showAll = preparation.rewriteShowModel("SHOW MODEL ALL", session, backend).orElseThrow();
         assertTrue(showAll.contains("E'public', E'churn'"));

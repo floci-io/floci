@@ -763,13 +763,13 @@ CREATE TABLE IF NOT EXISTS floci_internal.ml_models (
     schema_name text NOT NULL,
     model_name text NOT NULL,
     user_name text NOT NULL,
-    model_state text NOT NULL DEFAULT 'READY',
+    model_state text NOT NULL DEFAULT 'Model is Ready',
     life_cycle text NOT NULL,
     is_refreshable integer NOT NULL DEFAULT 0,
     PRIMARY KEY (schema_name, model_name)
 );
 
-ALTER TABLE floci_internal.ml_models ADD COLUMN IF NOT EXISTS model_state text NOT NULL DEFAULT 'READY';
+ALTER TABLE floci_internal.ml_models ADD COLUMN IF NOT EXISTS model_state text NOT NULL DEFAULT 'Model is Ready';
 
 REVOKE ALL ON TABLE floci_internal.ml_models FROM PUBLIC;
 
@@ -892,7 +892,7 @@ SELECT
     m.model_name::char(128) AS model_name,
     m.life_cycle::char(20) AS life_cycle,
     m.is_refreshable::integer AS is_refreshable,
-    m.model_state::char(20) AS model_state
+    m.model_state::char(128) AS model_state
 FROM floci_internal.ml_models m
 JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
 WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
