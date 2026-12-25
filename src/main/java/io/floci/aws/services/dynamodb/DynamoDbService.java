@@ -4091,6 +4091,14 @@ public class DynamoDbService {
         return continuousBackups(storageKey, requireBackupSource(storageKey, canonicalTableName));
     }
 
+    /** AWS refuses a recovery period in a request that turns point-in-time recovery off. */
+    public static void requireRecoveryPeriodOnlyWhenEnabled(boolean enabled, Integer recoveryPeriodInDays) {
+        if (!enabled && recoveryPeriodInDays != null) {
+            throw new AwsException("ValidationException",
+                    "Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.", 400);
+        }
+    }
+
     /** Enabling a disabled table starts the restore window over, as on AWS. */
     public ContinuousBackups updateContinuousBackups(String tableName, boolean enabled,
                                                      Integer recoveryPeriodInDays, String region) {
@@ -6210,7 +6218,8 @@ public class DynamoDbService {
     // The live table object is shared and later mutated in place, so a backup keeps its own copy.
     private static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapper();
 
-    private static final int DEFAULT_RECOVERY_PERIOD_DAYS = 35;
+    public static final int DEFAULT_RECOVERY_PERIOD_DAYS = 35;
+    public static final int MAX_RECOVERY_PERIOD_DAYS = 35;
     private static final int SYSTEM_BACKUP_RETENTION_DAYS = 35;
 
     private static final Comparator<TableBackup> BACKUP_ORDER = Comparator

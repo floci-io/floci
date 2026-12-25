@@ -625,6 +625,15 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        if (enabled) {
+            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
+        }
+        return describeTable(scope, tableName);
+    }
+
+    @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
         JsonNode description = call(scope, "DescribeTimeToLive", body(tableName)).path("TimeToLiveDescription");
         return new TimeToLive("ENABLED".equals(text(description, "TimeToLiveStatus")),

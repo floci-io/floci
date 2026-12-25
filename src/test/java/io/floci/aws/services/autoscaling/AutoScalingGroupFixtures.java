@@ -1,18 +1,28 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Placement;
+import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The groups the load balancer attachment tests share: an ordinary group with one member in service and one in
@@ -28,6 +38,8 @@ final class AutoScalingGroupFixtures {
     static final String FIRST = "eks-workers-1a2b3c4d";
     static final String SECOND = "eks-batch-5e6f7a8b";
     static final String NODE = "i-0123456789abcdef0";
+    /** The start of an activity's cause, as a regex. */
+    static final String CAUSE_TIME = "At \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z ";
 
     private AutoScalingGroupFixtures() {
     }
@@ -51,6 +63,24 @@ final class AutoScalingGroupFixtures {
         group.getInstances().addAll(List.of(member(IN_SERVICE, "InService"), member(STANDBY, "Standby")));
         service.groups.put(REGION + "::" + GROUP, group);
         return group;
+    }
+
+    /** Has the mock {@code ec2} report every instance of {@link #REGION} running, except {@code stopped}. */
+    static void reportRunningExcept(Ec2Service ec2, Set<String> stopped) {
+        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation ->
+                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING : ContainerLiveness.RUNNING);
+        when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
+            List<Instance> found = new ArrayList<>();
+            for (String id : invocation.<List<String>>getArgument(1)) {
+                Instance instance = new Instance();
+                instance.setInstanceId(id);
+                instance.setState(stopped.contains(id) ? InstanceState.stopped() : InstanceState.running());
+                found.add(instance);
+            }
+            Reservation reservation = new Reservation();
+            reservation.setInstances(found);
+            return List.of(reservation);
+        });
     }
 
     static AsgInstance member(String id, String state) {

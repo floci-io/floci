@@ -88,6 +88,13 @@ public interface DynamoDbTableAccess {
     TableDefinition updateKinesisStreamingDestination(Scope scope, String tableName, String streamArn,
                                                       String precision);
 
+    /**
+     * Turns point-in-time recovery on or off, as UpdateContinuousBackups does. A null
+     * {@code recoveryPeriodInDays} keeps the period of a table that already has recovery on.
+     */
+    TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                              Integer recoveryPeriodInDays);
+
     TimeToLive timeToLive(Scope scope, String tableName);
 
     void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
