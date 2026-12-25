@@ -4148,20 +4148,28 @@ public class DynamoDbService {
         }
         String accountId = regionResolver.getAccountId();
         DynamoDbPointInTimeRecovery.RestoreWindow window =
-                pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
-                        withPointInTimeStart(storageKey, table));
+                pointInTimeRecovery.window(accountId, storageKey, withPointInTimeStart(storageKey, table));
         Instant time = useLatestRestorableTime ? window.latest() : restoreDateTime;
         if (time.isBefore(window.earliest()) || clock.instant().isBefore(time)) {
-            throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
-                    + "' must be within EarliestRestorableDateTime '" + window.earliest()
-                    + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"
-                    + canonicalTableName + "'", 400);
+            throw invalidRestoreTime(time, window.earliest(), window.latest(), canonicalTableName);
         }
         DynamoDbTableItems liveItems = itemsByTable.get(scopedItemsKey(storageKey));
-        List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
-                liveItems != null ? liveItems : Map.of(), time,
-                (itemKey, read) -> withItemLock(storageKey, itemKey, read));
-        return new PointInTimeState(snapshotOf(table), items, time);
+        try {
+            List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
+                    liveItems != null ? liveItems : Map.of(), time,
+                    (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+            return new PointInTimeState(snapshotOf(table), items, time);
+        } catch (DynamoDbPointInTimeRecovery.HistoryUnavailableException e) {
+            throw invalidRestoreTime(time, e.earliest(), window.latest(), canonicalTableName);
+        }
+    }
+
+    private static AwsException invalidRestoreTime(Instant time, Instant earliest, Instant latest,
+                                                    String tableName) {
+        return new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
+                + "' must be within EarliestRestorableDateTime '" + earliest
+                + "' and LatestRestorableDateTime '" + latest + "' for table '"
+                + tableName + "'", 400);
     }
 
     /**
@@ -5915,19 +5923,25 @@ public class DynamoDbService {
         desc.setS3SseKmsKeyId(s3SseKmsKeyId);
         desc.setS3BucketOwner(s3BucketOwner);
 
+        DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
+        Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
+        List<JsonNode> snapshot;
+        try {
+            snapshot = incrementalExport
+                    ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
+                            storageKey, liveItems, exportFromTime, exportToTime,
+                            (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
+                            "NEW_IMAGE".equals(incremental.viewType()))
+                    : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
+                            (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+        } catch (DynamoDbPointInTimeRecovery.HistoryUnavailableException e) {
+            throw new AwsException("InvalidExportTimeException", incrementalExport
+                    ? "Export period from time cannot be earlier than the Point in Time Recovery window"
+                    : "Point in Time Recovery is not available for specified export time", 400);
+        }
         if (exportStore != null) {
             exportStore.put(exportArn, desc);
         }
-
-        DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
-        Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
-        List<JsonNode> snapshot = incrementalExport
-                ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
-                        storageKey, liveItems, exportFromTime, exportToTime,
-                        (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
-                        "NEW_IMAGE".equals(incremental.viewType()))
-                : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
-                        (itemKey, read) -> withItemLock(storageKey, itemKey, read));
 
         // The worker gets its own copy so the object serialized into this response never
         // changes underneath the handler, and the request account so its writes land there.
