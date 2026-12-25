@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -186,6 +187,36 @@ class CloudWatchTest {
                 .unit(StandardUnit.MILLISECONDS)
         );
         assertThat(noMatch.datapoints()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GetMetricData returns the newest datapoint first unless ScanBy is TimestampAscending")
+    void testGetMetricDataScanBy() {
+        String namespace = "JavaTestScanBy/" + UUID.randomUUID();
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(10, ChronoUnit.MINUTES);
+        Instant newer = older.plus(1, ChronoUnit.MINUTES);
+        cloudWatchClient.putMetricData(request -> request
+                .namespace(namespace)
+                .metricData(
+                        datum -> datum.metricName("Depth").value(1.0).timestamp(older),
+                        datum -> datum.metricName("Depth").value(2.0).timestamp(newer)));
+        GetMetricDataRequest byDefault = GetMetricDataRequest.builder()
+                .startTime(older)
+                .endTime(newer.plus(1, ChronoUnit.MINUTES))
+                .metricDataQueries(query -> query.id("depth").metricStat(stat -> stat
+                        .metric(metric -> metric.namespace(namespace).metricName("Depth"))
+                        .period(60)
+                        .stat("Sum")))
+                .build();
+
+        MetricDataResult newestFirst = cloudWatchClient.getMetricData(byDefault).metricDataResults().get(0);
+        assertThat(newestFirst.timestamps()).containsExactly(newer, older);
+        assertThat(newestFirst.values()).containsExactly(2.0, 1.0);
+
+        MetricDataResult oldestFirst = cloudWatchClient.getMetricData(
+                byDefault.toBuilder().scanBy(ScanBy.TIMESTAMP_ASCENDING).build()).metricDataResults().get(0);
+        assertThat(oldestFirst.timestamps()).containsExactly(older, newer);
+        assertThat(oldestFirst.values()).containsExactly(1.0, 2.0);
     }
 
     @Test

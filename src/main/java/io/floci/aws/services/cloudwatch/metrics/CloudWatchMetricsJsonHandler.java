@@ -819,7 +819,8 @@ public class CloudWatchMetricsJsonHandler {
         }
 
         List<CloudWatchMetricsService.MetricDataResult> results =
-                metricsService.getMetricData(queries, startTime, endTime, region);
+                metricsService.getMetricData(queries, startTime, endTime,
+                        JsonNodes.asText(request.path("ScanBy"), null), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode resultsArray = response.putArray("MetricDataResults");

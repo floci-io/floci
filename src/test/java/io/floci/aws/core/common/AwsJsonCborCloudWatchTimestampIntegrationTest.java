@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchTestRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
@@ -9,6 +10,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -81,6 +84,32 @@ class AwsJsonCborCloudWatchTimestampIntegrationTest {
         assertTrue(driftSeconds <= 60,
                 "the round-tripped Timestamp must stay in plain epoch seconds, unscaled (drifted "
                         + driftSeconds + "s): " + datapoint);
+    }
+
+    @Test
+    void getMetricDataAnswersInTheOrderOfScanBy() throws Exception {
+        String namespace = "CborRpcV2ScanBy-" + System.nanoTime();
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minusSeconds(600);
+        Instant newer = older.plusSeconds(60);
+        ObjectNode putRequest = JSON.createObjectNode();
+        putRequest.put("Namespace", namespace);
+        ArrayNode metricData = putRequest.putArray("MetricData");
+        metricData.addObject().put("MetricName", "Depth").put("Value", 1.0).put("Timestamp", older.getEpochSecond());
+        metricData.addObject().put("MetricName", "Depth").put("Value", 2.0).put("Timestamp", newer.getEpochSecond());
+        rpcV2Call("PutMetricData", putRequest);
+
+        assertDatapoints(List.of(newer, older), List.of(2.0, 1.0), rpcV2Call("GetMetricData",
+                CloudWatchTestRequests.getMetricData(namespace, "Depth", older, newer.plusSeconds(60), null, "Sum")));
+        assertDatapoints(List.of(older, newer), List.of(1.0, 2.0), rpcV2Call("GetMetricData",
+                CloudWatchTestRequests.getMetricData(namespace, "Depth", older, newer.plusSeconds(60),
+                        "TimestampAscending", "Sum")));
+    }
+
+    private static void assertDatapoints(List<Instant> timestamps, List<Double> values, JsonNode response) {
+        JsonNode result = response.path("MetricDataResults").get(0);
+        assertEquals(timestamps, result.path("Timestamps").valueStream()
+                .map(time -> Instant.ofEpochSecond(time.asLong())).toList(), response.toString());
+        assertEquals(values, result.path("Values").valueStream().map(JsonNode::asDouble).toList(), response.toString());
     }
 
     // CloudWatch is awsQueryCompatible: the header keeps the Query code while the body names

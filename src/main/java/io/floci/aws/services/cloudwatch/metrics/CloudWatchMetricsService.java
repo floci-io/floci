@@ -634,7 +634,33 @@ public class CloudWatchMetricsService implements Resettable {
         });
     }
 
+    /**
+     * Each query's result with its datapoints in the order {@code scanBy} names: newest first for
+     * {@code TimestampDescending}, which is also the default when it is null, oldest first for
+     * {@code TimestampAscending}.
+     */
     public List<MetricDataResult> getMetricData(
+            List<MetricDataQuery> queries,
+            Instant startTime,
+            Instant endTime,
+            String scanBy,
+            String region) {
+
+        if (scanBy != null && !SCAN_BY.contains(scanBy)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY));
+        }
+        List<MetricDataResult> oldestFirst = getMetricData(queries, startTime, endTime, region);
+        if ("TimestampAscending".equals(scanBy)) {
+            return oldestFirst;
+        }
+        return oldestFirst.stream()
+                .map(result -> new MetricDataResult(result.id(), result.label(), result.timestamps().reversed(),
+                        result.values().reversed(), result.statusCode()))
+                .toList();
+    }
+
+    /** Each query's result, its datapoints oldest first. */
+    List<MetricDataResult> getMetricData(
             List<MetricDataQuery> queries,
             Instant startTime,
             Instant endTime,
