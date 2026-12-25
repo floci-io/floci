@@ -178,6 +178,18 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        record("pointInTimeRecovery", scope);
+        return new PointInTimeRecovery(false, null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                          Integer recoveryPeriodInDays) {
+        record("updatePointInTimeRecovery", scope);
+    }
+
+    @Override
     public Optional<String> resourcePolicy(Scope scope, String tableName) {
         record("resourcePolicy", scope);
         return Optional.empty();

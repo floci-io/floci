@@ -301,6 +301,20 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        TableDefinition table = describeTable(scope, tableName);
+        boolean enabled = table.isPointInTimeRecoveryEnabled();
+        return new PointInTimeRecovery(enabled, enabled ? table.getPointInTimeRecoveryRecoveryPeriodInDays() : null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                          Integer recoveryPeriodInDays) {
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.updateContinuousBackups(
+                tableName, enabled, recoveryPeriodInDays, scope.region()));
+    }
+
+    @Override
     public Optional<String> resourcePolicy(Scope scope, String tableName) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.resourcePolicyOf(tableName, scope.region()));

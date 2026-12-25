@@ -4086,9 +4086,29 @@ public class DynamoDbService {
         return continuousBackups(storageKey, requireBackupSource(storageKey, canonicalTableName));
     }
 
+    /**
+     * The violation for a recovery period outside 1 to 35 days, or null for one inside. The range is the one the
+     * DynamoDB API reference documents for PointInTimeRecoverySpecification.RecoveryPeriodInDays.
+     */
+    static String recoveryPeriodViolation(long recoveryPeriodInDays) {
+        return SmithyValidationErrors.outOfRange("pointInTimeRecoverySpecification.recoveryPeriodInDays",
+                recoveryPeriodInDays, 1, MAX_RECOVERY_PERIOD_DAYS);
+    }
+
     /** Enabling a disabled table starts the restore window over, as on AWS. */
     public ContinuousBackups updateContinuousBackups(String tableName, boolean enabled,
                                                      Integer recoveryPeriodInDays, String region) {
+        if (recoveryPeriodInDays != null) {
+            String violation = recoveryPeriodViolation(recoveryPeriodInDays);
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
+            if (!enabled) {
+                throw new AwsException("ValidationException",
+                        "Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.",
+                        400);
+            }
+        }
         synchronized (tableControlLock(tableName, region)) {
             return updateContinuousBackupsLocked(tableName, enabled, recoveryPeriodInDays, region);
         }
@@ -6205,6 +6225,8 @@ public class DynamoDbService {
     // The live table object is shared and later mutated in place, so a backup keeps its own copy.
     private static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapper();
 
+    /** The longest recovery period the PointInTimeRecoverySpecification.RecoveryPeriodInDays reference allows. */
+    private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
     private static final int DEFAULT_RECOVERY_PERIOD_DAYS = 35;
     private static final int SYSTEM_BACKUP_RETENTION_DAYS = 35;
 

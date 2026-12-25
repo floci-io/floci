@@ -80,7 +80,6 @@ public class NativeDynamoDbJsonHandler {
     private static final int MIN_BACKUP_ARN_LENGTH = 37;
     private static final int MAX_BACKUP_ARN_LENGTH = 1024;
     private static final Instant MAX_TIME_RANGE_BOUND = Instant.ofEpochMilli(99_999_999_999_999L);
-    private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
     private static final List<String> CONTRIBUTOR_INSIGHTS_ACTIONS = List.of("ENABLE", "DISABLE");
     // The order AWS prints the enum constraint in.
     private static final List<String> CONTRIBUTOR_INSIGHTS_MODES = List.of("THROTTLED_KEYS", "ACCESSED_AND_THROTTLED_KEYS");
@@ -2626,13 +2625,11 @@ public class NativeDynamoDbJsonHandler {
         }
         List<String> violations = new ArrayList<>();
         JsonNode period = spec.path("RecoveryPeriodInDays");
-        String periodConstraint = "Value '" + JsonNodes.asText(period) + "' at 'pointInTimeRecoverySpecification."
-                + "recoveryPeriodInDays' failed to satisfy constraint: ";
-        if (period.isNumber() && JsonNodes.asLong(period, 0L) < 1) {
-            violations.add(periodConstraint + "Member must have value greater than or equal to 1");
-        }
-        if (period.isNumber() && MAX_RECOVERY_PERIOD_DAYS < JsonNodes.asLong(period, 0L)) {
-            violations.add(periodConstraint + "Member must have value less than or equal to " + MAX_RECOVERY_PERIOD_DAYS);
+        if (period.isNumber()) {
+            String periodViolation = DynamoDbService.recoveryPeriodViolation(JsonNodes.asLong(period, 0L));
+            if (periodViolation != null) {
+                violations.add(periodViolation);
+            }
         }
         JsonNode enabled = spec.path("PointInTimeRecoveryEnabled");
         if (enabled.isMissingNode() || enabled.isNull()) {
@@ -2641,10 +2638,6 @@ public class NativeDynamoDbJsonHandler {
         }
         throwValidationErrors(violations);
         Integer recoveryPeriodInDays = period.isNumber() ? JsonNodes.asInt(period, 0) : null;
-        if (!JsonNodes.asBoolean(enabled, false) && recoveryPeriodInDays != null) {
-            throw new AwsException("ValidationException",
-                    "Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.", 400);
-        }
 
         DynamoDbService.ContinuousBackups backups = dynamoDbService.updateContinuousBackups(
                 tableName, JsonNodes.asBoolean(enabled, false), recoveryPeriodInDays, region);

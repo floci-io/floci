@@ -638,6 +638,26 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         call(scope, "UpdateTimeToLive", body);
     }
 
+    @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        JsonNode description = call(scope, "DescribeContinuousBackups", body(tableName))
+                .path("ContinuousBackupsDescription").path("PointInTimeRecoveryDescription");
+        boolean enabled = "ENABLED".equals(text(description, "PointInTimeRecoveryStatus"));
+        JsonNode period = description.path("RecoveryPeriodInDays");
+        return new PointInTimeRecovery(enabled, enabled && period.isNumber() ? JsonNodes.asInt(period, 0) : null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                          Integer recoveryPeriodInDays) {
+        ObjectNode body = body(tableName);
+        ObjectNode spec = body.putObject("PointInTimeRecoverySpecification").put("PointInTimeRecoveryEnabled", enabled);
+        if (recoveryPeriodInDays != null) {
+            spec.put("RecoveryPeriodInDays", recoveryPeriodInDays);
+        }
+        call(scope, "UpdateContinuousBackups", body);
+    }
+
     private TableDefinition table(JsonNode description) {
         TableDefinition table = aws.convertValue(description, TableDefinition.class);
         JsonNode spec = description.path("StreamSpecification");
