@@ -108,7 +108,10 @@ class AutoScalingSetInstanceHealthTest {
     }
 
     @Test
-    void aMemberMarkedInStandbyIsLeftAlone() {
+    void aMarkInStandbyIsKeptWhateverTheGracePeriodAndTheMemberIsLeftAlone() {
+        group.setHealthCheckGracePeriod(GRACE_PERIOD);
+        group.getInstances().get(1).setInServiceSince(Instant.now());
+
         service.setInstanceHealth(REGION, STANDBY, "Unhealthy", true);
 
         reconciler.reconcile(group);

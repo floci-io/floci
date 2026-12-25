@@ -1088,11 +1088,13 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /**
-     * The grace period starts when a member enters InService. A member stored without that time counts as past it.
+     * The grace period covers InService members and starts when they enter that state. A member stored without that
+     * time counts as past it.
      */
     private static boolean inHealthCheckGracePeriod(AutoScalingGroup asg, AsgInstance instance) {
         Instant since = instance.getInServiceSince();
-        return since != null && Instant.now().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
+        return "InService".equals(instance.getLifecycleState()) && since != null
+                && Instant.now().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
     }
 
     /** The group of {@code region} that holds {@code instanceId} as a member, if any. */
