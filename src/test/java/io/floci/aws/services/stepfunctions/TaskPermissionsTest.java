@@ -302,6 +302,14 @@ class TaskPermissionsTest {
         assertEquals(List.of("id"), permissions.get(1).conditionKeys().get("dynamodb:Attributes"));
     }
 
+    /** A statement offers the partition it pins, read on the table it names, as a direct request's does. */
+    @Test
+    void aStatementOffersThePartitionItPins() throws Exception {
+        assertEquals(List.of("o-1"), dynamoDbPermissions("aws-sdk:dynamodb:executeStatement",
+                "{\"Statement\":\"SELECT * FROM \\\"orders\\\" WHERE pk = ?\",\"Parameters\":[{\"S\":\"o-1\"}]}")
+                .getFirst().conditionKeys().get("dynamodb:LeadingKeys"));
+    }
+
     /** A transaction's item offers its own keys beside the enclosing operation. */
     @Test
     void aTransactionItemOffersItsOwnKeys() throws Exception {

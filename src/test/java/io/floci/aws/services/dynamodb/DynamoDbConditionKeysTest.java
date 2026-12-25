@@ -547,4 +547,132 @@ class DynamoDbConditionKeysTest {
         assertEquals(2, batch.path("RequestItems").size());
     }
 
+    /**
+     * AWS's emulator addresses a statement's partitions by what it does: the item an INSERT stores, the partition the
+     * top-level conjunction of a filter pins, none for a filter pinning none.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 'mine' | mine",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = ? AND payload = 'x' | given",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE (PK = 'mine' AND SK = 'a') AND payload = 1 | mine",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 'mine' AND PK = 'other' | mine",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 'mine' OR PK = 'other' | ''",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = true | ''",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK IN ['mine', 'other'] | ''",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE payload = 'mine' | ''",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable | ''",
+            "dynamodb:PartiQLInsert | INSERT INTO FgacTable VALUE {'PK': 'mine', 'SK': 'a'} | mine",
+            "dynamodb:PartiQLInsert | INSERT INTO FgacTable VALUE {'PK': ?, 'SK': 'a'} | given",
+            "dynamodb:PartiQLInsert | INSERT INTO FgacTable VALUE {'SK': 'a'} | ''",
+            "dynamodb:PartiQLUpdate | UPDATE FgacTable SET payload = 'x' WHERE PK = 'mine' AND SK = 'a' | mine",
+            "dynamodb:PartiQLDelete | DELETE FROM FgacTable WHERE PK = 'mine' AND SK = 'a' | mine"
+    })
+    void aStatementAddressesThePartitionsItNames(String action, String statement, String expected) {
+        JsonNode body = mapper.createObjectNode().put("Statement", statement)
+                .set("Parameters", statement.contains("?") ? json("[{\"S\":\"given\"}]") : json("[]"));
+
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract(action, body, table);
+
+        assertEquals(expected.isEmpty() ? List.of() : List.of(expected), result.leadingKeys());
+    }
+
+    /** A statement reading an index pins that index's partition, as a query of it does. */
+    @Test
+    void aStatementOnAnIndexAddressesTheIndexsPartition() {
+        GlobalSecondaryIndex gsi = new GlobalSecondaryIndex();
+        gsi.setIndexName("EmailGSI");
+        gsi.setKeySchema(List.of(new KeySchemaElement("GSI_PK", "HASH")));
+        table.setGlobalSecondaryIndexes(List.of(gsi));
+
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract("dynamodb:PartiQLSelect", json("""
+                {"Statement":"SELECT * FROM \\"FgacTable\\".\\"EmailGSI\\" WHERE GSI_PK = 'a@b.c' AND PK = 'x'"}"""),
+                table);
+
+        assertEquals(List.of("a@b.c"), result.leadingKeys());
+    }
+
+    /** A statement's table is the one it names, as DynamoDB executes it, whatever {@code TableName} it carries. */
+    @Test
+    void aRequestActsOnTheTableItsStatementOrTableNameNames() {
+        assertEquals("FgacTable", DynamoDbConditionKeys.requestTable("dynamodb:PartiQLSelect",
+                json("{\"Statement\":\"SELECT * FROM FgacTable WHERE PK = 'mine'\"}")));
+        assertEquals("FgacTable", DynamoDbConditionKeys.requestTable("dynamodb:PartiQLInsert",
+                json("{\"TableName\":\"Other\",\"Statement\":\"INSERT INTO FgacTable VALUE {'PK': 'x'}\"}")));
+        assertNull(DynamoDbConditionKeys.requestTable("dynamodb:PartiQLSelect", json("{\"TableName\":\"Other\"}")));
+        assertEquals("FgacTable", DynamoDbConditionKeys.requestTable("dynamodb:GetItem",
+                json("{\"TableName\":\" FgacTable \",\"Statement\":\"SELECT * FROM Other\"}")));
+        assertNull(DynamoDbConditionKeys.requestTable("dynamodb:GetItem", json("{\"TableName\":\" \"}")));
+    }
+
+    /** One key whose partition has no text leaves the batch's partitions unknown, so it gives none. */
+    @Test
+    void aBatchWithAKeyNamingNoPartitionGivesNone() {
+        assertEquals(List.of(), DynamoDbConditionKeys.extract("dynamodb:BatchGetItem", json("""
+                {"RequestItems":{"FgacTable":{"Keys":[{"PK":{"S":"mine"}},{"SK":{"S":"a"}}]}}}"""), table)
+                .leadingKeys());
+        assertEquals(List.of(), DynamoDbConditionKeys.extract("dynamodb:BatchWriteItem", json("""
+                {"RequestItems":{"FgacTable":[{"PutRequest":{"Item":{"PK":{"S":"mine"}}}},
+                 {"DeleteRequest":{"Key":{"PK":{"BOOL":true}}}}]}}"""), table).leadingKeys());
+    }
+
+    /** A transaction's {@code EXISTS} check addresses the partition its inner {@code SELECT} pins. */
+    @Test
+    void aTransactionsExistsCheckAddressesThePartitionItPins() {
+        JsonNode statement = json("""
+                {"Statement":"EXISTS(SELECT * FROM FgacTable WHERE PK = ? AND SK = 'a')",
+                 "Parameters":[{"S":"mine"}]}""");
+
+        assertEquals(List.of("mine"), DynamoDbConditionKeys.partConditionKeys("dynamodb:PartiQLSelect",
+                "ExecuteTransaction", statement, name -> table, "us-east-1").get("dynamodb:LeadingKeys"));
+    }
+
+    /**
+     * A number is given in the canonical form DynamoDB stores it in, so each spelling of one figure addresses its
+     * partition alike; a binary as the standard base64 of its bytes; a value of no key type, or no value of its type,
+     * names none.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"N\":\"12345.0\"} | 12345",
+            "{\"N\":\"0012.500\"} | 12.5",
+            "{\"N\":\"1E+2\"} | 100",
+            "{\"N\":\"-0.0\"} | 0",
+            "{\"N\":\"0.000001\"} | 0.000001",
+            "{\"N\":\"not-a-number\"} | ''",
+            "{\"N\":\"1E+2147483647\"} | ''",
+            "{\"N\":\"1E+126\"} | ''",
+            "{\"N\":\"1E-131\"} | ''",
+            "{\"N\":\"-1.50E+3\"} | -1500",
+            "{\"B\":\"AQID\"} | AQID",
+            "{\"B\":\"AQI=\"} | AQI=",
+            "{\"B\":\"not base64!\"} | ''",
+            "{\"S\":\"text\"} | text",
+            "{\"BOOL\":true} | ''"
+    })
+    void aPartitionValueIsGivenAsTheTextOfItsType(String value, String expected) {
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract("dynamodb:GetItem",
+                json("{\"Key\":{\"PK\":" + value + ",\"SK\":{\"S\":\"a\"}}}"), table);
+
+        assertEquals(expected.isEmpty() ? List.of() : List.of(expected), result.leadingKeys());
+    }
+
+    /** A transaction's check is addressed as the request of its own action is, by the key it names. */
+    @Test
+    void aTransactionsCheckAddressesTheKeyItNames() {
+        JsonNode check = json("{\"TableName\":\"FgacTable\",\"Key\":{\"PK\":{\"S\":\"mine\"},\"SK\":{\"S\":\"a\"}},"
+                + "\"ConditionExpression\":\"attribute_exists(PK)\"}");
+
+        assertEquals(List.of("mine"), DynamoDbConditionKeys.partConditionKeys("dynamodb:ConditionCheckItem",
+                "TransactWriteItems", check, name -> table, "us-east-1").get("dynamodb:LeadingKeys"));
+    }
+
+    /** A Scan addresses no partition of its own. */
+    @Test
+    void aScanAddressesNoPartition() {
+        assertEquals(List.of(), DynamoDbConditionKeys.extract("dynamodb:Scan",
+                json("{\"TableName\":\"FgacTable\",\"ExclusiveStartKey\":{\"PK\":{\"S\":\"x\"}}}"), table)
+                .leadingKeys());
+    }
+
 }

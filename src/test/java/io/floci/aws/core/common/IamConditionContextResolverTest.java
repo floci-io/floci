@@ -2666,6 +2666,21 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("ALL_ATTRIBUTES"), conditions.get("dynamodb:Select"));
     }
 
+    /** A statement request names no {@code TableName}: the partition it pins is read on the table it names. */
+    @Test
+    void resolvesDynamoDbLeadingKeysOnTheTableAStatementNames() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        when(containerRequest.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"TableName":"Other","Statement":"SELECT * FROM \\"FgacTable\\" WHERE PK = ?",
+                 "Parameters":[{"S":"USER_alice"}]}"""));
+        when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(fgacTable()));
+
+        Map<String, List<String>> conditions =
+                resolver.resolve("dynamodb", "dynamodb:PartiQLSelect", containerRequest);
+
+        assertEquals(List.of("USER_alice"), conditions.get("dynamodb:LeadingKeys"));
+    }
+
     @Test
     void omitsLeadingKeysWhenTheTableIsUnknown() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);

@@ -4,8 +4,8 @@ import subprocess
 
 import pytest
 
-from regen_dynamodb_condition_keys import (OUTPUT, action_keys, member_paths, request_members, request_values,
-                                           resource_types, select_rules)
+from regen_dynamodb_condition_keys import (OUTPUT, action_keys, leading_key_rules, member_paths, part_of,
+                                           request_members, request_values, resource_types, select_rules)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -171,6 +171,107 @@ def test_the_vendored_table_reads_return_values_and_capacity_from_the_emulators_
         "BatchGetItem", "BatchWriteItem", "DeleteItem", "GetItem", "PutItem", "Query", "Scan", "UpdateItem"}
     assert all(keys["dynamodb:ReturnConsumedCapacity"] == {"member": "ReturnConsumedCapacity"}
                for keys in values.values() if "dynamodb:ReturnConsumedCapacity" in keys)
+
+
+ADDRESSING_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in
+                                   ("GetItem", "BatchGetItem", "TransactGetItems", "Query", "Scan", "ExecuteStatement")},
+                    "shapes": {
+                        "GetItemInput": {"type": "structure", "members": {"TableName": {"shape": "S"},
+                                                                          "Key": {"shape": "Key"}}},
+                        "BatchGetItemInput": {"type": "structure", "members": {"RequestItems": {"shape": "Tables"}}},
+                        "Tables": {"type": "map", "value": {"shape": "KeysAndAttributes"}},
+                        "KeysAndAttributes": {"type": "structure", "members": {"Keys": {"shape": "Keys"}}},
+                        "Keys": {"type": "list", "member": {"shape": "Key"}},
+                        "TransactGetItemsInput": {"type": "structure", "members": {"TransactItems": {"shape": "Items"}}},
+                        "Items": {"type": "list", "member": {"shape": "Item"}},
+                        "Item": {"type": "structure", "members": {"Get": {"shape": "Get"}}},
+                        "Get": {"type": "structure", "members": {"TableName": {"shape": "S"}, "Key": {"shape": "Key"}}},
+                        "Key": {"type": "map", "value": {"shape": "AttributeValue"}},
+                        "AttributeValue": {"type": "structure"}, "S": {"type": "string"}}}
+STATEMENTS = {"Insert": {"action": "dynamodb:PartiQLInsert", "map": "item"},
+              "Select": {"action": "dynamodb:PartiQLSelect", "filter": "filter", "unpinned": "none",
+                         "unfiltered": "none"},
+              "Exists": {"action": "dynamodb:PartiQLSelect", "filter": "filter", "unpinned": "unknown",
+                         "unfiltered": "none"}}
+ADDRESSING = {
+    "addressing": {"key": "dynamodb:LeadingKeys", "texts": {"N": "canonical_number_text", "S": "clone"},
+                   "constructors": {"of_maps": {"addresses": "maps", "position": 1},
+                                    "of_values": {"addresses": "values", "position": 0},
+                                    "of_statement": {"addresses": "statement", "position": 1},
+                                    "whole_table": {"addresses": "none"}, "unknown": {"addresses": "unknown"}},
+                   "statements": STATEMENTS},
+    "handlers": [
+        {"operation": "GetItem", "addressing": [{"constructor": "of_maps", "action": "dynamodb:GetItem",
+                                                 "maps": ["Key"]}]},
+        {"operation": "BatchGetItem", "addressing": [{"constructor": "of_maps", "action": "dynamodb:BatchGetItem",
+                                                      "maps": ["RequestItems.*.Keys.*"]}]},
+        {"operation": "TransactGetItems", "addressing": [{"constructor": "of_maps", "action": "dynamodb:GetItem",
+                                                          "maps": ["TransactItems.*.Get.Key"]}]},
+        {"operation": "Query", "addressing": [{"constructor": "of_values", "action": "dynamodb:Query",
+                                               "keyCondition": {"expression": "KeyConditionExpression"}}]},
+        {"operation": "Scan", "addressing": [{"constructor": "whole_table", "action": "dynamodb:Scan"}]},
+        {"operation": "ExecuteStatement", "addressing": [{"constructor": "of_statement", "statement": "Statement",
+                                                          "parameters": "Parameters"}]}]}
+LEADING = {action: ["dynamodb:LeadingKeys"] for action in (
+    "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert")}
+
+
+@pytest.mark.parametrize("shape, path, part", [
+    ("GetItemInput", "Key", "Key"),
+    ("TransactGetItemsInput", "TransactItems.*.Get.Key", "Key"),
+    ("BatchGetItemInput", "RequestItems.*.Keys.*", "RequestItems.*.Keys.*")])
+def test_a_path_is_read_from_the_part_naming_its_table(shape, path, part):
+    assert part_of(ADDRESSING_MODEL, shape, path) == part
+
+
+def test_each_action_the_reference_gives_the_key_is_addressed_as_the_emulator_reads_it():
+    assert leading_key_rules(ADDRESSING_MODEL, {**LEADING, "dynamodb:Scan": []}, ADDRESSING) == {
+        "key": "dynamodb:LeadingKeys", "texts": {"N": "canonical_number_text", "S": "clone"}, "actions": {
+            "dynamodb:BatchGetItem": {"maps": ["RequestItems.*.Keys.*"]},
+            "dynamodb:GetItem": {"maps": ["Key"]},
+            "dynamodb:PartiQLInsert": {"statement": "Statement", "parameters": "Parameters",
+                                       "statements": {"Insert": {"map": "item"}}},
+            "dynamodb:PartiQLSelect": {"statement": "Statement", "parameters": "Parameters", "statements": {
+                "Exists": {"filter": "filter", "unpinned": "unknown", "unfiltered": "none"},
+                "Select": {"filter": "filter", "unpinned": "none", "unfiltered": "none"}}},
+            "dynamodb:Query": {"keyCondition": {"expression": "KeyConditionExpression"}}}}
+
+
+def test_an_action_the_reference_gives_the_key_with_no_reading_is_refused():
+    with pytest.raises(ValueError, match="no partitions for dynamodb:PutItem"):
+        leading_key_rules(ADDRESSING_MODEL, {**LEADING, "dynamodb:PutItem": ["dynamodb:LeadingKeys"]}, ADDRESSING)
+
+
+def test_an_action_addressed_two_ways_is_refused():
+    doubled = json.loads(json.dumps(ADDRESSING))
+    doubled["handlers"][2]["addressing"][0]["maps"] = ["TransactItems.*.Get"]
+    with pytest.raises(ValueError, match="addresses dynamodb:GetItem's partitions two ways"):
+        leading_key_rules(ADDRESSING_MODEL, LEADING, doubled)
+
+
+def test_statements_read_from_two_members_are_refused():
+    doubled = json.loads(json.dumps(ADDRESSING))
+    doubled["handlers"].append({"operation": "ExecuteStatement", "addressing": [
+        {"constructor": "of_statement", "statement": "Text", "parameters": "Parameters"}]})
+    with pytest.raises(ValueError, match="reads dynamodb:PartiQL\\w+'s statements from two members"):
+        leading_key_rules(ADDRESSING_MODEL, LEADING, doubled)
+
+
+def test_the_vendored_table_addresses_the_partitions_of_each_action_the_reference_gives_the_key():
+    document = json.loads(OUTPUT.read_text())
+    leading = document["leadingKeys"]
+    assert set(leading["actions"]) == {action for action, keys in document["actions"].items()
+                                       if leading["key"] in keys}
+    assert set(leading["actions"]) == {f"dynamodb:{name}" for name in (
+        "BatchGetItem", "BatchWriteItem", "ConditionCheckItem", "DeleteItem", "GetItem", "PartiQLDelete",
+        "PartiQLInsert", "PartiQLSelect", "PartiQLUpdate", "PutItem", "Query", "UpdateItem")}
+    assert leading["actions"]["dynamodb:ConditionCheckItem"] == {"maps": ["Key"]}
+    assert leading["actions"]["dynamodb:BatchWriteItem"] == {
+        "maps": ["RequestItems.*.*.DeleteRequest.Key", "RequestItems.*.*.PutRequest.Item"]}
+    assert leading["actions"]["dynamodb:Query"]["keyCondition"]["legacy"] == "KeyConditions"
+    assert leading["actions"]["dynamodb:PartiQLInsert"]["statements"] == {"Insert": {"map": "item"}}
+    assert all(not paths for keys in document["members"].values() for key, paths in keys.items()
+               if key == leading["key"])
 
 
 @pytest.mark.parametrize("changed", [
