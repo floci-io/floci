@@ -103,9 +103,9 @@ the RunTask `overrides`, so an unknown member, a value of the wrong type or a bl
 
 A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
 and holds every member the action requires. Unknown services and actions, actions that
-only read, such as `sqs:receiveMessage`, `sfn:startSyncExecution` and a `lambda:invoke` whose
-`InvocationType` is not `Event` are refused with a `ValidationException`. Unknown members and members of the
-wrong type are not refused.
+only read (such as `sqs:receiveMessage`), `sfn:startSyncExecution`, and a `lambda:invoke`
+whose `InvocationType` is not `Event` are refused with a `ValidationException`. Unknown
+members and members of the wrong type are not refused.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,
