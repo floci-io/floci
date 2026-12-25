@@ -41,11 +41,11 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from fetch_eks_conditions import fetch_url
 
 API_PAGE = "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_{operation}.html"
 # The operations whose pages are read.
@@ -236,12 +236,6 @@ def build(fetch) -> dict:
                                       lambda namespace: fetch(SERVICE.format(namespace=namespace)))
                        for operation in OPERATIONS],
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
