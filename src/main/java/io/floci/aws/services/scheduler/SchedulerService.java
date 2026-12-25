@@ -264,8 +264,8 @@ public class SchedulerService implements StoredResourceArns {
 
     public Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
-        validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
+        validateScheduleRequest(req);
         getScheduleGroup(effectiveGroup, region); // verify group exists
 
         String key = scheduleKey(region, effectiveGroup, req.getName());
@@ -308,8 +308,8 @@ public class SchedulerService implements StoredResourceArns {
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
-        validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
+        validateScheduleRequest(req);
         String key = scheduleKey(region, effectiveGroup, req.getName());
         Schedule existing = scheduleStore.get(key)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",

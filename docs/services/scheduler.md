@@ -38,6 +38,7 @@ background dispatcher fires schedule targets on time. Supported expressions:
 `CreateSchedule` and `UpdateSchedule` validate expression syntax and require
 `Target.RoleArn` to be an IAM role ARN. Invalid values return HTTP 400 with
 `ValidationException`, including when a Step Functions task calls Scheduler.
+A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
 window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`
