@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -37,12 +38,13 @@ class EmrPrimaryNodeRoutesTest {
 
     /**
      * What a primary node runs, as {@code routes} makes its routes on the service: its host's label, its application,
-     * its port and why IAM enforcement refuses it, and the service's methods that look its cluster up and reach it.
+     * its port and why IAM enforcement refuses it, the service's methods that look its cluster up and reach it, and how
+     * long a request waits on it, null for as long as Floci's proxy waits on any interface.
      */
     record NodeUi(String label, String application, int port, String refused,
                   BiFunction<EmrService, Clock, EmrClusterHostRoutes> routes,
                   BiFunction<EmrService, String, Optional<EmrClusterHostRoutes.HostedCluster>> cluster,
-                  Reach endpoint) {
+                  Reach endpoint, Duration idleTimeout) {
 
         String host() {
             return CLUSTER.toLowerCase(Locale.ROOT) + "." + label + ".localhost:4566";
@@ -64,9 +66,10 @@ class EmrPrimaryNodeRoutesTest {
     static List<NodeUi> nodeUis() {
         return List.of(
                 new NodeUi(EmrFlink.HOST_LABEL, EmrFlink.APPLICATION, EmrFlink.HISTORY_WEB_PORT, EmrFlink.UI_REFUSED,
-                        EmrFlinkRoutes::new, EmrService::flinkCluster, EmrService::webInterface),
+                        EmrFlinkRoutes::new, EmrService::flinkCluster, EmrService::webInterface, null),
+                // As long as Hue itself waits, as a notebook's session opens.
                 new NodeUi(EmrHue.HOST_LABEL, EmrHue.APPLICATION, EmrHue.DEFAULT_PORT, EmrHue.UI_REFUSED,
-                        EmrHueRoutes::new, EmrService::hueCluster, EmrService::hueInterface));
+                        EmrHueRoutes::new, EmrService::hueCluster, EmrService::hueInterface, EmrHue.REQUEST_TIMEOUT));
     }
 
     @ParameterizedTest
@@ -122,6 +125,7 @@ class EmrPrimaryNodeRoutesTest {
         assertNull(route.refusal());
         assertEquals("127.0.0.1", route.host());
         assertEquals(41234, route.port());
+        assertEquals(ui.idleTimeout(), route.idleTimeout());
     }
 
     @ParameterizedTest

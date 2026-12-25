@@ -264,12 +264,36 @@ class AppUiProxyTest {
     }
 
     @Test
+    void aWebSocketsHandshakeIsGivenUpOnceItsRoutesOwnDeadlinePasses() throws Exception {
+        // Half a second, on a proxy that would wait a minute, past the half minute the test waits for an answer.
+        routeTo(node.actualPort(), Duration.ofMillis(500));
+
+        ExecutionException failed = assertThrows(ExecutionException.class,
+                () -> await(webSockets.connect(webSocket("/silent").setPort(patientFloci().actualPort()))));
+
+        assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
+    }
+
+    @Test
+    void anInterfaceIsWaitedOnAsLongAsItsRouteSaysPastTheProxysOwnBound() throws Exception {
+        // Ten seconds, which headers given to the route after keep.
+        when(appUis.route(eq(HOST + ":4566"), eq("http"))).thenReturn(new AppUiRoute("127.0.0.1", node.actualPort(),
+                REWRITES, () -> { }, 0, null).withIdleTimeout(Duration.ofSeconds(10))
+                .withHeaders(Map.of("X-Forwarded-Proto", "http")));
+        // It answers after three seconds, past the two the proxy waits on an interface whose route says nothing.
+        answer = (response, body) -> vertx.setTimer(3_000, fired -> response.end("late"));
+
+        Answered response = send(HttpMethod.POST, "/notebook/api/create_session", "session={}");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("late", response.body().toString());
+        assertEquals("http", interfaceSaw.get().get("X-Forwarded-Proto"));
+    }
+
+    @Test
     void aWebSocketTheBrowserGivesUpOnIsGivenUpOnTheInterfaceToo() throws Exception {
         routeTo(node.actualPort());
-        // A proxy that would wait a minute for the interface to answer.
-        Router patient = Router.router(vertx);
-        new AppUiProxy(List.of(appUis, otherService), services, vertx, Duration.ofMinutes(1)).register(patient);
-        HttpServer patientFloci = await(vertx.createHttpServer().requestHandler(patient).listen(0, "127.0.0.1"));
+        HttpServer patientFloci = patientFloci();
         NetSocket browser = await(browsers.connect(patientFloci.actualPort(), "127.0.0.1"));
         browser.write("GET /silent HTTP/1.1\r\nHost: " + HOST + ":4566\r\nUpgrade: websocket\r\n"
                 + "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
@@ -370,8 +394,20 @@ class AppUiProxyTest {
     }
 
     private void routeTo(int port) {
+        routeTo(port, null);
+    }
+
+    // A route to the interface at that port, given up once it has sent nothing for idleTimeout, null for the proxy's.
+    private void routeTo(int port, Duration idleTimeout) {
         when(appUis.route(eq(HOST + ":4566"), eq("http"))).thenReturn(new AppUiRoute("127.0.0.1", port,
-                REWRITES, () -> { }, 0, null));
+                REWRITES, () -> { }, 0, null).withIdleTimeout(idleTimeout));
+    }
+
+    // Floci with a proxy that would wait a minute for an interface whose route says nothing to answer.
+    private HttpServer patientFloci() throws Exception {
+        Router patient = Router.router(vertx);
+        new AppUiProxy(List.of(appUis, otherService), services, vertx, Duration.ofMinutes(1)).register(patient);
+        return await(vertx.createHttpServer().requestHandler(patient).listen(0, "127.0.0.1"));
     }
 
     /** An answer through the proxy, its body read as it came. */

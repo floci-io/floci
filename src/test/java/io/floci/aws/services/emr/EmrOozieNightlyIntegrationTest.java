@@ -36,16 +36,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Oozie on an EMR cluster through Floci's Docker runner for real, with {@code floci.services.emr.oozie.enabled} on: an
- * emr-7.5.0 cluster whose {@code Applications} name Hadoop, Spark and Oozie has its image take Apache Bigtop's Oozie,
- * converted in a container of the release's image, and starts Oozie's server as it becomes ready. A client outside
- * the cluster submits a workflow through Floci on the cluster's own host, naming the cluster's HDFS and YARN by the
- * primary instance's private DNS name, as on EMR: its shell action runs on the cluster's YARN and hands its output to
- * the workflow, and its Spark action runs SparkPi in cluster mode on the cluster's YARN from the sharelib Floci put in
- * HDFS, with the cluster's Spark. A step reaches the server at the primary node's name, whose network it shares.
+ * Oozie on an EMR cluster through Floci's Docker runner for real, with {@code floci.services.emr.oozie.enabled} and
+ * {@code floci.services.emr.hue.enabled} on: an emr-7.5.0 cluster whose {@code Applications} name Hadoop, Spark, Oozie
+ * and Hue has its image take Apache Bigtop's Oozie, converted in a container of the release's image, and starts
+ * Oozie's server as it becomes ready. A client outside the cluster submits a workflow through Floci on the cluster's
+ * own host, naming the cluster's HDFS and YARN by the primary instance's private DNS name, as on EMR: its shell action
+ * runs on the cluster's YARN and hands its output to the workflow, and its Spark action runs SparkPi in cluster mode on
+ * the cluster's YARN from the sharelib Floci put in HDFS, with the cluster's Spark. A step reaches the server at the
+ * primary node's name, whose network it shares, and the job browser of the cluster's Hue lists the workflow.
  *
- * <p>A nightly check: the release's Spark and Hive images, Bigtop's 1.2 GB of packages, the cluster's HDFS and YARN,
- * and three YARN applications take minutes and gigabytes.
+ * <p>A nightly check: the release's Spark and Hive images, Bigtop's 1.2 GB of packages, Hue's image of about 600 MB,
+ * the cluster's HDFS and YARN, and three YARN applications take minutes and gigabytes.
  */
 @QuarkusTest
 @TestProfile(EmrOozieNightlyIntegrationTest.Profile.class)
@@ -53,18 +54,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 // Bounded waits: the cluster's image of up to twenty-five minutes with Bigtop's downloads and their conversion, its
 // HDFS and YARN, the step putting the workflow in HDFS, the server's sharelib, the step reaching the server, and the
 // workflow's actions, of five minutes, as the workflow has ended within a minute on the nightlies (2026-12-25), fifty
-// minutes together, five for the step that reports YARN's applications where the workflow does not succeed, and five
-// more for the requests between them; the Nightly checks job's timeout counts the 60.
-@Timeout(value = 60, unit = TimeUnit.MINUTES)
+// minutes together, five for the step that reports YARN's applications where the workflow does not succeed, five for
+// the cluster's Hue, and six more for the requests between them; the Nightly checks job's timeout counts the 66.
+@Timeout(value = 66, unit = TimeUnit.MINUTES)
 class EmrOozieNightlyIntegrationTest {
 
-    /** Clusters run in containers, and run Floci's Oozie. */
+    /** Clusters run in containers, and run Floci's Oozie and Hue. */
     public static final class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of(
                     "floci.services.emr.runner-mode", "docker",
-                    "floci.services.emr.oozie.enabled", "true");
+                    "floci.services.emr.oozie.enabled", "true",
+                    "floci.services.emr.hue.enabled", "true");
         }
     }
 
@@ -132,7 +134,8 @@ class EmrOozieNightlyIntegrationTest {
         // Enabled, the check needs Docker: without a daemon it fails rather than pass having run nothing.
         assertTrue(DockerAvailability.isAvailable(), "the nightly check needs a Docker daemon");
         String clusterId = emr("RunJobFlow", "{\"Name\":\"oozie\",\"ReleaseLabel\":\"emr-7.5.0\","
-                + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Oozie\"}],"
+                + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Oozie\"},"
+                + "{\"Name\":\"Hue\"}],"
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":[{\"Name\":\"primary\","
                 + "\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1}]}}")
                 .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
@@ -199,6 +202,16 @@ class EmrOozieNightlyIntegrationTest {
         assertEquals("OK", info.getString("actions.find { it.name == 'spark' }.status"), info.prettify());
         assertTrue(info.getString("actions.find { it.name == 'spark' }.externalId").startsWith("application_"),
                 info.prettify());
+
+        // Hue's Oozie editor: its job browser, signed in as its first user, Hue's superuser, lists the workflow from
+        // the cluster's Oozie, which lets Hue act for that user, among those of the last week, as Hue's page asks.
+        String hue = HueRequests.host(clusterId);
+        HueRequests.awaitHue(hue, Duration.ofMinutes(5));
+        JsonPath workflows = HueRequests.jobs(hue, HueRequests.signIn(hue, "floci", "Floci-Hue-Check-1"), "workflows",
+                "[{\"time\":{\"time_value\":7,\"time_unit\":\"days\"}},"
+                        + "{\"pagination\":{\"page\":1,\"offset\":1,\"limit\":100}}]");
+        assertEquals("SUCCEEDED", workflows.getString("apps.find { it.id == '" + jobId + "' }.status"),
+                workflows.prettify());
     }
 
     // What Oozie and the cluster's YARN know of a workflow that has not succeeded: its job's actions, Oozie's log of

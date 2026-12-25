@@ -58,7 +58,8 @@ public class AppUiProxy {
             "application/xml");
     // The most of an answer held to make its links the browser's; a larger one, a long log for one, goes on as it is.
     private static final int MAX_REWRITTEN = 8 * 1024 * 1024;
-    // How long the interface may send nothing, its answer or the rest of it, before the request is given up.
+    // How long the interface may send nothing, its answer or the rest of it, before the request is given up, where
+    // its route gives no bound of its own.
     private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(1);
 
     private final List<AppUiRoutes> services;
@@ -146,7 +147,7 @@ public class AppUiProxy {
         // A WebSocket may rightly send nothing for longer than any answer would, so its handshake has a deadline of its
         // own (upgrade).
         if (!handshake) {
-            options.setIdleTimeout(idleTimeout.toMillis());
+            options.setIdleTimeout(idleTimeout(route).toMillis());
         }
         for (Map.Entry<String, String> header : request.headers()) {
             if (!NOT_FORWARDED.contains(header.getKey().toLowerCase(Locale.ROOT))) {
@@ -200,6 +201,11 @@ public class AppUiProxy {
         });
     }
 
+    // How long the route's interface may send nothing: its own bound, else the proxy's.
+    private Duration idleTimeout(AppUiRoute route) {
+        return route.idleTimeout() != null ? route.idleTimeout() : idleTimeout;
+    }
+
     // A WebSocket one of the interface's pages opens: the handshake goes on with the upgrade headers an ordinary
     // request goes without, and once the interface switches protocols the browser's connection and the interface's are
     // joined; any other answer goes back as it came. Until the interface has switched protocols, or has sent the whole
@@ -210,12 +216,13 @@ public class AppUiProxy {
         upstream.putHeader("Upgrade", request.getHeader("Upgrade"));
         HttpServerResponse response = request.response();
         AtomicBoolean settled = new AtomicBoolean();
-        long deadline = vertx.setTimer(idleTimeout.toMillis(), fired -> {
+        Duration handshakeTimeout = idleTimeout(route);
+        long deadline = vertx.setTimer(handshakeTimeout.toMillis(), fired -> {
             if (settled.compareAndSet(false, true)) {
                 upstream.reset();
                 route.unreachable().run();
                 refuse(request, 502, "The interface did not answer the WebSocket's handshake within "
-                        + idleTimeout.toSeconds() + " seconds.");
+                        + handshakeTimeout.toSeconds() + " seconds.");
             }
         });
         response.closeHandler(closed -> {

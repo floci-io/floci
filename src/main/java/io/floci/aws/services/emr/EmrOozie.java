@@ -63,6 +63,8 @@ final class EmrOozie {
      * workflows it runs, as Oozie does for each action: "hadoop.proxyuser.oozie.hosts" and "groups".
      */
     static final Map<String, String> PROXY_USER = ClusterStorage.Yarn.proxyUser(USER);
+    // What a property of the server's ProxyUserService names after it, a user, then .hosts or .groups.
+    private static final String PROXY_USER_PREFIX = "oozie.service.ProxyUserService.proxyuser.";
     /** The {@code export} lines of the cluster's {@code oozie-env}, which follow Floci's in {@code oozie-env.sh}. */
     static final String ENV_VARIABLE = "FLOCI_OOZIE_ENV";
     /** The whole {@code oozie-site.xml} ({@link #site}). */
@@ -248,6 +250,15 @@ final class EmrOozie {
      */
     static String sharelibPath(Map<String, String> oozieSite) {
         return oozieSite.getOrDefault(LIBPATH_PROPERTY, SITE.get(LIBPATH_PROPERTY));
+    }
+
+    /**
+     * The properties of the server's {@code oozie-site.xml} that let a client running as {@code user} act for any user,
+     * from any host, as Hue's Oozie editor does for the user signed in to it: Oozie's {@code ProxyUserService}'s {@code
+     * oozie.service.ProxyUserService.proxyuser.<user>.hosts} and {@code .groups}.
+     */
+    static Map<String, String> proxyUser(String user) {
+        return ClusterStorage.Yarn.proxyUser(PROXY_USER_PREFIX, user);
     }
 
     /**

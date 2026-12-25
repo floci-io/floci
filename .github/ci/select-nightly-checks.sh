@@ -4,6 +4,7 @@
 #
 # Groups:
 #   docker-runner  the EMR Docker runner checks, named in RUNNER below
+#   emr-apps       the checks of the servers an EMR cluster runs for its applications, named in APPS below
 #   docker-e2e     *DockerNightlyIntegrationTest: container end-to-end checks moved out of the pull request shards
 #   standard       every other *NightlyIntegrationTest
 #
@@ -24,7 +25,8 @@
 # (test_select_nightly_checks.py).
 set -euo pipefail
 
-RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino|EmrZeppelin|EmrOozie|EmrHue)NightlyIntegrationTest$'
+RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino)NightlyIntegrationTest$'
+APPS='/(EmrZeppelin|EmrOozie|EmrHue)NightlyIntegrationTest$'
 DOCKER_E2E='DockerNightlyIntegrationTest$'
 MAIN=src/main/java/io/floci/aws
 TESTS=io/floci/aws
@@ -105,14 +107,15 @@ else
 fi
 
 grep -E "$RUNNER" "$work/selected.txt" > "$work/docker-runner.txt" || true
+grep -E "$APPS" "$work/selected.txt" > "$work/emr-apps.txt" || true
 grep -E "$DOCKER_E2E" "$work/selected.txt" > "$work/docker-e2e.txt" || true
-grep -vE "$RUNNER|$DOCKER_E2E" "$work/selected.txt" > "$work/standard.txt" || true
+grep -vE "$RUNNER|$APPS|$DOCKER_E2E" "$work/selected.txt" > "$work/standard.txt" || true
 
 # Timeouts in minutes: each group's checks run one after another, plus about twenty minutes for compilation, the image
 # and the prefetch (see nightly-checks.yml). All 142 docker-e2e classes (730 tests), as the scheduled run selects,
 # took about 62 minutes on 2026-12-22, and the job about 77.
 matrix='[]'
-for entry in standard:359 docker-runner:359 docker-e2e:100; do
+for entry in standard:359 docker-runner:359 emr-apps:161 docker-e2e:100; do
     group="${entry%%:*}"
     timeout="${entry##*:}"
     count=$(wc -l < "$work/$group.txt" | tr -d ' ')

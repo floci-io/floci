@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import java.time.Duration;
 import java.util.Map;
 
 /**
@@ -7,16 +8,18 @@ import java.util.Map;
  * its sibling interfaces its pages hold, as their daemons write it, and as the browser reaches that interface; what
  * to do when the address does not answer, and how such a request is answered, {@code unansweredStatus} with a page
  * saying {@code unanswered}, or, where that is null, a {@code 502} saying why; else why the request is refused, with
- * its HTTP status; and the {@code headers} the request goes on with besides its own, in place of any it has of
- * those names.
+ * its HTTP status; the {@code headers} the request goes on with besides its own, in place of any it has of those
+ * names; and how long the interface may send nothing before the request is given up, {@code idleTimeout}, or null for
+ * the proxy's own.
  */
 public record AppUiRoute(String host, int port, Map<String, String> rewrites, Runnable unreachable, int status,
-                         String refusal, int unansweredStatus, String unanswered, Map<String, String> headers) {
+                         String refusal, int unansweredStatus, String unanswered, Map<String, String> headers,
+                         Duration idleTimeout) {
 
-    /** A route that adds no header of its own. */
+    /** A route that adds no header of its own, and whose interface is given up as the proxy's are. */
     public AppUiRoute(String host, int port, Map<String, String> rewrites, Runnable unreachable, int status,
                       String refusal, int unansweredStatus, String unanswered) {
-        this(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered, Map.of());
+        this(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered, Map.of(), null);
     }
 
     /** A route whose interface, when it does not answer, is a {@code 502}. */
@@ -41,6 +44,12 @@ public record AppUiRoute(String host, int port, Map<String, String> rewrites, Ru
     /** This route, its requests going on with {@code headers} too. */
     public AppUiRoute withHeaders(Map<String, String> headers) {
         return new AppUiRoute(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered,
-                Map.copyOf(headers));
+                Map.copyOf(headers), idleTimeout);
+    }
+
+    /** This route, its interface given up once it has sent nothing for {@code idleTimeout}, null for the proxy's. */
+    public AppUiRoute withIdleTimeout(Duration idleTimeout) {
+        return new AppUiRoute(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered,
+                headers, idleTimeout);
     }
 }
