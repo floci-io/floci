@@ -4234,12 +4234,16 @@
     "tag": {
       "TagResources": [
         {
-          "byResourceType": "tag"
+          "byResourceType": "tag",
+          "resources": "ResourceARNList",
+          "tags": "Tags"
         }
       ],
       "UntagResources": [
         {
-          "byResourceType": "untag"
+          "byResourceType": "untag",
+          "resources": "ResourceARNList",
+          "tagKeys": "TagKeys"
         }
       ]
     }

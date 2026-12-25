@@ -94,9 +94,9 @@ Service Reference lists them for the action or the resource type, the tags
 being written as `aws:RequestTag/<key>` and their keys, or the keys being
 removed, as `aws:TagKeys`. Tagging through this API creates nothing, so
 `ec2:CreateAction` is not set, and a grant of `ec2:CreateTags` conditioned on
-it does not apply. Identity policies, resource policies, permissions
-boundaries, session policies and service control policies all apply to each
-check, as they do to the owning service's own request.
+it does not apply. Identity policies, permissions boundaries, session policies
+and service control policies all apply to each check, as they do to the owning
+service's own request.
 
 A tag this API wrote may be in the tagging store rather than in the owning
 service, so `aws:ResourceTag/<key>` is read from both, and the policies must

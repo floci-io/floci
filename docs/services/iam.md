@@ -3299,7 +3299,8 @@ and `UntagResources` are checked as `tag:TagResources` and `tag:UntagResources` 
 gives them, and their `perEntry` rows name no action: each ARN they name needs the tagging permission of the service
 that owns it ("you must also have the tagging permission defined by the service that created the resource", copied by
 `tools/aws/fetch_tagging_api_permissions.py`), which `src/main/resources/aws/iam-tagging-api-actions.json` gives for
-the ARN's resource type (`byResourceType`) where an example on those pages says which action it is, and the handler
+the ARN's resource type (`byResourceType`) where an example on those pages says which action it is. The rows name the
+members of each request that botocore's model gives the ARNs and the tags or tag keys in, and the handler
 answers a refused ARN in `FailedResourcesMap`, as
 [the tagging API's page](resource-groups-tagging.md#iam-enforcement) describes, with the types it checks for `tag:`
 alone.

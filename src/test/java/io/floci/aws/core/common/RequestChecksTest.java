@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -9,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -385,31 +387,33 @@ class RequestChecksTest {
 
     /**
      * The tagging API writes the role path checks are exactly the operations whose generated per-entry rows name a
-     * side of the tagging API action table, read here from the vendored file itself. A regeneration that dropped
-     * TagResources' or UntagResources' row would leave its role-path calls with no per-resource check, so the two are
-     * pinned as well.
+     * side of the tagging API action table, each read from the members its row names, taken here from the vendored file
+     * itself. A regeneration that dropped TagResources' or UntagResources' row would leave its role-path calls with no
+     * per-resource check, so the two are pinned as well.
      */
     @Test
     void theTaggingApiWritesAreTheGeneratedByResourceTypeRows() throws Exception {
-        Map<String, List<TaggingApiActions.Side>> generated = new TreeMap<>();
+        Map<String, List<IamAuthorizedActions.TaggingWrite>> generated = new TreeMap<>();
         try (InputStream in = RequestChecksTest.class.getClassLoader()
                 .getResourceAsStream("aws/iam-authorized-actions.json")) {
             MAPPER.readTree(in).path("perEntry").properties().forEach(namespace -> namespace.getValue().properties()
                     .forEach(operation -> {
-                        List<TaggingApiActions.Side> sides = new ArrayList<>();
+                        List<IamAuthorizedActions.TaggingWrite> writes = new ArrayList<>();
                         operation.getValue().forEach(row -> {
                             if (row.has("byResourceType")) {
-                                sides.add(TaggingApiActions.Side.of(row.path("byResourceType").asString()));
+                                writes.add(new IamAuthorizedActions.TaggingWrite(
+                                        TaggingApiActions.Side.of(row.path("byResourceType").asString()),
+                                        row.path("resources").asString(null), row.path("tags").asString(null),
+                                        row.path("tagKeys").asString(null)));
                             }
                         });
-                        if (!sides.isEmpty()) {
-                            generated.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(sides));
+                        if (!writes.isEmpty()) {
+                            generated.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(writes));
                         }
                     }));
         }
         assertEquals(generated, new TreeMap<>(RequestChecks.TAGGING_API_WRITES));
-        assertEquals(Map.of("tag:TagResources", List.of(TaggingApiActions.Side.TAG),
-                "tag:UntagResources", List.of(TaggingApiActions.Side.UNTAG)), RequestChecks.TAGGING_API_WRITES);
+        assertEquals(Set.of("tag:TagResources", "tag:UntagResources"), RequestChecks.TAGGING_API_WRITES.keySet());
     }
 
     /** An operation the request-resource table does not read needs nothing here. */

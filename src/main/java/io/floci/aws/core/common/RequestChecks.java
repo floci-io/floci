@@ -25,10 +25,12 @@ import java.util.Optional;
 public final class RequestChecks {
 
     /**
-     * The Resource Groups Tagging API's writes, and the sides of each resource's tagging each needs, as the generated
-     * per-entry rows give them ({@link IamAuthorizedActions#taggingWrites}), the rows the writes' handler reads.
+     * The Resource Groups Tagging API's writes, with the sides of each resource's tagging each needs and the members of
+     * its request naming the resources and the tags, as the generated per-entry rows give them
+     * ({@link IamAuthorizedActions#taggingWrites}), the rows the writes' handler reads the sides from.
      */
-    static final Map<String, List<TaggingApiActions.Side>> TAGGING_API_WRITES = IamAuthorizedActions.taggingWrites();
+    static final Map<String, List<IamAuthorizedActions.TaggingWrite>> TAGGING_API_WRITES =
+            IamAuthorizedActions.taggingWrites();
 
     /**
      * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
@@ -125,39 +127,36 @@ public final class RequestChecks {
     }
 
     /**
-     * The checks a Resource Groups Tagging API write needs on each resource its {@code ResourceARNList} names, beside
-     * its own action on {@code *}, as its handler makes them: the action the authorized-actions table gives the
-     * operation on each entry, chosen by the resource's type from the tagging API action table
+     * The checks a Resource Groups Tagging API write needs on each resource it names, beside its own action on
+     * {@code *}, as its handler makes them: the action the authorized-actions table gives the operation on each entry,
+     * chosen by the resource's type from the tagging API action table
      * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}), with the keys the request
-     * gives it, {@code aws:RequestTag/<key>} and {@code aws:TagKeys} for its {@code Tags} or {@code aws:TagKeys} for
-     * its {@code TagKeys}. A resource the tables give no action for has no check beside the write's own. Where the
-     * handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call
-     * checked so is refused whole: no service calls the tagging API as a role yet, and the refusal never lets through
-     * what the direct request would refuse.
+     * gives it, {@code aws:RequestTag/<key>} and {@code aws:TagKeys} for the tags it writes or {@code aws:TagKeys} for
+     * the keys it removes. The table names the members of the request holding each
+     * ({@link IamAuthorizedActions.TaggingWrite}). A resource the tables give no action for has no check beside the
+     * write's own. Where the handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes
+     * the others, a call checked so is refused whole: no service calls the tagging API as a role yet, and the refusal
+     * never lets through what the direct request would refuse.
      */
     private static List<Check> taggingApiChecks(String operation, SentRequest request) {
-        List<TaggingApiActions.Side> sides = TAGGING_API_WRITES.get(operation);
-        if (sides == null) {
-            return List.of();
-        }
-        JsonNode body = request.body();
-        // Read as the handler reads them (TaggingApiMembers); a member it would answer as missing names nothing here.
-        Map<String, String> tags = body == null ? null : TaggingApiMembers.tagsOrNull(body.get("Tags"));
-        List<String> tagKeys = body == null ? null : TaggingApiMembers.stringsOrNull(body.get("TagKeys"));
-        List<String> arns = body == null ? null : TaggingApiMembers.stringsOrNull(body.get("ResourceARNList"));
-        tags = tags == null ? Map.of() : tags;
-        tagKeys = tagKeys == null ? List.of() : tagKeys;
-        arns = arns == null ? List.of() : arns;
         List<Check> checks = new ArrayList<>();
-        for (String arn : arns) {
-            for (TaggingApiActions.Side side : sides) {
-                TaggingApiActions.Needed needed = TaggingApiActions.needed(arn, side).orElse(null);
-                if (needed != null) {
-                    checks.add(new Check(needed.action(), arn, Map.copyOf(needed.conditions(tags, tagKeys))));
-                }
+        for (IamAuthorizedActions.TaggingWrite write : TAGGING_API_WRITES.getOrDefault(operation, List.of())) {
+            // Read as the handler reads them (TaggingApiMembers); a member it would answer as missing names nothing.
+            Map<String, String> tags = TaggingApiMembers.tagsOrNull(member(request, write.tags()));
+            List<String> tagKeys = TaggingApiMembers.stringsOrNull(member(request, write.tagKeys()));
+            List<String> arns = TaggingApiMembers.stringsOrNull(member(request, write.resources()));
+            for (String arn : arns == null ? List.<String>of() : arns) {
+                TaggingApiActions.needed(arn, write.side()).ifPresent(needed -> checks.add(new Check(needed.action(),
+                        arn, Map.copyOf(needed.conditions(tags == null ? Map.of() : tags,
+                                tagKeys == null ? List.of() : tagKeys)))));
             }
         }
         return checks;
+    }
+
+    /** The member of the request's body the table names, null where the table names none or the request has no body. */
+    private static JsonNode member(SentRequest request, String name) {
+        return name == null || request.body() == null ? null : request.body().get(name);
     }
 
     /**

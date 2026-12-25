@@ -1210,9 +1210,37 @@ def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizin
     assert r.per_entry_actions([unlisted], REQUIRED) == {}
 
 
-TAGGING_API = service("tag", {"TagResources": ["tag:TagResources"], "UntagResources": ["tag:UntagResources"],
-                              "GetResources": ["tag:GetResources"]},
-                      ["TagResources", "UntagResources", "GetResources"])
+def tagging_service(namespace: str, operations: dict[str, list[str]]) -> dict:
+    """The tagging API's reference document, each operation listed for its one SDK client."""
+    document = service(namespace, operations, [name for name in operations])
+    for operation in document["Operations"]:
+        operation["SDK"] = [{"Name": "resourcegroupstaggingapi", "Package": "Boto3"}]
+    return document
+
+
+def tagging_model(resources: str = "ResourceARNList", tags: str = "Tags", keys: str = "TagKeys") -> dict:
+    """botocore's model of the tagging API's two writes, with the names given for their members."""
+    return {"metadata": {"protocol": "json", "protocols": ["json"]},
+            "operations": {name: {"input": {"shape": f"{name}Input"}, "output": {"shape": "WriteOutput"}}
+                           for name in ("TagResources", "UntagResources")},
+            "shapes": {
+                "TagResourcesInput": {"type": "structure", "members": {
+                    resources: {"shape": "Arns"}, tags: {"shape": "TagMap"}}},
+                "UntagResourcesInput": {"type": "structure", "members": {
+                    resources: {"shape": "Arns"}, keys: {"shape": "Keys"}}},
+                "WriteOutput": {"type": "structure", "members": {"FailedResourcesMap": {"shape": "Failed"}}},
+                "Failed": {"type": "map", "key": {"shape": "ResourceARN"}, "value": {"shape": "String"}},
+                "Arns": {"type": "list", "member": {"shape": "ResourceARN"}},
+                "TagMap": {"type": "map", "key": {"shape": "TagKey"}, "value": {"shape": "String"}},
+                "Keys": {"type": "list", "member": {"shape": "TagKey"}},
+                "ResourceARN": {"type": "string"}, "TagKey": {"type": "string"}, "String": {"type": "string"}}}
+
+
+TAGGING_API = tagging_service("tag", {"TagResources": ["tag:TagResources"], "UntagResources": ["tag:UntagResources"],
+                                      "GetResources": ["tag:GetResources"]})
+TAGGING_MODELS = {"resourcegroupstaggingapi": tagging_model()}
+TAGGING_ROWS = {"TagResources": [{"byResourceType": "tag", "resources": "ResourceARNList", "tags": "Tags"}],
+                "UntagResources": [{"byResourceType": "untag", "resources": "ResourceARNList", "tagKeys": "TagKeys"}]}
 TAGGING_API_PERMISSIONS = {"operations": [
     {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
      "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the "
@@ -1224,31 +1252,57 @@ TAGGING_API_PERMISSIONS = {"operations": [
 
 def test_each_tagging_api_write_needs_on_each_entry_the_owning_service_s_action_chosen_by_its_resource_type():
     # "you must also have the tagging permission defined by the service that created the resource"
-    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS) == {"tag": {
-        "TagResources": [{"byResourceType": "tag"}], "UntagResources": [{"byResourceType": "untag"}]}}
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {"tag": TAGGING_ROWS}
     assert r.tagging_api_per_entry([TAGGING_API], None) == {}
-    unlisted = service("tag", {"GetResources": ["tag:GetResources"]}, ["GetResources"])
-    assert r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS) == {}
-    reworded = copy.deepcopy(TAGGING_API_PERMISSIONS)
-    reworded["operations"][0]["sentence"] = "You also need the owning service's permission."
-    assert r.tagging_api_per_entry([TAGGING_API], reworded) == {"tag": {
-        "UntagResources": [{"byResourceType": "untag"}]}}
+    unlisted = tagging_service("tag", {"GetResources": ["tag:GetResources"]})
+    assert r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {}
+
+
+def test_a_tagging_api_write_has_a_row_where_the_reference_links_it_to_the_action_its_page_gives():
+    # `AuthorizedActions` links the two, whatever the action is called.
+    renamed = copy.deepcopy(TAGGING_API_PERMISSIONS)
+    renamed["operations"][0]["action"] = "tag:WriteTags"
+    reference = tagging_service("tag", {"TagResources": ["tag:WriteTags"], "UntagResources": ["tag:UntagResources"]})
+    assert r.tagging_api_per_entry([reference], renamed, TAGGING_MODELS) == {"tag": TAGGING_ROWS}
+    untag = {"tag": {"UntagResources": TAGGING_ROWS["UntagResources"]}}
+    assert r.tagging_api_per_entry([TAGGING_API], renamed, TAGGING_MODELS) == untag
+    assert r.tagging_api_per_entry([reference], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == untag
 
 
 def test_a_tagging_api_write_s_row_has_the_namespace_of_the_action_its_page_names():
     renamed = json.loads(json.dumps(TAGGING_API_PERMISSIONS).replace("tag:", "tagging:"))
-    reference = service("tagging", {"TagResources": ["tagging:TagResources"],
-                                    "UntagResources": ["tagging:UntagResources"]}, ["TagResources", "UntagResources"])
-    assert r.tagging_api_per_entry([reference], renamed) == {"tagging": {
-        "TagResources": [{"byResourceType": "tag"}], "UntagResources": [{"byResourceType": "untag"}]}}
-    assert r.tagging_api_per_entry([TAGGING_API], renamed) == {}
+    reference = tagging_service("tagging", {"TagResources": ["tagging:TagResources"],
+                                            "UntagResources": ["tagging:UntagResources"]})
+    assert r.tagging_api_per_entry([reference], renamed, TAGGING_MODELS) == {"tagging": TAGGING_ROWS}
+    assert r.tagging_api_per_entry([TAGGING_API], renamed, TAGGING_MODELS) == {}
 
 
-def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_of_the_tagging_api_table():
+def test_a_tagging_api_write_s_members_are_the_ones_botocores_model_gives_it():
+    models = {"resourcegroupstaggingapi": tagging_model("Arns", "NewTags", "KeysToRemove")}
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, models) == {"tag": {
+        "TagResources": [{"byResourceType": "tag", "resources": "Arns", "tags": "NewTags"}],
+        "UntagResources": [{"byResourceType": "untag", "resources": "Arns", "tagKeys": "KeysToRemove"}]}}
+    # Neither is guessed: a list the failed resources are not keyed as, or no tags, stops the sync.
+    for shape, changed in (("Failed", {"type": "map", "key": {"shape": "TagKey"}, "value": {"shape": "String"}}),
+                           ("TagMap", {"type": "string"})):
+        model = tagging_model()
+        model["shapes"][shape] = changed
+        with pytest.raises(ValueError, match="gives TagResources no one list of resources"):
+            r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, {"resourcegroupstaggingapi": model})
+    unlisted = copy.deepcopy(TAGGING_API)
+    unlisted["Operations"][0]["SDK"] = []
+    with pytest.raises(ValueError, match="not for one"):
+        r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS, TAGGING_MODELS)
+
+
+def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_and_the_members_it_is_read_with():
     vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     baseline = r.validate(vendored, [])
     assert not any(problem.startswith("perEntry tag:") for problem in baseline)
-    for malformed in ({"byResourceType": "both"}, {"byResourceType": "tag", "action": "tag:TagResources"}):
+    row = TAGGING_ROWS["TagResources"][0]
+    for malformed in ({**row, "byResourceType": "both"}, {**row, "action": "tag:TagResources"},
+                      {"byResourceType": "tag"}, {**row, "tagKeys": "TagKeys"}, {**row, "resources": "Resource ARNs"},
+                      {"byResourceType": "tag", "resources": "ResourceARNList"}):
         edited = copy.deepcopy(vendored)
         edited["perEntry"]["tag"]["TagResources"] = [malformed]
         assert any("perEntry tag:TagResources chooses its action by resource type" in problem
@@ -1257,8 +1311,7 @@ def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_of_t
 
 def test_the_vendored_table_gives_each_tagging_api_write_its_per_entry_row():
     vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
-    assert vendored["perEntry"]["tag"] == {"TagResources": [{"byResourceType": "tag"}],
-                                           "UntagResources": [{"byResourceType": "untag"}]}
+    assert vendored["perEntry"]["tag"] == TAGGING_ROWS
 
 
 RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",

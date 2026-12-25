@@ -23,7 +23,9 @@ type ("Amazon EC2 instance"), which give the IAM namespace and resource type the
 Reference document of the namespace of the action the same sentence names: the document must name the service so
 (`ServiceName`, "EC2"), and the type is the one of the action's resource types the last word names, in any case. A page
 naming a resource otherwise, wording either sentence otherwise, or giving an action of another service than its
-resource's is refused, so a reworded page fails rather than giving permissions. Nothing in the output is written by
+resource's is refused, so a reworded page fails rather than giving permissions. The permission a page gives as the
+operation's own is one the Service Reference links the operation to (`AuthorizedActions` of its `Operations`), in the
+document of that permission's namespace, and is refused otherwise. Nothing in the output is written by
 hand. The authorized-actions generator reads the first sentence to give each operation an action on each entry chosen
 by the entry's resource type (`perEntry`, `byResourceType`), and the tagging API actions generator reads the rest: the
 example as a check of what it generates, and each note as an action the entry of the type it names may not leave out.
@@ -111,18 +113,29 @@ def read_operation(operation: str, page: str, document_of) -> dict:
     Reference document of its action's namespace, which `document_of` reads as JSON text by namespace."""
     url = API_PAGE.format(operation=operation)
     parsed = _parse_operation(operation, page)
-    example, also = parsed["example"], parsed["also"]
+    own, example, also = parsed["action"], parsed["example"], parsed["also"]
+    if own not in authorized_actions(json.loads(document_of(own.split(":", 1)[0])), operation):
+        raise ValueError(f"{url} gives {own} as {operation}'s own permission, which the Service Reference does not "
+                         f"list among the actions {operation} is authorized by")
 
     def place(words: str, action: str) -> tuple[str, str]:
         return resource(words, action, json.loads(document_of(action.split(":", 1)[0])), url)
 
     namespace, kind = place(example["resource"], example["permissions"][1])
-    return {"operation": operation, "action": parsed["action"], "side": parsed["side"],
+    return {"operation": operation, "action": own, "side": parsed["side"],
             "sentence": parsed["sentence"],
             "example": {"namespace": namespace, "type": kind, "permissions": example["permissions"],
                         "sentence": example["sentence"]},
             "also": [dict(zip(("namespace", "type"), place(each["resource"], each["action"])), action=each["action"],
                           sentence=each["sentence"]) for each in also]}
+
+
+def authorized_actions(document: dict, operation: str) -> set[str]:
+    """The actions the Service Reference `document` links the operation to (`AuthorizedActions`), as the
+    authorized-actions generator reads them; none for an operation it does not list."""
+    from regen_iam_authorized_actions import _authorized_actions
+    return {f"{service}:{name}" for listed in document.get("Operations") or [] if listed.get("Name") == operation
+            for service, name in _authorized_actions(document.get("Name"), listed)}
 
 
 def _parse_operation(operation: str, page: str) -> dict:
@@ -131,7 +144,7 @@ def _parse_operation(operation: str, page: str) -> dict:
     lines = blocks(page, url)
     sentences = [sentence for line in lines for sentence in SENTENCE_END_RE.split(line)]
     minimum = [found for found in map(MINIMUM_RE.match, sentences) if found]
-    if len(minimum) != 1 or minimum[0].group("own").split(":", 1)[1] != operation:
+    if len(minimum) != 1:
         raise ValueError(f"{url} no longer says in one sentence what {operation}'s own permission needs beside it: its "
                          f"wording changed")
     own = minimum[0].group("own")
@@ -175,15 +188,15 @@ def own_namespace(permissions: dict) -> str:
 
 
 def _namespaces(page: str, operation: str) -> set[str]:
-    """The namespaces of the actions the operation's page names beside its own."""
+    """The namespaces of the actions the operation's page names, its own among them."""
     parsed = _parse_operation(operation, page)
-    return {action.split(":", 1)[0] for action in [parsed["example"]["permissions"][1],
+    return {action.split(":", 1)[0] for action in [*parsed["example"]["permissions"],
                                                    *(each["action"] for each in parsed["also"])]}
 
 
 def read_all(fetch) -> dict[str, str]:
-    """Each operation's API reference page, and the Service Reference document of each namespace an action they name
-    beside the operation's own is of, by URL."""
+    """Each operation's API reference page, and the Service Reference document of each namespace an action they name is
+    of, by URL."""
     pages = {url: fetch(url) for url in SOURCES}
     namespaces = sorted({namespace for operation in OPERATIONS
                          for namespace in _namespaces(pages[API_PAGE.format(operation=operation)], operation)})

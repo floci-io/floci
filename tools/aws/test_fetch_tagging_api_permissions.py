@@ -41,6 +41,13 @@ def untag_page(**changes) -> str:
                    "action": "ec2:DeleteTags", "gerund": "untagging", "also": GLUE_ALSO, **changes})
 
 
+def tagging_api(authorized: dict[str, str]) -> str:
+    """The tagging API's Service Reference document, linking each operation to the action authorizing it."""
+    return json.dumps({"Name": "tag", "Operations": [
+        {"Name": operation, "AuthorizedActions": [dict(zip(("Service", "Name"), action.split(":")))]}
+        for operation, action in authorized.items()]})
+
+
 def reference(service: str, actions: dict[str, list[str]]) -> str:
     """A Service Reference document naming its service and listing each action with its resource types."""
     return json.dumps({"ServiceName": service,
@@ -48,7 +55,8 @@ def reference(service: str, actions: dict[str, list[str]]) -> str:
                                    for name, kinds in actions.items()]})
 
 
-DOCUMENTS = {"ec2": reference("EC2", {"CreateTags": ["image", "instance"], "DeleteTags": ["instance", "volume"]}),
+DOCUMENTS = {"tag": tagging_api({"TagResources": "tag:TagResources", "UntagResources": "tag:UntagResources"}),
+             "ec2": reference("EC2", {"CreateTags": ["image", "instance"], "DeleteTags": ["instance", "volume"]}),
              "s3": reference("S3", {"GetBucketTagging": ["bucket"], "PutBucketTagging": ["bucket"]}),
              "glue": reference("Glue", {"GetConnection": ["catalog", "connection"]})}
 PAGES = {TAG_URL: page(), UNTAG_URL: untag_page(),
@@ -94,6 +102,20 @@ def test_each_operation_s_sentences_are_copied_as_they_stand_with_the_resources_
 def test_a_reworded_page_is_refused(changed, problem):
     with pytest.raises(ValueError, match=problem):
         f.read_operation("TagResources", page(**changed), DOCUMENTS.__getitem__)
+
+
+def test_a_page_s_own_permission_is_the_one_the_service_reference_links_its_operation_to():
+    """`AuthorizedActions` says it, whatever the action is called: one named otherwise than its operation is read, and
+    one the reference does not link to the operation is refused though it has the operation's name."""
+    renamed = page(minimum=MINIMUM.format(operation="WriteTags", what="tagging", verb="tag").replace(
+        "WriteTags</code>\n  operation", "TagResources</code>\n  operation")).replace(
+        "<p><code class=\"code\">tag:TagResources", "<p><code class=\"code\">tag:WriteTags")
+    documents = {**DOCUMENTS, "tag": tagging_api({"TagResources": "tag:WriteTags"})}
+    assert f.read_operation("TagResources", renamed, documents.__getitem__)["action"] == "tag:WriteTags"
+    for page_text, tag in ((renamed, DOCUMENTS["tag"]), (page(), documents["tag"]),
+                           (page(), tagging_api({"UntagResources": "tag:TagResources"}))):
+        with pytest.raises(ValueError, match="does not list among the actions TagResources is authorized by"):
+            f.read_operation("TagResources", page_text, {**DOCUMENTS, "tag": tag}.__getitem__)
 
 
 def test_a_resource_s_namespace_and_type_come_from_the_service_reference_of_the_action_beside_it():
