@@ -49,6 +49,9 @@ public class SecretsManagerJsonHandler {
     private static final String SORT_BY_CREATED_DATE = "created-date";
     private static final List<String> SORT_BY_VALUES =
             List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
+    /** The Valid Values of Filter.Key in the AWS Filter reference, which both filtered actions share. */
+    private static final List<String> FILTER_KEYS =
+            List.of("description", "name", "tag-key", "tag-value", "primary-region", "owning-service", "all");
 
     private final SecretsManagerService service;
     private final ObjectMapper objectMapper;
@@ -549,6 +552,10 @@ public class SecretsManagerJsonHandler {
         if (filtersNode.isArray()) {
             for (JsonNode f : filtersNode) {
                 String key = JsonNodes.asText(f.path("Key"));
+                if (!FILTER_KEYS.contains(key)) {
+                    throw new AwsException("InvalidParameterException",
+                            "Invalid filter key, must be one of " + String.join(" | ", FILTER_KEYS), 400);
+                }
                 List<String> filterValues = new ArrayList<>();
                 f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));
                 filters.add(new SecretsManagerService.Filter(key, filterValues));

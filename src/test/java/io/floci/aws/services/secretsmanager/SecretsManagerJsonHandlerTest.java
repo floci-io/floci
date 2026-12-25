@@ -415,6 +415,23 @@ class SecretsManagerJsonHandlerTest {
         assertThat(handler.handle("ListSecrets", req, REGION).getStatus(), is(400));
     }
 
+    /**
+     * The Filter reference constrains a filter key to "description | name | tag-key | tag-value |
+     * primary-region | owning-service | all", and ListSecrets answers an invalid parameter name or value
+     * with InvalidParameterException, the way this handler already answers a MaxResults out of range or an
+     * unknown SortBy. An unlisted key used to match nothing instead, so a caller filtering on
+     * {@code rotation-status} was told the account holds no secrets rather than that the key is wrong.
+     */
+    @Test
+    void listSecretsRejectsAFilterKeyOutsideTheDocumentedSet() {
+        createSecret("secret-1");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().put("Key", "rotation-status").putArray("Values").add("true");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+    }
+
     @Test
     void batchGetSecretValue() {
         ObjectNode createReq1 = MAPPER.createObjectNode();
@@ -453,6 +470,20 @@ class SecretsManagerJsonHandlerTest {
         Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
         assertThat(response.getStatus(), is(400));
         assertThat(((AwsErrorResponse) response.getEntity()).message(), containsString("You cannot specify both SecretIdList and Filters"));
+    }
+
+    /**
+     * BatchGetSecretValue takes the Filter type ListSecrets takes and documents the same
+     * InvalidParameterException, and the key is checked in the parser both actions share. The plural
+     * spelling is what a caller reaches for first, so it is what a silent empty page hides.
+     */
+    @Test
+    void batchGetSecretValueRejectsAFilterKeyOutsideTheDocumentedSet() {
+        ObjectNode batchReq = MAPPER.createObjectNode();
+        batchReq.putArray("Filters").addObject().put("Key", "tag-keys").putArray("Values").add("Env");
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchGetSecretValue", batchReq, REGION));
+        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
     }
 
     @Test
