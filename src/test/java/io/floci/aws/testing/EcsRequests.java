@@ -38,6 +38,11 @@ public final class EcsRequests {
         return name;
     }
 
+    /** The ARN of the cluster {@code name}. */
+    public static String clusterArn(String account, String region, String name) {
+        return "arn:aws:ecs:" + region + ":" + account + ":cluster/" + name;
+    }
+
     /** Registers a revision of {@code family} with one container, which {@code cleanup} deletes; returns its ARN. */
     public static String taskDefinition(PartitionCleanup cleanup, String authorization, String family) {
         String arn = ecs(authorization, "RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",

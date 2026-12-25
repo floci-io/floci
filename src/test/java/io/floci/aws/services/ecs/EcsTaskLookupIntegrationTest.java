@@ -47,7 +47,7 @@ class EcsTaskLookupIntegrationTest {
         String task = run(owner, cluster);
 
         for (String reference : List.of(id(task), task)) {
-            for (String named : List.of(cluster, clusterArn(owner, cluster))) {
+            for (String named : List.of(cluster, EcsRequests.clusterArn(ACCOUNT, REGION, cluster))) {
                 owner.call("DescribeTasks", Map.of("cluster", named, "tasks", List.of(reference))).statusCode(200)
                         .body("tasks.taskArn", contains(task)).body("failures", empty());
                 owner.call("UpdateTaskProtection", Map.of("cluster", named, "tasks", List.of(reference),
@@ -114,8 +114,8 @@ class EcsTaskLookupIntegrationTest {
             missed(other, cluster, id(task));
             missing(other.call("DescribeTasks", Map.of("cluster", cluster, "tasks", List.of(task))), task);
             refused(other, cluster, task, caller.getValue());
-            invalid(other.call("DescribeTasks",
-                    Map.of("cluster", clusterArn(owner, cluster), "tasks", List.of(id(task)))), caller.getValue());
+            invalid(other.call("DescribeTasks", Map.of("cluster", EcsRequests.clusterArn(ACCOUNT, REGION, cluster),
+                    "tasks", List.of(id(task)))), caller.getValue());
         }
         untouched(cluster, task);
     }
@@ -197,10 +197,6 @@ class EcsTaskLookupIntegrationTest {
 
     private static String id(String arn) {
         return arn.substring(arn.lastIndexOf('/') + 1);
-    }
-
-    private static String clusterArn(Caller caller, String name) {
-        return "arn:aws:ecs:" + caller.region + ":" + caller.account + ":cluster/" + name;
     }
 
     private record Caller(String account, String region) {

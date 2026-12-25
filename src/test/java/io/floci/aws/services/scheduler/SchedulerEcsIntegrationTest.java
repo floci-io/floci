@@ -133,7 +133,7 @@ class SchedulerEcsIntegrationTest {
         String scheduleName = uniqueName("ecs-account");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         requestEcsSchedule(given().header("Authorization", auth(owner, REGION, "scheduler")), scheduleName, fireAt,
-                clusterArn(account, cluster), taskDefinitionArn, null, null).statusCode(200);
+                EcsRequests.clusterArn(account, REGION, cluster), taskDefinitionArn, null, null).statusCode(200);
         cleanup.register(() -> RequestScopes.runAs(owner, REGION,
                 () -> schedulerService.deleteSchedule(scheduleName, null, REGION)));
         RequestScopes.callAs(owner, REGION, () -> harness.dispatcherFor(scheduleName)).tick(fireAt);
@@ -154,8 +154,8 @@ class SchedulerEcsIntegrationTest {
 
     private void createEcsSchedule(String name, Instant fireAt, String cluster, String taskDefinitionArn,
                                    String group, String input) {
-        requestEcsSchedule(given(), name, fireAt, clusterArn(DEFAULT_ACCOUNT, cluster), taskDefinitionArn, group,
-                input).statusCode(200);
+        requestEcsSchedule(given(), name, fireAt, EcsRequests.clusterArn(DEFAULT_ACCOUNT, REGION, cluster),
+                taskDefinitionArn, group, input).statusCode(200);
         harness.trackSchedule(name);
     }
 
@@ -188,9 +188,5 @@ class SchedulerEcsIntegrationTest {
         cleanup.register(() -> EcsRequests.ecs(DEFAULT_ECS, "StopTask", Map.of("cluster", cluster, "task", task)));
         return EcsRequests.ecs(DEFAULT_ECS, "DescribeTasks", Map.of("cluster", cluster, "tasks", List.of(task)))
                 .statusCode(200).body("tasks[0].startedBy", equalTo(startedBy));
-    }
-
-    private static String clusterArn(String account, String cluster) {
-        return "arn:aws:ecs:" + REGION + ":" + account + ":cluster/" + cluster;
     }
 }
