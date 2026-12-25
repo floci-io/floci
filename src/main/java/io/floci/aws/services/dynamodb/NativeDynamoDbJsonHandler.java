@@ -822,6 +822,7 @@ public class NativeDynamoDbJsonHandler {
         }
         // The request holds these members.
         return deepest + 1 >= OLDER_VALIDATOR_DEPTH
+                || legacyMembers.stream().flatMap(member -> request.path(member).valueStream()).anyMatch(JsonNode::isNull)
                 || needsOlderValidator(request.get("ExpressionAttributeNames"), request.get("ExpressionAttributeValues"),
                         values.stream());
     }
@@ -927,6 +928,7 @@ public class NativeDynamoDbJsonHandler {
             validationErrors.add(SmithyValidationErrors.notNull("item"));
         }
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
+        addOlderComparisonOperatorErrors(request, validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);
         addIfPresent(validationErrors, returnItemCollectionMetricsError(request));
         if ("Key".equals(target) && !request.hasNonNull(target)) {
@@ -955,20 +957,21 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get(target));
         requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
+        DynamoDbLegacyWriteEntries.requireValidOlderExpected(request.path("Expected"));
+        requireValidConditionalOperator(request, "Expected");
     }
 
-    private static final List<String> OLDER_COMPARISON_OPERATORS = List.of("IN", "NULL", "BETWEEN", "LT",
-            "NOT_CONTAINS", "EQ", "GT", "NOT_NULL", "NE", "LE", "BEGINS_WITH", "GE", "CONTAINS");
-    private static final List<String> OLDER_UPDATE_ACTIONS = List.of("ADD", "DELETE", "PUT");
+    private static void addOlderComparisonOperatorErrors(JsonNode request, List<String> validationErrors) {
+        inReadOrder(request.path("Expected")).forEach((name, condition) -> addOlderEnumError(condition,
+                "ComparisonOperator", "expected." + name + ".member.comparisonOperator",
+                DynamoDbLegacyWriteEntries.COMPARISON_OPERATORS, validationErrors));
+    }
 
     // The older validator lists the members in this order and reports the first 10 errors.
     private void requireValidOlderUpdate(JsonNode request, String region) {
         dynamoDbService.requireTableCallAccount(textOrNull(request, "TableName"));
         List<String> validationErrors = new ArrayList<>();
-        inReadOrder(request.path("Expected")).forEach((name, condition) -> addOlderEnumError(condition,
-                "ComparisonOperator", "expected." + name + ".member.comparisonOperator", OLDER_COMPARISON_OPERATORS,
-                validationErrors));
+        addOlderComparisonOperatorErrors(request, validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);
         String tableName = textOrNull(request, "TableName");
         if (tableName == null) {
@@ -981,7 +984,7 @@ public class NativeDynamoDbJsonHandler {
                 validationErrors);
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         inReadOrder(request.path("AttributeUpdates")).forEach((name, update) -> addOlderEnumError(update, "Action",
-                "attributeUpdates." + name + ".member.action", OLDER_UPDATE_ACTIONS, validationErrors));
+                "attributeUpdates." + name + ".member.action", DynamoDbLegacyWriteEntries.UPDATE_ACTIONS, validationErrors));
         addIfPresent(validationErrors, returnItemCollectionMetricsError(request));
         if (!request.hasNonNull("Key")) {
             validationErrors.add(SmithyValidationErrors.notNull("key"));
@@ -998,13 +1001,11 @@ public class NativeDynamoDbJsonHandler {
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), usesExpressions,
                 "UpdateExpression and ConditionExpression are null");
         DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get("Key"));
-        ObjectNode updateValues = objectMapper.createObjectNode();
-        request.path("AttributeUpdates").properties().stream().filter(update -> update.getValue().has("Value"))
-                .forEach(update -> updateValues.set(update.getKey(), update.getValue().get("Value")));
-        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(updateValues);
+        DynamoDbLegacyWriteEntries.requireValidOlderAttributeUpdates(request.path("AttributeUpdates"));
         requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
+        DynamoDbLegacyWriteEntries.requireValidOlderExpected(request.path("Expected"));
+        requireValidConditionalOperator(request, "Expected");
     }
 
     // DynamoDB walks a map in the order of a Java HashMap that starts with one bucket.
@@ -1030,7 +1031,14 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
+    // DynamoDB refuses bad Base64 while it reads the request.
+    private static void readLegacyEntries(JsonNode request, List<String> members) {
+        attributeValues(request, List.of(), members).forEach(DynamoDbAttributeValueValidator::requireBase64);
+        members.forEach(member -> DynamoDbLegacyWriteEntries.dropNullMembers(request.path(member)));
+    }
+
     private Response handlePutItem(JsonNode request, String region) {
+        readLegacyEntries(request, List.of("Expected"));
         if (switchToOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Item", region);
         }
@@ -1054,8 +1062,8 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
         requireValidConditionMembers(request, conditionExpression, exprAttrNames, exprAttrValues);
 
-        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, item, false, expected,
-                conditionalOperator, returnValuesOnConditionCheckFailure);
+        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expected, conditionalOperator,
+                returnValuesOnConditionCheckFailure);
         JsonNode previousItem = writeItem(tableName, region, item, () -> dynamoDbService.putItem(tableName,
                 DynamoDbMapOrder.sortedItem(item), conditionExpression, exprAttrNames, exprAttrValues, region,
                 returnValuesOnConditionCheckFailure, expectedCheck));
@@ -1081,7 +1089,7 @@ public class NativeDynamoDbJsonHandler {
             }
             requireValidConditionalOperator(request, "Expected");
             requireNonEmptyExpression(conditionExpression, "ConditionExpression");
-            DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(request.get("Expected")), false);
+            DynamoDbLegacyWriteEntries.requireValidExpected(request.path("Expected"));
             DynamoDbExpressionSize.checkWrite(conditionExpression, "ConditionExpression");
             ExpressionEvaluator.validateSyntax(conditionExpression, "ConditionExpression");
             ExpressionEvaluator.validateSemantics(conditionExpression, "ConditionExpression",
@@ -1171,6 +1179,7 @@ public class NativeDynamoDbJsonHandler {
             Set.of("NONE", "ALL_OLD", "ALL_NEW", "UPDATED_OLD", "UPDATED_NEW");
 
     private Response handleDeleteItem(JsonNode request, String region) {
+        readLegacyEntries(request, List.of("Expected"));
         if (switchToOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Key", region);
         }
@@ -1192,8 +1201,8 @@ public class NativeDynamoDbJsonHandler {
 
         String condOpDel = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
-        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, key, true, expectedDel,
-                condOpDel, returnValuesOnConditionCheckFailure);
+        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expectedDel, condOpDel,
+                returnValuesOnConditionCheckFailure);
         JsonNode oldItem = writeItem(tableName, region, key, () -> dynamoDbService.deleteItem(tableName, key,
                 conditionExpression, exprAttrNames, exprAttrValues, region, returnValuesOnConditionCheckFailure,
                 expectedCheck));
@@ -1208,6 +1217,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleUpdateItem(JsonNode request, String region) {
+        readLegacyEntries(request, List.of("Expected", "AttributeUpdates"));
         if (switchToOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
                 List.of("Expected", "AttributeUpdates"))) {
             requireValidOlderUpdate(request, region);
@@ -1253,20 +1263,15 @@ public class NativeDynamoDbJsonHandler {
         }
         DynamoDbExpressionSize.checkWrite(updateExpression, "UpdateExpression");
         DynamoDbExpressionSize.checkWrite(conditionExpression, "ConditionExpression");
-        ObjectNode attributeUpdateValues = legacyValues(attributeUpdates);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(attributeUpdateValues);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(
-                legacyValues(request.has("Expected") ? request.get("Expected") : null), true);
-
         JsonNode updateData = attributeUpdates.isMissingNode() ? null : attributeUpdates;
         JsonNode expectedUpd = request.has("Expected") ? request.get("Expected") : null;
         String conditionalOperatorUpd = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
 
-        requireReadableValues(attributeUpdateValues, VALIDATION_ENVELOPE);
-
         try {
+            DynamoDbLegacyWriteEntries.requireValidAttributeUpdates(attributeUpdates);
             requireValidConditionalOperator(request, "Expected");
+            DynamoDbLegacyWriteEntries.requireValidExpected(request.path("Expected"));
             ExpressionEvaluator.validateSyntax(conditionExpression, "ConditionExpression");
 
             // DynamoDB checks the condition in full before it parses the update.
@@ -1291,10 +1296,9 @@ public class NativeDynamoDbJsonHandler {
         if (exprAttrValues != null) {
             exprAttrValues.forEach(DynamoDbAttributeValueValidator::validate);
         }
-        attributeUpdateValues.forEach(DynamoDbAttributeValueValidator::validate);
 
-        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, key, true, expectedUpd,
-                conditionalOperatorUpd, returnValuesOnConditionCheckFailure);
+        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expectedUpd, conditionalOperatorUpd,
+                returnValuesOnConditionCheckFailure);
         DynamoDbService.UpdateResult result = writeItem(tableName, region, key, () -> dynamoDbService.updateItem(
                 tableName, key, DynamoDbMapOrder.sortedAttributeUpdates(updateData), updateExpression,
                 exprAttrNames, DynamoDbMapOrder.sortedItem(exprAttrValues), returnValues, conditionExpression, region,
@@ -1317,21 +1321,12 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    /**
-     * Validates a legacy Expected map and returns its evaluation, for the service to run against
-     * the stored item under the item's lock, or null when the request has no Expected. The table
-     * and the key are checked first, so their errors take precedence over the map's.
-     */
-    private Consumer<JsonNode> legacyExpectedCheck(String tableName, String region, JsonNode keyOrItem,
-                                                   boolean isKeyArg, JsonNode expected,
-                                                   String conditionalOperator,
+    /** The evaluation of Expected, for the service to run against the stored item under the item's lock. */
+    private Consumer<JsonNode> legacyExpectedCheck(JsonNode expected, String conditionalOperator,
                                                    String returnValuesOnConditionCheckFailure) {
         if (expected == null) {
             return null;
         }
-        dynamoDbService.requireItemCallKey(tableName, keyOrItem, isKeyArg, region);
-        validateLegacyExpected(expected);
-        requireReadableValues(legacyValues(expected), VALIDATION_ENVELOPE);
         return existing -> evaluateLegacyExpected(existing, expected, conditionalOperator,
                 returnValuesOnConditionCheckFailure);
     }
@@ -1361,88 +1356,6 @@ public class NativeDynamoDbJsonHandler {
             throw new ConditionalCheckFailedException(
                     "ALL_OLD".equals(returnValuesOnConditionCheckFailure) ? existing : null, existing);
         }
-    }
-
-    /**
-     * Validates every entry of a legacy Expected map before any condition is evaluated.
-     * The rules and their precedence mirror ExpectedAttributeValue:
-     * <ul>
-     *   <li>{@code AttributeValueList} is only meaningful alongside a {@code ComparisonOperator}.</li>
-     *   <li>{@code Exists} cannot be combined with a {@code ComparisonOperator}: they are
-     *       alternative forms.</li>
-     *   <li>Without a {@code ComparisonOperator}, a {@code Value} is required unless
-     *       {@code Exists: false} asks for plain absence.</li>
-     *   <li>{@code Exists: false} forbids a {@code Value}: an attribute cannot be expected to
-     *       hold a value while also being expected to be absent.</li>
-     *   <li>A comparison accepts either {@code Value} or {@code AttributeValueList}, but
-     *       never both, and must have the operator's required number of operands.</li>
-     * </ul>
-     * DynamoDB reports only the first offending entry, so validation stops at the first error.
-     */
-    private void validateLegacyExpected(JsonNode expected) {
-        Iterator<Map.Entry<String, JsonNode>> fields = expected.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> entry = fields.next();
-            String attrName = entry.getKey();
-            JsonNode condition = entry.getValue();
-            boolean hasComparisonOperator = condition.has("ComparisonOperator");
-            boolean hasExists = condition.has("Exists");
-            boolean hasValue = condition.has("Value");
-
-            if (condition.has("AttributeValueList") && !hasComparisonOperator) {
-                throw legacyExpectedValidationError(
-                        "AttributeValueList can only be used with a ComparisonOperator for Attribute: " + attrName);
-            }
-            if (hasExists && hasComparisonOperator) {
-                throw legacyExpectedValidationError(
-                        "Exists and ComparisonOperator cannot be used together for Attribute: " + attrName);
-            }
-            boolean expectsValue = !hasExists || JsonNodes.asBoolean(condition.get("Exists"), false);
-            if (!hasComparisonOperator && expectsValue && !hasValue) {
-                throw legacyExpectedValidationError("Value must be provided when Exists is "
-                        + (hasExists ? "true" : "null") + " for Attribute: " + attrName);
-            }
-            if (!expectsValue && hasValue) {
-                throw legacyExpectedValidationError(
-                        "Value cannot be used when Exists is false for Attribute: " + attrName);
-            }
-            if (hasValue && condition.has("AttributeValueList")) {
-                throw legacyExpectedValidationError(
-                        "Value and AttributeValueList cannot be used together for Attribute: " + attrName);
-            }
-            if (hasComparisonOperator) {
-                validateLegacyComparisonOperands(attrName, condition, hasValue, this::legacyExpectedValidationError);
-            }
-        }
-    }
-
-    private void validateLegacyComparisonOperands(String attrName, JsonNode condition, boolean hasValue,
-            Function<String, AwsException> invalid) {
-        String operator = JsonNodes.asText(condition.get("ComparisonOperator"));
-        int required = switch (operator) {
-            case "NULL", "NOT_NULL" -> 0;
-            case "EQ", "NE", "LE", "LT", "GE", "GT", "CONTAINS", "NOT_CONTAINS", "BEGINS_WITH" -> 1;
-            case "BETWEEN" -> 2;
-            case "IN" -> -1;
-            default -> throw invalid.apply("Invalid comparison operator");
-        };
-        boolean hasList = condition.has("AttributeValueList");
-        if (required != 0 && !hasValue && !hasList) {
-            throw invalid.apply(
-                    "Value or AttributeValueList must be used with ComparisonOperator: "
-                            + operator + " for Attribute: " + attrName);
-        }
-        // AWS accepts ComparisonOperator + Value as a single operand, including IN.
-        int count = hasValue ? 1 : hasList ? condition.get("AttributeValueList").size() : 0;
-        if (required == -1 ? count == 0 : count != required) {
-            throw invalid.apply(
-                    "Invalid number of argument(s) for the " + operator + " ComparisonOperator");
-        }
-    }
-
-    private AwsException legacyExpectedValidationError(String detail) {
-        return SmithyValidationErrors.validationException(
-                "One or more parameter values were invalid: " + detail);
     }
 
     /**
@@ -1624,17 +1537,20 @@ public class NativeDynamoDbJsonHandler {
         // Every operator is checked against the enum before any operand count.
         filter.properties().forEach(entry -> {
             String operator = textOrNull(entry.getValue(), "ComparisonOperator");
-            if (operator != null && !OLDER_COMPARISON_OPERATORS.contains(operator)) {
+            if (operator != null && !DynamoDbLegacyWriteEntries.COMPARISON_OPERATORS.contains(operator)) {
                 throw new AwsException("ValidationException", SmithyValidationErrors.notInEnum(operator,
-                        member + "." + entry.getKey() + ".member.comparisonOperator", OLDER_COMPARISON_OPERATORS), 400);
+                        member + "." + entry.getKey() + ".member.comparisonOperator",
+                        DynamoDbLegacyWriteEntries.COMPARISON_OPERATORS), 400);
             }
         });
         filter.properties().forEach(entry -> {
             if (entry.getValue().has("ComparisonOperator")) {
                 // Filters have no Value member, so only AttributeValueList counts.
-                validateLegacyComparisonOperands(entry.getKey(), entry.getValue(), false,
-                        detail -> new AwsException("ValidationException",
-                                "One or more parameter values were invalid: " + detail, 400));
+                String operator = JsonNodes.asText(entry.getValue().get("ComparisonOperator"));
+                DynamoDbLegacyWriteEntries.requireOperands(entry.getKey(), operator,
+                        entry.getValue().has("AttributeValueList"));
+                DynamoDbLegacyWriteEntries.requireOperandCount(operator,
+                        entry.getValue().path("AttributeValueList").size());
             }
         });
     }

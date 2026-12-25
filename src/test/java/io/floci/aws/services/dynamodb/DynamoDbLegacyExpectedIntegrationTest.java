@@ -34,6 +34,8 @@ class DynamoDbLegacyExpectedIntegrationTest {
     private static final int REPEATS = 3;
     private static final int WRITERS = 16;
     private static final int ROUNDS = 5;
+    private static final String VALUE_MISSING = "1 validation error detected: One or more parameter values were "
+            + "invalid: Value must be provided when Exists is null for Attribute: version";
 
     private String table;
 
@@ -129,38 +131,35 @@ class DynamoDbLegacyExpectedIntegrationTest {
     }
 
     @Test
-    void updateAndDelete_malformedKeyAndInvalidExpected_reportTheKeyError() {
+    void updateAndDelete_malformedKeyAndInvalidExpected_reportTheExpectedError() {
         ddb("UpdateItem", """
                 {"TableName":"%s","Key":{"other":{"S":"a"}},
                  "AttributeUpdates":{"version":{"Action":"PUT","Value":{"N":"1"}}},
                  "Expected":{"version":{}}}
                 """.formatted(table)).statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("The provided key element does not match the schema"));
+                .body("message", equalTo(VALUE_MISSING));
         ddb("DeleteItem", """
                 {"TableName":"%s","Key":{"other":{"S":"a"}},"Expected":{"version":{}}}
                 """.formatted(table)).statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("The provided key element does not match the schema"));
+                .body("message", equalTo(VALUE_MISSING));
     }
 
     @Test
-    void putItem_itemWithoutItsKey_reportsTheItemKeyErrorWithAnyReturnValuesOrExpected() {
-        for (String extra : List.of("", ",\"ReturnValues\":\"ALL_OLD\"", ",\"Expected\":{\"version\":{}}")) {
+    void putItem_itemWithoutItsKey_reportsTheItemKeyErrorAfterTheExpectedError() {
+        for (String extra : List.of("", ",\"ReturnValues\":\"ALL_OLD\"", ",\"Expected\":{\"version\":{\"Exists\":false}}")) {
             ddb("PutItem", """
                     {"TableName":"%s","Item":{"other":{"S":"a"}}%s}
                     """.formatted(table, extra)).statusCode(400)
                     .body("__type", equalTo("ValidationException"))
                     .body("message", equalTo("One of the required keys was not given a value"));
         }
-    }
-
-    @Test
-    void updateItem_invalidExpectedOnAMissingTable_reportsTheMissingTable() {
-        ddb("UpdateItem", """
-                {"TableName":"absent-%s","Key":{"pk":{"S":"a"}},"Expected":{"version":{}}}
-                """.formatted(UUID.randomUUID())).statusCode(400)
-                .body("__type", equalTo("ResourceNotFoundException"));
+        ddb("PutItem", """
+                {"TableName":"%s","Item":{"other":{"S":"a"}},"Expected":{"version":{}}}
+                """.formatted(table)).statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(VALUE_MISSING));
     }
 
     @ParameterizedTest
