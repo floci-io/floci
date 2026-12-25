@@ -219,7 +219,10 @@ class SchedulerIntegrationTest {
         .then()
             .statusCode(200)
             .body("Name", equalTo("default"))
-            .body("State", equalTo("ACTIVE"));
+            .body("State", equalTo("ACTIVE"))
+            .body("$", not(hasKey("Arn")))
+            .body("$", not(hasKey("CreationDate")))
+            .body("$", not(hasKey("LastModificationDate")));
     }
 
     @Test
@@ -242,7 +245,11 @@ class SchedulerIntegrationTest {
             .statusCode(200)
             .body("ScheduleGroups.Name", hasItem("default"))
             .body("ScheduleGroups.Name", hasItem("my-group"))
-            .body("ScheduleGroups.Name", hasItem("tagged-group"));
+            .body("ScheduleGroups.Name", hasItem("tagged-group"))
+            .body("ScheduleGroups.find { it.Name == 'default' }.Arn", endsWith(":schedule-group/default"))
+            .body("ScheduleGroups.find { it.Name == 'default' }", not(hasKey("CreationDate")))
+            .body("ScheduleGroups.find { it.Name == 'default' }", not(hasKey("LastModificationDate")))
+            .body("ScheduleGroups.find { it.Name == 'my-group' }.CreationDate", notNullValue());
     }
 
     @Test

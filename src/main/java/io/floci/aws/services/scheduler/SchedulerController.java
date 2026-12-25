@@ -97,7 +97,12 @@ public class SchedulerController {
                                      @PathParam("name") String name) {
         String region = regionResolver.resolveRegion(headers);
         ScheduleGroup group = schedulerService.getScheduleGroup(name, region);
-        return Response.ok(buildGroupResponse(group)).build();
+        Map<String, Object> response = buildGroupResponse(group);
+        if (SchedulerService.DEFAULT_GROUP.equals(group.getName())) {
+            // AWS lists the default group with its Arn and reads it with none.
+            response.remove("Arn");
+        }
+        return Response.ok(response).build();
     }
 
     // ──────────────────────────── DeleteScheduleGroup ────────────────────────────
@@ -234,10 +239,12 @@ public class SchedulerController {
         response.put("Name", group.getName());
         response.put("Arn", group.getArn());
         response.put("State", group.getState());
-        if (group.getCreationDate() != null) {
+        // AWS gives the default group no dates.
+        boolean dated = !SchedulerService.DEFAULT_GROUP.equals(group.getName());
+        if (dated && group.getCreationDate() != null) {
             response.put("CreationDate", EpochSeconds.fromInstant(group.getCreationDate()));
         }
-        if (group.getLastModificationDate() != null) {
+        if (dated && group.getLastModificationDate() != null) {
             response.put("LastModificationDate", EpochSeconds.fromInstant(group.getLastModificationDate()));
         }
         return response;
