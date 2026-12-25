@@ -1,9 +1,8 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -153,15 +152,14 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** Reads within the limits the handlers' mapper has. */
+    private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
      * "assumeRole": ...}) is not taken for the JSON string that key is.
      */
     private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
-    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The body a request sends, kept by {@link #sentJsonBody}. */
     private static final String SENT_JSON_BODY = "floci.sentJsonBody";
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
@@ -1068,11 +1066,7 @@ final class PassedRoles {
         return passed;
     }
 
-    /**
-     * The request's JSON or CBOR body, read once and kept where the other request readers look for it.
-     * A gzip-encoded body is decompressed first, as {@code AwsJsonCborController} decompresses it before
-     * running the request.
-     */
+    /** The request's JSON or CBOR body, read once and kept where the other request readers look for it. */
     static JsonNode jsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
             return cached;
@@ -1080,7 +1074,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), MAPPER);
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
         }
@@ -1099,30 +1093,11 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.sentEntity(ctx), MAPPER);
         if (node != null) {
             ctx.setProperty(SENT_JSON_BODY, node);
         }
         return node;
-    }
-
-    /** A JSON or CBOR body, decompressed first where gzip-encoded; none for an empty one or one that is neither. */
-    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
-        if (body == null || body.length == 0) {
-            return null;
-        }
-        try {
-            String encoding = ctx.getHeaderString(HttpHeaders.CONTENT_ENCODING);
-            if (encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
-                body = AwsJsonCborController.decodeBody(body);
-            }
-            MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            return (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
-        } catch (JacksonException | AwsException e) {
-            // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
-            LOG.debugv(e, "Request body cannot be read, so it passes no role");
-            return null;
-        }
     }
 
     private static String blankToNull(String value) {

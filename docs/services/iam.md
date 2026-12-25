@@ -2691,6 +2691,11 @@ Policy evaluation follows the standard AWS precedence:
 5. If a permission boundary is present, it must also explicitly allow the request
 6. No matching effective allow results in an implicit deny
 
+A request is decided on what its body names, read as its operation reads the body: as CBOR when it starts as a CBOR
+map, list or tagged item does and as JSON otherwise, whatever its `Content-Type` says, and decompressed only when it is
+gzip and its `Content-Encoding` says so. In JSON, a replacement character (U+FFFD) stands for a sequence that is not
+UTF-8. A body that is no document names nothing: the operation refuses it, or takes it as its payload.
+
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
 requests. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403

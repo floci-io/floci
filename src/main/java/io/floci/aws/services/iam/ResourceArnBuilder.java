@@ -9,7 +9,6 @@ import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
-import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -337,16 +336,11 @@ public class ResourceArnBuilder {
             return null;
         }
         ctx.setEntityStream(new ByteArrayInputStream(body));
-        if (body.length == 0) {
-            return null;
-        }
-        try {
-            JsonNode node = RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), objectMapper);
+        JsonNode node = RequestBodyReader.document(ctx, body, objectMapper);
+        if (node != null) {
             ctx.setProperty("floci.bufferedJsonBody", node);
-            return node;
-        } catch (Exception e) {
-            return null;
         }
+        return node;
     }
 
     /**
