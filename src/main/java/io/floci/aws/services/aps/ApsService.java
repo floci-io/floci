@@ -240,17 +240,18 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
                                                String kmsKeyArn, String clientToken) {
-        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken, () -> () -> { });
+        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken, () -> ApsWorkspaceKeys.Grants.NONE);
     }
 
     /**
      * As above, running {@code created} for a workspace about to be stored, after a retry of an earlier create has been
      * answered and right before the workspace is stored, so it runs once for each workspace and one it refuses stores
-     * nothing: the requests AMP makes to AWS KMS for a workspace's customer managed key, the grant among them. What it
-     * answers undoes what it made, and runs if the workspace cannot be stored.
+     * nothing: the requests AMP makes to AWS KMS for a workspace's customer managed key, the grant among them. The
+     * workspace keeps the grants it answers, whose retirement runs if the workspace cannot be stored.
      */
-    public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
-                                               String kmsKeyArn, String clientToken, Supplier<Runnable> created) {
+    PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
+                                        String kmsKeyArn, String clientToken,
+                                        Supplier<ApsWorkspaceKeys.Grants> created) {
         PrometheusWorkspace workspace = recordWorkspace(region, alias, tags, kmsKeyArn, clientToken, created);
         coverEndpointHost(region);
         return workspace;
@@ -270,7 +271,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
     // ponytail: serialize token claims; use per-token locks if workspace-create throughput matters.
     private synchronized PrometheusWorkspace recordWorkspace(String region, String alias, Map<String, String> tags,
                                                              String kmsKeyArn, String clientToken,
-                                                             Supplier<Runnable> created) {
+                                                             Supplier<ApsWorkspaceKeys.Grants> created) {
         if (clientToken != null) {
             ApsRequestShapes.checkClientToken("CreateWorkspace", clientToken);
         }
@@ -305,10 +306,12 @@ public class ApsService implements TagHandler, StoredResourceArns {
         workspace.setKmsKeyArn(kmsKeyArn);
         workspace.setTags(tags);
 
-        PrometheusWorkspace response = clientToken != null ? copyWorkspace(workspace) : workspace;
-        // Made last, so nothing but the store follows it, and undone if the store fails.
-        Runnable undo = created.get();
+        // Made last, so nothing but the store follows it, and undone if anything after it fails.
+        ApsWorkspaceKeys.Grants grants = created.get();
+        PrometheusWorkspace response;
         try {
+            workspace.setKmsGrantIds(grants.ids().isEmpty() ? null : grants.ids());
+            response = clientToken != null ? copyWorkspace(workspace) : workspace;
             if (clientToken != null) {
                 // One commit keeps the receipt and resource together in snapshots and WAL replay.
                 storage.putAllAtomically(Map.of(key(region, workspaceId), workspace,
@@ -318,7 +321,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         } catch (RuntimeException e) {
             try {
-                undo.run();
+                grants.retire().run();
             } catch (RuntimeException undone) {
                 e.addSuppressed(undone);
             }
@@ -338,6 +341,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         copy.setPrometheusEndpoint(source.getPrometheusEndpoint());
         copy.setCreatedAt(source.getCreatedAt());
         copy.setKmsKeyArn(source.getKmsKeyArn());
+        copy.setKmsGrantIds(source.getKmsGrantIds());
         copy.setTags(source.getTags());
         return copy;
     }

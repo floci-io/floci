@@ -55,7 +55,16 @@ container on AWS's open-source library, and writes its scores and bands back to 
 - `kmsKeyArn` names a customer managed key AWS KMS has to hold as an enabled symmetric encryption
   key, else `CreateWorkspace` answers `ValidationException` with AWS KMS's message. AMP's grant
   on the key is created, as the [IAM](#iam) section describes; the workspace's data is not
-  encrypted with the key.
+  encrypted with the key. While AWS KMS refuses a data key on the key, as for one disabled or
+  scheduled for deletion, the guide says "the workspace data is no longer accessible. New data
+  being sent to the workspace will not be accessible and may be permanently lost": a remote write
+  is answered `200` and dropped, and a query, series, labels or metadata read, as an anomaly
+  detector preview, finds no samples. Once the key is usable again the samples stored before are
+  read again, as the guide says restoring AMP's access to the key does. A revoked grant "can't be
+  recreated, and the data in the workspace is lost permanently": once a grant AMP made is no
+  longer on the key, or the key is deleted, the workspace's samples are deleted in Cortex, and it
+  stays as with a key AMP cannot use. A workspace stored before Floci kept its grants goes by the
+  key alone.
 - A rule groups namespace is **ACTIVE from birth** for the same reason, so the provider's
   create (`CREATING` → `ACTIVE`) and update (`UPDATING` → `ACTIVE`) waiters complete on their
   first poll.
@@ -834,8 +843,11 @@ actions from what the guide documents of them.
 - **Not yet.** Of the three grants the guide says AMP creates on the key, only the one its
   CloudTrail events show is created. The page does not say what becomes of the grants once the
   workspace is deleted, and Floci leaves the grant on the key.
-- **Not yet.** A key disabled or scheduled for deletion after the workspace is created does not
-  stop the workspace's data plane.
+- **Not yet.** A key AMP cannot use stops only the workspace's remote writes and its sample
+  reads: its rules are still evaluated, and its alert manager and anomaly detectors still run, on
+  the samples it holds. What its recording rules write once its data is lost is never read, and
+  is deleted again under the next Cortex Floci starts. A key policy taking AMP's access away,
+  which the guide names with disabling the key, does not stop anything either.
 - **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
   is read when it next starts, not when its sessions are renewed.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for

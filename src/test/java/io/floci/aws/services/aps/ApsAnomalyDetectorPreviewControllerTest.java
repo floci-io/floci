@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -44,13 +45,15 @@ class ApsAnomalyDetectorPreviewControllerTest {
     private final ApsService workspaces = mock(ApsService.class);
     private final CortexSidecarClient cortex = mock(CortexSidecarClient.class);
     private final RcfSidecarClient rcf = mock(RcfSidecarClient.class);
+    private final ApsWorkspaceKeys keys = mock(ApsWorkspaceKeys.class);
     private ApsAnomalyDetectorPreviewController controller;
     private String query;
 
     @BeforeEach
     void setUp() {
         controller = new ApsAnomalyDetectorPreviewController(workspaces, new RegionResolver(REGION, ACCOUNT),
-                new AnomalyDetectorScoring(cortex, rcf, JSON), JSON, () -> query);
+                new AnomalyDetectorScoring(cortex, rcf, JSON), keys, JSON, () -> query);
+        when(keys.readTenant(any(), anyString())).thenAnswer(read -> read.getArgument(1));
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(ID);
         workspace.setArn("arn:aws:aps:" + REGION + ":" + ACCOUNT + ":workspace/" + ID);
@@ -83,6 +86,17 @@ class ApsAnomalyDetectorPreviewControllerTest {
                 result.path(2).path("metric").path("anomaly_detector_preview").asString(),
                 result.path(3).path("metric").path("anomaly_detector_preview").asString()));
         assertEquals("[[1735689720,\"3.5\"]]", JSON.writeValueAsString(result.path(1).path("values")));
+    }
+
+    @Test
+    void aWorkspaceWhoseKeyAmpCannotUseIsPreviewedAsHoldingNoSamples() {
+        answer(200, MATRIX);
+        when(keys.readTenant(any(), anyString())).thenReturn(ApsWorkspaceKeys.UNREADABLE_TENANT);
+
+        controller.post(ID, FORM, body("query=RCF%28max%28y%29%2C4%29&start=1&end=2&step=60"));
+
+        verify(cortex).forward(any(), eq(ApsWorkspaceKeys.UNREADABLE_TENANT), eq("GET"), eq("api/v1/query_range"),
+                eq("query=max%28y%29&start=1&end=2&step=60"), any(), isNull());
     }
 
     @Test
