@@ -514,6 +514,9 @@ public class Route53Controller {
             if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
                 throw new AwsException("InvalidInput", "", 400);
             }
+            if (maxItems <= 0) {
+                throw new AwsException("InvalidInput", "MaxItems must be a positive integer.", 400);
+            }
             List<ResourceRecordSet> fetched =
                     service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;

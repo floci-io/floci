@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.route53.model.ListResourceRecordSetsRespo
 import software.amazon.awssdk.services.route53.model.RRType;
 import software.amazon.awssdk.services.route53.model.ResourceRecord;
 import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
+import software.amazon.awssdk.services.route53.model.Route53Exception;
 
 import java.util.List;
 import java.util.UUID;
@@ -18,6 +19,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -78,6 +80,30 @@ class Route53RecordSetIdentifierPaginationIntegrationTest {
                 assertFalse(third.isTruncated(), "the last page named another page: " + third.nextRecordName());
             } finally {
                 recordSets.reversed().forEach(recordSet -> change(client, zoneId, ChangeAction.DELETE, recordSet));
+                client.deleteHostedZone(request -> request.id(zoneId));
+            }
+        }
+    }
+
+    @Test
+    void aPageSizeThatSelectsNothingIsRefusedInsteadOfPointingAtItsOwnStart() {
+        try (Route53Client client = AwsTestClients.create(Route53Client.builder(), "test", Region.US_EAST_1)) {
+            String zoneName = "page-size-" + UUID.randomUUID() + ".example.test.";
+            String zoneId = client.createHostedZone(request -> request.name(zoneName).callerReference(zoneName))
+                    .hostedZone().id();
+            List<ResourceRecordSet> records = List.of(simple(Y + "." + zoneName, "192.0.2.1"),
+                    simple(Z + "." + zoneName, "192.0.2.2"));
+            records.forEach(recordSet -> change(client, zoneId, ChangeAction.CREATE, recordSet));
+            try {
+                Route53Exception zero = assertThrows(Route53Exception.class, () -> client.listResourceRecordSets(
+                        request -> request.hostedZoneId(zoneId).maxItems("0")));
+                assertEquals("InvalidInput", zero.awsErrorDetails().errorCode());
+
+                Route53Exception negative = assertThrows(Route53Exception.class, () -> client.listResourceRecordSets(
+                        request -> request.hostedZoneId(zoneId).maxItems("-1")));
+                assertEquals("InvalidInput", negative.awsErrorDetails().errorCode());
+            } finally {
+                records.reversed().forEach(recordSet -> change(client, zoneId, ChangeAction.DELETE, recordSet));
                 client.deleteHostedZone(request -> request.id(zoneId));
             }
         }
