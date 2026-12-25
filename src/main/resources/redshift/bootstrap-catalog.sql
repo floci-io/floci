@@ -884,17 +884,15 @@ $$;
 
 GRANT EXECUTE ON FUNCTION floci_internal.delete_ml_models_in_schema(text) TO PUBLIC;
 
-DROP VIEW IF EXISTS pg_catalog.svv_ml_model_info CASCADE;
-
 CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info WITH (security_barrier = true) AS
 SELECT
     current_database()::char(128) AS database_name,
     m.schema_name::char(128) AS schema_name,
     m.user_name::char(128) AS user_name,
     m.model_name::char(128) AS model_name,
-    m.model_state::char(20) AS model_state,
     m.life_cycle::char(20) AS life_cycle,
-    m.is_refreshable::integer AS is_refreshable
+    m.is_refreshable::integer AS is_refreshable,
+    m.model_state::char(20) AS model_state
 FROM floci_internal.ml_models m
 JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
 WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
