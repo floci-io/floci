@@ -119,22 +119,7 @@ class S3AccountPurgeServiceTest {
         assertTrue(writer.join(Duration.ofSeconds(5)));
         AwsException refused = assertInstanceOf(AwsException.class, refusal.get());
         assertEquals("NoSuchBucket", refused.getErrorCode());
-        assertFalse(Files.exists(dataRoot.resolve(".accounts").resolve(CLOSED)));
-    }
-
-    @ParameterizedTest
-    @MethodSource("writes")
-    void aPurgedBucketThatASettingsRequestStoresAgainTakesNoWrite(boolean inMemory, Consumer<S3Service> write) {
-        AccountAwareStorageBackend<Bucket> buckets = accountStore();
-        S3Service s3 = new S3Service(buckets, accountStore(), dataRoot, inMemory);
-        storeAs(CLOSED, s3);
-        Bucket bucket = buckets.getForAccount(CLOSED, BUCKET).orElseThrow();
-
-        s3.purgeAccount(CLOSED);
-        buckets.putForAccount(CLOSED, BUCKET, bucket);
-
-        AwsException refused = assertThrows(AwsException.class, () -> write.accept(s3));
-        assertEquals("NoSuchBucket", refused.getErrorCode());
+        assertTrue(buckets.getForAccount(CLOSED, BUCKET).isEmpty());
         assertFalse(Files.exists(dataRoot.resolve(".accounts").resolve(CLOSED)));
     }
 
@@ -154,7 +139,8 @@ class S3AccountPurgeServiceTest {
         Map<String, Consumer<S3Service>> writes = Map.of(
                 "object", s3 -> s3.putObject(BUCKET, "late", PART, "text/plain", Map.of()),
                 "annotation", s3 -> s3.putObjectAnnotation(BUCKET, CLOSED, "late", null, PART, null, null),
-                "multipart upload", s3 -> s3.initiateMultipartUpload(BUCKET, "late", "text/plain"));
+                "multipart upload", s3 -> s3.initiateMultipartUpload(BUCKET, "late", "text/plain"),
+                "bucket settings", s3 -> s3.putBucketCors(BUCKET, "<CORSConfiguration/>"));
         return writes.entrySet().stream().flatMap(write -> Stream.of(true, false)
                 .map(inMemory -> Arguments.of(inMemory, Named.of(write.getKey(), write.getValue()))));
     }

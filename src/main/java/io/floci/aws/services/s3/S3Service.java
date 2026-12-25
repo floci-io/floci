@@ -747,8 +747,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * Deletes the account's buckets under the locks {@link #deleteBucket} takes: a write under way has stored its
-     * bytes by then, and one that comes later finds no bucket. Each is marked too, because a request changing its
-     * settings may still store it again.
+     * bytes by then, and one that comes later finds no bucket.
      */
     private void deleteBucketsForPurge(String accountId) {
         AccountAwareStorageBackend<Bucket> aware = accountAwareBucketStore();
@@ -759,7 +758,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             withMultipartBucketWriteLock(bucketName, () ->
                     AccountAwareStorageBackend.readInAccount(aware, accountId, bucketName).ifPresent(bucket -> {
                         synchronized (bucket) {
-                            bucket.setPurged(true);
                             AccountAwareStorageBackend.deleteInRecordAccount(aware, accountId, bucketName);
                         }
                     }));
@@ -1079,7 +1077,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 throw new AwsException("MalformedXML",
                         "The XML you provided was not well-formed or did not validate against our published schema", 400);
             }
-            bucket.setLoggingConfiguration(null);
+            updateBucket(bucketName, bucket, () -> bucket.setLoggingConfiguration(null));
         } else {
             // The bucket store scopes both lookups to the source owner, even with a global namespace.
             Bucket target = bucketStore.get(targetName).orElseThrow(() -> new AwsException(
@@ -1089,9 +1087,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         "Cross-location logging not allowed. Buckets in one geographic location cannot log information "
                                 + "to a bucket in another location.", 403);
             }
-            bucket.setLoggingConfiguration(loggingConfigurationXml);
+            updateBucket(bucketName, bucket, () -> bucket.setLoggingConfiguration(loggingConfigurationXml));
         }
-        bucketStore.put(bucketName, bucket);
     }
 
     public String getBucketLogging(String bucketName) {
@@ -1368,8 +1365,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * deleted, so the instance tells one bucket of a name from another.
      */
     private void requireNotDeleted(Bucket bucket, String bucketName) {
-        if (bucket.isPurged()
-                || resolveBucketEntry(bucketName).map(current -> current.value() != bucket).orElse(true)) {
+        if (resolveBucketEntry(bucketName).map(current -> current.value() != bucket).orElse(true)) {
             throw noSuchBucket();
         }
     }
@@ -4375,21 +4371,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setVersioningStatus(versioning);
-        bucket.setCorsConfiguration(cors);
-        bucket.setPublicAccessBlockConfiguration(publicAccessBlock);
-        bucket.setPublicAccessBlockDeleted(JsonNodes.asBoolean(snapshot.path("publicAccessBlockDeleted"), false));
-        bucket.setEncryptionConfiguration(encryption);
-        bucket.setLifecycleConfiguration(lifecycle);
-        bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
-        bucket.setOwnershipControlsConfiguration(ownership);
-        if (snapshot.has("loggingConfiguration")) {
-            bucket.setLoggingConfiguration(snapshotText(snapshot, "loggingConfiguration"));
-        }
-        bucket.setTags(tags);
-        bucket.setNotificationConfiguration(notifications);
-        restoreObjectLock(snapshot, bucket);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> {
+            bucket.setVersioningStatus(versioning);
+            bucket.setCorsConfiguration(cors);
+            bucket.setPublicAccessBlockConfiguration(publicAccessBlock);
+            bucket.setPublicAccessBlockDeleted(JsonNodes.asBoolean(snapshot.path("publicAccessBlockDeleted"), false));
+            bucket.setEncryptionConfiguration(encryption);
+            bucket.setLifecycleConfiguration(lifecycle);
+            bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
+            bucket.setOwnershipControlsConfiguration(ownership);
+            if (snapshot.has("loggingConfiguration")) {
+                bucket.setLoggingConfiguration(snapshotText(snapshot, "loggingConfiguration"));
+            }
+            bucket.setTags(tags);
+            bucket.setNotificationConfiguration(notifications);
+            restoreObjectLock(snapshot, bucket);
+        });
     }
 
     /**
@@ -5326,6 +5323,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                                UnaryOperator<Map<String, String>> update) {
         Bucket bucket = bucketForAccount(accountId, bucketName);
         synchronized (bucket) {
+            if (bucketForAccount(accountId, bucketName) != bucket) {
+                throw noSuchBucket();
+            }
             if (refusedUnderAbac && ABAC_ENABLED.equals(bucket.getAbacStatus())) {
                 throw taggingRefusedUnderAbac();
             }
@@ -5376,8 +5376,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void putBucketWebsite(String bucketName, WebsiteConfiguration config) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setWebsiteConfiguration(config);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setWebsiteConfiguration(config));
         LOG.infov("Set website configuration for bucket: {0}", bucketName);
     }
 
@@ -5393,8 +5392,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void deleteBucketWebsite(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setWebsiteConfiguration(null);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setWebsiteConfiguration(null));
         LOG.infov("Deleted website configuration for bucket: {0}", bucketName);
     }
 
@@ -5620,11 +5618,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             throw malformedAbacXml();
         }
         // Under the lock the tag writes hold: a PutBucketTagging that saw ABAC disabled finishes before it is set.
-        mutateBucket(bucketName, bucket -> {
-            synchronized (bucket) {
-                bucket.setAbacStatus(status);
-            }
-        });
+        mutateBucket(bucketName, bucket -> bucket.setAbacStatus(status));
         LOG.infov("Set ABAC for bucket {0}: {1}", bucketName, status);
     }
 
@@ -5829,6 +5823,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private void requireSameRecord(String bucketName, Bucket resolved) {
         if (bucketStore.get(bucketName).orElse(null) != resolved) {
             throw noSuchBucket();
+        }
+    }
+
+    /**
+     * Applies {@code change} to a bucket the caller resolved and stores it, under the bucket's monitor, which
+     * deleting the bucket also holds. A bucket deleted since is not stored again.
+     */
+    private void updateBucket(String bucketName, Bucket bucket, Runnable change) {
+        synchronized (bucket) {
+            requireSameRecord(bucketName, bucket);
+            change.run();
+            bucketStore.put(bucketName, bucket);
         }
     }
 
@@ -6085,8 +6091,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void setBucketObjectLockEnabled(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setBucketObjectLockEnabled();
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, bucket::setBucketObjectLockEnabled);
         LOG.infov("Enabled Object Lock for bucket: {0}", bucketName);
     }
 
@@ -7859,15 +7864,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void putBucketCors(String bucketName, String cors) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setCorsConfiguration(cors);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setCorsConfiguration(cors));
     }
 
     public void deleteBucketCors(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setCorsConfiguration(null);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setCorsConfiguration(null));
     }
 
     public static final String DEFAULT_TRANSITION_DEFAULT_MIN_OBJECT_SIZE = "all_storage_classes_128K";
@@ -7897,22 +7900,20 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         String size = (transitionDefaultMinimumObjectSize == null || transitionDefaultMinimumObjectSize.isBlank())
                 ? DEFAULT_TRANSITION_DEFAULT_MIN_OBJECT_SIZE
                 : transitionDefaultMinimumObjectSize;
-        synchronized (bucket) {
+        updateBucket(bucketName, bucket, () -> {
             bucket.setLifecycleConfiguration(lifecycle);
             bucket.setTransitionDefaultMinimumObjectSize(size);
-            bucketStore.put(bucketName, bucket);
-        }
+        });
         return size;
     }
 
     public void deleteBucketLifecycle(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        synchronized (bucket) {
+        updateBucket(bucketName, bucket, () -> {
             bucket.setLifecycleConfiguration(null);
             bucket.setTransitionDefaultMinimumObjectSize(null);
-            bucketStore.put(bucketName, bucket);
-        }
+        });
     }
 
     private static final String OBJECT_REMOVED_EVENT = "ObjectRemoved";
@@ -8260,8 +8261,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 cannedAcl, grantRead, grantWrite, grantFullControl, grantReadAcp, grantWriteAcp);
         String newAcl = resolvedAcl != null ? resolvedAcl : (bodyAcl.isBlank() ? null : bodyAcl);
         rejectPublicAclWhenBlocked("PutBucketAcl", bucketName, newAcl);
-        bucket.setAcl(newAcl);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setAcl(newAcl));
     }
 
     public String getObjectAcl(String bucketName, String key, String versionId) {
@@ -8433,8 +8433,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void putBucketEncryption(String bucketName, String encryptionXml) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setEncryptionConfiguration(validateEncryptionConfiguration(encryptionXml));
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket,
+                () -> bucket.setEncryptionConfiguration(validateEncryptionConfiguration(encryptionXml)));
     }
 
     /**
@@ -8491,8 +8491,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void deleteBucketEncryption(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setEncryptionConfiguration(null);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setEncryptionConfiguration(null));
     }
 
     /**
@@ -8528,17 +8527,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void putPublicAccessBlock(String bucketName, String xml) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setPublicAccessBlockConfiguration(xml);
-        bucket.setPublicAccessBlockDeleted(false);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> {
+            bucket.setPublicAccessBlockConfiguration(xml);
+            bucket.setPublicAccessBlockDeleted(false);
+        });
     }
 
     public void deletePublicAccessBlock(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setPublicAccessBlockConfiguration(null);
-        bucket.setPublicAccessBlockDeleted(true);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> {
+            bucket.setPublicAccessBlockConfiguration(null);
+            bucket.setPublicAccessBlockDeleted(true);
+        });
     }
 
     /**
@@ -8674,8 +8675,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             throw new AwsException("InvalidBucketAclWithObjectOwnership",
                     "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting", 400);
         }
-        bucket.setOwnershipControlsConfiguration(ownershipControlsXml);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setOwnershipControlsConfiguration(ownershipControlsXml));
     }
 
     /** Validates the same ownership document for direct S3 calls and CloudFormation templates. */
@@ -8701,8 +8701,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void deleteBucketOwnershipControls(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        bucket.setOwnershipControlsConfiguration(null);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setOwnershipControlsConfiguration(null));
     }
 
     public String getBucketReplication(String bucketName) {
@@ -8803,20 +8802,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void putBucketRequestPayment(String bucketName, String requestPaymentXml) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        String payer = XmlParser.extractFirst(requestPaymentXml, "Payer", null);
-        if (payer == null) {
+        String requestedPayer = XmlParser.extractFirst(requestPaymentXml, "Payer", null);
+        if (requestedPayer == null) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed or did not validate against our published schema.",
                     400);
         }
-        payer = payer.trim();
+        String payer = requestedPayer.trim();
         if (!"BucketOwner".equals(payer) && !"Requester".equals(payer)) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed or did not validate against our published schema.",
                     400);
         }
-        bucket.setRequestPaymentPayer(payer);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setRequestPaymentPayer(payer));
     }
 
     /**
@@ -8850,18 +8848,17 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                     "The XML you provided was not well-formed or did not validate against our published schema.",
                     400);
         }
-        String status = XmlParser.extractFirst(accelerateXml, "Status", null);
-        if (status == null) {
+        String requestedStatus = XmlParser.extractFirst(accelerateXml, "Status", null);
+        if (requestedStatus == null) {
             return;
         }
-        status = status.trim();
+        String status = requestedStatus.trim();
         if (!"Enabled".equals(status) && !"Suspended".equals(status)) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed or did not validate against our published schema.",
                     400);
         }
-        bucket.setAccelerateStatus(status);
-        bucketStore.put(bucketName, bucket);
+        updateBucket(bucketName, bucket, () -> bucket.setAccelerateStatus(status));
     }
 
     /**
@@ -10017,7 +10014,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      *
      * <p>The {@code mutation} runs after existence is established and before the write-back, so it
      * may perform bucket-dependent validation and throw (e.g. {@code MalformedXML}); a throw skips
-     * the write, matching the original methods' fail-before-persist behavior.
+     * the write, matching the original methods' fail-before-persist behavior. It runs under the bucket's
+     * monitor, and not at all once the bucket is deleted, as in {@link #updateBucket}.
      */
     private void mutateBucket(String bucketName, java.util.function.Consumer<Bucket> mutation) {
         if (globalBucketNamespace && bucketStore instanceof AccountAwareStorageBackend<?> aware) {
@@ -10025,13 +10023,17 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             AccountAwareStorageBackend<Bucket> typed = (AccountAwareStorageBackend<Bucket>) aware;
             AccountAwareStorageBackend.OwnedEntry<Bucket> owned = typed.findAnyAccountEntry(bucketName)
                     .orElseThrow(() -> noSuchBucket());
-            mutation.accept(owned.value());
-            typed.putForAccount(owned.account(), bucketName, owned.value());
+            Bucket bucket = owned.value();
+            synchronized (bucket) {
+                if (typed.getForAccount(owned.account(), bucketName).orElse(null) != bucket) {
+                    throw noSuchBucket();
+                }
+                mutation.accept(bucket);
+                typed.putForAccount(owned.account(), bucketName, bucket);
+            }
         } else {
-            Bucket bucket = bucketStore.get(bucketName)
-                    .orElseThrow(() -> noSuchBucket());
-            mutation.accept(bucket);
-            bucketStore.put(bucketName, bucket);
+            Bucket bucket = requireBucket(bucketName);
+            updateBucket(bucketName, bucket, () -> mutation.accept(bucket));
         }
     }
 
