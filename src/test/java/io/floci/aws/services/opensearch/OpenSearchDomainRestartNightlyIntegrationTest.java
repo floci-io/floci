@@ -127,6 +127,9 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 HttpResponse<String> document = send(restored, "GET", DOCUMENT, null);
                 assertEquals(200, document.statusCode());
                 assertTrue(document.body().contains("\"kept\":true"), document.body());
+                HttpResponse<String> settings = send(restored, "GET", "/_nodes/settings", null);
+                assertTrue(settings.body().contains("\"flood_stage\":\"100%\""),
+                        "the node judges no domain by the Docker host's disk: " + settings.body());
             } finally {
                 client.deleteDomain(request -> request.domainName(name));
             }

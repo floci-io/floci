@@ -132,6 +132,22 @@ class OpenSearchDomainManagerTest {
         verify(builder).withInit();
     }
 
+    @ParameterizedTest
+    @CsvSource({"OpenSearch_3.7,false", "OpenSearch_2.19,true", "OpenSearch_1.0,false", "Elasticsearch_7.10,false"})
+    void aDomainIsNeverBlockedByHowFullTheDockerHostsDiskIs(String engineVersion, boolean securityPlugin) {
+        Domain domain = securityPlugin ? runsThePlugin(fineGrainedDomain()) : domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        assertEquals(securityPlugin, domain.getSecurityPluginEnabled());
+        verify(builder).withEnv("cluster.routing.allocation.disk.watermark.low", "100%");
+        verify(builder).withEnv("cluster.routing.allocation.disk.watermark.high", "100%");
+        verify(builder).withEnv("cluster.routing.allocation.disk.watermark.flood_stage", "100%");
+        // Turned off, the engine's disk monitor would leave an index it blocked before blocked for good.
+        verify(builder, never()).withEnv(eq("cluster.routing.allocation.disk.threshold_enabled"), anyString());
+    }
+
     @Test
     void aFineGrainedDomainCreatedWithoutTheOptInRunsWithTheSecurityPluginDisabled() {
         // Created while the opt-in was off, so it kept nothing for the plugin; turning the opt-in on doesn't change it.

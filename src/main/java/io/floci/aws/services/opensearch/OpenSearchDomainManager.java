@@ -38,6 +38,19 @@ public class OpenSearchDomainManager {
     private static final int OPENSEARCH_PORT = 9200;
     private static final String CONTAINER_DATA_PATH = "/usr/share/opensearch/data";
 
+    /**
+     * The disk usage above which an engine refuses new indexes and writes. A domain's data lies on the disk of the
+     * machine that runs Docker, whose usage says nothing about the room in the domain's own volume, so no usage of it
+     * counts as too much.
+     *
+     * <p>{@code cluster.routing.allocation.disk.threshold_enabled=false} is no substitute: it stops the engine's disk
+     * monitor, which also lifts the write block an index got before, so that index would stay read-only.
+     */
+    private static final List<String> DISK_WATERMARKS = List.of(
+            "cluster.routing.allocation.disk.watermark.low",
+            "cluster.routing.allocation.disk.watermark.high",
+            "cluster.routing.allocation.disk.watermark.flood_stage");
+
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
@@ -168,6 +181,7 @@ public class OpenSearchDomainManager {
                 .withInit()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "opensearch", domain.getDomainName(), arn.accountId(), arn.region()));
+        DISK_WATERMARKS.forEach(watermark -> specBuilder.withEnv(watermark, "100%"));
 
         // Container-name DNS only resolves on a user-defined Docker network, and
         // nothing guarantees the spawned OpenSearch container and floci itself land
@@ -588,8 +602,8 @@ public class OpenSearchDomainManager {
         if (engineVersion != null && engineVersion.startsWith("Elasticsearch")) {
             // The OSS distribution of Elasticsearch ships without x-pack, so
             // any xpack.* setting is rejected as unknown and the node refuses
-            // to boot. The default OSS build has no security plugin to disable
-            // — leave the env empty and let the image use its bare defaults.
+            // to boot. The default OSS build has no security plugin to disable:
+            // add nothing here and let the image use its bare defaults.
             return;
         }
         if (securityPlugin) {
