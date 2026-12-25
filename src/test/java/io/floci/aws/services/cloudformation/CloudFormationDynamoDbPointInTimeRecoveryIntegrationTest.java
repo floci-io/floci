@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -31,8 +32,6 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
-    private static final String DDB_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/dynamodb/aws4_request";
 
     private static final String TABLE_TEMPLATE = """
             {
@@ -234,6 +233,30 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
             .body("Table.Replicas.RegionName", not(hasItem("eu-west-1")));
     }
 
+    @Test
+    void aReplicaBlockOmittedByNoValueInThePreviousTemplateLeavesRecoveryAlone() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-pitr-nv-" + suffix;
+        String table = "pitr-nv-table-" + suffix;
+        String omitted = ",\n\"PointInTimeRecoverySpecification\": "
+                + "{\"Fn::If\": [\"Never\", {\"PointInTimeRecoveryEnabled\": true}, {\"Ref\": \"AWS::NoValue\"}]}";
+        String conditions = "\"Conditions\": {\"Never\": {\"Fn::Equals\": [\"a\", \"b\"]}},\n";
+
+        cloudFormation(stack, "CreateStack",
+                GLOBAL_TABLE_TEMPLATE.replace("\"Resources\"", conditions + "\"Resources\"").formatted(table, omitted, ""));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        ddb("UpdateContinuousBackups", "{\"TableName\": \"" + table + "\","
+                + " \"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}}").statusCode(200);
+
+        cloudFormation(stack, "UpdateStack",
+                GLOBAL_TABLE_TEMPLATE.replace("\"Resources\"", conditions + "\"Resources\"").formatted(table, omitted,
+                        ",\n\"Other\": {\"Type\": \"AWS::SQS::Queue\"}"));
+        assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        describeContinuousBackups(table)
+            .body("ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus",
+                    equalTo("ENABLED"));
+    }
+
     @AfterEach
     void deleteStacks() {
         stacks.forEach(this::deleteStack);
@@ -264,20 +287,10 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
     }
 
     private ValidatableResponse describeTable(String table) {
-        return given()
-            .contentType("application/x-amz-json-1.0")
-            .header("Authorization", DDB_AUTH)
-            .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
-            .body("{\"TableName\": \"" + table + "\"}")
-        .when().post("/").then().statusCode(200);
+        return ddb("DescribeTable", "{\"TableName\": \"" + table + "\"}").statusCode(200);
     }
 
     private ValidatableResponse describeContinuousBackups(String table) {
-        return given()
-            .contentType("application/x-amz-json-1.0")
-            .header("Authorization", DDB_AUTH)
-            .header("X-Amz-Target", "DynamoDB_20120810.DescribeContinuousBackups")
-            .body("{\"TableName\": \"" + table + "\"}")
-        .when().post("/").then().statusCode(200);
+        return ddb("DescribeContinuousBackups", "{\"TableName\": \"" + table + "\"}").statusCode(200);
     }
 }

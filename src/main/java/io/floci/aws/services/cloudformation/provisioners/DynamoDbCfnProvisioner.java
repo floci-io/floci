@@ -749,7 +749,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     private boolean previousPointInTimeRecoveryDeclared(StackResource r, ProvisionContext ctx) {
         return ctx.isUpdate()
-                && pointInTimeRecoverySpec(r, ctx.priorProperties(), ctx.priorEngine(), ctx) != null;
+                && pointInTimeRecoverySpec(r, ctx.priorEngine().omitNoValue(ctx.priorProperties()),
+                        ctx.priorEngine(), ctx) != null;
     }
 
     private JsonNode pointInTimeRecoverySpec(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
