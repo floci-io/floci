@@ -358,15 +358,18 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * One change per inline policy, as an update can remove a policy before it writes it again. A
-     * document can return as long as the user has no more than before the first change.
+     * One change per inline policy, as an update can remove a policy before it writes it again. If someone
+     * else wrote it in between, that document is the one to put back. A document can return as long as the
+     * user has no more than before the first change.
      */
     private static Map<String, StoredInlinePolicyChange> storedInlineChanges(List<InlinePolicyUndo> changes) {
         Map<String, StoredInlinePolicyChange> byName = new LinkedHashMap<>();
         for (InlinePolicyUndo undo : changes) {
             StoredInlinePolicyChange earlier = byName.get(undo.name());
+            String replaced = undo.change().previousDocument();
+            boolean continues = earlier != null && Objects.equals(earlier.after(), replaced);
             byName.put(undo.name(), new StoredInlinePolicyChange(undo.change().principalId(),
-                    earlier == null ? undo.change().previousDocument() : earlier.before(), undo.document(),
+                    continues ? earlier.before() : replaced, undo.document(),
                     changes.getFirst().change().previousSize(), false));
         }
         return byName;

@@ -930,6 +930,31 @@ class IamUserCfnProvisionerTest {
         assertEquals(Map.of("team", "between"), realIam.getUser("app-user").getTags());
     }
 
+    /** An update removes the old document before it writes the new one, and someone writes another in between. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void inlinePolicyWrittenBetweenTheUpdatesOwnStepsReturns(boolean updateFails) {
+        StackResource r = resource();
+        owner.provision(r, appUser(inline("app", DOCUMENT)), ctx());
+        doAnswer(call -> {
+            Object removed = call.callRealMethod();
+            realIam.putUserPolicy("app-user", "app", document(300));
+            return removed;
+        }).when(realIam).deleteUserPolicyWithRollback("app-user", "app");
+        JsonNode after = appUser(inline("app", document(200)) + ", " + TEAM.formatted("after"));
+
+        if (updateFails) {
+            doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
+            assertThrows(AwsException.class, () -> owner.provision(r, after, updateCtx("app-user")));
+        } else {
+            owner.provision(r, after, updateCtx("app-user"));
+            assertEquals(Map.of("app", document(200)), realIam.getUser("app-user").getInlinePolicies());
+            assertTrue(owner.rollbackUpdate(r));
+        }
+
+        assertEquals(Map.of("app", document(300)), realIam.getUser("app-user").getInlinePolicies());
+    }
+
     /** The old document has no room, so the new one stays, and with it the boundary the update set for it. */
     @Test
     void addedBoundaryStaysWhileAPolicyTheUpdateReplacedIsLeft() {
