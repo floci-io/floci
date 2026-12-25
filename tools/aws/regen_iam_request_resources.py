@@ -511,6 +511,7 @@ from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
 from request_shapes import load_model as load_service_model
+from request_shapes import reached, referred
 from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1752,22 +1753,11 @@ def member_path(record: dict, member: str, shapes: dict) -> tuple[str, str] | No
 
 def output_structures(model: dict) -> set[str]:
     """Each structure an operation's output reaches in the model, through its members, lists and maps."""
-    shapes, reached = model["shapes"], set()
-    pending = [operation["output"]["shape"] for operation in model.get("operations", {}).values()
+    shapes = model["shapes"]
+    outputs = [operation["output"]["shape"] for operation in model.get("operations", {}).values()
                if "output" in operation]
-    while pending:
-        name = pending.pop()
-        shape = shapes.get(name, {})
-        if shape.get("type") == "structure":
-            if name in reached:
-                continue
-            reached.add(name)
-            pending.extend(spec["shape"] for spec in shape.get("members", {}).values())
-        elif shape.get("type") == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape.get("type") == "map":
-            pending.append(shape["value"]["shape"])
-    return reached
+    return {name for name in reached(outputs, lambda name: referred(shapes[name]) if name in shapes else [])
+            if shapes.get(name, {}).get("type") == "structure"}
 
 
 def _valid_inherited_keys(inherited: object, formats: dict[str, dict[str, str]]) -> bool:
@@ -6753,20 +6743,8 @@ def _described_members(model: dict, formats: dict[str, str]) -> list[tuple[str, 
     """Each string member of a structure an operation answers with, the `<Name>Arn` member beside it holding the ARN
     of a resource, and the types its documentation names: `(TaskHandle, SourceArn, [queue])`. Read only for a request
     naming nothing the rules read, so not kept per model."""
-    answered: set[str] = set()
-    pending = [spec["output"]["shape"] for spec in model["operations"].values() if "output" in spec]
-    while pending:
-        name = pending.pop()
-        if name in answered:
-            continue
-        answered.add(name)
-        shape = model["shapes"][name]
-        if shape["type"] == "structure":
-            pending += [field["shape"] for field in shape.get("members", {}).values()]
-        elif shape["type"] == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape["type"] == "map":
-            pending.append(shape["value"]["shape"])
+    answered = reached((spec["output"]["shape"] for spec in model["operations"].values() if "output" in spec),
+                       lambda name: referred(model["shapes"][name]))
     found: list[tuple[str, str, list[str]]] = []
     for name in sorted(answered):
         fields = model["shapes"][name].get("members", {}) if model["shapes"][name]["type"] == "structure" else {}

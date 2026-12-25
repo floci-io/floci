@@ -176,6 +176,7 @@ from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
+from request_shapes import reached, referred
 from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -745,24 +746,10 @@ def names_tags(name: str) -> bool:
 def _nested_tags(model: dict, root: dict) -> bool:
     """Whether a structure nested in the request, below the members `tag_members` reads, has a member holding tags,
     as RequestSpotFleet's `SpotFleetRequestConfig` holds its `TagSpecifications`."""
-    seen: set[str] = set()
-    pending = [member["shape"] for member in root.get("members", {}).values()]
-    while pending:
-        name = pending.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        shape = model["shapes"][name]
-        if shape["type"] == "structure":
-            for inner_name, inner in shape.get("members", {}).items():
-                if TAG_MEMBER_RE.match(inner_name) and _collection(model, inner["shape"]) is not None:
-                    return True
-                pending.append(inner["shape"])
-        elif shape["type"] == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape["type"] == "map":
-            pending.append(shape["value"]["shape"])
-    return False
+    below = reached((member["shape"] for member in root.get("members", {}).values()),
+                    lambda name: referred(model["shapes"][name]))
+    return any(TAG_MEMBER_RE.match(inner_name) and _collection(model, inner["shape"]) is not None
+               for name in below for inner_name, inner in model["shapes"][name].get("members", {}).items())
 
 
 def scoped_members(model: dict, operation: str, name: str) -> list[dict]:
