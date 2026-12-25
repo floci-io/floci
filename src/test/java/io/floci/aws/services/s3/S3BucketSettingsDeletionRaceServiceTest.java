@@ -31,7 +31,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** A request that changes a bucket's settings must not store the bucket again once it is deleted. */
-class S3BucketSettingsDeletionRaceTest {
+class S3BucketSettingsDeletionRaceServiceTest {
 
     private static final String OWNER = "111111111111";
     private static final String OTHER = "222222222222";
@@ -51,12 +51,12 @@ class S3BucketSettingsDeletionRaceTest {
     @TempDir
     Path dataRoot;
 
-    private final ThreadLocal<RequestContext> caller = ThreadLocal.withInitial(RequestContext::new);
+    private final ThreadLocal<String> caller = new ThreadLocal<>();
     private AccountAwareStorageBackend<Bucket> buckets;
 
     @BeforeEach
     void callAsTheOwner() {
-        caller.get().setAccountId(OWNER);
+        caller.set(OWNER);
         buckets = accountStore();
     }
 
@@ -80,7 +80,7 @@ class S3BucketSettingsDeletionRaceTest {
         Bucket deleted = buckets.getForAccount(OWNER, BUCKET).orElseThrow();
         AtomicReference<Exception> refusal = new AtomicReference<>();
         Thread settings = Thread.ofPlatform().name("settings-request").unstarted(() -> {
-            caller.get().setAccountId(account);
+            caller.set(account);
             try {
                 request.accept(s3);
             } catch (AwsException e) {
@@ -170,8 +170,11 @@ class S3BucketSettingsDeletionRaceTest {
 
     @SuppressWarnings("unchecked")
     private <V> AccountAwareStorageBackend<V> accountStore() {
+        // The store keeps the context it first gets, so one context answers with each thread's account.
+        RequestContext request = mock(RequestContext.class);
+        when(request.getAccountId()).thenAnswer(call -> caller.get());
         Instance<RequestContext> context = mock(Instance.class);
-        when(context.get()).thenAnswer(call -> caller.get());
+        when(context.get()).thenReturn(request);
         return new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, "000000000000");
     }
 }
