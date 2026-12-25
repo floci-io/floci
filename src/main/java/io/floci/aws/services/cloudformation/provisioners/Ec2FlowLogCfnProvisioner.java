@@ -101,9 +101,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "LogGroupName"),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"),
                 ctx.resolveOptional(props, "LogFormat"),
-                props != null && props.hasNonNull("MaxAggregationInterval")
-                        ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
-                        : DEFAULT_MAX_AGGREGATION_INTERVAL,
+                maxAggregationInterval(props, ctx),
                 ctx.resolveOptional(options, "FileFormat"),
                 ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
                 ctx.resolveOptionalBoolean(options, "PerHourPartition"));
@@ -223,13 +221,18 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                             ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
                             ctx.resolveOptionalBoolean(options, "PerHourPartition")));
         }
-        int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
-                ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
-                : DEFAULT_MAX_AGGREGATION_INTERVAL;
-        if (requestedInterval != existing.getMaxAggregationInterval()) {
+        int requestedInterval = maxAggregationInterval(props, ctx);
+        // A log stored with 0, never a valid interval, was created before an intrinsic was resolved here,
+        // so there is no interval to compare.
+        if (existing.getMaxAggregationInterval() != 0 && requestedInterval != existing.getMaxAggregationInterval()) {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
+    }
+
+    private static int maxAggregationInterval(JsonNode props, ProvisionContext ctx) {
+        Integer interval = ctx.resolveOptionalInt(props, "MaxAggregationInterval");
+        return interval != null ? interval : DEFAULT_MAX_AGGREGATION_INTERVAL;
     }
 
     /** The DestinationOptions block, resolved whole first because an intrinsic such as Fn::If can supply it. */

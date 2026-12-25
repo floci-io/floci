@@ -176,6 +176,56 @@ class Ec2FlowLogCfnProvisionerTest {
                 any(), anyInt(), any(), any(), any());
     }
 
+    @Test
+    void anAggregationIntervalGivenAsAParameterReachesTheFlowLog() {
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
+                .thenReturn(flowLog("fl-0def"));
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-9");
+        ObjectNode intervalRef = props.putObject("MaxAggregationInterval").put("Ref", "Interval");
+        CloudFormationTemplateEngine engine = ProvisionContexts.passthroughEngine();
+        when(engine.resolve(intervalRef)).thenReturn("60");
+
+        provisioner.provision(resource(), props, updateCtx(null, null, engine, null));
+
+        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 60, null, null, null);
+    }
+
+    @Test
+    void anAggregationIntervalGivenAsAParameterIsComparedByItsValue() {
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setMaxAggregationInterval(60);
+
+        updateWithIntervalParameter(existing, "60");
+
+        AwsException e = assertThrows(AwsException.class, () -> updateWithIntervalParameter(existing, "600"));
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Updating MaxAggregationInterval requires resource replacement, which is not supported.",
+                e.getMessage());
+    }
+
+    @Test
+    void aLogStoredWithoutItsAggregationIntervalIsStillReused() {
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setMaxAggregationInterval(0);
+
+        assertEquals("fl-0abc", updateWithIntervalParameter(existing, "60").getPhysicalId());
+    }
+
+    /** Updates the stack's {@code existing} log from a template whose interval parameter is {@code interval}. */
+    private StackResource updateWithIntervalParameter(FlowLog existing, String interval) {
+        when(flowLogs.describeFlowLogs("us-east-1", List.of(existing.getFlowLogId()))).thenReturn(List.of(existing));
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        ObjectNode intervalRef = props.putObject("MaxAggregationInterval").put("Ref", "Interval");
+        CloudFormationTemplateEngine engine = ProvisionContexts.passthroughEngine();
+        when(engine.resolve(intervalRef)).thenReturn(interval);
+        StackResource r = resource();
+        r.setPhysicalId(existing.getFlowLogId());
+        provisioner.provision(r, props, updateCtx(existing.getFlowLogId(), props, engine, null));
+        return r;
+    }
+
     private FlowLog parquetLog() {
         FlowLog existing = flowLog("fl-0abc");
         existing.setResourceId("vpc-123");

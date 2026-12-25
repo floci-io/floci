@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -40,8 +39,6 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
                     ? existingName
                     : ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
-        Integer heartbeat = props != null && props.hasNonNull("HeartbeatTimeout")
-                ? JsonNodes.asInt(props.get("HeartbeatTimeout"), 0) : null;
         String asgName = ctx.resolveOptional(props, "AutoScalingGroupName");
         String existingAsg = r.getAttributes() == null ? null : r.getAttributes().get("AutoScalingGroupName");
         // LifecycleHookName and AutoScalingGroupName are both createOnly, so a change to either is a
@@ -61,7 +58,7 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
                 ctx.resolveOptional(props, "NotificationTargetARN"),
                 ctx.resolveOptional(props, "RoleARN"),
                 ctx.resolveOptional(props, "NotificationMetadata"),
-                heartbeat,
+                ctx.resolveOptionalInt(props, "HeartbeatTimeout"),
                 ctx.resolveOptional(props, "DefaultResult"));
         r.setPhysicalId(hookName);
     }

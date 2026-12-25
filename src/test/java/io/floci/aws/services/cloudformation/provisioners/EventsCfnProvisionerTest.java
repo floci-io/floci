@@ -1181,6 +1181,26 @@ class EventsCfnProvisionerTest {
     }
 
     @Test
+    void anInvocationRateLimitGivenAsAParameterReachesTheApiDestination() {
+        when(events.createApiDestination(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(priorApiDestination());
+        ObjectNode props = mapper.createObjectNode()
+                .put("Name", "orders-dest")
+                .put("ConnectionArn", "arn:aws:events:us-east-1:000000000000:connection/conn/111")
+                .put("InvocationEndpoint", "https://api.example.com/v1/orders")
+                .put("HttpMethod", "POST");
+        ObjectNode rateLimitRef = props.putObject("InvocationRateLimitPerSecond").put("Ref", "RateLimit");
+        ProvisionContext ctx = ctx(null);
+        when(ctx.engine().resolve(rateLimitRef)).thenReturn("10");
+
+        provisioner.provision(resource("AWS::Events::ApiDestination", "MyDestination"), props, ctx);
+
+        verify(events).createApiDestination("orders-dest", null,
+                "arn:aws:events:us-east-1:000000000000:connection/conn/111",
+                "https://api.example.com/v1/orders", "POST", 10, REGION);
+    }
+
+    @Test
     void provisionApiDestinationUpdatesResource() {
         ApiDestination destination = new ApiDestination(
                 "orders-dest",
