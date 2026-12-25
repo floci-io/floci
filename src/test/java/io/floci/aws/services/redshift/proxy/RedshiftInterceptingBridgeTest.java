@@ -766,25 +766,10 @@ class RedshiftInterceptingBridgeTest {
         Mockito.when(interceptor.preparation()).thenReturn(preparation);
         Mockito.when(preparation.needsBackendForDdl(Mockito.eq(sql), Mockito.any())).thenReturn(true);
         openSockets();
-        // a held backend lock stands in for a busy backend; the short budget keeps the test from waiting out 2 s
         ReentrantLock backendLock = new ReentrantLock(true);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
                 bridgeClientEnd, bridgeBackendEnd, interceptor, backendLock, 100);
-        CountDownLatch held = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        Thread holder = Thread.ofVirtual().start(() -> {
-            backendLock.lock();
-            try {
-                held.countDown();
-                release.await();
-            } catch (InterruptedException expected) {
-                // Only an interrupt from outside the test ends the wait early; keep its status.
-                Thread.currentThread().interrupt();
-            } finally {
-                backendLock.unlock();
-            }
-        });
-        assertTrue(held.await(1, TimeUnit.SECONDS));
+        AutoCloseable heldLock = holdLock(backendLock);
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
         PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
         PostgresWireDecoder.ParseMessage parse = new PostgresWireDecoder.ParseMessage("drop", sql, List.of());
@@ -799,8 +784,7 @@ class RedshiftInterceptingBridgeTest {
         int length = ByteBuffer.wrap(response.readNBytes(4)).getInt();
         String error = new String(response.readNBytes(length - 4), StandardCharsets.UTF_8);
 
-        release.countDown();
-        holder.join(1000);
+        heldLock.close();
         assertTrue(error.contains("58030"), error);
         assertTrue(error.contains("Unable to prepare external function DDL"), error);
         Mockito.verify(interceptor, Mockito.never()).plan(Mockito.anyString(), Mockito.any(SpectrumSession.class),
@@ -808,6 +792,32 @@ class RedshiftInterceptingBridgeTest {
         // the Parse itself never reaches the backend, so PostgreSQL cannot drop the stub behind the registry
         testBackendEnd.setSoTimeout(500);
         assertThrows(SocketTimeoutException.class, backendIn::nextMessage);
+    }
+
+    /**
+     * Holds {@code lock} on another thread until the result is closed. A held backend lock stands in for a busy
+     * backend; pair it with a short ownership budget so the test does not wait out the default 2 s.
+     */
+    private static AutoCloseable holdLock(ReentrantLock lock) throws InterruptedException {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            lock.lock();
+            try {
+                held.countDown();
+                release.await();
+            } catch (InterruptedException expected) {
+                // Only an interrupt from outside the test ends the wait early; keep its status.
+                Thread.currentThread().interrupt();
+            } finally {
+                lock.unlock();
+            }
+        });
+        assertTrue(held.await(1, TimeUnit.SECONDS));
+        return () -> {
+            release.countDown();
+            holder.join(1000);
+        };
     }
 
     private void completeInternalCopy(PostgresWireDecoder decoder) throws Exception {
@@ -1084,25 +1094,10 @@ class RedshiftInterceptingBridgeTest {
         when(interceptor.preparation()).thenReturn(preparation);
         when(preparation.isShowModel(sql)).thenReturn(true);
         openSockets();
-        // a held backend lock stands in for a busy backend; the short budget keeps the test from waiting out 2 s
         ReentrantLock backendLock = new ReentrantLock(true);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
                 bridgeClientEnd, bridgeBackendEnd, interceptor, backendLock, 100);
-        CountDownLatch held = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        Thread holder = Thread.ofVirtual().start(() -> {
-            backendLock.lock();
-            try {
-                held.countDown();
-                release.await();
-            } catch (InterruptedException expected) {
-                // Only an interrupt from outside the test ends the wait early; keep its status.
-                Thread.currentThread().interrupt();
-            } finally {
-                backendLock.unlock();
-            }
-        });
-        assertTrue(held.await(1, TimeUnit.SECONDS));
+        AutoCloseable heldLock = holdLock(backendLock);
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
         testClientEnd.setSoTimeout(5000);
         testBackendEnd.setSoTimeout(5000);
@@ -1115,8 +1110,7 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('H', backendIn.nextMessage().type());
 
         PostgresWireDecoder.FrontendMessage err = clientIn.nextMessage();
-        release.countDown();
-        holder.join(1000);
+        heldLock.close();
         assertNotNull(err);
         assertEquals('E', err.type());
         assertTrue(new String(err.body(), StandardCharsets.UTF_8).contains("58030"));
