@@ -363,9 +363,10 @@ class IamDataVerifyTest(unittest.TestCase):
                                                  "fetch_tagging_api_permissions")
 
     def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
-        """The generator keys on the request resources table and takes the request-tag keys from the global condition
-        key table, so a change to one of them selects its check."""
+        """The generator keys on the request resources table, takes the request-tag keys from the global condition key
+        table and each page's side from the authorized-actions table, so a change to one of them selects its check."""
         for path in ("src/main/resources/aws/iam-request-resources.json",
+                     "src/main/resources/aws/iam-authorized-actions.json",
                      "src/main/resources/aws/iam-global-condition-keys.json",
                      "tools/aws/regen_iam_authorized_actions.py"):
             self.calls.unlink(missing_ok=True)

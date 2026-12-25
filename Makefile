@@ -1192,6 +1192,7 @@ IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.
 	tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/fetch_eks_conditions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-global-condition-keys.json \
+	src/main/resources/aws/iam-authorized-actions.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \

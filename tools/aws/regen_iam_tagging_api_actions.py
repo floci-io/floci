@@ -13,7 +13,8 @@ service segment and the type whose format the ARN fits, as Floci reads `aws:Reso
 A type's tagging actions are the ones the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
 type. The reference does not say whether one tags or untags, so an action takes its side from the example of each of the
 tagging API's own pages ("to tag an Amazon EC2 instance", `ec2:CreateTags`) and from nothing else
-(`fetch_tagging_api_request_keys.action_sides`).
+(`fetch_tagging_api_request_keys.action_sides`). A page's side is that of its operation in the authorized-actions table
+(`byResourceType`), read from botocore's model.
 
 A type with an action those examples give no side is listed with those actions in `undecided`: Floci checks a write on
 it for the `tag:` permission alone, as it does for a type or namespace the reference lists no tagging action for. That
@@ -67,6 +68,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json"
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 PERMISSIONS = fetch_tagging_api_permissions.OUTPUT
+AUTHORIZED_ACTIONS = fetch_tagging_api_permissions.AUTHORIZED_ACTIONS
 REQUEST_KEYS = fetch_tagging_api_request_keys.OUTPUT
 
 REQUEST_TAG_KEYS = fetch_tagging_api_request_keys.REQUEST_TAG_KEYS
@@ -176,7 +178,8 @@ def build(documents: list[dict], provenance: str, inputs: dict | None = None) ->
             "generator": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "reference": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, PERMISSIONS, REQUEST_KEYS)],
+            "inputs": [str(path.relative_to(REPO_ROOT)) for path in
+                       (REQUEST_RESOURCES, PERMISSIONS, AUTHORIZED_ACTIONS, REQUEST_KEYS)],
             "note": "The action that tags and the one that untags each type, with the request-tag keys each takes; "
                     "and, undecided, each type with a tagging-only action that no example on the tagging API's pages "
                     "gives a side, with those actions. "
@@ -250,7 +253,7 @@ def _entry_problems(namespace: str, kind: str, entry: object) -> list[str]:
 def load_inputs() -> dict:
     """The vendored files the file is derived from and checked against, by name."""
     return {"arnFormats": json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"],
-            "permissions": json.loads(PERMISSIONS.read_text(encoding="utf-8")),
+            "permissions": fetch_tagging_api_permissions.load(PERMISSIONS),
             "requestKeys": json.loads(REQUEST_KEYS.read_text(encoding="utf-8"))}
 
 

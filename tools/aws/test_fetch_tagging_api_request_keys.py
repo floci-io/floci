@@ -43,7 +43,8 @@ def served(monkeypatch, tmp_path):
     for name, table in {
             "REQUEST_RESOURCES": {"arnFormats": {"s3": {}, "scheduler": {}, "sqs": {}}},
             "PERMISSIONS": {"operations": [
-                {"side": "tag", "example": {"permissions": ["tag:TagResources", action]}}
+                {"operation": "TagResources", "action": "tag:TagResources",
+                 "example": {"permissions": ["tag:TagResources", action]}}
                 for action in ("s3:TagResource", "scheduler:TagResource", "wickr:TagResource")]}}.items():
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(table))

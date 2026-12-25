@@ -1242,10 +1242,10 @@ TAGGING_MODELS = {"resourcegroupstaggingapi": tagging_model()}
 TAGGING_ROWS = {"TagResources": [{"byResourceType": "tag", "resources": "ResourceARNList", "tags": "Tags"}],
                 "UntagResources": [{"byResourceType": "untag", "resources": "ResourceARNList", "tagKeys": "TagKeys"}]}
 TAGGING_API_PERMISSIONS = {"operations": [
-    {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
+    {"operation": "TagResources", "action": "tag:TagResources",
      "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the "
                  "tagging permission defined by the service that created the resource."},
-    {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
+    {"operation": "UntagResources", "action": "tag:UntagResources",
      "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have the "
                  "remove tags permission defined by the service that created the resource."}]}
 
@@ -1254,8 +1254,16 @@ def test_each_tagging_api_write_needs_on_each_entry_the_owning_service_s_action_
     # "you must also have the tagging permission defined by the service that created the resource"
     assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {"tag": TAGGING_ROWS}
     assert r.tagging_api_per_entry([TAGGING_API], None) == {}
-    unlisted = tagging_service("tag", {"GetResources": ["tag:GetResources"]})
-    assert r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {}
+    assert r.tagging_api_per_entry([SECRETS], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {}
+
+
+def test_a_tagging_api_write_s_side_is_the_one_of_the_tags_or_tag_keys_its_request_carries():
+    # No name of an operation gives it: with the requests of the two in the model exchanged, so are their sides.
+    model = tagging_model()
+    model["operations"] = {"TagResources": model["operations"]["UntagResources"],
+                           "UntagResources": model["operations"]["TagResources"]}
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, {"resourcegroupstaggingapi": model}) == {
+        "tag": {"TagResources": TAGGING_ROWS["UntagResources"], "UntagResources": TAGGING_ROWS["TagResources"]}}
 
 
 def test_a_tagging_api_write_has_a_row_where_the_reference_links_it_to_the_action_its_page_gives():
@@ -1264,9 +1272,14 @@ def test_a_tagging_api_write_has_a_row_where_the_reference_links_it_to_the_actio
     renamed["operations"][0]["action"] = "tag:WriteTags"
     reference = tagging_service("tag", {"TagResources": ["tag:WriteTags"], "UntagResources": ["tag:UntagResources"]})
     assert r.tagging_api_per_entry([reference], renamed, TAGGING_MODELS) == {"tag": TAGGING_ROWS}
-    untag = {"tag": {"UntagResources": TAGGING_ROWS["UntagResources"]}}
-    assert r.tagging_api_per_entry([TAGGING_API], renamed, TAGGING_MODELS) == untag
-    assert r.tagging_api_per_entry([reference], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == untag
+    # A page whose operation the reference does not list, or authorizes by another action, stops the sync: leaving its
+    # row out would check less.
+    unlisted = tagging_service("tag", {"UntagResources": ["tag:UntagResources"]})
+    for documents, permissions, action in (([TAGGING_API], renamed, "tag:WriteTags"),
+                                           ([reference], TAGGING_API_PERMISSIONS, "tag:TagResources"),
+                                           ([unlisted], TAGGING_API_PERMISSIONS, "tag:TagResources")):
+        with pytest.raises(ValueError, match=f"does not authorize TagResources by {action}, which its page gives"):
+            r.tagging_api_per_entry(documents, permissions, TAGGING_MODELS)
 
 
 def test_a_tagging_api_write_s_row_has_the_namespace_of_the_action_its_page_names():
@@ -1302,6 +1315,7 @@ def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_and_
     row = TAGGING_ROWS["TagResources"][0]
     for malformed in ({**row, "byResourceType": "both"}, {**row, "action": "tag:TagResources"},
                       {"byResourceType": "tag"}, {**row, "tagKeys": "TagKeys"}, {**row, "resources": "Resource ARNs"},
+                      {**row, "byResourceType": "untag"},
                       {"byResourceType": "tag", "resources": "ResourceARNList"}):
         edited = copy.deepcopy(vendored)
         edited["perEntry"]["tag"]["TagResources"] = [malformed]

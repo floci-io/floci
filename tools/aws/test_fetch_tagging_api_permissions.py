@@ -66,7 +66,7 @@ PAGES = {TAG_URL: page(), UNTAG_URL: untag_page(),
 def test_each_operation_s_sentences_are_copied_as_they_stand_with_the_resources_they_name():
     operations = f.build(PAGES.__getitem__)["operations"]
     assert operations == [
-        {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
+        {"operation": "TagResources", "action": "tag:TagResources",
          "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have "
                      "the tagging permission defined by the service that created the resource.",
          "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:TagResources", "ec2:CreateTags"],
@@ -75,7 +75,7 @@ def test_each_operation_s_sentences_are_copied_as_they_stand_with_the_resources_
          "also": [{"namespace": "s3", "type": "bucket", "action": "s3:GetBucketTagging",
                    "sentence": "For example, to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging "
                                "permission."}]},
-        {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
+        {"operation": "UntagResources", "action": "tag:UntagResources",
          "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have "
                      "the remove tags permission defined by the service that created the resource.",
          "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:UntagResources", "ec2:DeleteTags"],
@@ -138,6 +138,21 @@ def test_the_tagging_api_s_own_namespace_is_the_one_of_the_actions_its_pages_nam
         f.own_namespace(permissions)
 
 
+def test_an_operation_s_side_is_the_one_its_row_of_the_authorized_actions_table_has(tmp_path):
+    source, table = tmp_path / "permissions.json", tmp_path / "authorized.json"
+    source.write_text(json.dumps({"operations": [{"operation": "TagResources", "action": "tag:TagResources"},
+                                                 {"operation": "UntagResources", "action": "tag:UntagResources"}]}))
+    rows = {"TagResources": [{"byResourceType": "untag"}], "UntagResources": [{"byResourceType": "tag"}]}
+    table.write_text(json.dumps({"perEntry": {"tag": rows}}))
+    assert [entry["side"] for entry in f.load(source, table)["operations"]] == ["untag", "tag"]
+    for lacking in ({"tag": {"TagResources": rows["TagResources"]}},
+                    {"tag": {**rows, "UntagResources": [{"action": "tag:UntagResources", "type": "tag"}]}},
+                    {"other": rows}):
+        table.write_text(json.dumps({"perEntry": lacking}))
+        with pytest.raises(ValueError, match="chooses no action by resource type for .*'UntagResources'"):
+            f.load(source, table)
+
+
 def test_a_page_without_its_minimum_permissions_is_refused():
     with pytest.raises(ValueError, match="no Minimum permissions section"):
         f.read_operation("TagResources", "<div id=\"main-col-body\"><h2>Request Syntax</h2></div>",
@@ -172,9 +187,11 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert vendored["_source"]["fetcher"] == "tools/aws/fetch_tagging_api_permissions.py"
     assert vendored["_source"]["pages"] == list(f.SOURCES)
-    assert [(entry["operation"], entry["side"]) for entry in vendored["operations"]] == [
-        ("TagResources", "tag"), ("UntagResources", "untag")]
     assert [entry["operation"] for entry in vendored["operations"]] == list(f.OPERATIONS)
+    # No page says which side its operation is, so the file does not: `load` adds it.
+    assert not any("side" in entry for entry in vendored["operations"])
+    assert [(entry["operation"], entry["side"]) for entry in f.load()["operations"]] == [
+        ("TagResources", "tag"), ("UntagResources", "untag")]
     assert [entry["example"]["permissions"] for entry in vendored["operations"]] == [
         ["tag:TagResources", "ec2:CreateTags"], ["tag:UntagResources", "ec2:DeleteTags"]]
     assert [[(also["namespace"], also["type"], also["action"]) for also in entry["also"]]

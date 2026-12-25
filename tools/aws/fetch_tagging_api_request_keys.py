@@ -68,7 +68,7 @@ def namespaces() -> list[str]:
     """The namespaces with an action the tagging API pages' examples give a side, of those the request resources table
     gives ARN formats for: the only ones the tagging API action table can have an entry of."""
     mapped = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
-    sides, _ = action_sides(json.loads(PERMISSIONS.read_text(encoding="utf-8")))
+    sides, _ = action_sides(fetch_tagging_api_permissions.load(PERMISSIONS))
     return sorted({action.split(":", 1)[0] for action in sides} & set(mapped))
 
 

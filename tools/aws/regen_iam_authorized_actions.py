@@ -84,7 +84,8 @@ tag:TagResources permission required by this operation, you must also have the t
 service that created the resource". That action varies with the resource, so the `perEntry` row of each write names
 no action: it names the side of src/main/resources/aws/iam-tagging-api-actions.json its handler reads for each
 resource's type (`byResourceType`), and the members of its request botocore's model gives the resources in
-(`resources`) and the tags or tag keys (`tags`, `tagKeys`), which the checks of a request read.
+(`resources`) and the tags or tag keys (`tags`, `tagKeys`), which the checks of a request read. The side is `tag` for a
+request with tags and `untag` for one with tag keys.
 
 Where the reference lists several actions for an operation of the Bedrock Runtime and none of its own name, the
 operation's page in the Amazon Bedrock API reference says which one it is checked as, copied unchanged into
@@ -388,8 +389,9 @@ API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/AP
 # The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of
 # the service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
 TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
-# The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from.
-BY_RESOURCE_TYPE_SIDES = fetch_tagging_api_permissions.SIDES
+# The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from, each with
+# the members of a request a row on it names.
+BY_RESOURCE_TYPE_MEMBERS = {side: {"resources", kind} for kind, side in fetch_tagging_api_permissions.SIDE_OF.items()}
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -6410,27 +6412,32 @@ def tagging_api_per_entry(documents: list[dict], permissions: dict | None,
     tag:TagResources permission required by this operation, you must also have the tagging permission defined by the
     service that created the resource", `permissions`, `load_tagging_api_permissions`). The action varies with the
     resource, so the entry names none: it names the side of src/main/resources/aws/iam-tagging-api-actions.json the
-    handler reads for each resource's type (`byResourceType`), the tag side for TagResources and the untag side for
-    UntagResources, and the handler answers a denial in that resource's entry of `FailedResourcesMap`. Beside it stand
-    the request's members in botocore's model (`tagging_api_members`). Given where the reference links the operation to
-    the action its page gives as its own (`AuthorizedActions`)."""
+    handler reads for each resource's type (`byResourceType`), and the handler answers a denial in that resource's entry
+    of `FailedResourcesMap`. Beside it stand the request's members in botocore's model (`tagging_api_members`), which
+    give the side: tags to add are the tag side's, keys of tags to remove the untag side's. None without the document of
+    the pages' own namespace. A page whose operation the document does not list, or does not link to the action the page
+    gives as its own (`AuthorizedActions`), stops the generator."""
     if not permissions:
         return {}
     own = fetch_tagging_api_permissions.own_namespace(permissions)
-    listed = {operation.get("Name"): operation for document in documents if document.get("Name") == own
-              for operation in document.get("Operations") or []}
+    document = next((each for each in documents if each.get("Name") == own), None)
+    if document is None:
+        return {}
+    listed = {operation.get("Name"): operation for operation in document.get("Operations") or []}
     found: dict[str, list[dict]] = {}
     for entry in permissions["operations"]:
         operation = listed.get(entry["operation"])
         if operation is None or tuple(entry["action"].split(":", 1)) not in _authorized_actions(own, operation):
-            continue
+            raise ValueError(f"the Service Reference does not authorize {entry['operation']} by {entry['action']}, "
+                             f"which its page gives as its own permission")
         clients = _sdk_clients(own, operation)
         if len(clients) != 1:
             raise ValueError(f"{own}:{entry['operation']} is listed for the SDK clients {sorted(clients)}, not for "
                              f"one, so which model gives its request's members is not known")
-        found[entry["operation"]] = [{"byResourceType": entry["side"], **tagging_api_members(
-            _client_model(next(iter(clients)), models), entry["operation"])}]
-    return {own: dict(sorted(found.items()))} if found else {}
+        members = tagging_api_members(_client_model(next(iter(clients)), models), entry["operation"])
+        side = next(side for kind, side in fetch_tagging_api_permissions.SIDE_OF.items() if kind in members)
+        found[entry["operation"]] = [{"byResourceType": side, **members}]
+    return {own: dict(sorted(found.items()))}
 
 
 def tagging_api_members(model: dict, operation: str) -> dict[str, str]:
@@ -6918,8 +6925,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for each in (needed if isinstance(needed, list) else [None]):
                 if isinstance(each, dict) and "byResourceType" in each:
                     members = {kind: name for kind, name in each.items() if kind != "byResourceType"}
-                    if each["byResourceType"] not in BY_RESOURCE_TYPE_SIDES \
-                            or set(members) not in ({"resources", "tags"}, {"resources", "tagKeys"}) \
+                    if set(members) != BY_RESOURCE_TYPE_MEMBERS.get(str(each["byResourceType"])) \
                             or not all(NAME_RE.match(str(name)) for name in members.values()):
                         problems.append(f"perEntry {namespace}:{operation} chooses its action by resource type from "
                                         f"no side of the tagging API actions table, or without the members of its "

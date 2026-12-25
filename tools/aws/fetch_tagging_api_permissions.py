@@ -15,20 +15,21 @@ The Service Reference lists only `tag:TagResources` (or `tag:UntagResources`) fo
     https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_TagResources.html
     https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_UntagResources.html
 
-An operation's side of the tagging API actions table, `tag` for TagResources and `untag` for UntagResources, is the
-operation's own: no word of a page gives it. This script copies, for each operation, the first sentence as it stands,
-the example's resource and the two permissions it lists, and each "you must also have" sentence of the note with the
-resource it names and the action it adds. A resource is named in the page's words, the vendor, the service and the
-type ("Amazon EC2 instance"), which give the IAM namespace and resource type the generators key on from the Service
-Reference document of the namespace of the action the same sentence names: the document must name the service so
-(`ServiceName`, "EC2"), and the type is the one of the action's resource types the last word names, in any case. A page
-naming a resource otherwise, wording either sentence otherwise, or giving an action of another service than its
-resource's is refused, so a reworded page fails rather than giving permissions. The permission a page gives as the
-operation's own is one the Service Reference links the operation to (`AuthorizedActions` of its `Operations`), in the
-document of that permission's namespace, and is refused otherwise. Nothing in the output is written by
-hand. The authorized-actions generator reads the first sentence to give each operation an action on each entry chosen
-by the entry's resource type (`perEntry`, `byResourceType`), and the tagging API actions generator reads the rest: the
-example as a check of what it generates, and each note as an action the entry of the type it names may not leave out.
+No word of a page gives an operation's side of the tagging API actions table: the authorized-actions generator reads it
+from the member botocore's model gives the operation's request (`SIDE_OF`), and `load` takes it from that table. This
+script copies, for each operation, the first sentence as it stands, the example's resource and the two permissions it
+lists, and each "you must also have" sentence of the note with the resource it names and the action it adds. A resource
+is named in the page's words, the vendor, the service and the type ("Amazon EC2 instance"), which give the IAM namespace
+and resource type the generators key on from the Service Reference document of the namespace of the action the same
+sentence names: the document must name the service so (`ServiceName`, "EC2"), and the type is the one of the action's
+resource types the last word names, in any case. A page naming a resource otherwise, wording either sentence otherwise,
+or giving an action of another service than its resource's is refused, so a reworded page fails rather than giving
+permissions. The permission a page gives as the operation's own is one the Service Reference links the operation to
+(`AuthorizedActions` of its `Operations`), in the document of that permission's namespace, and is refused otherwise.
+Nothing in the output is written by hand. The authorized-actions generator reads the first sentence to give each
+operation an action on each entry chosen by the entry's resource type (`perEntry`, `byResourceType`), and the tagging
+API actions generator reads the rest: the example as a check of what it generates, and each note as an action the entry
+of the type it names may not leave out.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_tagging_api_permissions.py           # rewrite the vendored file
@@ -47,15 +48,18 @@ from pathlib import Path
 import vendored_sources
 
 API_PAGE = "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_{operation}.html"
-# The operations whose pages are read, each with the side of the tagging API actions table it is: the owning service's
-# tagging actions for TagResources and its untagging actions for UntagResources. The side is the operation's own, not a
-# reading of its page's words.
-OPERATIONS = {"TagResources": "tag", "UntagResources": "untag"}
-SIDES = tuple(OPERATIONS.values())
+# The operations whose pages are read.
+OPERATIONS = ("TagResources", "UntagResources")
+# The sides of the tagging API actions table, each by what the request of a write on that side carries, as
+# `tagging_api_members` of the authorized-actions generator finds it in botocore's model: tags to add, or the keys of
+# tags to remove.
+SIDE_OF = {"tags": "tag", "tagKeys": "untag"}
+SIDES = tuple(SIDE_OF.values())
 SOURCES = tuple(API_PAGE.format(operation=operation) for operation in OPERATIONS)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
+AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 FIELDS = ("operations",)
 # The Service Reference document of the namespace of an action a page names, which places the resource it names.
 SERVICE = "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
@@ -122,8 +126,7 @@ def read_operation(operation: str, page: str, document_of) -> dict:
         return resource(words, action, json.loads(document_of(action.split(":", 1)[0])), url)
 
     namespace, kind = place(example["resource"], example["permissions"][1])
-    return {"operation": operation, "action": own, "side": parsed["side"],
-            "sentence": parsed["sentence"],
+    return {"operation": operation, "action": own, "sentence": parsed["sentence"],
             "example": {"namespace": namespace, "type": kind, "permissions": example["permissions"],
                         "sentence": example["sentence"]},
             "also": [dict(zip(("namespace", "type"), place(each["resource"], each["action"])), action=each["action"],
@@ -171,7 +174,7 @@ def _parse_operation(operation: str, page: str) -> dict:
         also.append({"resource": found.group("resource"), "action": found.group("action"), "sentence": sentence})
     if not also:
         raise ValueError(f"{url} no longer names any action a type of resource also needs: its wording changed")
-    return {"action": own, "side": OPERATIONS[operation], "sentence": minimum[0].group(0),
+    return {"action": own, "sentence": minimum[0].group(0),
             "example": {"resource": example.group("resource"), "permissions": following,
                         "sentence": example.group(0)},
             "also": also}
@@ -185,6 +188,21 @@ def own_namespace(permissions: dict) -> str:
     if len(found) != 1:
         raise ValueError(f"the pages' operations have actions of their own in {sorted(found)}, not in one namespace")
     return found.pop()
+
+
+def load(source: Path = OUTPUT, authorized: Path = AUTHORIZED_ACTIONS) -> dict:
+    """The vendored file with the side of each operation (`side`), the one the operation's row of the authorized-actions
+    table chooses an action on each entry from (`byResourceType`). An operation without such a row is refused."""
+    permissions = json.loads(source.read_text(encoding="utf-8"))
+    rows = json.loads(authorized.read_text(encoding="utf-8"))["perEntry"].get(own_namespace(permissions), {})
+    sides = {operation: row["byResourceType"] for operation, needed in rows.items() for row in needed
+             if "byResourceType" in row}
+    missing = [entry["operation"] for entry in permissions["operations"] if entry["operation"] not in sides]
+    if missing:
+        raise ValueError(f"the authorized-actions table chooses no action by resource type for {missing}: run make "
+                         f"iam-authorized-actions-sync")
+    return {**permissions, "operations": [{**entry, "side": sides[entry["operation"]]}
+                                          for entry in permissions["operations"]]}
 
 
 def _namespaces(page: str, operation: str) -> set[str]:

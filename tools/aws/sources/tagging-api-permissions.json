@@ -12,7 +12,6 @@
     {
       "operation": "TagResources",
       "action": "tag:TagResources",
-      "side": "tag",
       "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the tagging permission defined by the service that created the resource.",
       "example": {
         "namespace": "ec2",
@@ -35,7 +34,6 @@
     {
       "operation": "UntagResources",
       "action": "tag:UntagResources",
-      "side": "untag",
       "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have the remove tags permission defined by the service that created the resource.",
       "example": {
         "namespace": "ec2",
