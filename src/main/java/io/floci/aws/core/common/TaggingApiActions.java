@@ -18,14 +18,14 @@ import java.util.regex.Pattern;
  * The tagging permission of the service that owns a resource, which the Resource Groups Tagging API's TagResources
  * and UntagResources need on each resource beside their own: "In addition to the tag:TagResources permission required
  * by this operation, you must also have the tagging permission defined by the service that created the resource". Read
- * once from the vendored {@code aws/iam-tagging-api-actions.json}, which {@code tools/aws/regen_iam_tagging_api_actions.py}
- * generates from AWS's Service Reference.
+ * once from the vendored {@code aws/iam-tagging-api-actions.json}, which
+ * {@code tools/aws/regen_iam_tagging_api_actions.py} generates from AWS's Service Reference.
  *
  * <p>A resource is looked up by its ARN's service segment and the resource type of that namespace whose ARN format it
  * fits ({@link IamConditionContextResolver#resourceType}), as its {@code aws:ResourceTag} keys are. Its entry gives
  * each side the one action of the service's own API that tags or untags it, checked on the resource itself. The file
- * gives an action a side only where a vendored AWS source says which it is, so it does not know every type's: a write
- * on a resource it gives no action for is checked for its own {@code tag:} permission alone.
+ * gives an action a side only where an example on the tagging API's own pages does, so it does not know every type's:
+ * a write on a resource it gives no action for is checked for its own {@code tag:} permission alone.
  *
  * <p>A missing or malformed resource is a build defect, so loading fails with {@link IllegalStateException} rather
  * than leaving every resource unchecked.

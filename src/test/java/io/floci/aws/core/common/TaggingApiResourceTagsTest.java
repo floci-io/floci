@@ -31,18 +31,17 @@ import static org.mockito.Mockito.when;
 
 /**
  * A Deny on a tag of a resource refuses a Resource Groups Tagging API write wherever the tag is kept, in the service
- * that owns the resource or in the tagging API's own store, and whatever the service can say of the resource
- * ({@link StoredResourceArns#holds}); a tag only the store has allows a write only where the service holds no such
- * resource. Decided for a role by the policies themselves, with the condition keys the real resolver gives.
+ * that owns the resource or in the tagging API's own store; a tag only the store has allows none. Decided for a role by
+ * the policies themselves, with the condition keys the real resolver gives.
  */
 class TaggingApiResourceTagsTest {
 
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/tagger";
-    private static final String CLUSTER = "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":cluster/web";
-    private static final String OTHER_ACCOUNTS = "arn:aws:ecs:" + REGION + ":999999999999:cluster/web";
-    private static final String OTHER_REGIONS = "arn:aws:ecs:eu-west-1:" + ACCOUNT + ":cluster/web";
+    private static final String INSTANCE = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/i-0123456789abcdef0";
+    private static final String OTHER_ACCOUNTS = "arn:aws:ec2:" + REGION + ":999999999999:instance/i-0123456789abcdef0";
+    private static final String OTHER_REGIONS = "arn:aws:ec2:eu-west-1:" + ACCOUNT + ":instance/i-0123456789abcdef0";
     private static final String ALLOW_ALL = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""";
     /** What another account's resource needs beside the role's own policies. */
@@ -53,68 +52,59 @@ class TaggingApiResourceTagsTest {
     private final Map<String, Map<String, String>> store = new HashMap<>();
 
     @Test
-    void aResourceItsServiceDoesNotHoldHasTheTagsOfTheStore() {
-        save(ACCOUNT, REGION, CLUSTER, Map.of("env", "prod"));
+    void aResourceIsRefusedByADenyOnATagOfEitherStore() {
+        save(ACCOUNT, REGION, INSTANCE, Map.of("env", "prod"));
+        StoredResourceArns held = ec2(Map.of("team", "red"));
 
-        assertDenied(CLUSTER, "env", "prod", ecs(Held.NO, Map.of()));
-        assertTrue(grantOn(CLUSTER, "env", "prod", ecs(Held.NO, Map.of())));
-        assertEquals(1, contexts(CLUSTER, ecs(Held.NO, Map.of())).size());
+        assertDenied(INSTANCE, "env", "prod", held);
+        assertDenied(INSTANCE, "team", "red", held);
+        assertTrue(grantOn(INSTANCE, "team", "red", held));
+        assertFalse(grantOn(INSTANCE, "env", "prod", held));
     }
 
+    /** The owning service's value of a tag is the tag's: an old copy neither refuses nor hides it. */
     @Test
-    void aResourceItsServiceHoldsIsRefusedByADenyOnATagOfEitherStore() {
-        save(ACCOUNT, REGION, CLUSTER, Map.of("env", "prod"));
-        StoredResourceArns held = ecs(Held.YES, Map.of("team", "red"));
+    void theValueOfTheOwningServiceIsTheTags() {
+        save(ACCOUNT, REGION, INSTANCE, Map.of("team", "stale"));
+        StoredResourceArns held = ec2(Map.of("team", "red"));
 
-        assertDenied(CLUSTER, "env", "prod", held);
-        assertDenied(CLUSTER, "team", "red", held);
-        assertTrue(grantOn(CLUSTER, "team", "red", held));
-        assertFalse(grantOn(CLUSTER, "env", "prod", held));
+        assertDenied(INSTANCE, "team", "red", held);
+        assertTrue(grantOn(INSTANCE, "team", "red", held));
+        assertFalse(grantOn(INSTANCE, "team", "stale", held));
     }
 
-    /** The value of the service that holds the resource is its tag's: an old copy neither refuses nor hides it. */
-    @Test
-    void theValueOfTheServiceThatHoldsTheResourceIsTheTags() {
-        save(ACCOUNT, REGION, CLUSTER, Map.of("team", "stale"));
-        StoredResourceArns held = ecs(Held.YES, Map.of("team", "red"));
-
-        assertDenied(CLUSTER, "team", "red", held);
-        assertTrue(grantOn(CLUSTER, "team", "red", held));
-        assertFalse(grantOn(CLUSTER, "team", "stale", held));
+    static List<List<StoredResourceArns>> readersWithoutATag() {
+        return List.of(List.of(ec2(Map.of())), List.of());
     }
 
-    static List<List<StoredResourceArns>> readersThatCannotTell() {
-        return List.of(List.of(ecs(Held.UNKNOWN, Map.of())), List.of());
-    }
-
-    /** A finder that says so cannot tell, nor can a service without one. */
+    /** A finder with no tag of the resource, and a service without a finder. */
     @ParameterizedTest
-    @MethodSource("readersThatCannotTell")
-    void whereTheServiceCannotTellATagOfTheStoreRefusesAndDoesNotAllow(List<StoredResourceArns> readers) {
-        save(ACCOUNT, REGION, CLUSTER, Map.of("env", "prod"));
-        StoredResourceArns[] ecs = readers.toArray(StoredResourceArns[]::new);
+    @MethodSource("readersWithoutATag")
+    void aTagTheStoreAloneHasRefusesAndDoesNotAllow(List<StoredResourceArns> readers) {
+        save(ACCOUNT, REGION, INSTANCE, Map.of("env", "prod"));
+        StoredResourceArns[] ec2 = readers.toArray(StoredResourceArns[]::new);
 
-        assertDenied(CLUSTER, "env", "prod", ecs);
-        assertFalse(grantOn(CLUSTER, "env", "prod", ecs));
-        assertEquals(2, contexts(CLUSTER, ecs).size());
+        assertDenied(INSTANCE, "env", "prod", ec2);
+        assertFalse(grantOn(INSTANCE, "env", "prod", ec2));
+        assertEquals(2, contexts(INSTANCE, ec2).size());
     }
 
-    /** An exact "no" about a resource of another account or Region is not taken for one. */
+    /** The store's tags under the ARN's own account and Region count beside those under the caller's. */
     @ParameterizedTest
     @ValueSource(strings = {OTHER_ACCOUNTS, OTHER_REGIONS})
     void anArnOfAnotherAccountOrRegionIsRefusedByADenyOnATagOfAnyStore(String arn) {
         AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
         save(ACCOUNT, REGION, arn, Map.of("saved", "here"));
         save(named.accountId(), named.region(), arn, Map.of("saved", "there"));
-        StoredResourceArns ecs = ecs(Held.NO, Map.of("team", "red"));
+        StoredResourceArns ec2 = ec2(Map.of("team", "red"));
 
-        assertDenied(arn, "saved", "here", ecs);
-        assertDenied(arn, "saved", "there", ecs);
-        assertDenied(arn, "team", "red", ecs);
-        assertTrue(grantOn(arn, "team", "red", ecs));
-        assertFalse(grantOn(arn, "saved", "here", ecs));
-        assertFalse(grantOn(arn, "saved", "there", ecs));
-        assertEquals(3, contexts(arn, ecs).size());
+        assertDenied(arn, "saved", "here", ec2);
+        assertDenied(arn, "saved", "there", ec2);
+        assertDenied(arn, "team", "red", ec2);
+        assertTrue(grantOn(arn, "team", "red", ec2));
+        assertFalse(grantOn(arn, "saved", "here", ec2));
+        assertFalse(grantOn(arn, "saved", "there", ec2));
+        assertEquals(3, contexts(arn, ec2).size());
     }
 
     /** One copy alone, so that nothing but the service's own set of tags, without it, keeps the grant from allowing. */
@@ -122,57 +112,49 @@ class TaggingApiResourceTagsTest {
     @ValueSource(strings = {OTHER_ACCOUNTS, OTHER_REGIONS})
     void aTagOfTheStoreGrantsNothingOnAnArnOfAnotherAccountOrRegion(String arn) {
         save(ACCOUNT, REGION, arn, Map.of("env", "prod"));
-        StoredResourceArns ecs = ecs(Held.NO, Map.of());
+        StoredResourceArns ec2 = ec2(Map.of());
 
-        assertDenied(arn, "env", "prod", ecs);
-        assertFalse(grantOn(arn, "env", "prod", ecs));
+        assertDenied(arn, "env", "prod", ec2);
+        assertFalse(grantOn(arn, "env", "prod", ec2));
     }
 
-    /** Both values refuse where the answer about the resource is unknown: neither is known to be the tag's. */
+    /** Both values refuse on a resource the service does not answer for: neither is known to be the tag's. */
     @Test
     void bothValuesOfATagRefuseOnAnArnOfAnotherAccount() {
         save(ACCOUNT, REGION, OTHER_ACCOUNTS, Map.of("team", "blue"));
-        StoredResourceArns ecs = ecs(Held.YES, Map.of("team", "red"));
+        StoredResourceArns ec2 = ec2(Map.of("team", "red"));
 
-        assertDenied(OTHER_ACCOUNTS, "team", "blue", ecs);
-        assertDenied(OTHER_ACCOUNTS, "team", "red", ecs);
+        assertDenied(OTHER_ACCOUNTS, "team", "blue", ec2);
+        assertDenied(OTHER_ACCOUNTS, "team", "red", ec2);
     }
 
     @Test
     void withoutACopyInTheStoreTheServicesTagsAloneAreChecked() {
-        StoredResourceArns held = ecs(Held.YES, Map.of("team", "red"));
+        StoredResourceArns held = ec2(Map.of("team", "red"));
 
-        assertDenied(CLUSTER, "team", "red", held);
-        assertTrue(grantOn(CLUSTER, "team", "red", held));
-        assertEquals(1, contexts(CLUSTER, held).size());
+        assertDenied(INSTANCE, "team", "red", held);
+        assertTrue(grantOn(INSTANCE, "team", "red", held));
+        assertEquals(1, contexts(INSTANCE, held).size());
     }
 
     /** A service that keeps its tags in the tagging store gives the same keys as the store: one check. */
     @Test
     void aServiceKeepingItsTagsInTheStoreIsCheckedOnce() {
-        save(ACCOUNT, REGION, CLUSTER, Map.of("team", "red"));
+        save(ACCOUNT, REGION, INSTANCE, Map.of("team", "red"));
 
-        assertEquals(1, contexts(CLUSTER, ecs(Held.YES, Map.of("team", "red"))).size());
+        assertEquals(1, contexts(INSTANCE, ec2(Map.of("team", "red"))).size());
     }
 
     private void save(String account, String region, String arn, Map<String, String> tags) {
         store.put(account + "/" + region + "/" + arn, tags);
     }
 
-    /** What a service answers about whether it holds a resource. */
-    private enum Held { YES, NO, UNKNOWN }
-
-    /** ECS's finder, which answers {@code held} for every ARN and finds {@code tags} on each. */
-    private static StoredResourceArns ecs(Held held, Map<String, String> tags) {
-        StoredResourceArns ecs = mock(StoredResourceArns.class);
-        when(ecs.namespace()).thenReturn("ecs");
-        when(ecs.storedTags(anyString())).thenReturn(tags);
-        when(ecs.holds(anyString())).thenReturn(switch (held) {
-            case YES -> Optional.of(true);
-            case NO -> Optional.of(false);
-            case UNKNOWN -> Optional.empty();
-        });
-        return ecs;
+    /** EC2's finder, which finds {@code tags} on every ARN. */
+    private static StoredResourceArns ec2(Map<String, String> tags) {
+        StoredResourceArns ec2 = mock(StoredResourceArns.class);
+        when(ec2.namespace()).thenReturn("ec2");
+        when(ec2.storedTags(anyString())).thenReturn(tags);
+        return ec2;
     }
 
     private void assertDenied(String arn, String tag, String value, StoredResourceArns... readers) {
@@ -215,7 +197,7 @@ class TaggingApiResourceTagsTest {
     }
 
     private List<Map<String, List<String>>> contexts(String arn, StoredResourceArns... readers) {
-        return resolver(readers).withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", arn, REGION, ACCOUNT);
+        return resolver(readers).withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", arn, REGION, ACCOUNT);
     }
 
     @SuppressWarnings("unchecked")

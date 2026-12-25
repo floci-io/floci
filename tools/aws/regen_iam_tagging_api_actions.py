@@ -11,20 +11,14 @@ table gives ARN formats for (`arnFormats` in src/main/resources/aws/iam-request-
 service segment and the type whose format the ARN fits, as Floci reads `aws:ResourceTag` from it.
 
 A type's tagging actions are the ones the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
-type. The reference does not say whether one tags or untags, so an action takes its side from the vendored sources that
-say it (`fetch_tagging_api_request_keys.action_sides`), and from nothing else:
+type. The reference does not say whether one tags or untags, so an action takes its side from the example of each of the
+tagging API's own pages ("to tag an Amazon EC2 instance", `ec2:CreateTags`) and from nothing else
+(`fetch_tagging_api_request_keys.action_sides`).
 
-- the example of each of the tagging API's own pages: "to tag an Amazon EC2 instance", `ec2:CreateTags`;
-- AWS's Smithy API models (tools/aws/sources/smithy-tagging-operations.json, which
-  tools/aws/fetch_smithy_tagging_operations.py copies): the operations that tag and untag the resources of a service
-  with the `aws.api#tagEnabled` trait, those the trait names or, where it names none and does not disable them, the
-  default ones the Smithy specification names.
-
-A type with an action no vendored source gives a side is listed with those actions in `undecided`: Floci checks a write
-on it for the `tag:` permission alone, as it does for a type or namespace the reference lists no tagging action for.
-That is the rule for every type whose side AWS's pages do not give in a form the vendored sources read without a word
-list of ours, among them the buckets of S3, the log groups of CloudWatch Logs and the streams of Kinesis, whose
-tagging actions their service's pages word each in its own way. A namespace whose tagging actions name no resource type
+A type with an action those examples give no side is listed with those actions in `undecided`: Floci checks a write on
+it for the `tag:` permission alone, as it does for a type or namespace the reference lists no tagging action for. That
+is the rule for every type but EC2's, among them the clusters of ECS, the buckets of S3 and the log groups of
+CloudWatch Logs. A namespace whose tagging actions name no resource type
 at all, as Cloud Map's do, has them there under the type `*`.
 
 Each side of an entry is one action, which on its own lets the caller tag or untag that resource through the service's
@@ -33,19 +27,19 @@ action the request-tag keys the reference lists for it or for the type (`aws:Req
 tools/aws/sources/tagging-api-request-keys.json, which tools/aws/fetch_tagging_api_request_keys.py copies), which Floci
 gives that action alone: the tags of a TagResources request, and the keys an UntagResources request removes as
 `aws:TagKeys`. A type that needs more than that stops the sync, as no entry says it: one with several actions on a side,
-since no vendored source says each does alone, one a tagging API page says also needs another action ("to tag an Amazon
+since no source says each does alone, one a tagging API page says also needs another action ("to tag an Amazon
 S3 bucket, you must also have the s3:GetBucketTagging permission"), and `*`, whose actions are checked on no ARN.
 
 The Service Reference is live rather than a pinned dependency, so the gates split as the other IAM tables' do:
 
 - `--check` is offline. The file must be well-formed; every type must still be one the request resources table gives
-  and need no more than its entry says; every action must be one a vendored source gives that side, and no action of an
+  and need no more than its entry says; every action must be one the examples give that side, and no action of an
   `undecided` type may have a side; every entry's `requestKeys` must be, in full, what the request-tag keys vendored for
   its actions and its type give (`request_key_problems`); and the tagging API pages' examples must hold (EC2's instance
   needs `ec2:CreateTags` and `ec2:DeleteTags`).
 - `--verify` is online and stdlib-only. Every entry and every `undecided` type must be what the reference gives now with
   the vendored sources, the request-tag keys source must still say what the same documents do, and the tagging API
-  permissions source what its pages do; the Smithy source is verified by its own fetcher. A type AWS has given tagging
+  permissions source what its pages do. A type AWS has given tagging
   actions since is reported without failing: until the next sync it is checked for the `tag:` permission alone, which is
   where it was before.
 
@@ -65,7 +59,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-import fetch_smithy_tagging_operations
 import fetch_tagging_api_permissions
 import fetch_tagging_api_request_keys
 from regen_iam_authorized_actions import fetch_references
@@ -74,7 +67,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json"
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 PERMISSIONS = fetch_tagging_api_permissions.OUTPUT
-SMITHY = fetch_smithy_tagging_operations.OUTPUT
 REQUEST_KEYS = fetch_tagging_api_request_keys.OUTPUT
 
 REQUEST_TAG_KEYS = fetch_tagging_api_request_keys.REQUEST_TAG_KEYS
@@ -144,7 +136,7 @@ def tagging_actions(namespace: str, document: dict, sides: dict[str, str],
             undecided[kind] = unsided
             continue
         by_side = {side: sorted(action for action in actions if sides[action] == side) for side in SIDES}
-        problems += [f"{namespace} {kind} has several {side} actions ({found}), which no vendored source says each "
+        problems += [f"{namespace} {kind} has several {side} actions ({found}), which no source says each "
                      f"does alone" for side, found in by_side.items() if len(found) > 1]
         by_type[kind] = {side: found[0] for side, found in by_side.items() if found}
     return by_type, undecided, problems
@@ -157,11 +149,11 @@ def _type_keys(document: dict) -> dict[str, set[str]]:
 
 def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dict[str, dict]],
                                                                   dict[str, dict[str, list[str]]], list[str]]:
-    """Every type of every namespace with an action on a side, the types whose actions no vendored source gives a side,
-    and the problems that stop a sync."""
+    """Every type of every namespace with an action on a side, the types whose actions the tagging API pages' examples
+    give no side, and the problems that stop a sync."""
     arn_formats = inputs["arnFormats"]
     by_namespace = _documents_by_namespace(documents)
-    sides, problems = fetch_tagging_api_request_keys.action_sides(inputs["permissions"], inputs["smithy"])
+    sides, problems = fetch_tagging_api_request_keys.action_sides(inputs["permissions"])
     result: dict[str, dict[str, dict]] = {}
     undecided: dict[str, dict[str, list[str]]] = {}
     for namespace in sorted(set(arn_formats) & set(by_namespace)):
@@ -188,10 +180,10 @@ def build(documents: list[dict], provenance: str, inputs: dict | None = None) ->
             "generator": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "reference": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, PERMISSIONS, SMITHY,
-                                                                       REQUEST_KEYS)],
-            "note": "The action that tags and the one that untags each type, with the request-tag keys each takes; and, "
-                    "undecided, each type whose tagging-only actions no vendored source says tag or untag, with them. "
+            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, PERMISSIONS, REQUEST_KEYS)],
+            "note": "The action that tags and the one that untags each type, with the request-tag keys each takes; "
+                    "and, undecided, each type with a tagging-only action that no example on the tagging API's pages "
+                    "gives a side, with those actions. "
                     "make iam-tagging-api-actions-verify checks every entry against AWS.",
         },
         "namespaces": namespaces,
@@ -266,7 +258,6 @@ def load_inputs() -> dict:
     """The vendored files the file is derived from and checked against, by name."""
     return {"arnFormats": json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"],
             "permissions": json.loads(PERMISSIONS.read_text(encoding="utf-8")),
-            "smithy": json.loads(SMITHY.read_text(encoding="utf-8")),
             "requestKeys": json.loads(REQUEST_KEYS.read_text(encoding="utf-8"))}
 
 
@@ -275,7 +266,7 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
     give, and the examples of the tagging API's pages it does not bear out."""
     inputs = inputs or load_inputs()
     arn_formats, permissions = inputs["arnFormats"], inputs["permissions"]
-    sides, problems = fetch_tagging_api_request_keys.action_sides(permissions, inputs["smithy"])
+    sides, problems = fetch_tagging_api_request_keys.action_sides(permissions)
     namespaces, undecided = document["namespaces"], document["undecided"]
     problems += [f"{namespace}'s tagging actions name no type, so they are checked on no ARN, which an entry does not "
                  f"say" for namespace, kinds in namespaces.items() if ANY_TYPE in kinds]
@@ -288,12 +279,12 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
                 problems.append(f"{namespace} {kind} is undecided but has an entry")
             sided = sorted(action for action in actions if action in sides)
             if sided:
-                problems.append(f"{namespace} {kind} is undecided, but the vendored sources give {sided} a side: run "
-                                f"make iam-tagging-api-actions-sync")
+                problems.append(f"{namespace} {kind} is undecided, but the tagging API pages' examples give {sided} a "
+                                f"side: run make iam-tagging-api-actions-sync")
     for namespace, kinds in namespaces.items():
         for kind, entry in kinds.items():
-            problems += [f"{namespace} {kind} gives {entry[side]} to {side}, a side no vendored source gives it"
-                         for side in SIDES if side in entry and sides.get(entry[side]) != side]
+            problems += [f"{namespace} {kind} gives {entry[side]} to {side}, a side no tagging API page's example "
+                         f"gives it" for side in SIDES if side in entry and sides.get(entry[side]) != side]
     problems += request_key_problems(namespaces, inputs["requestKeys"])
     for operation in permissions["operations"]:
         problems += [f"{also['namespace']} {also['type']} also needs {also['action']} to {operation['side']}, as the "

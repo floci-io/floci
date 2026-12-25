@@ -200,8 +200,8 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
 
     /**
      * Why IAM refuses the caller of a tagging API write the tags of one resource it names, as the handler decides it:
-     * the tagging permission of the service that owns the resource ({@link ResourceGroupsTaggingAuthorizer}). Empty when
-     * the caller may write them.
+     * the tagging permission of the service that owns the resource ({@link ResourceGroupsTaggingAuthorizer}). Empty
+     * when the caller may write them.
      */
     @FunctionalInterface
     public interface ArnAuthorizer {

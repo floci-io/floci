@@ -465,14 +465,6 @@ scheduler-unsupported-actions-fetch: ## Read the API action prefixes EventBridge
 scheduler-unsupported-actions-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-unsupported-actions.json does (network)
 	$(PYTHON) tools/aws/fetch_scheduler_unsupported_actions.py --verify
 
-.PHONY: smithy-tagging-operations-fetch
-smithy-tagging-operations-fetch: ## Read the operations AWS's Smithy models and the Smithy specification say tag and untag each service's resources into tools/aws/sources/smithy-tagging-operations.json (network; commit the result, then make iam-tagging-api-actions-sync)
-	$(PYTHON) tools/aws/fetch_smithy_tagging_operations.py
-
-.PHONY: smithy-tagging-operations-verify
-smithy-tagging-operations-verify: ## Fail when AWS's Smithy models or the Smithy specification no longer say what tools/aws/sources/smithy-tagging-operations.json does (network)
-	$(PYTHON) tools/aws/fetch_smithy_tagging_operations.py --verify
-
 .PHONY: tagging-api-request-keys-fetch
 tagging-api-request-keys-fetch: ## Read the request-tag keys the Service Reference lists for the actions and types of the tagging API action table into tools/aws/sources/tagging-api-request-keys.json (network; commit the result, then make iam-tagging-api-actions-sync)
 	$(PYTHON) tools/aws/fetch_tagging_api_request_keys.py
@@ -1196,8 +1188,6 @@ IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.
 	tools/aws/regen_iam_tagging_api_actions.py tools/aws/test_regen_iam_tagging_api_actions.py \
 	tools/aws/sources/tagging-api-permissions.json tools/aws/fetch_tagging_api_permissions.py \
 	tools/aws/test_fetch_tagging_api_permissions.py tools/aws/vendored_sources.py \
-	tools/aws/sources/smithy-tagging-operations.json tools/aws/fetch_smithy_tagging_operations.py \
-	tools/aws/test_fetch_smithy_tagging_operations.py tools/aws/fetch_smithy_required_actions.py \
 	tools/aws/sources/tagging-api-request-keys.json tools/aws/fetch_tagging_api_request_keys.py \
 	tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/fetch_eks_conditions.py \
@@ -1505,15 +1495,12 @@ SCHEDULER_TEMPLATED_TARGETS_PATHS := tools/aws/sources/scheduler-templated-targe
 SCHEDULER_UNSUPPORTED_ACTIONS_PATHS := tools/aws/sources/scheduler-unsupported-actions.json \
 	tools/aws/fetch_scheduler_unsupported_actions.py tools/aws/test_fetch_scheduler_unsupported_actions.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
-SMITHY_TAGGING_OPERATIONS_PATHS := tools/aws/sources/smithy-tagging-operations.json \
-	tools/aws/fetch_smithy_tagging_operations.py tools/aws/test_fetch_smithy_tagging_operations.py \
-	tools/aws/fetch_smithy_required_actions.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; smithytagging=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1658,9 +1645,6 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(SNS_DEFAULT_TOPIC_POLICY_PATHS)" "the policy SNS gives a new topic"; then \
 		$(MAKE) --no-print-directory sns-default-topic-policy-verify || snsdefaultpolicy=$$?; \
 	fi; \
-	if covers "$(SMITHY_TAGGING_OPERATIONS_PATHS)" "the tagging operations AWS's Smithy models name"; then \
-		$(MAKE) --no-print-directory smithy-tagging-operations-verify || smithytagging=$$?; \
-	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1674,8 +1658,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ] \
-			|| [ $$taggingapi -ne 0 ] \
-			|| [ $$smithytagging -ne 0 ]; then \
+			|| [ $$taggingapi -ne 0 ]; then \
 		echo ""; \
 		echo "error: verification failed for the following vendored IAM data:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1735,7 +1718,6 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$lambdaconditions -ne 0 ]; then echo "       the conditions Lambda writes for AddPermission, see its message above"; fi; \
 		if [ $$snsdefaultpolicy -ne 0 ]; then echo "       the policy SNS gives a new topic, see its message above"; fi; \
 		if [ $$taggingapi -ne 0 ]; then echo "       the tagging actions each resource needs through the tagging API, see its message above"; fi; \
-		if [ $$smithytagging -ne 0 ]; then echo "       the tagging operations AWS's Smithy models name, see its message above"; fi; \
 		exit 1; \
 	fi
 

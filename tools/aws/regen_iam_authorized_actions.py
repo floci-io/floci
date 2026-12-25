@@ -383,8 +383,8 @@ LISTED_OPERATION_SOURCES = {"s3-object-lambda": REPO_ROOT / "tools/aws/sources/s
 # The page of an S3 API reference operation, named after it.
 API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/API_(?P<operation>[A-Z][A-Za-z0-9]+)"
                          r"\.html")
-# The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of the
-# service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
+# The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of
+# the service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
 TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
 # The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from.
 BY_RESOURCE_TYPE_SIDES = ("tag", "untag")

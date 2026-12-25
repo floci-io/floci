@@ -41,10 +41,4 @@ public class TransferStoredResourceArns implements StoredResourceArns {
         }
         return StoredResourceArns.withEmptyValues(transfer.heldTags(arn));
     }
-
-    /** Exact for a server or a user, held without tags too. */
-    @Override
-    public Optional<Boolean> holds(String arn) {
-        return transfer.holds(arn);
-    }
 }

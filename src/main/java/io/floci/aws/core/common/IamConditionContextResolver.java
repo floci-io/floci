@@ -530,16 +530,15 @@ public class IamConditionContextResolver {
     /**
      * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be in
      * that API's own store ({@link TaggingStoreTags}): each set of condition keys the policies must allow the write
-     * with, so that a Deny on a tag refuses it wherever the tag is kept. Where the service that owns the resource says
-     * it does not hold it ({@link StoredResourceArns#holds}), the store's tags are the resource's, and one set has
-     * them. Otherwise the first set has the service's own tags alone and the next the store's beside them. The store
-     * takes the tags of a resource whose service has no part in the tagging API, but its copy may also be left from
-     * before the resource was made, so it can refuse the write and never grants it. The service's value of a tag both
-     * have is the resource's where the service holds it, as GetResources returns it, and not where it cannot tell.
+     * with, so that a Deny on a tag refuses it wherever the tag is kept. The first set has the tags the service owning
+     * the resource keeps alone, and the next the store's beside them. The store takes the tags of a resource whose
+     * service has no part in the tagging API, but its copy may also be left from before the resource was made, so it
+     * can refuse the write and never grants it. The service's value of a tag both have is the resource's, as
+     * GetResources returns it.
      *
-     * <p>A service answers for the caller's own account and Region: for an ARN of another its answer counts as unknown,
-     * and the tags the store keeps under the ARN's account and Region are read beside those it keeps under
-     * {@code accountId} and {@code region}.
+     * <p>A service answers for the caller's own account and Region: for an ARN of another the store's value of a tag
+     * counts beside its own, and the tags the store keeps under the ARN's account and Region are read beside those it
+     * keeps under {@code accountId} and {@code region}.
      */
     public List<Map<String, List<String>>> withTaggingApiResourceContext(Map<String, List<String>> context,
                                                                          String action, String resource,
@@ -561,19 +560,15 @@ public class IamConditionContextResolver {
         if (copies.isEmpty()) {
             return List.of(own);
         }
-        // A service without a finder cannot tell either.
         StoredResourceArns owner = storedResourceArns(arn.service());
-        Optional<Boolean> held = elsewhere || owner == null ? Optional.empty() : owner.holds(resource);
         // A set, as a service that keeps its own tags in the tagging store gives the same keys twice.
         Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
-        if (held.orElse(true)) {
-            contexts.add(own);
-        }
+        contexts.add(own);
         Function<String, Map<String, String>> tagsOf = owner == null ? ignored -> Map.of() : owner::storedTags;
         Map<String, String> ownTags = tagsOf.apply(resource);
         for (Map<String, String> copy : copies) {
             Map<String, String> tags = new LinkedHashMap<>(ownTags);
-            copy.forEach(held.orElse(false) ? tags::putIfAbsent : tags::put);
+            copy.forEach(elsewhere ? tags::put : tags::putIfAbsent);
             contexts.add(withResourceTags(withResourceTags(context,
                     readTags(action, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
         }

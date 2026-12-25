@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(44, len(calls))
+        self.assertEqual(43, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(44, len(calls))
+        self.assertEqual(43, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -543,25 +543,16 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(["scheduler-unsupported-actions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
-    def test_the_sources_of_the_tagging_api_actions_have_checks_covering_their_files_and_each_starts_the_workflow(self):
+    def test_the_tagging_api_actions_check_covers_the_request_keys_source_and_each_file_starts_the_workflow(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for name, own in (("smithy-tagging-operations", ["smithy-tagging-operations-verify"]),
-                          ("tagging-api-request-keys", [])):
-            fetcher = f"fetch_{name.replace('-', '_')}"
-            for path in (f"tools/aws/sources/{name}.json", f"tools/aws/{fetcher}.py", f"tools/aws/test_{fetcher}.py"):
-                self.calls.unlink(missing_ok=True)
-                result, calls = self.run_gate(self.changed_file(path + "\n"))
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(["iam-tagging-api-actions-verify", *own], calls, path)
-                self.assertIn(f"      - '{path}'\n", workflow, path)
-
-    def test_the_smithy_tagging_operations_check_covers_the_fetcher_its_fetcher_reads_the_models_with(self):
-        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_smithy_required_actions.py\n"))
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("smithy-tagging-operations-verify", calls)
-        self.assertIn("iam-tagging-api-actions-verify", calls)
-
+        for path in ("tools/aws/sources/tagging-api-request-keys.json", "tools/aws/fetch_tagging_api_request_keys.py",
+                     "tools/aws/test_fetch_tagging_api_request_keys.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-tagging-api-actions-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
 
 if __name__ == "__main__":
     unittest.main()

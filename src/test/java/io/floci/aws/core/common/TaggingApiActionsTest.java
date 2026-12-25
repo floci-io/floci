@@ -22,15 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class TaggingApiActionsTest {
 
-    private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
     private static final String INSTANCE = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
-
-    /** AWS's Smithy models give ECS's tagging operations: its {@code aws.api#tagEnabled} takes the default ones. */
-    @Test
-    void anEcsClusterNeedsEcsTagResourceOrUntagResource() {
-        assertNeeds(CLUSTER, Side.TAG, "ecs:TagResource");
-        assertNeeds(CLUSTER, Side.UNTAG, "ecs:UntagResource");
-    }
 
     /** As the TagResources page's example says: "tag:TagResources, ec2:CreateTags". */
     @Test
@@ -39,26 +31,19 @@ class TaggingApiActionsTest {
         assertNeeds(INSTANCE, Side.UNTAG, "ec2:DeleteTags");
     }
 
-    /** Only a proxy is tagged with {@code elasticloadbalancing:TagResource}, so only it has an action. */
-    @Test
-    void eachLoadBalancingTypeIsReadOnItsOwn() {
-        assertNeeds("arn:aws:elasticloadbalancing:us-east-1:000000000000:proxy/db:0123", Side.TAG,
-                "elasticloadbalancing:TagResource");
-        assertEquals(Optional.empty(), TaggingApiActions.needed(
-                "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/web/50dc6c495c0c9188", Side.TAG));
-    }
-
     /**
      * The table gives nothing for a resource it has no action for, so the write needs its own {@code tag:} permission
-     * alone: a type whose tagging actions no vendored source says tag or untag it ({@code undecided}: a queue, a
-     * function, a hosted zone, a KMS key, a Cloud Map namespace, a Glue connection, an S3 bucket, a log group, a
-     * Kinesis stream, an EFS file system and a Kinesis Video Streams stream), API Gateway's resources, none of whose
+     * alone: a type whose tagging actions no example of the tagging API's pages gives a side ({@code undecided}: an ECS
+     * cluster, a Transfer Family server, a queue, a function, a hosted zone, a KMS key, a Cloud Map namespace, a Glue
+     * connection, an S3 bucket, a log group and a Kinesis stream among them), API Gateway's resources, none of whose
      * actions the Service Reference marks as only tagging, a type of a namespace the table does not have, one the
      * tagging API does not tag (an S3 object, a schedule), an ARN of the tagging API's own namespace, and what is no
      * ARN.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:sqs:us-east-1:000000000000:q1",
+    @ValueSource(strings = {"arn:aws:ecs:us-east-1:000000000000:cluster/c1",
+            "arn:aws:transfer:us-east-1:000000000000:server/s-01234567890abcdef",
+            "arn:aws:sqs:us-east-1:000000000000:q1",
             "arn:aws:lambda:us-east-1:000000000000:function:f1", "arn:aws:route53:::hostedzone/Z123",
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
             "arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1",
@@ -107,11 +92,9 @@ class TaggingApiActionsTest {
     void eachActionTakesTheRequestTagKeysListedForIt() throws IOException {
         Map<String, String> tags = Map.of("team", "a");
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
-                need(CLUSTER, Side.TAG).conditions(tags, null));
-        assertEquals(Map.of("aws:TagKeys", List.of("team")),
-                need(CLUSTER, Side.UNTAG).conditions(null, List.of("team")));
-        assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
                 need(INSTANCE, Side.TAG).conditions(tags, null));
+        assertEquals(Map.of("aws:TagKeys", List.of("team")),
+                need(INSTANCE, Side.UNTAG).conditions(null, List.of("team")));
         TaggingApiActions.Table listsNone = parse("""
                 {"namespaces": {"memorydb": {"reservednode": {"tag": "memorydb:TagResource"}}}}""");
         assertEquals(Map.of(), listsNone.needed("arn:aws:memorydb:us-east-1:000000000000:reservednode/r1", Side.TAG)

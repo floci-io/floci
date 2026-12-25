@@ -4,56 +4,12 @@
       "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
     ],
     "fetcher": "tools/aws/fetch_tagging_api_request_keys.py",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-25",
     "note": "The request-tag keys the Service Reference lists for each tagging-only action and for each resource type listing any."
   },
   "actions": {
-    "bcm-pricing-calculator:ListTagsForResource": [],
-    "bcm-pricing-calculator:TagResource": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "bcm-pricing-calculator:UntagResource": [
-      "aws:TagKeys"
-    ],
     "ec2:CreateTags": [],
     "ec2:DeleteTags": [
-      "aws:TagKeys"
-    ],
-    "ecs:TagResource": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "ecs:UntagResource": [
-      "aws:TagKeys"
-    ],
-    "elasticloadbalancing:AddTags": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "elasticloadbalancing:RemoveTags": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "elasticloadbalancing:TagResource": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "elasticloadbalancing:UntagResource": [
-      "aws:TagKeys"
-    ],
-    "observabilityadmin:TagResource": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "observabilityadmin:UntagResource": [
-      "aws:TagKeys"
-    ],
-    "transfer:TagResource": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "transfer:UntagResource": [
       "aws:TagKeys"
     ]
   },

@@ -60,9 +60,9 @@ resource"):
 - `tag:TagResources` (or `tag:UntagResources`) on `*`, checked for the whole
   call. A caller without it is refused with `AccessDeniedException` and nothing
   is written.
-- For each ARN of a resource type whose tagging permission Floci knows, that
-  permission of the service that owns it, such as `ecs:TagResource` for an ECS
-  cluster or `ec2:CreateTags` for an instance, checked on that ARN. An ARN the
+- For each ARN of a resource type whose tagging permission Floci knows, the
+  types of Amazon EC2, that permission of the service that owns it,
+  `ec2:CreateTags` or `ec2:DeleteTags`, checked on that ARN. An ARN the
   caller may not tag is reported in `FailedResourcesMap` with
   `AccessDeniedException`, status 403 and IAM's own message, and nothing is
   written for it, while the other ARNs of the call are written and the call
@@ -73,20 +73,20 @@ The permission each resource type needs comes from
 `src/main/resources/aws/iam-tagging-api-actions.json`, which
 `make iam-tagging-api-actions-sync` generates. AWS's Service Reference lists
 the tagging actions of each type but not whether one tags or untags, so a type
-is checked only where a vendored AWS source says which: the examples on the
-tagging API's own pages, or the tagging operations of the `tagEnabled` services
-in AWS's Smithy models. Nothing else decides an action's side: not its name, not its condition
-keys, not a sentence of a service's guide. The types so decided are the ones of
-Amazon EC2, Amazon ECS, Elastic Load Balancing, AWS Transfer Family, CloudWatch
-Observability Admin and AWS Billing and Cost Management Pricing Calculator.
+is checked only where the examples on the tagging API's own pages say which.
+Nothing else decides an action's side: not its name, not its condition keys, not
+a sentence of a service's guide. The pages' examples are an EC2 instance's, whose
+two actions are the ones of every Amazon EC2 type, so those are the types
+decided.
 
 Every other type needs `tag:TagResources` (or `tag:UntagResources`) alone, where
 AWS also requires the owning service's permission. The file lists the ones the
-Service Reference gives tagging actions but no source decides as `undecided`: an
-S3 bucket, a CloudWatch Logs log group, SQS queues, Lambda functions, Glue
-resources and KMS keys among them. The rest are the types the Service Reference
-marks no action as only tagging for, such as API Gateway's, and every ARN of a
-service the generated IAM tables give no ARN formats, such as Auto Scaling.
+Service Reference gives tagging actions but no example decides as `undecided`: ECS
+clusters, S3 buckets, CloudWatch Logs log groups, SQS queues, Lambda functions,
+Glue resources and KMS keys among them. The rest are the types the Service
+Reference marks no action as only tagging for, such as API Gateway's, and every
+ARN of a service the generated IAM tables give no ARN formats, such as Auto
+Scaling.
 
 Each check carries the condition keys a direct request to the owning service
 would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the
@@ -99,19 +99,13 @@ boundaries, session policies and service control policies all apply to each
 check, as they do to the owning service's own request.
 
 A tag this API wrote may be in the tagging store rather than in the owning
-service, so `aws:ResourceTag/<key>` is read from both:
-
-- Where the owning service says it does not hold the resource, the tagging
-  store's tags are the resource's. ECS and Transfer Family can say so, for their
-  resources in the caller's account and Region.
-- For every other ARN, including one of another account or Region and one of a
-  service that cannot tell, the policies must allow the action twice: with the
-  service's own tags alone, and with the tagging store's added to them. A
-  `Deny` on a tag therefore refuses the call wherever the tag is kept, while a
-  tag that only the tagging store holds never grants it, because that copy may
-  be older than the resource. When the service holds the resource and a tag of
-  the same key, its value counts, as in `GetResources`. An allowed
-  `UntagResources` call clears the copy.
+service, so `aws:ResourceTag/<key>` is read from both, and the policies must
+allow the action twice: with the service's own tags alone, and with the tagging
+store's added to them. A `Deny` on a tag therefore refuses the call wherever the
+tag is kept, while a tag that only the tagging store holds never grants it,
+because that copy may be older than the resource. When the service holds a tag of
+the same key on a resource of the caller's account and Region, its value counts,
+as in `GetResources`. An allowed `UntagResources` call clears the copy.
 
 An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`

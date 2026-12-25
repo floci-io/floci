@@ -97,6 +97,7 @@ import static org.mockito.Mockito.when;
 class IamConditionContextResolverTest {
 
     private static final Instant LOCK_NOW = Instant.parse("2026-01-01T00:00:00Z");
+    private static final String INSTANCE = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbService dynamoDbService;
@@ -2101,7 +2102,7 @@ class IamConditionContextResolverTest {
         return resolverReading(stored, clock, mock(Instance.class));
     }
 
-    /** A resolver whose only finder of stored resources is {@code stored} and whose tagging store is {@code tagging}. */
+    /** A resolver whose only finder of stored resources is {@code stored}, its tagging store {@code tagging}. */
     @SuppressWarnings("unchecked")
     private IamConditionContextResolver resolverReading(StoredResourceArns stored, TaggingStoreTags tagging) {
         Instance<TaggingStoreTags> store = mock(Instance.class);
@@ -2665,114 +2666,63 @@ class IamConditionContextResolverTest {
         assertSame(context, IamConditionContextResolver.withResourceTags(context, null));
     }
 
-    /** A finder of ECS's stored resources that holds only {@code held}, with {@code tags} on it. */
-    private static StoredResourceArns ecsHolding(String held, Map<String, String> tags) {
-        return new StoredResourceArns() {
-            @Override
-            public String namespace() {
-                return "ecs";
-            }
-
-            @Override
-            public Optional<String> find(String type, List<String> names, String region) {
-                return Optional.empty();
-            }
-
-            @Override
-            public Map<String, String> storedTags(String arn) {
-                return held.equals(arn) ? tags : Map.of();
-            }
-
-            @Override
-            public Optional<Boolean> holds(String arn) {
-                return Optional.of(held.equals(arn));
-            }
-        };
-    }
-
     /** A tagging store that keeps {@code tags} for {@code arn} in {@code region} of account 123456789012. */
     private static TaggingStoreTags taggingStoreKeeping(String region, String arn, Map<String, String> tags) {
         return (accountId, regionName, key) ->
                 "123456789012".equals(accountId) && region.equals(regionName) && arn.equals(key) ? tags : Map.of();
     }
 
-    @Test
-    void aResourceNoServiceHoldsHasTheTaggingStoresTagsForATaggingApiWrite() {
-        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
-        IamConditionContextResolver reading = resolverReading(
-                ecsHolding("arn:aws:ecs:us-east-1:123456789012:cluster/other", Map.of("team", "red")),
-                taggingStoreKeeping("us-east-1", cluster, Map.of("team", "blue")));
-
-        Map<String, List<String>> tagged = only(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource",
-                cluster, "us-east-1", "123456789012"));
-
-        assertEquals(List.of("blue"), tagged.get("aws:ResourceTag/team"));
-        assertNull(reading.withResourceContext(Map.of(), "ecs:UntagResource", cluster).get("aws:ResourceTag/team"));
-        IamConditionContextResolver savedInAnotherRegion = resolverReading(
-                ecsHolding("arn:aws:ecs:us-east-1:123456789012:cluster/other", Map.of()),
-                taggingStoreKeeping("eu-west-1", cluster, Map.of("team", "blue")));
-        assertNull(only(savedInAnotherRegion.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster,
-                "us-east-1", "123456789012")).get("aws:ResourceTag/team"));
-    }
-
-    @Test
-    void aResourceAServiceHoldsHasItsOwnValueOfATagAndIsCheckedWithoutAndWithOneOnlyTheStoreHas() {
-        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/live";
-        TaggingStoreTags stale = taggingStoreKeeping("us-east-1", cluster, Map.of("team", "stale"));
-
-        Map<String, List<String>> own = only(resolverReading(ecsHolding(cluster, Map.of("team", "red")), stale)
-                .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012"));
-        List<Map<String, List<String>>> untagged = resolverReading(ecsHolding(cluster, Map.of()), stale)
-                .withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1", "123456789012");
-
-        assertEquals(List.of("red"), own.get("aws:ResourceTag/team"));
-        assertEquals(2, untagged.size());
-        assertNull(untagged.getFirst().get("aws:ResourceTag/team"));
-        assertEquals(List.of("stale"), untagged.getLast().get("aws:ResourceTag/team"));
-    }
-
-    @Test
-    void aResourceOfAServiceWithNoFinderIsCheckedWithoutAndWithTheTaggingStoresTags() {
-        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
-        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
-            @Override
-            public String namespace() {
-                return "s3";
-            }
-
-            @Override
-            public Optional<String> find(String type, List<String> names, String region) {
-                return Optional.empty();
-            }
-        }, taggingStoreKeeping("us-east-1", cluster, Map.of("team", "blue")));
-
-        List<Map<String, List<String>>> contexts = reading.withTaggingApiResourceContext(Map.of(),
-                "ecs:UntagResource", cluster, "us-east-1", "123456789012");
-
-        assertEquals(2, contexts.size());
-        assertNull(contexts.getFirst().get("aws:ResourceTag/team"));
-        assertEquals(List.of("blue"), contexts.getLast().get("aws:ResourceTag/team"));
-    }
-
     /**
-     * A service that keeps nothing for a resource it holds untagged cannot say it holds it: the policies must allow the
-     * write with its own tags, none, and with the store's copy, so a copy that may be out of date grants nothing and a
-     * deny on it still refuses. One with tags of its own is held, and has its own value of a tag both have.
+     * The policies must allow the write with the tags the service keeps and with the store's copy beside them, so a
+     * copy that may be out of date grants nothing and a deny on it still refuses.
      */
     @Test
-    void aResourceItsServiceCannotAnswerForIsCheckedWithItsOwnTagsAndWithTheTaggingStores() {
-        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
-        TaggingStoreTags saved = taggingStoreKeeping("us-east-1", instance, Map.of("team", "blue"));
-
-        List<Map<String, List<String>>> untagged = resolverReading(tagsOf("ec2", Map.of()), saved)
-                .withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", instance, "us-east-1", "123456789012");
-        List<Map<String, List<String>>> tagged = resolverReading(tagsOf("ec2", Map.of(instance, Map.of("team", "red"))),
-                saved).withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", instance, "us-east-1", "123456789012");
+    void aTaggingApiWriteIsCheckedWithTheServicesOwnTagsAndWithTheTaggingStoresBesideThem() {
+        List<Map<String, List<String>>> untagged = resolverReading(tagsOf("ec2", Map.of()),
+                taggingStoreKeeping("us-east-1", INSTANCE, Map.of("team", "blue")))
+                .withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE, "us-east-1", "123456789012");
+        List<Map<String, List<String>>> tagged = resolverReading(
+                tagsOf("ec2", Map.of(INSTANCE, Map.of("team", "red"))),
+                taggingStoreKeeping("us-east-1", INSTANCE, Map.of("team", "stale", "stage", "test")))
+                .withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE, "us-east-1", "123456789012");
 
         assertEquals(2, untagged.size());
         assertNull(untagged.getFirst().get("aws:ResourceTag/team"));
         assertEquals(List.of("blue"), untagged.getLast().get("aws:ResourceTag/team"));
-        assertEquals(List.of("red"), only(tagged).get("aws:ResourceTag/team"));
+        assertEquals(2, tagged.size());
+        assertEquals(List.of("red"), tagged.getFirst().get("aws:ResourceTag/team"));
+        assertNull(tagged.getFirst().get("aws:ResourceTag/stage"));
+        assertEquals(List.of("red"), tagged.getLast().get("aws:ResourceTag/team"));
+        assertEquals(List.of("test"), tagged.getLast().get("aws:ResourceTag/stage"));
+    }
+
+    @Test
+    void aTagOfTheTaggingStoreTheServiceKeepsItselfAddsNoSecondCheck() {
+        IamConditionContextResolver reading = resolverReading(tagsOf("ec2", Map.of(INSTANCE, Map.of("team", "red"))),
+                taggingStoreKeeping("us-east-1", INSTANCE, Map.of("team", "stale")));
+
+        assertEquals(List.of("red"), only(reading.withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE,
+                "us-east-1", "123456789012")).get("aws:ResourceTag/team"));
+    }
+
+    @Test
+    void aTagTheTaggingStoreKeepsInAnotherRegionIsNotTheResources() {
+        IamConditionContextResolver reading = resolverReading(tagsOf("ec2", Map.of()),
+                taggingStoreKeeping("eu-west-1", INSTANCE, Map.of("team", "blue")));
+
+        assertNull(only(reading.withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE, "us-east-1",
+                "123456789012")).get("aws:ResourceTag/team"));
+    }
+
+    @Test
+    void aResourceOfAServiceWithNoFinderIsCheckedWithoutAndWithTheTaggingStoresTags() {
+        List<Map<String, List<String>>> contexts = resolverReading(tagsOf("s3", Map.of()),
+                taggingStoreKeeping("us-east-1", INSTANCE, Map.of("team", "blue")))
+                .withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE, "us-east-1", "123456789012");
+
+        assertEquals(2, contexts.size());
+        assertNull(contexts.getFirst().get("aws:ResourceTag/team"));
+        assertEquals(List.of("blue"), contexts.getLast().get("aws:ResourceTag/team"));
     }
 
     private static Map<String, List<String>> only(List<Map<String, List<String>>> contexts) {
@@ -2802,10 +2752,9 @@ class IamConditionContextResolverTest {
 
     @Test
     void aTaggingStoreCopyIsNotReadWhereTheStoreIsNotThere() {
-        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/saved";
-        IamConditionContextResolver reading = resolverReading(ecsHolding("arn:aws:ecs:::none", Map.of()));
+        IamConditionContextResolver reading = resolverReading(tagsOf("ec2", Map.of()));
 
-        assertNull(only(reading.withTaggingApiResourceContext(Map.of(), "ecs:UntagResource", cluster, "us-east-1",
+        assertNull(only(reading.withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE, "us-east-1",
                 "123456789012")).get("aws:ResourceTag/team"));
     }
 

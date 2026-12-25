@@ -119,7 +119,7 @@ public final class RequestChecks {
         return List.copyOf(checks);
     }
 
-    /** Whether {@code operation} is a Resource Groups Tagging API write, whose checks {@link #taggingApiChecks} makes. */
+    /** Whether {@code operation} is a Resource Groups Tagging API write, which {@link #taggingApiChecks} checks. */
     public static boolean taggingApiWrite(String operation) {
         return TAGGING_API_WRITES.containsKey(operation);
     }
@@ -130,10 +130,10 @@ public final class RequestChecks {
      * operation on each entry, chosen by the resource's type from the tagging API action table
      * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}), with the keys the request
      * gives it, {@code aws:RequestTag/<key>} and {@code aws:TagKeys} for its {@code Tags} or {@code aws:TagKeys} for
-     * its {@code TagKeys}. A resource the tables give no action for has no check beside the write's own. Where the handler
-     * answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call checked so is
-     * refused whole: no service calls the tagging API as a role yet, and the refusal never lets through what the direct
-     * request would refuse.
+     * its {@code TagKeys}. A resource the tables give no action for has no check beside the write's own. Where the
+     * handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call
+     * checked so is refused whole: no service calls the tagging API as a role yet, and the refusal never lets through
+     * what the direct request would refuse.
      */
     private static List<Check> taggingApiChecks(String operation, SentRequest request) {
         List<TaggingApiActions.Side> sides = TAGGING_API_WRITES.get(operation);

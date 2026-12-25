@@ -4027,75 +4027,44 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        return heldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
-    }
-
-    /**
-     * Exact for an ARN of the request's account of a kind {@link #storedTags} finds, tagged or not. ECS cannot tell of
-     * a kind it keeps no tags of (a service deployment), nor of an ARN in another form than its kind's (a service's
-     * without the cluster).
-     */
-    @Override
-    public Optional<Boolean> holds(String arn) {
-        if (heldTags(arn).isPresent()) {
-            return Optional.of(true);
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "ecs") ? AwsArnUtils.parse(arn) : null;
-        if (parsed == null || !parsed.accountId().equals(regionResolver.getAccountId())) {
-            return Optional.empty();
-        }
-        String[] parts = parsed.resource().split("/");
-        boolean found = switch (parts[0]) {
-            case "cluster", "task-definition", "capacity-provider" -> parts.length == 2;
-            case "service", "task", "container-instance" -> parts.length == 3;
-            case "task-set" -> parts.length == 4;
-            default -> false;
-        };
-        return found ? Optional.of(false) : Optional.empty();
-    }
-
-    private Optional<Map<String, String>> heldTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "ecs")) {
-            return Optional.empty();
+            return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
         String resource = parsed.resource();
         int slash = resource.indexOf('/');
         if (!account.equals(regionResolver.getAccountId()) || slash < 0) {
-            return Optional.empty();
+            return Map.of();
         }
         String region = parsed.region();
         String id = resource.substring(slash + 1);
         int idSlash = id.indexOf('/');
-        return switch (resource.substring(0, slash)) {
+        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
             case "cluster" -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
-                    .filter(c -> arn.equals(c.getClusterArn())).map(c -> tagsOrNone(c.getTags()));
+                    .filter(c -> arn.equals(c.getClusterArn())).map(EcsCluster::getTags);
             // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
             // Region a definition was saved under before.
             case "task-definition" -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
                     .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, id))
-                    .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(td -> tagsOrNone(td.getTags()));
+                    .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(TaskDefinition::getTags);
             case "service" -> idSlash < 0 ? Optional.empty()
                     : readInAccount(servicesStore, services, account,
                             serviceKey(region, id.substring(0, idSlash), id.substring(idSlash + 1)))
-                    .filter(s -> arn.equals(s.getServiceArn())).map(s -> tagsOrNone(s.getTags()));
+                    .filter(s -> arn.equals(s.getServiceArn())).map(EcsServiceModel::getTags);
             case "capacity-provider" -> Optional.ofNullable(capacityProviders.find(arn, region))
-                    .map(provider -> tagsOrNone(provider.getTags()));
-            case "task" -> Optional.ofNullable(tasks.get(arn)).map(task -> tagsOrNone(task.getTags()));
+                    .map(CapacityProvider::getTags);
+            case "task" -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
             case "task-set" -> Optional.ofNullable(taskSets.get(arn))
-                    .filter(ts -> arn.equals(ts.getTaskSetArn())).map(ts -> tagsOrNone(ts.getTags()));
+                    .filter(ts -> arn.equals(ts.getTaskSetArn())).map(TaskSet::getTags);
             // Kept under its cluster's ARN, which the instance's names: the cluster's name, in the same coordinates.
             case "container-instance" -> idSlash < 0 ? Optional.empty()
                     : Optional.ofNullable(containerInstances.get(containerInstanceKey(new AwsArnUtils.Arn(
                             parsed.partition(), "ecs", region, account, "cluster/" + id.substring(0, idSlash))
-                            .toString(), arn))).map(instance -> tagsOrNone(instance.getTags()));
+                            .toString(), arn))).map(ContainerInstance::getTags);
             default -> Optional.empty();
         };
-    }
-
-    private static Map<String, String> tagsOrNone(Map<String, String> tags) {
-        return tags == null ? Map.of() : tags;
+        return new LinkedHashMap<>(tags.orElse(Map.of()));
     }
 
     private Object findByArn(String arn) {

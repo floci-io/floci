@@ -20,7 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.JsonNode;
@@ -81,50 +81,50 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     @Test
-    void aCallerAllowedTheClustersTagActionTagsIt() {
-        String cluster = cluster(ACCOUNT);
-        String caller = user(ACCOUNT, statement("Allow", "ecs:TagResource", cluster));
+    void aCallerAllowedTheVpcsTagActionTagsIt() {
+        String vpc = vpc(ACCOUNT);
+        String caller = user(ACCOUNT, statement("Allow", "ec2:CreateTags", vpc));
 
-        assertTrue(tag(caller, List.of(cluster), Map.of("team", "a")).isEmpty());
+        assertTrue(tag(caller, List.of(vpc), Map.of("team", "a")).isEmpty());
 
-        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        assertEquals(Map.of("team", "a"), listedTags(vpc));
     }
 
-    /** The negative control: before this check, the same call tagged the group with an empty FailedResourcesMap. */
+    /** The negative control: before this check, the same call tagged the VPC with an empty FailedResourcesMap. */
     @Test
-    void aCallerAllowedOnlyTheTaggingApiIsRefusedForTheClusterAndItIsLeftAlone() {
-        String cluster = cluster(ACCOUNT);
+    void aCallerAllowedOnlyTheTaggingApiIsRefusedForTheVpcAndItIsLeftAlone() {
+        String vpc = vpc(ACCOUNT);
         String caller = user(ACCOUNT);
 
-        JsonNode failed = tag(caller, List.of(cluster), Map.of("team", "a"));
+        JsonNode failed = tag(caller, List.of(vpc), Map.of("team", "a"));
 
-        assertAccessDenied(failed, cluster, "ecs:TagResource");
-        assertEquals(Map.of(), listedTags(cluster));
+        assertAccessDenied(failed, vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(vpc));
     }
 
     @Test
     void anUntagByACallerAllowedOnlyTheTaggingApiIsRefusedAndTheTagStays() {
-        String cluster = cluster(ACCOUNT);
-        tag(ACCOUNT, List.of(cluster), Map.of("team", "a"));
+        String vpc = vpc(ACCOUNT);
+        tag(ACCOUNT, List.of(vpc), Map.of("team", "a"));
         String caller = user(ACCOUNT);
 
-        JsonNode failed = untag(caller, List.of(cluster), List.of("team"));
+        JsonNode failed = untag(caller, List.of(vpc), List.of("team"));
 
-        assertAccessDenied(failed, cluster, "ecs:UntagResource");
-        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        assertAccessDenied(failed, vpc, "ec2:DeleteTags");
+        assertEquals(Map.of("team", "a"), listedTags(vpc));
     }
 
     /** A call naming one allowed and one refused resource succeeds, writing the first and reporting the second. */
     @Test
-    void aMixedCallWritesTheAllowedClusterAndReportsTheRefusedOne() {
-        String allowed = cluster(ACCOUNT);
-        String refused = cluster(ACCOUNT);
-        String caller = user(ACCOUNT, statement("Allow", "ecs:TagResource", allowed));
+    void aMixedCallWritesTheAllowedVpcAndReportsTheRefusedOne() {
+        String allowed = vpc(ACCOUNT);
+        String refused = vpc(ACCOUNT);
+        String caller = user(ACCOUNT, statement("Allow", "ec2:CreateTags", allowed));
 
         JsonNode failed = tag(caller, List.of(allowed, refused), Map.of("team", "a"));
 
         assertEquals(List.of(refused), List.copyOf(failed.propertyNames()));
-        assertAccessDenied(failed, refused, "ecs:TagResource");
+        assertAccessDenied(failed, refused, "ec2:CreateTags");
         assertEquals(Map.of("team", "a"), listedTags(allowed));
         assertEquals(Map.of(), listedTags(refused));
     }
@@ -132,113 +132,73 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     /** The owning action is checked with the tags the request writes as {@code aws:RequestTag/<key>}. */
     @Test
     void aGrantConditionedOnTheRequestsTagsRefusesAnotherValue() {
-        String cluster = cluster(ACCOUNT);
+        String vpc = vpc(ACCOUNT);
         String caller = user(ACCOUNT, """
-                {"Effect":"Allow","Action":"ecs:TagResource","Resource":"%s",
-                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""".formatted(cluster));
+                {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"%s",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""".formatted(vpc));
 
-        assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "b")), cluster, "ecs:TagResource");
-        assertEquals(Map.of(), listedTags(cluster));
-        assertTrue(tag(caller, List.of(cluster), Map.of("team", "a")).isEmpty());
-        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        assertAccessDenied(tag(caller, List.of(vpc), Map.of("team", "b")), vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(vpc));
+        assertTrue(tag(caller, List.of(vpc), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(vpc));
     }
 
     /** The owning action is checked with the resource's own tags as {@code aws:ResourceTag/<key>}. */
     @Test
     void aDenyConditionedOnTheResourcesTagRefusesTheUntag() {
-        String vpc;
-        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
-            vpc = ec2.createVpc(r -> r.cidrBlock("10.209.0.0/16")).vpc().vpcId();
-            registerEc2Delete(owner -> owner.deleteVpc(r -> r.vpcId(vpc)));
-            ec2.createTags(r -> r.resources(vpc).tags(t -> t.key("env").value("prod"), t -> t.key("team").value("a")));
-        }
-        String arn = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc;
-        String caller = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", "*"), """
-                {"Effect":"Deny","Action":"ec2:DeleteTags","Resource":"*",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
+        String vpc = createVpc("10.209.0.0/16", Map.of("env", "prod", "team", "a"));
+        String caller = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", "*"), untagWhere("Deny", "env", "prod"));
 
-        assertAccessDenied(untag(caller, List.of(arn), List.of("team")), arn, "ec2:DeleteTags");
-        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
-            assertEquals(2, ec2.describeTags(r -> r.filters(f -> f.name("resource-id").values(vpc))).tags().size());
-        }
-    }
-
-    /**
-     * A tag only the tagging store holds, on a cluster ECS has no record of, is the resource's tag for the condition on
-     * the owning action: a grant on the tag lets the untag through, and one on another value refuses it.
-     */
-    @Test
-    void aGrantConditionedOnAStoredTagLetsTheUntagThrough() {
-        String cluster = cluster(ACCOUNT);
-        tag(ACCOUNT, List.of(cluster), Map.of("team", "a", "env", "dev"));
-        String otherValue = user(ACCOUNT, untagGrantOnTeam(cluster, "b"));
-        String sameValue = user(ACCOUNT, untagGrantOnTeam(cluster, "a"));
-
-        assertAccessDenied(untag(otherValue, List.of(cluster), List.of("env")), cluster, "ecs:UntagResource");
-        assertEquals(Map.of("team", "a", "env", "dev"), listedTags(cluster));
-        assertTrue(untag(sameValue, List.of(cluster), List.of("env")).isEmpty());
-        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        assertAccessDenied(untag(caller, List.of(vpc), List.of("team")), vpc, "ec2:DeleteTags");
+        assertEquals(Map.of("env", "prod", "team", "a"), listedTags(vpc));
     }
 
     @Test
     void aDenyConditionedOnAStoredTagRefusesTheUntag() {
-        String cluster = cluster(ACCOUNT);
-        tag(ACCOUNT, List.of(cluster), Map.of("team", "a", "env", "prod"));
-        String caller = user(ACCOUNT, statement("Allow", "ecs:UntagResource", cluster), """
-                {"Effect":"Deny","Action":"ecs:UntagResource","Resource":"*",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
+        String vpc = vpc(ACCOUNT);
+        tag(ACCOUNT, List.of(vpc), Map.of("team", "a", "env", "prod"));
+        String caller = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", vpc), untagWhere("Deny", "env", "prod"));
 
-        assertAccessDenied(untag(caller, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
-        assertEquals(Map.of("team", "a", "env", "prod"), listedTags(cluster));
+        assertAccessDenied(untag(caller, List.of(vpc), List.of("team")), vpc, "ec2:DeleteTags");
+        assertEquals(Map.of("team", "a", "env", "prod"), listedTags(vpc));
     }
 
     /**
-     * A cluster ECS holds has its own value of a tag for those conditions: one the store kept from before the cluster
-     * existed is not read, so a grant on the stale value refuses the untag and one on the cluster's own value allows
-     * it.
+     * A VPC EC2 holds has its own value of a tag for those conditions: another one the store keeps is not read, so a
+     * grant on the store's value refuses the untag and one on the VPC's own value allows it.
      */
     @Test
-    void aClusterEcsHoldsKeepsIgnoringAStaleTaggingStoreCopy() {
-        String name = uniqueName("tagging");
-        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + name;
-        tag(ACCOUNT, List.of(cluster), Map.of("team", "stale"));
-        try (EcsClient ecs = ecs()) {
-            ecs.createCluster(r -> r.clusterName(name).tags(t -> t.key("team").value("red")));
-        }
-        registerDelete(this::ecs, owner -> owner.deleteCluster(r -> r.cluster(name)));
-        String stale = user(ACCOUNT, untagGrantOnTeam(cluster, "stale"));
-        String own = user(ACCOUNT, untagGrantOnTeam(cluster, "red"));
+    void aVpcEc2HoldsKeepsIgnoringAStaleTaggingStoreCopy() {
+        String vpc = createVpc("10.211.0.0/16", Map.of("team", "red"));
+        tag(ACCOUNT, List.of(vpc), Map.of("team", "stale"));
+        String stale = user(ACCOUNT, untagWhere("Allow", "team", "stale"));
+        String own = user(ACCOUNT, untagWhere("Allow", "team", "red"));
 
-        assertAccessDenied(untag(stale, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
-        assertTrue(untag(own, List.of(cluster), List.of("team")).isEmpty());
+        assertAccessDenied(untag(stale, List.of(vpc), List.of("team")), vpc, "ec2:DeleteTags");
+        assertTrue(untag(own, List.of(vpc), List.of("team")).isEmpty());
     }
 
     /**
-     * A tag the tagging API writes on a cluster ECS holds goes to the tagging store, as ECS takes none from it: a Deny
-     * on it refuses, as one on the cluster's own tag does. The store's tag grants nothing, the cluster's own does.
+     * A tag the tagging API writes on a VPC EC2 holds goes to the tagging store, as EC2 takes none from it: a Deny on
+     * it refuses, as one on the VPC's own tag does. The store's tag grants nothing, the VPC's own does.
      */
     @Test
-    void aDenyOnATagTheStoreHoldsForAClusterEcsHoldsRefusesTheUntag() {
-        String name = uniqueName("tagging");
-        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + name;
-        try (EcsClient ecs = ecs()) {
-            ecs.createCluster(r -> r.clusterName(name).tags(t -> t.key("team").value("red")));
-        }
-        registerDelete(this::ecs, owner -> owner.deleteCluster(r -> r.cluster(name)));
-        tag(ACCOUNT, List.of(cluster), Map.of("env", "prod", "owner", "x"));
-        String deniedOnCopy = user(ACCOUNT, statement("Allow", "ecs:UntagResource", cluster),
-                untagWhere("Deny", "ecs:UntagResource", "env", "prod"));
-        String deniedOnOwn = user(ACCOUNT, statement("Allow", "ecs:UntagResource", cluster),
-                untagWhere("Deny", "ecs:UntagResource", "team", "red"));
-        String grantOnCopy = user(ACCOUNT, untagWhere("Allow", "ecs:UntagResource", "env", "prod"));
-        String grantOnOwn = user(ACCOUNT, untagWhere("Allow", "ecs:UntagResource", "team", "red"));
+    void aDenyOnATagTheStoreHoldsForAVpcEc2HoldsRefusesTheUntag() {
+        String vpc = createVpc("10.212.0.0/16", Map.of("team", "red"));
+        tag(ACCOUNT, List.of(vpc), Map.of("env", "prod", "owner", "x"));
+        String deniedOnCopy = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", vpc),
+                untagWhere("Deny", "env", "prod"));
+        String deniedOnOwn = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", vpc),
+                untagWhere("Deny", "team", "red"));
+        String grantOnCopy = user(ACCOUNT, untagWhere("Allow", "env", "prod"));
+        String grantOnOwn = user(ACCOUNT, untagWhere("Allow", "team", "red"));
 
         for (String caller : List.of(deniedOnCopy, deniedOnOwn, grantOnCopy)) {
-            assertAccessDenied(untag(caller, List.of(cluster), List.of("owner")), cluster, "ecs:UntagResource");
+            assertAccessDenied(untag(caller, List.of(vpc), List.of("owner")), vpc, "ec2:DeleteTags");
         }
-        assertEquals(Map.of("team", "red", "env", "prod", "owner", "x"), listedTags(cluster));
-        assertTrue(untag(grantOnOwn, List.of(cluster), List.of("owner")).isEmpty());
-        assertEquals(Map.of("team", "red", "env", "prod"), listedTags(cluster));
+        assertEquals(Map.of("team", "red", "env", "prod", "owner", "x"), listedTags(vpc));
+        assertTrue(untag(grantOnOwn, List.of(vpc), List.of("owner")).isEmpty());
+        assertEquals(Map.of("team", "red", "env", "prod"), listedTags(vpc));
     }
 
     /**
@@ -247,19 +207,10 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
      */
     @Test
     void anUntaggedVpcsTaggingStoreCopyGrantsNothingAndADenyOnItRefuses() {
-        String vpc;
-        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
-            vpc = ec2.createVpc(r -> r.cidrBlock("10.210.0.0/16")).vpc().vpcId();
-            registerEc2Delete(owner -> owner.deleteVpc(r -> r.vpcId(vpc)));
-        }
-        String arn = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc;
+        String arn = createVpc("10.210.0.0/16", Map.of());
         tag(ACCOUNT, List.of(arn), Map.of("team", "a", "env", "dev"));
-        String onCopy = user(ACCOUNT, """
-                {"Effect":"Allow","Action":"ec2:DeleteTags","Resource":"*",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}""");
-        String denied = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", "*"), """
-                {"Effect":"Deny","Action":"ec2:DeleteTags","Resource":"*",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"dev"}}}""");
+        String onCopy = user(ACCOUNT, untagWhere("Allow", "team", "a"));
+        String denied = user(ACCOUNT, statement("Allow", "ec2:DeleteTags", "*"), untagWhere("Deny", "env", "dev"));
 
         assertAccessDenied(untag(onCopy, List.of(arn), List.of("env")), arn, "ec2:DeleteTags");
         assertAccessDenied(untag(denied, List.of(arn), List.of("team")), arn, "ec2:DeleteTags");
@@ -270,43 +221,43 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     /** The keys a request writes are {@code aws:TagKeys}, so an allowlist of keys holds through the tagging API. */
     @Test
     void anAllowlistOfTagKeysIsHonoured() {
-        String cluster = cluster(ACCOUNT);
+        String vpc = vpc(ACCOUNT);
         String caller = user(ACCOUNT, """
-                {"Effect":"Allow","Action":"ecs:TagResource","Resource":"*",
+                {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*",
                  "Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["team"]}}}""");
 
-        assertAccessDenied(tag(caller, List.of(cluster), Map.of("owner", "x")), cluster, "ecs:TagResource");
-        assertTrue(tag(caller, List.of(cluster), Map.of("team", "a")).isEmpty());
-        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        assertAccessDenied(tag(caller, List.of(vpc), Map.of("owner", "x")), vpc, "ec2:CreateTags");
+        assertTrue(tag(caller, List.of(vpc), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(vpc));
     }
 
     /**
-     * A resource only the tagging store holds is checked too, an ECS cluster here, and a refused untag leaves the
-     * store's copy alone.
+     * A resource only the tagging store holds is checked too, a VPC EC2 does not have here, and a refused untag leaves
+     * the store's copy alone.
      */
     @Test
     void aResourceOnlyTheTaggingStoreHoldsIsRefusedToACallerAllowedOnlyTheTaggingApiAndItsStoredTagsStay() {
-        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + uniqueName("tagging");
+        String vpc = vpc(ACCOUNT);
         String caller = user(ACCOUNT);
 
-        assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "a")), cluster, "ecs:TagResource");
-        assertEquals(Map.of(), listedTags(cluster));
+        assertAccessDenied(tag(caller, List.of(vpc), Map.of("team", "a")), vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(vpc));
 
-        tag(ACCOUNT, List.of(cluster), Map.of("team", "a"));
-        assertAccessDenied(untag(caller, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
-        assertEquals(Map.of("team", "a"), listedTags(cluster));
-        untag(ACCOUNT, List.of(cluster), List.of("team"));
+        tag(ACCOUNT, List.of(vpc), Map.of("team", "a"));
+        assertAccessDenied(untag(caller, List.of(vpc), List.of("team")), vpc, "ec2:DeleteTags");
+        assertEquals(Map.of("team", "a"), listedTags(vpc));
+        untag(ACCOUNT, List.of(vpc), List.of("team"));
     }
 
     /** An explicit deny of the owning action in the caller's permissions boundary refuses the resource. */
     @Test
     void aPermissionsBoundaryDenyOfTheOwningActionRefusesTheResource() {
-        String cluster = cluster(ACCOUNT);
+        String vpc = vpc(ACCOUNT);
         String name = uniqueName("tagging-boundary");
-        String caller = namedUser(ACCOUNT, name, statement("Allow", "ecs:TagResource", cluster));
+        String caller = namedUser(ACCOUNT, name, statement("Allow", "ec2:CreateTags", vpc));
         String iam = auth(ACCOUNT, "iam");
         String boundary = EnforcementFixtures.query(baseUri.getPort(), iam, "CreatePolicy", "PolicyName", name,
-                        "PolicyDocument", policyOf(TAGGING + "," + statement("Deny", "ecs:Tag*", "*")))
+                        "PolicyDocument", policyOf(TAGGING + "," + statement("Deny", "ec2:CreateTags", "*")))
                 .statusCode(200).extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
         cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(), iam, boundary));
         EnforcementFixtures.query(baseUri.getPort(), iam, "PutUserPermissionsBoundary", "UserName", name,
@@ -314,8 +265,8 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         cleanup.register(() -> EnforcementFixtures.query(baseUri.getPort(), iam, "DeleteUserPermissionsBoundary",
                 "UserName", name));
 
-        assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "a")), cluster, "ecs:TagResource");
-        assertEquals(Map.of(), listedTags(cluster));
+        assertAccessDenied(tag(caller, List.of(vpc), Map.of("team", "a")), vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(vpc));
     }
 
     /** An explicit deny of the owning action in a service control policy refuses the resource. */
@@ -331,24 +282,24 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 "Email", UUID.randomUUID() + "@example.com")).then().statusCode(200).extract()
                 .path("CreateAccountStatus.AccountId");
         cleanup.register(() -> org(management, "RemoveAccountFromOrganization", Map.of("AccountId", member)));
-        String cluster = cluster(member);
-        String caller = user(member, statement("Allow", "ecs:TagResource", cluster));
-        String policyId = org(management, "CreatePolicy", Map.of("Name", "deny-tag-cluster",
-                "Type", "SERVICE_CONTROL_POLICY", "Description", "Deny tagging clusters", "Content",
-                policyOf(statement("Deny", "ecs:Tag*", "*"))))
+        String vpc = vpc(member);
+        String caller = user(member, statement("Allow", "ec2:CreateTags", vpc));
+        String policyId = org(management, "CreatePolicy", Map.of("Name", "deny-tag-vpc",
+                "Type", "SERVICE_CONTROL_POLICY", "Description", "Deny tagging VPCs", "Content",
+                policyOf(statement("Deny", "ec2:CreateTags", "*"))))
                 .then().statusCode(200).extract().path("Policy.PolicySummary.Id");
         cleanup.register(() -> org(management, "DeletePolicy", Map.of("PolicyId", policyId)));
         org(management, "AttachPolicy", Map.of("PolicyId", policyId, "TargetId", member)).then().statusCode(200);
         cleanup.register(() -> org(management, "DetachPolicy", Map.of("PolicyId", policyId, "TargetId", member)));
 
-        assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "a")), cluster, "ecs:TagResource");
-        assertEquals(Map.of(), listedTags(member, cluster));
+        assertAccessDenied(tag(caller, List.of(vpc), Map.of("team", "a")), vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(member, vpc));
     }
 
     /**
      * A resource whose tagging action the table does not give is written on the tagging API's own permission alone: a
-     * queue and a Glue job, whose tagging actions no vendored source says tag or untag it, an Auto Scaling group, of a
-     * namespace the table does not have, and an S3 object.
+     * queue and a Glue job, whose tagging actions no example of the tagging API's pages gives a side, an Auto Scaling
+     * group, of a namespace the table does not have, and an S3 object.
      */
     @Test
     void aResourceTheTableHasNoActionForIsWrittenOnTheTaggingApisOwnPermission() {
@@ -367,22 +318,37 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         }
     }
 
-    /** A caller without the tagging API's own permission is refused the whole call, as before. */
+    /**
+     * An ECS cluster's tagging actions are in the table's gap, as no example of the tagging API's pages gives them a
+     * side, so a cluster is written on the tagging API's own permission alone.
+     */
     @Test
-    void aCallerWithoutTagTagResourcesIsRefusedTheWholeCall() {
-        String cluster = cluster(ACCOUNT);
-        String caller = userWithout(ACCOUNT, statement("Allow", "ecs:TagResource", cluster));
+    void anEcsClusterIsWrittenOnTheTaggingApisOwnPermission() {
+        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + uniqueName("tagging");
+        String caller = user(ACCOUNT);
 
-        Response response = tagRequest(caller, List.of(cluster), Map.of("team", "a"));
-
-        assertEquals(400, response.statusCode(), response.asString());
-        assertThat(response.asString(), containsString("AccessDeniedException"));
+        assertTrue(tag(caller, List.of(cluster), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        assertTrue(untag(caller, List.of(cluster), List.of("team")).isEmpty());
         assertEquals(Map.of(), listedTags(cluster));
     }
 
+    /** A caller without the tagging API's own permission is refused the whole call, as before. */
+    @Test
+    void aCallerWithoutTagTagResourcesIsRefusedTheWholeCall() {
+        String vpc = vpc(ACCOUNT);
+        String caller = userWithout(ACCOUNT, statement("Allow", "ec2:CreateTags", vpc));
+
+        Response response = tagRequest(caller, List.of(vpc), Map.of("team", "a"));
+
+        assertEquals(400, response.statusCode(), response.asString());
+        assertThat(response.asString(), containsString("AccessDeniedException"));
+        assertEquals(Map.of(), listedTags(vpc));
+    }
+
     /**
-     * A bucket's tagging actions are in the table's gap, whose sides the vendored sources do not give, so a caller
-     * allowed the tagging API's own actions alone tags and untags it, as the root does.
+     * A bucket's tagging actions are in the table's gap too, so a caller allowed the tagging API's own actions alone
+     * tags and untags it, as the root does.
      */
     @Test
     void aBucketIsWrittenOnTheTaggingApisOwnPermission() {
@@ -398,7 +364,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals(Map.of(), listedTags(arn));
     }
 
-    /** The same holds for a log group, whose tagging actions' sides the vendored sources do not give either. */
+    /** The same holds for a log group, whose tagging actions no example gives a side either. */
     @Test
     void aLogGroupIsWrittenOnTheTaggingApisOwnPermission() {
         String logGroup = logGroup(ACCOUNT);
@@ -464,8 +430,8 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     /**
-     * API Gateway's resources are in the table's gap: its models name no tagging operation, so a REST API and an HTTP
-     * API are written on the tagging API's own permission alone.
+     * The Service Reference marks none of API Gateway's actions as only tagging, so its resources are not in the table,
+     * and a REST API and an HTTP API are written on the tagging API's own permission alone.
      */
     @Test
     void anApiGatewayResourceIsWrittenOnTheTaggingApisOwnPermission() {
@@ -486,9 +452,9 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     /** The same answers over rpc-v2-cbor, whose requests reach the same handler. */
     @Test
     void theSameAnswersHoldOverRpcV2Cbor() throws Exception {
-        String allowed = cluster(ACCOUNT);
-        String refused = cluster(ACCOUNT);
-        String caller = user(ACCOUNT, statement("Allow", "ecs:TagResource", allowed));
+        String allowed = vpc(ACCOUNT);
+        String refused = vpc(ACCOUNT);
+        String caller = user(ACCOUNT, statement("Allow", "ec2:CreateTags", allowed));
         ObjectNode body = JSON.createObjectNode();
         body.putArray("ResourceARNList").add(allowed).add(refused);
         body.putObject("Tags").put("team", "a");
@@ -503,7 +469,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals(200, response.statusCode());
         JsonNode failed = CBOR.readTree(response.asByteArray()).path("FailedResourcesMap");
         assertEquals(List.of(refused), List.copyOf(failed.propertyNames()));
-        assertAccessDenied(failed, refused, "ecs:TagResource");
+        assertAccessDenied(failed, refused, "ec2:CreateTags");
         assertEquals(Map.of("team", "a"), listedTags(allowed));
         assertEquals(Map.of(), listedTags(refused));
     }
@@ -556,9 +522,23 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         return "arn:aws:logs:us-east-1:" + account + ":log-group:" + name;
     }
 
-    /** A cluster of {@code account} the tagging store alone holds, by its ARN. */
-    private String cluster(String account) {
-        return "arn:aws:ecs:us-east-1:" + account + ":cluster/" + uniqueName("tagging");
+    /** A VPC of {@code account} EC2 does not hold, so that the tagging store alone keeps its tags, by its ARN. */
+    private static String vpc(String account) {
+        return "arn:aws:ec2:us-east-1:" + account + ":vpc/vpc-" + UUID.randomUUID().toString().replace("-", "")
+                .substring(0, 17);
+    }
+
+    /** A VPC of the account EC2 holds, carrying {@code tags}, by its ARN, deleted after the test. */
+    private String createVpc(String cidr, Map<String, String> tags) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+            String vpc = ec2.createVpc(r -> r.cidrBlock(cidr)).vpc().vpcId();
+            registerEc2Delete(owner -> owner.deleteVpc(r -> r.vpcId(vpc)));
+            if (!tags.isEmpty()) {
+                ec2.createTags(r -> r.resources(vpc).tags(tags.entrySet().stream()
+                        .map(tag -> Tag.builder().key(tag.getKey()).value(tag.getValue()).build()).toList()));
+            }
+            return "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc;
+        }
     }
 
     private Map<String, String> logGroupTags(String account, String logGroupArn) {
@@ -590,10 +570,6 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                     owner -> owner.deleteRestApi(r -> r.restApiId(id)));
             return "arn:aws:apigateway:us-east-1::/restapis/" + id;
         }
-    }
-
-    private EcsClient ecs() {
-        return AwsTestClients.create(EcsClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri);
     }
 
     private SqsClient sqs() {
@@ -685,18 +661,11 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         return key;
     }
 
-    /** A grant of {@code ecs:UntagResource} on {@code cluster} while it is tagged {@code team} with {@code value}. */
-    private static String untagGrantOnTeam(String cluster, String value) {
+    /** A statement of {@code effect} on {@code ec2:DeleteTags} for what is tagged {@code key} with {@code value}. */
+    private static String untagWhere(String effect, String key, String value) {
         return """
-                {"Effect":"Allow","Action":"ecs:UntagResource","Resource":"%s",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"%s"}}}""".formatted(cluster, value);
-    }
-
-    /** A statement of {@code effect} on {@code action} for what is tagged {@code key} with {@code value}. */
-    private static String untagWhere(String effect, String action, String key, String value) {
-        return """
-                {"Effect":"%s","Action":"%s","Resource":"*",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/%s":"%s"}}}""".formatted(effect, action, key, value);
+                {"Effect":"%s","Action":"ec2:DeleteTags","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/%s":"%s"}}}""".formatted(effect, key, value);
     }
 
     private Response org(String account, String action, Map<String, String> body) {

@@ -10,9 +10,9 @@ them, as Floci reads them), from the document of each namespace that table can h
 - `actions`: for each action the reference marks as only tagging (`IsTaggingOnly`), none among them;
 - `types`: for each resource type that lists any.
 
-An entry takes its actions from the ones a vendored source gives a side (`action_sides`), so no other namespace's keys
-are read or vendored. The tagging API action generator's offline check derives every entry's `requestKeys` from these,
-and its online one compares them with the documents it reads.
+An entry takes its actions from the ones the tagging API pages' examples give a side (`action_sides`), so no other
+namespace's keys are read or vendored. The tagging API action generator's offline check derives every entry's
+`requestKeys` from these, and its online one compares them with the documents it reads.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_tagging_api_request_keys.py           # rewrite the vendored file
@@ -25,7 +25,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import fetch_smithy_tagging_operations
 import fetch_tagging_api_permissions
 import vendored_sources
 from fetch_eks_conditions import fetch_url
@@ -35,7 +34,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 GLOBAL_KEYS = REPO_ROOT / "src/main/resources/aws/iam-global-condition-keys.json"
 PERMISSIONS = fetch_tagging_api_permissions.OUTPUT
-SMITHY = fetch_smithy_tagging_operations.OUTPUT
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-request-keys.json"
 # What --verify compares, the file's date aside.
 FIELDS = ("actions", "types")
@@ -55,41 +53,22 @@ def request_tag_keys(source: Path | None = None) -> tuple[str, str]:
 REQUEST_TAG_KEYS = request_tag_keys()
 
 
-def smithy_operations(service: dict, operations: list[dict]) -> dict[str, str]:
-    """The operation a service of the Smithy models tags its resources with and the one it untags them with, by side:
-    the one its `aws.api#tagEnabled` trait's `apiConfig` names, or else the specification's default, which a service
-    whose trait disables the default operations does not have."""
-    trait = service["tagEnabled"]
-    named = trait.get("apiConfig") or {}
-    found = {}
-    for operation in operations:
-        if operation["member"] in named:
-            found[operation["side"]] = named[operation["member"]].split("#", 1)[1]
-        elif not trait.get("disableDefaultOperations"):
-            found[operation["side"]] = operation["default"]
-    return found
-
-
-def action_sides(permissions: dict, smithy: dict) -> tuple[dict[str, str], list[str]]:
-    """The side of each action a vendored source gives one, and the actions the sources give both: the tagging API
-    pages' examples and the operations of the Smithy models' services."""
+def action_sides(permissions: dict) -> tuple[dict[str, str], list[str]]:
+    """The side of each action the example on a tagging API page gives one, the side of the page's operation, and the
+    actions the examples give both."""
     given: dict[str, set[str]] = {}
     for operation in permissions["operations"]:
         given.setdefault(operation["example"]["permissions"][1], set()).add(operation["side"])
-    for service in smithy["services"]:
-        for side, name in smithy_operations(service, smithy["operations"]).items():
-            given.setdefault(f"{service['namespace']}:{name}", set()).add(side)
-    problems = [f"the vendored sources give {action} both sides, so which one it takes is not known"
+    problems = [f"the tagging API pages' examples give {action} both sides, so which one it takes is not known"
                 for action, sides in sorted(given.items()) if len(sides) > 1]
     return {action: next(iter(sides)) for action, sides in given.items() if len(sides) == 1}, problems
 
 
 def namespaces() -> list[str]:
-    """The namespaces with an action a vendored source gives a side, of those the request resources table gives ARN
-    formats for: the only ones the tagging API action table can have an entry of."""
+    """The namespaces with an action the tagging API pages' examples give a side, of those the request resources table
+    gives ARN formats for: the only ones the tagging API action table can have an entry of."""
     mapped = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
-    sides, _ = action_sides(json.loads(PERMISSIONS.read_text(encoding="utf-8")),
-                            json.loads(SMITHY.read_text(encoding="utf-8")))
+    sides, _ = action_sides(json.loads(PERMISSIONS.read_text(encoding="utf-8")))
     return sorted({action.split(":", 1)[0] for action in sides} & set(mapped))
 
 

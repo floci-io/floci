@@ -30,11 +30,11 @@ import static org.mockito.Mockito.when;
 class ResourceGroupsTaggingAuthorizerTest {
 
     private static final String AUTHORIZATION = EnforcementFixtures.auth("AKIAEXAMPLE", "tagging");
-    private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
+    private static final String INSTANCE = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
     private static final IamEnforcementFilter.CallerRefusal REFUSED = new IamEnforcementFilter.CallerRefusal(
             "arn:aws:iam::000000000000:user/u", "because no identity-based policy allows the action",
-            "User: arn:aws:iam::000000000000:user/u is not authorized to perform: ecs:TagResource on resource: "
-                    + CLUSTER);
+            "User: arn:aws:iam::000000000000:user/u is not authorized to perform: ec2:CreateTags on resource: "
+                    + INSTANCE);
 
     private IamEnforcementFilter filter;
     private ResourceGroupsTaggingAuthorizer authorizer;
@@ -60,18 +60,18 @@ class ResourceGroupsTaggingAuthorizerTest {
     }
 
     @Test
-    void aClusterIsCheckedForEcsTagResourceWithTheTagsItWrites() {
-        assertEquals(Optional.empty(), tagging(Map.of("team", "a")).refusal(CLUSTER));
-        verify(filter).entryRefusal(AUTHORIZATION, "ecs:TagResource", CLUSTER,
+    void anInstanceIsCheckedForEc2CreateTagsWithTheTagsItWrites() {
+        assertEquals(Optional.empty(), tagging(Map.of("team", "a")).refusal(INSTANCE));
+        verify(filter).entryRefusal(AUTHORIZATION, "ec2:CreateTags", INSTANCE,
                 Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")));
     }
 
     @Test
     void aRefusedActionIsTheArnsAccessDeniedWithIamsSentence() {
-        when(filter.entryRefusal(AUTHORIZATION, "ecs:UntagResource", CLUSTER, Map.of("aws:TagKeys", List.of("team"))))
+        when(filter.entryRefusal(AUTHORIZATION, "ec2:DeleteTags", INSTANCE, Map.of("aws:TagKeys", List.of("team"))))
                 .thenReturn(Optional.of(REFUSED));
 
-        AwsException refused = untagging(List.of("team")).refusal(CLUSTER).orElseThrow();
+        AwsException refused = untagging(List.of("team")).refusal(INSTANCE).orElseThrow();
 
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
@@ -79,13 +79,13 @@ class ResourceGroupsTaggingAuthorizerTest {
     }
 
     /**
-     * A resource the table gives no action for needs only the operation's own action, which the filter has checked: a
-     * queue and a Glue connection, whose tagging actions no vendored source says tag or untag it, a bucket, a log
-     * group and an API Gateway REST API, whose service's pages do not give the side of each of their actions in a form
-     * the sources read, one of a namespace the table does not have, and an S3 object.
+     * A resource the table gives no action for needs only the operation's own action, which the filter has checked: an
+     * ECS cluster, a queue, a Glue connection, a bucket and a log group, whose tagging actions no example of the
+     * tagging API's pages gives a side, an API Gateway API, one of a namespace the table does not have, and an S3
+     * object.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:sqs:us-east-1:000000000000:q1",
+    @ValueSource(strings = {"arn:aws:ecs:us-east-1:000000000000:cluster/c1", "arn:aws:sqs:us-east-1:000000000000:q1",
             "arn:aws:glue:us-east-1:000000000000:connection/c1", "arn:aws:s3:::my-bucket",
             "arn:aws:logs:us-east-1:000000000000:log-group:g1", "arn:aws:apigateway:us-east-1::/apis/a1",
             "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1", "arn:aws:s3:::my-bucket/key.txt"})
@@ -105,7 +105,7 @@ class ResourceGroupsTaggingAuthorizerTest {
         ResourceGroupsTaggingService.ArnAuthorizer unchecked = tagging(Map.of("k", "v"));
 
         assertTrue(unchecked.refusal("arn:aws:nosuchservice:us-east-1:000000000000:thing/t1").isEmpty());
-        assertTrue(unchecked.refusal(CLUSTER).isEmpty());
+        assertTrue(unchecked.refusal(INSTANCE).isEmpty());
         verify(filter, never()).entryRefusal(anyString(), anyString(), anyString(), any());
     }
 
@@ -123,9 +123,9 @@ class ResourceGroupsTaggingAuthorizerTest {
     void theSidesAreTheMatchedOperationsOwn() {
         when(filter.servedOperation()).thenReturn(Optional.of("tag:UntagResources"));
 
-        authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(CLUSTER);
+        authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(INSTANCE);
 
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("ecs:UntagResource"), eq(CLUSTER), any());
-        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("ecs:TagResource"), anyString(), any());
+        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("ec2:DeleteTags"), eq(INSTANCE), any());
+        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("ec2:CreateTags"), anyString(), any());
     }
 }

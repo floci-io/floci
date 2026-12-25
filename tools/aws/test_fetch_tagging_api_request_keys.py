@@ -37,16 +37,14 @@ def test_the_request_keys_of_each_tagging_only_action_and_of_each_type_listing_a
 
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    """The Service Reference of `KEYED`'s namespaces, with the tables that name them: those with an action a vendored
-    source gives a side that are mapped. SQS is mapped and has none, and Wickr has one and is not mapped, so a read of
-    either fails."""
+    """The Service Reference of `KEYED`'s namespaces, with the tables that name them: those with an action an example of
+    the tagging API's pages gives a side that are mapped. SQS is mapped and has none, and Wickr has one and is not
+    mapped, so a read of either fails."""
     for name, table in {
             "REQUEST_RESOURCES": {"arnFormats": {"s3": {}, "scheduler": {}, "sqs": {}}},
-            "PERMISSIONS": {"operations": [{"side": "tag", "example": {"permissions": ["tag:TagResources",
-                                                                                       "s3:TagResource"]}}]},
-            "SMITHY": {"operations": [{"side": "tag", "member": "tagApi", "default": "TagResource"}],
-                       "services": [{"namespace": "scheduler", "tagEnabled": {}},
-                                    {"namespace": "wickr", "tagEnabled": {}}]}}.items():
+            "PERMISSIONS": {"operations": [
+                {"side": "tag", "example": {"permissions": ["tag:TagResources", action]}}
+                for action in ("s3:TagResource", "scheduler:TagResource", "wickr:TagResource")]}}.items():
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(table))
         monkeypatch.setattr(f, name, path)
@@ -95,4 +93,5 @@ def test_the_vendored_file_holds_the_request_keys_of_every_action_the_tagging_ta
              for side in ("tag", "untag") if side in entry}
     assert named <= set(vendored["actions"])
     assert {action.split(":", 1)[0] for action in vendored["actions"]} == set(f.namespaces())
-    assert vendored["actions"]["transfer:UntagResource"] == [TAG_KEYS]
+    assert vendored["actions"] == {"ec2:CreateTags": [], "ec2:DeleteTags": [TAG_KEYS]}
+    assert vendored["types"]["ec2"]["instance"] == [REQUEST_TAG, TAG_KEYS]
