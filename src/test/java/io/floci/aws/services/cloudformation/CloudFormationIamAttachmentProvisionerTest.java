@@ -68,6 +68,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         IamRole role = role("new-role");
         when(iamService.createRole("new-role", "/", emptyTrustPolicy(), null, 3600, Map.of(), null))
                 .thenReturn(role);
+        when(iamService.getRole("new-role")).thenReturn(role);
         doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
                 .when(iamService).attachRolePolicy("new-role", MISSING_POLICY);
 
@@ -300,6 +301,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         IamRole role = role("cleanup-role");
         when(iamService.createRole("cleanup-role", "/", emptyTrustPolicy(), null, 3600, Map.of(), null))
                 .thenReturn(role);
+        when(iamService.getRole("cleanup-role")).thenReturn(role);
         doThrow(new AwsException("NoSuchEntity", "primary failure", 404))
                 .when(iamService).attachRolePolicy("cleanup-role", MISSING_POLICY);
         doThrow(new AwsException("ServiceFailure", "cleanup failure", 500))

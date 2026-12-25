@@ -224,8 +224,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iamService.canonicalPolicyArn(policyArn);
                 iamService.withVerifiedRole(resolvedRoleName, roleId, current -> {
+                    boolean alreadyAttached = current.getAttachedPolicyArns().contains(canonicalArn);
                     iamService.attachRolePolicy(resolvedRoleName, canonicalArn);
-                    if (!originalPolicyArns.contains(canonicalArn)) {
+                    if (!alreadyAttached && !originalPolicyArns.contains(canonicalArn)) {
                         attachedByThisAttempt.add(canonicalArn);
                         IamUpdateUndo.putPolicyIds(attachedPolicyIds, iamService, List.of(canonicalArn), null);
                     }

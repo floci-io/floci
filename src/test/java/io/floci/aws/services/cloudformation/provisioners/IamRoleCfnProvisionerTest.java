@@ -391,6 +391,27 @@ class IamRoleCfnProvisionerTest {
         assertTrue(owner.requiresUpdateRecovery(r));
     }
 
+    /** Someone attaches the policy while the update runs, so the update finds it there and adds nothing. */
+    @Test
+    void rollbackKeepsAPolicyAttachedByAnotherCallerWhileTheUpdateRan() {
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String arn = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
+        StackResource r = resource();
+        owner.provision(r, described("same", 7200), ctx());
+        doAnswer(call -> {
+            realIam.attachRolePolicy("app-role", arn);
+            return call.callRealMethod();
+        }).doCallRealMethod().when(realIam).updateRole(eq("app-role"), isNull(), eq(14400), any());
+        owner.provision(r, described("same", 14400, arn), ctx());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(List.of(arn), role.getAttachedPolicyArns());
+        assertEquals(7200, role.getMaxSessionDuration());
+    }
+
     private static void reattachRecreated(IamService iam, String name, String arn) {
         iam.detachRolePolicy("app-role", arn);
         iam.deletePolicy(arn);
