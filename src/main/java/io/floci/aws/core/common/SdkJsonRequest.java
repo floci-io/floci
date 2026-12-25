@@ -42,7 +42,7 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
                 metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue()));
     }
 
-    private static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value) {
+    static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value) {
         if (value.isNull()) {
             return value;
         }
@@ -64,21 +64,28 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
         };
     }
 
-    private static JsonNode structure(JsonNode shapes, JsonNode shape, JsonNode value) {
-        Map<String, String> wireNames = new HashMap<>();
+    /** The model's name of each member of {@code shape}, by the names the AWS SDK for Java gives it. */
+    static Map<String, String> modelNames(JsonNode shape) {
+        Map<String, String> modelNames = new HashMap<>();
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
-            wireNames.put(member.getValue().path("sdkName").stringValue(member.getKey()), member.getKey());
-            member.getValue().path("sdkAliases").forEach(alias -> wireNames.put(alias.stringValue(), member.getKey()));
+            modelNames.put(member.getValue().path("sdkName").stringValue(member.getKey()), member.getKey());
+            member.getValue().path("sdkAliases").forEach(alias -> modelNames.put(alias.stringValue(), member.getKey()));
         }
+        return modelNames;
+    }
+
+    private static JsonNode structure(JsonNode shapes, JsonNode shape, JsonNode value) {
+        Map<String, String> modelNames = modelNames(shape);
         ObjectNode wire = NODES.objectNode();
-        for (Map.Entry<String, JsonNode> member : value.properties()) {
-            String name = wireNames.get(member.getKey());
+        for (Map.Entry<String, JsonNode> given : value.properties()) {
+            String name = modelNames.get(given.getKey());
             if (name == null) {
-                wire.set(member.getKey(), member.getValue());
+                wire.set(given.getKey(), given.getValue());
                 continue;
             }
-            String memberShape = shape.path("members").path(name).path("shape").stringValue();
-            wire.set(name, wire(shapes, memberShape, member.getValue()));
+            JsonNode member = shape.path("members").path(name);
+            wire.set(member.path("locationName").stringValue(name),
+                    wire(shapes, member.path("shape").stringValue(), given.getValue()));
         }
         return wire;
     }
@@ -107,7 +114,7 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
     }
 
     /** An SDK request writes a timestamp as ISO-8601 text, and an AWS JSON protocol as seconds since the epoch. */
-    private static JsonNode epochSeconds(JsonNode value) {
+    static JsonNode epochSeconds(JsonNode value) {
         if (!value.isString()) {
             return value;
         }

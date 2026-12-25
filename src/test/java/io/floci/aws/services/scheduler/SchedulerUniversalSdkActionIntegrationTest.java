@@ -12,10 +12,12 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -36,6 +38,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
     private SchedulerTestHarness harness;
     private final List<String> tables = new ArrayList<>();
+    private final List<String> groups = new ArrayList<>();
 
     @BeforeEach
     void createHarness() {
@@ -47,6 +50,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
     void cleanUp() {
         harness.cleanUp();
         tables.forEach(table -> ddb("DeleteTable", "{\"TableName\":\"" + table + "\"}"));
+        groups.forEach(group -> given().when().delete("/schedule-groups/" + group));
     }
 
     @Test
@@ -63,6 +67,34 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
         ddb("GetItem", "{\"TableName\":\"" + table + "\",\"Key\":{\"id\":{\"S\":\"a\"}}}")
                 .statusCode(200).body("Item.n.N", equalTo("1"));
+    }
+
+    @Test
+    void aRestJsonActionIsCalledThroughItsPathQueryAndBody() {
+        String group = uniqueName("usdk-group");
+        groups.add(group);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:scheduler:createScheduleGroup",
+                "{\"Name\":\"" + group + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"a b\"}]}", null);
+        String arn = given().when().get("/schedule-groups/" + group).then().statusCode(200).extract().path("Arn");
+        Map<String, String> tagsBefore = schedulerService.getScheduleGroupTags(group, REGION);
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:scheduler:untagResource",
+                "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"team\",\"other\"]}", null);
+
+        assertEquals(Map.of("team", "a b"), tagsBefore);
+        assertEquals(Map.of(), schedulerService.getScheduleGroupTags(group, REGION));
+    }
+
+    @Test
+    void theErrorOfARestJsonServiceGoesToTheDeadLetterQueue() {
+        String dlqName = uniqueName("usdk-rest-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:scheduler:deleteScheduleGroup",
+                "{\"Name\":\"" + uniqueName("usdk-missing") + "\"}", dlqName);
+
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("ResourceNotFoundException", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
     }
 
     @Test
