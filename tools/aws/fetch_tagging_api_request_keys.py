@@ -8,10 +8,7 @@ copies which it lists (`REQUEST_TAG_KEYS`, the two keys as src/main/resources/aw
 them, as Floci reads them), from the document of each namespace the request resources table gives ARN formats for
 (`arnFormats` in src/main/resources/aws/iam-request-resources.json):
 
-- `actions`: for each action the table may name, none among them: every action the reference marks as only tagging
-  (`IsTaggingOnly`), every action tools/aws/sources/tagging-api-permissions.json says a type also needs, and every
-  action of a namespace authorized by HTTP method (`authorizedByMethod` in
-  src/main/resources/aws/iam-authorized-actions.json);
+- `actions`: for each action the reference marks as only tagging (`IsTaggingOnly`), none among them;
 - `types`: for each resource type that lists any.
 
 The tagging API action generator's offline check derives every entry's `requestKeys` from them.
@@ -35,9 +32,6 @@ SERVICE = "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{name
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 GLOBAL_KEYS = REPO_ROOT / "src/main/resources/aws/iam-global-condition-keys.json"
-AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
-# The vendored source naming the actions a type also needs, whose request-tag keys this file holds too.
-PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-request-keys.json"
 # What --verify compares, the file's date aside.
 FIELDS = ("actions", "types")
@@ -63,52 +57,31 @@ def namespaces(source: Path | None = None) -> list[str]:
     return sorted(json.loads((source or REQUEST_RESOURCES).read_text(encoding="utf-8"))["arnFormats"])
 
 
-def method_namespaces(source: Path | None = None) -> set[str]:
-    """The namespaces the authorized actions table authorizes by HTTP method (`authorizedByMethod`), such as API
-    Gateway, which authorizes tagging on `/tags/<URL-encoded ARN>`, so any of their actions may be a candidate."""
-    return set(json.loads((source or AUTHORIZED_ACTIONS).read_text(encoding="utf-8"))["authorizedByMethod"])
-
-
-def also_actions(permissions: dict) -> set[str]:
-    """The actions the vendored tagging API source says a type also needs: the notes of the tagging API's pages."""
-    return {also["action"] for operation in permissions["operations"] for also in operation["also"]}
-
-
-def request_keys(documents: dict[str, dict], also: set[str], methods: set[str]) -> dict:
-    """The request-tag keys (`REQUEST_TAG_KEYS`) the Service Reference lists for each action the tagging API action
-    table may name, and for each resource type that lists any: every tagging-only action, every action a vendored
-    source says a type also needs, and every action of a namespace authorized by method, each with the keys it lists,
-    none among them; and each type of `documents` listing any, with those. The table gives an action the keys it or its
-    type lists, and the generator's offline check compares each entry's `requestKeys` with these."""
-    unread = sorted(action for action in also if action.split(":", 1)[0] not in documents)
-    if unread:
-        raise ValueError(f"{unread} are actions a type also needs in namespaces this file does not read")
+def request_keys(documents: dict[str, dict]) -> dict:
+    """The request-tag keys (`REQUEST_TAG_KEYS`) the Service Reference lists for each tagging-only action, none among
+    them, and for each resource type of `documents` that lists any. The table gives an action the keys it or its type
+    lists, and the generator's offline check compares each entry's `requestKeys` with these."""
     actions: dict[str, list[str]] = {}
     types: dict[str, dict[str, list[str]]] = {}
     for namespace, document in sorted(documents.items()):
-        listed = {action.get("Name"): action for action in document.get("Actions") or []}
-        wanted = set(tagging_only(document)) | {action.split(":", 1)[1] for action in also
-                                                 if action.split(":", 1)[0] == namespace}
-        if namespace in methods:
-            wanted |= {name for name in listed if isinstance(name, str)}
-        for name in sorted(wanted):
-            if name not in listed:
-                raise ValueError(f"the Service Reference lists no {namespace}:{name}, which a vendored tagging API "
-                                 f"source says a type also needs")
-            keys = set(listed[name].get("ActionConditionKeys") or [])
-            actions[f"{namespace}:{name}"] = [key for key in REQUEST_TAG_KEYS if key in keys]
+        for action in tagging_only(document):
+            actions[f"{namespace}:{action['Name']}"] = _listed(action.get("ActionConditionKeys"))
         for resource in document.get("Resources") or []:
-            keys = set(resource.get("ConditionKeys") or [])
-            found = [key for key in REQUEST_TAG_KEYS if key in keys]
+            found = _listed(resource.get("ConditionKeys"))
             if found:
                 types.setdefault(namespace, {})[resource["Name"]] = found
     return {"actions": actions, "types": types}
 
 
-def tagging_only(document: dict) -> list[str]:
-    """The actions a Service Reference document marks as only tagging, by name."""
-    return sorted(action["Name"] for action in document.get("Actions") or []
-                  if ((action.get("Annotations") or {}).get("Properties") or {}).get("IsTaggingOnly"))
+def _listed(keys: list[str] | None) -> list[str]:
+    return [key for key in REQUEST_TAG_KEYS if key in (keys or [])]
+
+
+def tagging_only(document: dict) -> list[dict]:
+    """The actions a Service Reference document marks as only tagging, in the order of their names."""
+    return sorted((action for action in document.get("Actions") or []
+                   if ((action.get("Annotations") or {}).get("Properties") or {}).get("IsTaggingOnly")),
+                  key=lambda action: action["Name"])
 
 
 def read_all(fetch) -> dict[str, str]:
@@ -120,16 +93,15 @@ def read_all(fetch) -> dict[str, str]:
 
 def build(fetch) -> dict:
     documents = {namespace: json.loads(fetch(SERVICE.format(namespace=namespace))) for namespace in namespaces()}
-    also = also_actions(json.loads(PERMISSIONS.read_text(encoding="utf-8")))
     return {
         "_source": {
             "pages": [SERVICE.format(namespace="{namespace}")],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "The request-tag keys the Service Reference lists for each action the tagging API action table may "
-                    "name and for each resource type listing any.",
+            "note": "The request-tag keys the Service Reference lists for each tagging-only action and for each "
+                    "resource type listing any.",
         },
-        **request_keys(documents, also, method_namespaces()),
+        **request_keys(documents),
     }
 
 

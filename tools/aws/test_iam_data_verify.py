@@ -363,10 +363,11 @@ class IamDataVerifyTest(unittest.TestCase):
                                                  "fetch_tagging_api_permissions")
 
     def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
-        """The generator keys on the request resources table, takes API Gateway's methods from the REST routes and its
-        clients from the tag-on-create table, so a change to one of them selects its check."""
-        for path in ("src/main/resources/aws/iam-request-resources.json", "src/main/resources/aws/rest-routes.json",
-                     "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/regen_iam_authorized_actions.py"):
+        """The generator keys on the request resources table and takes the request-tag keys from the global condition
+        key table, so a change to one of them selects its check."""
+        for path in ("src/main/resources/aws/iam-request-resources.json",
+                     "src/main/resources/aws/iam-global-condition-keys.json",
+                     "tools/aws/regen_iam_authorized_actions.py"):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)

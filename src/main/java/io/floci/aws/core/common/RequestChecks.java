@@ -24,8 +24,6 @@ import java.util.Optional;
  */
 public final class RequestChecks {
 
-    /** The checks of a create's tagging actions any one of which will do ({@link TagOnCreate.Tagging#anyTagging}). */
-    private static final String TAGGING_ON_CREATE = "tagging on create";
     /**
      * The Resource Groups Tagging API's writes, and the sides of each resource's tagging each needs, as the generated
      * per-entry rows give them ({@link IamAuthorizedActions#taggingWrites}), the rows the writes' handler reads.
@@ -35,26 +33,19 @@ public final class RequestChecks {
     /**
      * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
      * ({@link RequestResources.Target#element}), a DynamoDB transaction's item or a PartiQL statement, whose own keys
-     * only its service's reader reads; null for a check of the request itself. Checks sharing an {@code anyOf} group
-     * are of several actions any one of which will do: the group passes where every check of any one of its actions
-     * passes, as every other check must. The checks of the tagging actions a create needs any one of
-     * ({@link TagOnCreate.Tagging#anyTagging}) are one group, and the candidates of each resource a Resource Groups
-     * Tagging API write names another ({@link TaggingApiActions}).
+     * only its service's reader reads; null for a check of the request itself. A check of {@code anyAction} is one of
+     * several actions any one of which will do ({@link TagOnCreate.Tagging#anyTagging}): the request passes them where
+     * every check of any one of those actions passes, as every other check must.
      */
     public record Check(String action, String resource, Map<String, List<String>> context, JsonNode part,
-                        String anyOf) {
+                        boolean anyAction) {
 
         public Check(String action, String resource, Map<String, List<String>> context) {
-            this(action, resource, context, null, null);
+            this(action, resource, context, null, false);
         }
 
         public Check(String action, String resource, Map<String, List<String>> context, JsonNode part) {
-            this(action, resource, context, part, null);
-        }
-
-        /** Whether the check is one of several actions any one of which will do. */
-        public boolean anyAction() {
-            return anyOf != null;
+            this(action, resource, context, part, false);
         }
     }
 
@@ -116,7 +107,7 @@ public final class RequestChecks {
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
             tagChecks(operation, request, tagging.get(), tagAction, tagging.get().checked(), resources, partition,
                     region, accountId).forEach(check -> checks.add(new Check(check.action(), check.resource(),
-                    check.context(), check.part(), anyTagging ? TAGGING_ON_CREATE : null)));
+                    check.context(), check.part(), anyTagging)));
         }
         // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
         for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
@@ -137,13 +128,12 @@ public final class RequestChecks {
      * The checks a Resource Groups Tagging API write needs on each resource its {@code ResourceARNList} names, beside
      * its own action on {@code *}, as its handler makes them: the action the authorized-actions table gives the
      * operation on each entry, chosen by the resource's type from the tagging API action table
-     * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}). The type's candidates are one
-     * {@code anyOf} group for each resource, each with the keys the request gives it, {@code aws:RequestTag/<key>} and
-     * {@code aws:TagKeys} for its {@code Tags} or {@code aws:TagKeys} for its {@code TagKeys}; each action the type
-     * also needs is a check of its own. A resource the tables give no action for has no check beside the write's own.
-     * Where the handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a
-     * call checked so is refused whole: no service calls the tagging API as a role yet, and the refusal never lets
-     * through what the direct request would refuse.
+     * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}), with the keys the request
+     * gives it, {@code aws:RequestTag/<key>} and {@code aws:TagKeys} for its {@code Tags} or {@code aws:TagKeys} for
+     * its {@code TagKeys}. A resource the tables give no action for has no check beside the write's own. Where the handler
+     * answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call checked so is
+     * refused whole: no service calls the tagging API as a role yet, and the refusal never lets through what the direct
+     * request would refuse.
      */
     private static List<Check> taggingApiChecks(String operation, SentRequest request) {
         List<TaggingApiActions.Side> sides = TAGGING_API_WRITES.get(operation);
@@ -162,16 +152,8 @@ public final class RequestChecks {
         for (String arn : arns) {
             for (TaggingApiActions.Side side : sides) {
                 TaggingApiActions.Needed needed = TaggingApiActions.needed(arn, side).orElse(null);
-                if (needed == null) {
-                    continue;
-                }
-                String group = side.key() + " " + arn;
-                for (String candidate : needed.candidates()) {
-                    checks.add(new Check(candidate, needed.checkedOn(),
-                            Map.copyOf(needed.conditions(candidate, tags, tagKeys)), null, group));
-                }
-                for (String also : needed.also()) {
-                    checks.add(new Check(also, needed.alsoOn(), Map.copyOf(needed.conditions(also, tags, tagKeys))));
+                if (needed != null) {
+                    checks.add(new Check(needed.action(), arn, Map.copyOf(needed.conditions(tags, tagKeys))));
                 }
             }
         }

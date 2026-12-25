@@ -10,7 +10,7 @@ in the authorized-actions table: this file gives it, for each resource type of e
 table gives ARN formats for (`arnFormats` in src/main/resources/aws/iam-request-resources.json), keyed by the ARN's
 service segment and the type whose format the ARN fits, as Floci reads `aws:ResourceTag` from it.
 
-A type's candidates are the actions the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
+A type's tagging actions are the ones the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
 type. The reference does not say whether one tags or untags, so an action takes its side from the vendored sources that
 say it (`action_sides`), and from nothing else:
 
@@ -24,36 +24,25 @@ A type with an action no vendored source gives a side is listed with those actio
 on it for the `tag:` permission alone, as it does for a type or namespace the reference lists no tagging action for.
 That is the rule for every type whose side AWS's pages do not give in a form the vendored sources read without a word
 list of ours, among them the buckets of S3, the log groups of CloudWatch Logs and the streams of Kinesis, whose
-tagging actions their service's pages word each in its own way.
+tagging actions their service's pages word each in its own way. A namespace whose tagging actions name no resource type
+at all, as Cloud Map's do, has them there under the type `*`.
 
-Each side is a list of candidates any one of which will do: each is an action that, on its own, lets the caller tag
-that resource through the service's own API, so allowing any one of them never lets the tagging API reach further than
-the service's API does. A type with several candidates on a side stops the sync, as no vendored source says each does
-alone. `also` lists the actions a type with a candidate on the side needs on top, every one of them, from the vendored
-sources' notes ("to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission"). `requestKeys`
-gives each action the request-tag keys the reference lists for it or for the type (`aws:RequestTag/${TagKey}`,
-`aws:TagKeys`; tools/aws/sources/tagging-api-request-keys.json, which tools/aws/fetch_tagging_api_request_keys.py
-copies), which Floci gives that action alone: the tags of a TagResources request, and the keys an UntagResources
-request removes as `aws:TagKeys`.
-
-A namespace whose tagging actions name no resource type at all, as Cloud Map's do, has them under the type `*`, checked
-on `*` (`on`) for every ARN of the namespace, as the reference's actions are. A namespace the authorized actions table
-gives as authorized by HTTP method (`authorizedByMethod` in src/main/resources/aws/iam-authorized-actions.json), as
-API Gateway is, authorizes its tagging by HTTP method on the one resource its tagging and untagging operations are on
-in the request resources table (`operations` in iam-request-resources.json), with the method each client's own tagging
-and untagging operation has in src/main/resources/aws/rest-routes.json, each client iam-tag-on-create.json gives the
-namespace naming its resources by the path prefixes its routes alone use (`other_clients`). The operations are those
-the Smithy models give the namespace (`tagging_operations`): a namespace they give none is checked for the `tag:`
-permission alone, as API Gateway is, whose tagging operations no model of the vendored sources names.
+Each side of an entry is one action, which on its own lets the caller tag or untag that resource through the service's
+own API, so allowing it never lets the tagging API reach further than the service's API does. `requestKeys` gives each
+action the request-tag keys the reference lists for it or for the type (`aws:RequestTag/${TagKey}`, `aws:TagKeys`;
+tools/aws/sources/tagging-api-request-keys.json, which tools/aws/fetch_tagging_api_request_keys.py copies), which Floci
+gives that action alone: the tags of a TagResources request, and the keys an UntagResources request removes as
+`aws:TagKeys`. A type that needs more than that stops the sync, as no entry says it: one with several actions on a side,
+since no vendored source says each does alone, one a tagging API page says also needs another action ("to tag an Amazon
+S3 bucket, you must also have the s3:GetBucketTagging permission"), and `*`, whose actions are checked on no ARN.
 
 The Service Reference is live rather than a pinned dependency, so the gates split as the other IAM tables' do:
 
-- `--check` is offline. The file must be well-formed; every type must still be one the request resources table gives;
-  what the file takes from the vendored sources and rest-routes.json (`also`, the method namespace) must be what they
-  give now; every candidate must be one an action's side gives that side, and no action of an `undecided` type may
-  have a side; every entry's `requestKeys` must be, in full, what
-  the request-tag keys vendored for its actions and its type give (`request_key_problems`); and the tagging API pages'
-  examples must hold (EC2's instance needs `ec2:CreateTags` and `ec2:DeleteTags`).
+- `--check` is offline. The file must be well-formed; every type must still be one the request resources table gives
+  and need no more than its entry says; every action must be one a vendored source gives that side, and no action of an
+  `undecided` type may have a side; every entry's `requestKeys` must be, in full, what the request-tag keys vendored for
+  its actions and its type give (`request_key_problems`); and the tagging API pages' examples must hold (EC2's instance
+  needs `ec2:CreateTags` and `ec2:DeleteTags`).
 - `--verify` is online and stdlib-only. Every entry and every `undecided` type must be what the reference gives now with
   the vendored sources, and the tagging API permissions source must still say what its pages do; the other sources are
   verified by their own fetchers. A type AWS has given tagging actions since is reported without failing: until the
@@ -83,9 +72,6 @@ from regen_iam_authorized_actions import fetch_references
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json"
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
-AUTHORIZED_ACTIONS = fetch_tagging_api_request_keys.AUTHORIZED_ACTIONS
-TAG_ON_CREATE = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
-REST_ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 PERMISSIONS = fetch_tagging_api_permissions.OUTPUT
 SMITHY = fetch_smithy_tagging_operations.OUTPUT
 REQUEST_KEYS = fetch_tagging_api_request_keys.OUTPUT
@@ -95,7 +81,7 @@ ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9-]+$")
 SIDES = ("tag", "untag")
 ANY_TYPE = "*"
-ENTRY_KEYS = {"tag", "untag", "requestKeys", "also", "alsoOn", "on", "byPath"}
+ENTRY_KEYS = {*SIDES, "requestKeys"}
 
 # The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API tags,
 # so the file gives it no entry.
@@ -105,10 +91,6 @@ TAGGING_API_NAMESPACE = "tag"
 # --------------------------------------------------------------------------- #
 # Reading the vendored sources
 # --------------------------------------------------------------------------- #
-def _tagging_only(action: dict) -> bool:
-    return bool(((action.get("Annotations") or {}).get("Properties") or {}).get("IsTaggingOnly"))
-
-
 def smithy_operations(service: dict, operations: list[dict]) -> dict[str, str]:
     """The operation a service of the Smithy models tags its resources with and the one it untags them with, by side:
     the one its `aws.api#tagEnabled` trait's `apiConfig` names, or else the specification's default, which a service
@@ -133,19 +115,9 @@ def action_sides(permissions: dict, smithy: dict) -> tuple[dict[str, str], list[
     for service in smithy["services"]:
         for side, name in smithy_operations(service, smithy["operations"]).items():
             given.setdefault(f"{service['namespace']}:{name}", set()).add(side)
-    problems = [f"the vendored sources give {action} both sides, so which one it is a candidate for is not known"
+    problems = [f"the vendored sources give {action} both sides, so which one it takes is not known"
                 for action, sides in sorted(given.items()) if len(sides) > 1]
     return {action: next(iter(sides)) for action, sides in given.items() if len(sides) == 1}, problems
-
-
-def tagging_operations(smithy: dict, namespace: str) -> dict[str, str]:
-    """The operation that tags the resources of a namespace authorized by method and the one that untags them, by
-    side, as the Smithy models' services give them (`smithy_operations`): none where they give the namespace none."""
-    found: dict[str, str] = {}
-    for service in smithy["services"]:
-        if service["namespace"] == namespace:
-            found.update(smithy_operations(service, smithy["operations"]))
-    return found if set(found) == set(SIDES) else {}
 
 
 # --------------------------------------------------------------------------- #
@@ -160,22 +132,21 @@ def _documents_by_namespace(documents: list[dict]) -> dict[str, dict]:
     return found
 
 
-def entry_request_keys(entry: dict, type_keys: set[str], action_keys: Callable[[str], set[str]],
-                       by_method: bool = False) -> dict[str, list[str]]:
+def entry_request_keys(entry: dict, type_keys: set[str],
+                       action_keys: Callable[[str], set[str]]) -> dict[str, list[str]]:
     """Each action of an entry with the request-tag keys Floci gives it (`requestKeys`): those the reference lists for
-    the action (`action_keys`) or for the entry's type (`type_keys`), but for an action a namespace authorized by
-    method also needs, which is checked on the resource itself and takes its own action's alone. The sync reads the
-    keys from the reference and the offline check from the vendored request keys, both through here."""
-    sided = {*entry["tag"], *entry["untag"], *(action for path in (entry.get("byPath") or {}).values()
-                                               for side in path.values() for action in side)}
-    also = {action for side in (entry.get("also") or {}).values() for action in side}
+    the action (`action_keys`) or for the entry's type (`type_keys`). The sync reads the keys from the reference and the
+    offline check from the vendored request keys, both through here."""
     keys = {}
-    for action in sorted(sided | also):
-        given = action_keys(action) | (type_keys if action in sided or not by_method else set())
-        listed = [key for key in REQUEST_TAG_KEYS if key in given]
+    for action in sorted(_entry_actions(entry)):
+        listed = [key for key in REQUEST_TAG_KEYS if key in action_keys(action) | type_keys]
         if listed:
             keys[action] = listed
     return keys
+
+
+def _entry_actions(entry: dict) -> set[str]:
+    return {entry[side] for side in SIDES if side in entry}
 
 
 def _reference_keys(actions: dict[str, dict]) -> Callable[[str], set[str]]:
@@ -183,17 +154,16 @@ def _reference_keys(actions: dict[str, dict]) -> Callable[[str], set[str]]:
     return lambda action: set((actions.get(action.split(":", 1)[1]) or {}).get("ActionConditionKeys") or [])
 
 
-def candidates(namespace: str, document: dict, sides: dict[str, str],
-               kinds: set[str]) -> tuple[dict[str, dict[str, list[str]]], dict[str, list[str]], list[str]]:
-    """Each type of `kinds` the reference lists a tagging-only action for: its tag and untag candidates, by the side
-    each action has, or, where an action of it has none, the actions that have none (undecided); and the problems with
-    a type of several candidates on a side. A tagging-only action listed with no type is one of the type `*`, which a
-    namespace has only where none of its tagging-only actions names a type."""
+def tagging_actions(namespace: str, document: dict, sides: dict[str, str],
+                    kinds: set[str]) -> tuple[dict[str, dict[str, str]], dict[str, list[str]], list[str]]:
+    """Each type of `kinds` the reference lists a tagging-only action for: its action on each side, by the side each
+    action has, or, where an action of it has none, the actions that have none (undecided); and the problems with a type
+    of several actions on a side. A tagging-only action listed with no type is one of the type `*`, which a namespace
+    has only where none of its tagging-only actions names a type."""
     listed: dict[str, list[str]] = {}
-    for action in document.get("Actions") or []:
-        if _tagging_only(action):
-            for kind in [resource.get("Name") for resource in action.get("Resources") or []] or [ANY_TYPE]:
-                listed.setdefault(kind, []).append(f"{namespace}:{action['Name']}")
+    for action in fetch_tagging_api_request_keys.tagging_only(document):
+        for kind in [resource.get("Name") for resource in action.get("Resources") or []] or [ANY_TYPE]:
+            listed.setdefault(kind, []).append(f"{namespace}:{action['Name']}")
     if set(listed) != {ANY_TYPE}:
         listed.pop(ANY_TYPE, None)
     by_type, undecided, problems = {}, {}, []
@@ -204,9 +174,10 @@ def candidates(namespace: str, document: dict, sides: dict[str, str],
         if unsided:
             undecided[kind] = unsided
             continue
-        by_type[kind] = {side: sorted(action for action in actions if sides[action] == side) for side in SIDES}
-        problems += [f"{namespace} {kind} has several {side} candidates ({by_type[kind][side]}), which no vendored "
-                     f"source says each does alone" for side in SIDES if len(by_type[kind][side]) > 1]
+        by_side = {side: sorted(action for action in actions if sides[action] == side) for side in SIDES}
+        problems += [f"{namespace} {kind} has several {side} actions ({found}), which no vendored source says each "
+                     f"does alone" for side, found in by_side.items() if len(found) > 1]
+        by_type[kind] = {side: found[0] for side, found in by_side.items() if found}
     return by_type, undecided, problems
 
 
@@ -215,189 +186,29 @@ def _type_keys(document: dict) -> dict[str, set[str]]:
             or []}
 
 
-def _with_keys(entry: dict, actions: dict[str, dict], type_keys: set[str]) -> dict:
-    keys = entry_request_keys(entry, type_keys, _reference_keys(actions))
-    if keys:
-        entry["requestKeys"] = keys
-    return entry
-
-
-def vendored_also(permissions: dict) -> dict[tuple[str, str, str], list[str]]:
-    """Each action a type also needs, by namespace, type and side, as the vendored source's notes give them."""
-    found: dict[tuple[str, str, str], list[str]] = {}
-    for operation in permissions["operations"]:
-        for also in operation["also"]:
-            found.setdefault((also["namespace"], also["type"], operation["side"]), []).append(also["action"])
-    return found
-
-
-def method_types(authorized_by_method: dict[str, list[str]], resources_of: dict[str, dict | None],
-                 arn_formats: dict[str, dict[str, str]], smithy: dict) -> dict[str, str]:
-    """Each namespace authorized by HTTP method (`authorizedByMethod` in the authorized actions table) whose tagging and
-    untagging operations (`tagging_operations`) the Smithy models give, with the type of the resource they are on, as
-    the request resources table gives them (`operations`, `resources_of`): the one type both name, which the
-    namespace's ARN formats must give."""
-    found = {}
-    for namespace, operations in sorted(authorized_by_method.items()):
-        types = set()
-        tagging = tagging_operations(smithy, namespace)
-        if not tagging:
-            continue
-        for operation in sorted(set(tagging.values())):
-            if operation not in operations:
-                raise ValueError(f"the authorized actions table does not give {namespace} {operation} as authorized by "
-                                 f"method")
-            given = [each["type"] for each in (resources_of.get(f"{namespace}:{operation}") or {}).get("resources")
-                     or []]
-            if not given:
-                raise ValueError(f"the request resources table gives {namespace}'s {operation} no resource")
-            types.update(given)
-        if len(types) != 1:
-            raise ValueError(f"the request resources table gives {namespace}'s tagging operations the resources "
-                             f"{sorted(types)}, so which one it authorizes tagging on is not known")
-        kind = next(iter(types))
-        if kind not in arn_formats.get(namespace, {}):
-            raise ValueError(f"the request resources table gives {namespace} no ARN format for {kind}")
-        found[namespace] = kind
-    return found
-
-
-def methods_of(inputs: dict) -> dict[str, str]:
-    """The namespaces authorized by method of `inputs` and their resource types (`method_types`)."""
-    return method_types(inputs["authorizedByMethod"], inputs["operations"], inputs["arnFormats"], inputs["smithy"])
-
-
-def _operations(routes: dict, client: str) -> dict[str, dict]:
-    return dict((routes["models"].get(client) or {}).get("operations") or [])
-
-
-def client_prefixes(routes: dict, client: str, other: str) -> set[str]:
-    """The first path segments, as `/<segment>/`, that the routes of `client` use and those of `other` do not, the
-    segment every route of a client starts with, its version (apigatewayv2's `/v2`), aside."""
-    def segments(name: str) -> set[str]:
-        paths = [[part for part in route["requestUri"].split("?")[0].split("/") if part]
-                 for route in _operations(routes, name).values()]
-        if paths and all(len(path) > 1 for path in paths) and len({path[0] for path in paths}) == 1:
-            paths = [path[1:] for path in paths]
-        return {path[0] for path in paths if path}
-    return {f"/{segment}/" for segment in segments(client) - segments(other)}
-
-
-def _authorizing(document: dict, operation: str) -> set[str]:
-    return {f"{action.get('Service')}:{action.get('Name')}" for listed in document.get("Operations") or []
-            if listed.get("Name") == operation for action in listed.get("AuthorizedActions") or []}
-
-
-def _clients(document: dict, operation: str) -> set[str]:
-    return {sdk.get("Name") for listed in document.get("Operations") or [] if listed.get("Name") == operation
-            for sdk in listed.get("SDK") or []}
-
-
-def other_clients(namespace: str, routes: dict, clients_of: dict[str, list[str]]) -> dict[str, str]:
-    """The clients of a namespace authorized by method beside the one of its own name, by each path prefix naming
-    their resources: each client iam-tag-on-create.json gives the namespace (`clients_of`), with every first path
-    segment its routes in rest-routes.json use and the namespace's own client's do not (`client_prefixes`), such as
-    apigatewayv2's `/apis/`, `/portals/` and `/portalproducts/`."""
-    return {prefix: client for client in clients_of.get(namespace, []) if client != namespace
-            for prefix in sorted(client_prefixes(routes, client, namespace))}
-
-
-def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], methods: dict[str, str],
-              documents: dict[str, dict], smithy: dict,
-              also: dict[tuple[str, str, str], list[str]],
-              clients_of: dict[str, list[str]]) -> tuple[dict[str, dict], list[str]]:
-    """The namespaces authorized by method (`methods`, `method_types`), each with the method the routes of its
-    clients' tagging and untagging operations (`tagging_operations`) use, by the path prefix naming that client's
-    resources (`other_clients`), checked on the resource those operations are on, and what it also needs (`also`, by
-    namespace, type and side), checked on the resource itself; and the problems with them: where `documents` hold the
-    namespace, clients or an also the reference does not list for those operations."""
-    found, problems = {}, []
-    for namespace, kind in methods.items():
-        clients = {"": namespace, **other_clients(namespace, routes, clients_of)}
-        tagging = tagging_operations(smithy, namespace)
-        entry: dict = {"tag": [], "untag": [], "on": arn_formats[namespace][kind], "byPath": {}}
-        for prefix, client in clients.items():
-            operations = _operations(routes, client)
-            methods = {}
-            for side, operation in tagging.items():
-                route = operations.get(operation)
-                if not route or not route.get("method"):
-                    raise ValueError(f"rest-routes.json gives {client} no {operation} route")
-                methods[side] = [f"{namespace}:{route['method']}"]
-            if prefix:
-                entry["byPath"][prefix] = {side: actions for side, actions in methods.items()
-                                           if actions != entry[side]}
-            else:
-                entry["tag"], entry["untag"] = methods["tag"], methods["untag"]
-        extras = {side: sorted(set(also[(namespace, ANY_TYPE, side)])) for side in SIDES
-                  if also.get((namespace, ANY_TYPE, side))}
-        if extras:
-            entry["also"] = extras
-            entry["alsoOn"] = "arn"
-        document = documents.get(namespace)
-        if document is not None:
-            listed = _clients(document, tagging["tag"])
-            if listed != set(clients.values()):
-                problems.append(f"the reference lists {namespace}'s {tagging['tag']} for the clients {sorted(listed)}, "
-                                f"not {sorted(set(clients.values()))}, which it is read for")
-            for action in sorted({a for side in extras.values() for a in side}):
-                if not all(action in _authorizing(document, operation) for operation in tagging.values()):
-                    problems.append(f"{namespace} also needs {action}, which the reference does not list for both its "
-                                    f"{' and its '.join(tagging.values())}")
-        actions = {action.get("Name"): action for action in (document or {}).get("Actions") or []}
-        # An action it also needs is checked on the resource itself, so it takes the keys its own action lists.
-        keys = entry_request_keys(entry, _type_keys(document or {}).get(kind) or set(), _reference_keys(actions),
-                                  by_method=True)
-        if keys:
-            entry["requestKeys"] = keys
-        found[namespace] = {ANY_TYPE: _ordered(entry)}
-    return found, problems
-
-
-def _ordered(entry: dict) -> dict:
-    order = ("tag", "untag", "also", "alsoOn", "on", "byPath", "requestKeys")
-    return {key: entry[key] for key in order if key in entry and entry[key] not in ({}, None)}
-
-
 def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dict[str, dict]],
                                                                   dict[str, dict[str, list[str]]], list[str]]:
-    """Every type of every namespace with a candidate, the types whose actions no vendored source gives a side, and the
-    problems that stop a sync."""
+    """Every type of every namespace with an action on a side, the types whose actions no vendored source gives a side,
+    and the problems that stop a sync."""
     arn_formats = inputs["arnFormats"]
     by_namespace = _documents_by_namespace(documents)
     sides, problems = action_sides(inputs["permissions"], inputs["smithy"])
-    also = vendored_also(inputs["permissions"])
-    methods = methods_of(inputs)
     result: dict[str, dict[str, dict]] = {}
     undecided: dict[str, dict[str, list[str]]] = {}
     for namespace in sorted(set(arn_formats) & set(by_namespace)):
-        if namespace in methods or namespace == TAGGING_API_NAMESPACE:
+        if namespace == TAGGING_API_NAMESPACE:
             continue
         document = by_namespace[namespace]
-        by_type, unsided, partly = candidates(namespace, document, sides, set(arn_formats[namespace]))
+        by_type, unsided, partly = tagging_actions(namespace, document, sides, set(arn_formats[namespace]))
         problems += partly
         if unsided:
             undecided[namespace] = unsided
         actions = {action.get("Name"): action for action in document.get("Actions") or []}
         type_keys = _type_keys(document)
         for kind, entry in by_type.items():
-            extras = also_of(also, namespace, kind, entry)
-            if extras:
-                entry["also"] = extras
-            if kind == ANY_TYPE:
-                entry["on"] = "*"
-            result.setdefault(namespace, {})[kind] = _ordered(_with_keys(entry, actions, type_keys.get(kind) or set()))
-    entries, method_problems = by_method(inputs["routes"], arn_formats, methods, by_namespace, inputs["smithy"], also,
-                                         inputs["tagOnCreate"].get("namespaces") or {})
-    result.update(entries)
-    return dict(sorted(result.items())), undecided, problems + method_problems
-
-
-def also_of(also: dict[tuple[str, str, str], list[str]], namespace: str, kind: str, entry: dict) -> dict[str,
-                                                                                                         list[str]]:
-    """What the vendored sources say a type also needs (`also`), on each side its entry has a candidate for."""
-    return {side: sorted(set(also[(namespace, kind, side)])) for side in SIDES
-            if entry.get(side) and also.get((namespace, kind, side))}
+            keys = entry_request_keys(entry, type_keys.get(kind) or set(), _reference_keys(actions))
+            result.setdefault(namespace, {})[kind] = {**entry, **({"requestKeys": keys} if keys else {})}
+    return result, undecided, problems
 
 
 def build(documents: list[dict], provenance: str, inputs: dict | None = None) -> tuple[dict, list[str]]:
@@ -408,13 +219,11 @@ def build(documents: list[dict], provenance: str, inputs: dict | None = None) ->
             "generator": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "reference": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, AUTHORIZED_ACTIONS,
-                                                                       PERMISSIONS, SMITHY, REQUEST_KEYS,
-                                                                       REST_ROUTES, TAG_ON_CREATE)],
-            "note": "Each type's tag and untag candidates, any one of which will do, the actions it also needs, every "
-                    "one, and the request-tag keys each action takes; and, undecided, each type whose tagging-only "
-                    "actions no vendored source says tag or untag, with them. make iam-tagging-api-actions-verify "
-                    "checks every entry against AWS.",
+            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, PERMISSIONS, SMITHY,
+                                                                       REQUEST_KEYS)],
+            "note": "The action that tags and the one that untags each type, with the request-tag keys each takes; and, "
+                    "undecided, each type whose tagging-only actions no vendored source says tag or untag, with them. "
+                    "make iam-tagging-api-actions-verify checks every entry against AWS.",
         },
         "namespaces": namespaces,
         "undecided": undecided,
@@ -474,43 +283,20 @@ def _entry_problems(namespace: str, kind: str, entry: object) -> list[str]:
     where = f"{namespace} {kind}"
     if not isinstance(entry, dict) or set(entry) - ENTRY_KEYS:
         return [f"{where} is no entry of {sorted(ENTRY_KEYS)}"]
-    problems = []
-    for side in SIDES:
-        if not _actions_of(entry.get(side)):
-            problems.append(f"{where} gives no list of actions to {side}")
-    if not entry.get("tag") and not entry.get("untag"):
-        problems.append(f"{where} gives neither side an action")
-    also = entry.get("also", {})
-    if not isinstance(also, dict) or set(also) - set(SIDES) or not all(_actions_of(v) and v for v in also.values()):
-        problems.append(f"{where} gives no actions by side as also")
+    actions = [entry[side] for side in SIDES if side in entry]
+    problems = [] if actions and _actions_of(actions) else [f"{where} gives no action to tag or untag it with"]
     keys = entry.get("requestKeys", {})
     if not isinstance(keys, dict) or not all(ACTION_RE.match(action) and isinstance(listed, list) and listed
                                              and set(listed) <= set(REQUEST_TAG_KEYS)
                                              for action, listed in keys.items()):
         problems.append(f"{where} gives request keys other than {list(REQUEST_TAG_KEYS)}")
-    if "on" in entry and not (entry["on"] == "*" or isinstance(entry["on"], str) and entry["on"].startswith("arn:")):
-        problems.append(f"{where} is checked on neither * nor an ARN format")
-    if "alsoOn" in entry and (entry["alsoOn"] != "arn" or not entry.get("also")):
-        problems.append(f"{where} checks its also on something other than arn, or has no also")
-    by_path = entry.get("byPath", {})
-    if not isinstance(by_path, dict) or not all(isinstance(prefix, str) and prefix.startswith("/")
-                                                and isinstance(sides, dict) and sides
-                                                and set(sides) <= set(SIDES)
-                                                and all(_actions_of(v) and v for v in sides.values())
-                                                for prefix, sides in by_path.items()):
-        problems.append(f"{where} gives no actions by side for each path prefix")
     return problems
 
 
 def load_inputs() -> dict:
     """The vendored files the file is derived from and checked against, by name."""
-    request_resources = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
-    return {"arnFormats": request_resources["arnFormats"],
-            "operations": request_resources["operations"],
-            "authorizedByMethod": json.loads(AUTHORIZED_ACTIONS.read_text(encoding="utf-8"))["authorizedByMethod"],
+    return {"arnFormats": json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"],
             "permissions": json.loads(PERMISSIONS.read_text(encoding="utf-8")),
-            "routes": json.loads(REST_ROUTES.read_text(encoding="utf-8")),
-            "tagOnCreate": json.loads(TAG_ON_CREATE.read_text(encoding="utf-8")),
             "smithy": json.loads(SMITHY.read_text(encoding="utf-8")),
             "requestKeys": json.loads(REQUEST_KEYS.read_text(encoding="utf-8"))}
 
@@ -522,13 +308,11 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
     arn_formats, permissions = inputs["arnFormats"], inputs["permissions"]
     sides, problems = action_sides(permissions, inputs["smithy"])
     namespaces, undecided = document["namespaces"], document["undecided"]
-    methods = methods_of(inputs)
-    also = vendored_also(permissions)
-    for namespace, kinds in [*namespaces.items(), *undecided.items()]:
-        for kind in kinds:
-            if kind != ANY_TYPE and kind not in arn_formats.get(namespace, {}):
-                problems.append(f"{namespace} {kind} is no type the request resources table gives: run make "
-                                f"iam-tagging-api-actions-sync")
+    problems += [f"{namespace}'s tagging actions name no type, so they are checked on no ARN, which an entry does not "
+                 f"say" for namespace, kinds in namespaces.items() if ANY_TYPE in kinds]
+    problems += [f"{namespace} {kind} is no type the request resources table gives: run make "
+                 f"iam-tagging-api-actions-sync" for namespace, kinds in [*namespaces.items(), *undecided.items()]
+                 for kind in kinds if kind != ANY_TYPE and kind not in arn_formats.get(namespace, {})]
     for namespace, kinds in undecided.items():
         for kind, actions in kinds.items():
             if kind in (namespaces.get(namespace) or {}):
@@ -537,51 +321,28 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
             if sided:
                 problems.append(f"{namespace} {kind} is undecided, but the vendored sources give {sided} a side: run "
                                 f"make iam-tagging-api-actions-sync")
-    entries, method_problems = by_method(inputs["routes"], arn_formats, methods, {}, inputs["smithy"], also,
-                                         inputs["tagOnCreate"].get("namespaces") or {})
-    problems += method_problems
-    for namespace, given in entries.items():
-        held = {kind: {key: value for key, value in entry.items() if key != "requestKeys"}
-                for kind, entry in (namespaces.get(namespace) or {}).items()}
-        if held != {kind: {key: value for key, value in entry.items() if key != "requestKeys"}
-                    for kind, entry in given.items()}:
-            problems.append(f"{namespace} is not what its ARN formats, rest-routes.json and the Smithy models give")
     for namespace, kinds in namespaces.items():
         for kind, entry in kinds.items():
-            wanted = also_of(also, namespace, kind, entry)
-            if (entry.get("also") or {}) != wanted:
-                problems.append(f"{namespace} {kind} also needs {entry.get('also') or {}}, not {wanted}, which the "
-                                f"vendored sources give")
-            if namespace in methods:
-                continue
-            for side in SIDES:
-                if len(entry[side]) > 1:
-                    problems.append(f"{namespace} {kind} has several {side} candidates, which no vendored source says "
-                                    f"each does alone")
-                problems += [f"{namespace} {kind} gives {action} to {side}, a side no vendored source gives it"
-                             for action in entry[side] if sides.get(action) != side]
-    problems += request_key_problems(namespaces, inputs["requestKeys"], methods)
+            problems += [f"{namespace} {kind} gives {entry[side]} to {side}, a side no vendored source gives it"
+                         for side in SIDES if side in entry and sides.get(entry[side]) != side]
+    problems += request_key_problems(namespaces, inputs["requestKeys"])
     for operation in permissions["operations"]:
+        problems += [f"{also['namespace']} {also['type']} also needs {also['action']} to {operation['side']}, as the "
+                     f"{operation['operation']} page says, which an entry does not say" for also in operation["also"]
+                     if operation["side"] in (namespaces.get(also["namespace"]) or {}).get(also["type"], {})]
         example = operation["example"]
         needed = example["permissions"][1]
         entry = (namespaces.get(example["namespace"]) or {}).get(example["type"]) or {}
-        if needed not in entry.get(operation["side"], []):
+        if entry.get(operation["side"]) != needed:
             problems.append(f"{example['namespace']} {example['type']} does not give {needed} to "
                             f"{operation['side']}, which the {operation['operation']} page's example needs")
     return problems
 
 
-def _entry_actions(entry: dict) -> set[str]:
-    return {*entry.get("tag", []), *entry.get("untag", []),
-            *(action for side in (entry.get("also") or {}).values() for action in side),
-            *(action for path in (entry.get("byPath") or {}).values() for side in path.values() for action in side)}
-
-
-def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict, methods: dict[str, str]) -> list[str]:
+def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict) -> list[str]:
     """Each entry whose `requestKeys` are not, in full, what the vendored request keys give its actions and type
     (`entry_request_keys`), so a key dropped from or added to an action fails the offline check; and each
-    entry naming an action whose keys are not vendored. A namespace authorized by method (`methods`) takes the keys of
-    the type its tagging operations are on."""
+    entry naming an action whose keys are not vendored."""
     listed, typed = vendored["actions"], vendored["types"]
     problems = []
     for namespace, kinds in namespaces.items():
@@ -592,9 +353,8 @@ def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict,
                                 f"{_shown(REQUEST_KEYS)} does not hold: run "
                                 f"tools/aws/fetch_tagging_api_request_keys.py")
                 continue
-            type_keys = set(((typed.get(namespace) or {}).get(methods.get(namespace, kind))) or [])
-            wanted = entry_request_keys(entry, type_keys, lambda action: set(listed[action]),
-                                        by_method=namespace in methods)
+            wanted = entry_request_keys(entry, set((typed.get(namespace) or {}).get(kind) or []),
+                                        lambda action: set(listed[action]))
             given = entry.get("requestKeys") or {}
             if given != wanted:
                 problems.append(f"{namespace} {kind} gives the request keys {given}, not {wanted}, which the Service "

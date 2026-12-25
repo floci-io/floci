@@ -12,7 +12,6 @@ import regen_iam_tagging_api_actions as g
 
 REQUEST_TAG = "aws:RequestTag/${TagKey}"
 TAG_KEYS = "aws:TagKeys"
-TAGS_FORMAT = "arn:${Partition}:apigateway:${Region}::/tags/${UrlEncodedResourceARN}"
 
 
 def action(name: str, *resources: str, keys: tuple[str, ...] = (), tagging: bool = True, plane: bool = False) -> dict:
@@ -23,14 +22,8 @@ def action(name: str, *resources: str, keys: tuple[str, ...] = (), tagging: bool
     return found
 
 
-def operation(name: str, *actions: str, clients: tuple[str, ...] = ()) -> dict:
-    return {"Name": name, "AuthorizedActions": [dict(zip(("Service", "Name"), a.split(":", 1))) for a in actions],
-            "SDK": [{"Name": client} for client in clients]}
-
-
-def document(name: str, actions: list[dict], resources: dict[str, list[str]] | None = None,
-             operations: list[dict] | None = None) -> dict:
-    return {"Name": name, "Actions": actions, "Operations": operations or [],
+def document(name: str, actions: list[dict], resources: dict[str, list[str]] | None = None) -> dict:
+    return {"Name": name, "Actions": actions,
             "Resources": [{"Name": kind, "ConditionKeys": keys} for kind, keys in (resources or {}).items()]}
 
 
@@ -56,15 +49,6 @@ DOCUMENTS = [
     document("media", [action("LabelResource", "flow", "output"), action("UntagResource", "flow")]),
     document("servicediscovery", [action("TagResource", keys=(REQUEST_TAG, TAG_KEYS)),
                                   action("UntagResource", keys=(TAG_KEYS,))]),
-    document("apigateway", [action("PUT", "Tags", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
-                            action("POST", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
-                            action("DELETE", "Tags", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
-                            action("PATCH", "RestApi", keys=(TAG_KEYS,), tagging=False)],
-             {"Tags": [REQUEST_TAG]},
-             operations=[operation("TagResource", "apigateway:PATCH", "apigateway:POST", "apigateway:PUT",
-                                   clients=("apigateway", "apigatewayv2")),
-                         operation("UntagResource", "apigateway:DELETE", "apigateway:PATCH",
-                                   clients=("apigateway", "apigatewayv2"))]),
     document("glue", [action("TagResource", "connection", "job"), action("UntagResource", "connection", "job"),
                       action("GetConnection", "connection", tagging=False)]),
     document("scheduler", [action("TagResource", "schedule-group"), action("UntagResource", "schedule-group")]),
@@ -89,8 +73,6 @@ ARN_FORMATS = {
     "media": {"flow": "arn:${Partition}:media:${Region}:${Account}:flow:${FlowId}",
               "output": "arn:${Partition}:media:${Region}:${Account}:output:${OutputId}"},
     "servicediscovery": {"namespace": "arn:${Partition}:servicediscovery:${Region}:${Account}:namespace/${Id}"},
-    "apigateway": {"Tags": TAGS_FORMAT, "RestApi": "arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}",
-                   "Api": "arn:${Partition}:apigateway:${Region}::/apis/${ApiId}"},
     "glue": {"connection": "arn:${Partition}:glue:${Region}:${Account}:connection/${ConnectionName}",
              "job": "arn:${Partition}:glue:${Region}:${Account}:job/${JobName}"},
     "scheduler": {"schedule": "arn:${Partition}:scheduler:${Region}:${Account}:schedule/${GroupName}/${ScheduleName}",
@@ -103,16 +85,6 @@ ARN_FORMATS = {
     "rds": {"db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
             "data-group": "arn:${Partition}:rds:${Region}:${Account}:data-group:${DataGroupId}"},
 }
-
-ROUTES = {"models": {
-    "apigateway": {"operations": [["TagResource", {"method": "PUT", "requestUri": "/tags/{resource_arn+}"}],
-                                  ["UntagResource", {"method": "DELETE", "requestUri": "/tags/{resource_arn+}"}],
-                                  ["GetRestApi", {"method": "GET", "requestUri": "/restapis/{restapi_id}"}]]},
-    "apigatewayv2": {"operations": [["TagResource", {"method": "POST", "requestUri": "/v2/tags/{resource-arn}"}],
-                                    ["UntagResource", {"method": "DELETE", "requestUri": "/v2/tags/{resource-arn}"}],
-                                    ["GetApi", {"method": "GET", "requestUri": "/v2/apis/{apiId}"}],
-                                    ["GetPortal", {"method": "GET", "requestUri": "/v2/portals/{portalId}"}]]},
-}}
 
 PERMISSIONS = {"operations": [
     {"operation": "TagResources", "side": "tag",
@@ -127,35 +99,22 @@ PERMISSIONS = {"operations": [
                            "permission."}]},
 ]}
 
-AUTHORIZED_BY_METHOD = {"apigateway": ["GetRestApi", "TagResource", "UntagResource"]}
-
-OPERATIONS = {"apigateway:TagResource": {"resources": [{"type": "Tags"}, {"type": "Tags"}]},
-              "apigateway:UntagResource": {"resources": [{"type": "Tags"}]}}
-
-
 def request_keys(documents: list[dict]) -> dict:
     """The request-tag keys of the actions and types of the mapped ones of `documents`, as the fetcher vendors them."""
-    mapped = {each["Name"]: each for each in documents if each["Name"] in ARN_FORMATS}
-    return f.request_keys(mapped, f.also_actions(PERMISSIONS), set(AUTHORIZED_BY_METHOD))
+    return f.request_keys({each["Name"]: each for each in documents if each["Name"] in ARN_FORMATS})
 
 
 # The Smithy specification's default operations and the services whose models carry the trait: with the default names,
-# with one the trait names itself, and with the default ones disabled. API Gateway's is a fixture: its real model
-# carries no trait.
+# with one the trait names itself, and with the default ones disabled.
 SMITHY = {"operations": [{"side": "tag", "member": "tagApi", "default": "TagResource"},
                          {"side": "untag", "member": "untagApi", "default": "UntagResource"}],
           "services": [{"namespace": "ecs", "tagEnabled": {}},
-                       {"namespace": "servicediscovery", "tagEnabled": {"tagOnCreate": True}},
-                       {"namespace": "elasticloadbalancing", "tagEnabled": {}},
-                       {"namespace": "apigateway", "tagEnabled": {}},
+                       {"namespace": "elasticloadbalancing", "tagEnabled": {"tagOnCreate": True}},
                        {"namespace": "lambda", "tagEnabled": {"disableDefaultOperations": True}},
                        {"namespace": "media", "tagEnabled": {"apiConfig": {"tagApi": "com.example#LabelResource"}}}]}
 
 
-TAG_ON_CREATE = {"namespaces": {"apigateway": ["apigateway", "apigatewayv2"]}}
-
-INPUTS = {"arnFormats": ARN_FORMATS, "operations": OPERATIONS, "authorizedByMethod": AUTHORIZED_BY_METHOD,
-          "permissions": PERMISSIONS, "routes": ROUTES, "tagOnCreate": TAG_ON_CREATE, "smithy": SMITHY,
+INPUTS = {"arnFormats": ARN_FORMATS, "permissions": PERMISSIONS, "smithy": SMITHY,
           "requestKeys": request_keys(DOCUMENTS)}
 
 
@@ -175,6 +134,10 @@ def sides(**changes) -> tuple[dict[str, str], list[str]]:
     return g.action_sides(given["permissions"], given["smithy"])
 
 
+def with_smithy_service(namespace: str) -> dict:
+    return {**SMITHY, "services": [*SMITHY["services"], {"namespace": namespace, "tagEnabled": {}}]}
+
+
 def test_an_action_takes_its_side_from_the_vendored_sources_alone():
     """The tagging API pages' examples and the operations the Smithy models give: no name, description or page's
     wording decides one, so those of SQS, Glue, Lambda, S3, CloudWatch Logs and Kinesis Video Streams, which no source
@@ -184,10 +147,8 @@ def test_an_action_takes_its_side_from_the_vendored_sources_alone():
     assert found == {
         "ec2:CreateTags": "tag", "ec2:DeleteTags": "untag",
         "ecs:TagResource": "tag", "ecs:UntagResource": "untag",
-        "servicediscovery:TagResource": "tag", "servicediscovery:UntagResource": "untag",
         "elasticloadbalancing:TagResource": "tag", "elasticloadbalancing:UntagResource": "untag",
-        "media:LabelResource": "tag", "media:UntagResource": "untag",
-        "apigateway:TagResource": "tag", "apigateway:UntagResource": "untag"}
+        "media:LabelResource": "tag", "media:UntagResource": "untag"}
 
 
 def test_a_service_s_default_operations_are_the_ones_the_specification_names():
@@ -236,6 +197,8 @@ def test_a_type_with_an_action_that_has_no_side_is_undecided_and_has_no_entry(bu
                "bucket": ["s3:PutBucketTagging", "s3:TagResource", "s3:UntagResource"],
                "object": ["s3:DeleteObjectTagging", "s3:PutObjectTagging", "s3:ReplicateTags"]},
         "scheduler": {"schedule-group": ["scheduler:TagResource", "scheduler:UntagResource"]},
+        # Cloud Map's tagging actions name no resource type.
+        "servicediscovery": {"*": ["servicediscovery:TagResource", "servicediscovery:UntagResource"]},
         "sqs": {"queue": ["sqs:TagQueue", "sqs:UntagQueue"]}}
     for namespace, kinds in built["undecided"].items():
         assert not set(kinds) & set(built["namespaces"].get(namespace) or {})
@@ -254,7 +217,7 @@ def test_a_type_with_only_some_actions_sided_is_undecided_and_the_sync_goes_on()
     assert "ecs" not in built_["namespaces"]
 
 
-def test_a_type_with_several_candidates_on_a_side_stops_the_sync():
+def test_a_type_with_several_actions_on_a_side_stops_the_sync():
     """No vendored source says each of two actions that tag a type does it alone, so which one will do is not known."""
     permissions = copy.deepcopy(PERMISSIONS)
     permissions["operations"].append(example("tag", "ecs:LabelCluster"))
@@ -262,39 +225,27 @@ def test_a_type_with_several_candidates_on_a_side_stops_the_sync():
         document("ecs", [action("TagResource", "cluster"), action("UntagResource", "cluster"),
                          action("LabelCluster", "cluster")])]
     _, problems = g.build(documents, "test", inputs(permissions=permissions))
-    assert problems == ["ecs cluster has several tag candidates (['ecs:LabelCluster', 'ecs:TagResource']), which no "
+    assert problems == ["ecs cluster has several tag actions (['ecs:LabelCluster', 'ecs:TagResource']), which no "
                         "vendored source says each does alone"]
 
 
 def test_the_check_fails_once_a_vendored_source_gives_an_undecided_type_s_action_a_side(built):
-    smithy = copy.deepcopy(SMITHY)
-    smithy["services"].append({"namespace": "glue", "tagEnabled": {}})
-    problems = g.derive(built, inputs(smithy=smithy))
+    problems = g.derive(built, inputs(smithy=with_smithy_service("glue")))
     assert "glue job is undecided, but the vendored sources give ['glue:TagResource', 'glue:UntagResource'] a side: " \
            "run make iam-tagging-api-actions-sync" in problems
 
 
-def test_each_type_is_keyed_on_its_own_candidates(built):
+def test_each_type_is_keyed_on_its_own_actions(built):
     assert built["namespaces"]["elasticloadbalancing"] == {
-        "proxy": {"tag": ["elasticloadbalancing:TagResource"], "untag": ["elasticloadbalancing:UntagResource"]}}
+        "proxy": {"tag": "elasticloadbalancing:TagResource", "untag": "elasticloadbalancing:UntagResource"}}
     assert built["namespaces"]["ecs"]["cluster"] == {
-        "tag": ["ecs:TagResource"], "untag": ["ecs:UntagResource"],
+        "tag": "ecs:TagResource", "untag": "ecs:UntagResource",
         "requestKeys": {"ecs:TagResource": [REQUEST_TAG, TAG_KEYS], "ecs:UntagResource": [TAG_KEYS]}}
 
 
 def test_request_keys_come_from_the_action_or_its_type(built):
     assert built["namespaces"]["ec2"]["instance"]["requestKeys"] == {"ec2:CreateTags": [REQUEST_TAG, TAG_KEYS],
                                                                      "ec2:DeleteTags": [REQUEST_TAG, TAG_KEYS]}
-
-
-def test_an_action_a_namespace_authorized_by_method_also_needs_takes_its_own_request_keys_alone():
-    # PATCH is checked on the resource itself, so the Tags type's keys are not its own.
-    also = {("apigateway", "*", "tag"): ["apigateway:PATCH"]}
-    entries, _ = g.by_method(ROUTES, ARN_FORMATS, {"apigateway": "Tags"}, {"apigateway": next(
-        d for d in DOCUMENTS if d["Name"] == "apigateway")}, SMITHY, also, TAG_ON_CREATE["namespaces"])
-    keys = entries["apigateway"]["*"]["requestKeys"]
-    assert keys["apigateway:PATCH"] == [TAG_KEYS]
-    assert keys["apigateway:PUT"] == [REQUEST_TAG, TAG_KEYS]
 
 
 def test_the_check_fails_when_an_entry_drops_an_action_s_request_keys(built):
@@ -315,12 +266,6 @@ def test_the_check_fails_when_an_entry_alters_a_request_key(built, action, keys)
     assert any(problem.startswith("ecs cluster gives the request keys") for problem in g.derive(edited, inputs()))
 
 
-def test_the_check_fails_on_the_request_keys_of_an_action_a_namespace_authorized_by_method_is_checked_with(built):
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["apigateway"]["*"]["requestKeys"]["apigateway:PUT"] = [TAG_KEYS]
-    assert any(problem.startswith("apigateway * gives the request keys") for problem in g.derive(edited, inputs()))
-
-
 def test_the_check_fails_on_an_action_whose_request_keys_are_not_vendored(built):
     keys = request_keys(DOCUMENTS)
     del keys["actions"]["ecs:UntagResource"]
@@ -335,113 +280,19 @@ def test_the_check_derives_request_keys_from_the_type_too(built):
                for problem in g.derive(built, inputs(requestKeys=keys)))
 
 
-def test_a_one_sided_type_is_unmapped_on_its_missing_side(built):
+def test_a_one_sided_type_has_no_action_on_its_missing_side(built):
     assert built["namespaces"]["media"] == {
-        "flow": {"tag": ["media:LabelResource"], "untag": ["media:UntagResource"]},
-        "output": {"tag": ["media:LabelResource"], "untag": []}}
+        "flow": {"tag": "media:LabelResource", "untag": "media:UntagResource"},
+        "output": {"tag": "media:LabelResource"}}
 
 
-def test_a_namespace_whose_tagging_actions_name_no_type_is_checked_on_any_resource(built):
-    assert built["namespaces"]["servicediscovery"] == {"*": {
-        "tag": ["servicediscovery:TagResource"], "untag": ["servicediscovery:UntagResource"], "on": "*",
-        "requestKeys": {"servicediscovery:TagResource": [REQUEST_TAG, TAG_KEYS],
-                        "servicediscovery:UntagResource": [TAG_KEYS]}}}
-
-
-def methods(**changes) -> dict[str, str]:
-    given = inputs(**changes)
-    return g.method_types(given["authorizedByMethod"], given["operations"], given["arnFormats"], given["smithy"])
-
-
-def test_a_namespace_authorized_by_method_is_the_authorized_actions_tables_with_its_operations_resource():
-    """The namespaces are the table's `authorizedByMethod`, the type the resource its tagging and untagging operations
-    are on in the request resources table: no ARN format is read for what it looks like."""
-    assert methods() == {"apigateway": "Tags"}
-    assert methods(authorizedByMethod={}) == {}
-    with pytest.raises(ValueError, match="no ARN format for Tags"):
-        methods(arnFormats={"apigateway": {"RestApi": ARN_FORMATS["apigateway"]["RestApi"]}})
-
-
-def test_a_namespace_authorized_by_method_the_smithy_models_give_no_tagging_operations_has_no_entry():
-    """API Gateway's model carries no `tagEnabled` trait, so no vendored source says which of its methods tags: it keeps
-    the `tag:` check alone."""
-    smithy = {**SMITHY, "services": [each for each in SMITHY["services"] if each["namespace"] != "apigateway"]}
-    assert methods(smithy=smithy) == {}
-    document_, problems = g.build(DOCUMENTS, "test", inputs(smithy=smithy))
-    assert problems == [] and "apigateway" not in document_["namespaces"]
-    one_sided = {**SMITHY, "services": [*smithy["services"], {"namespace": "apigateway", "tagEnabled": {
-        "disableDefaultOperations": True, "apiConfig": {"tagApi": "com.example#TagResource"}}}]}
-    assert methods(smithy=one_sided) == {}
-
-
-def test_a_namespace_authorized_by_method_must_have_its_tagging_operations_on_one_resource():
-    several = copy.deepcopy(OPERATIONS)
-    several["apigateway:UntagResource"]["resources"].append({"type": "RestApi"})
-    with pytest.raises(ValueError, match=r"resources \['RestApi', 'Tags'\], so which one"):
-        methods(operations=several)
-    with pytest.raises(ValueError, match="gives apigateway's UntagResource no resource"):
-        methods(operations={"apigateway:TagResource": OPERATIONS["apigateway:TagResource"]})
-
-
-def test_a_tagging_operation_the_authorized_actions_table_does_not_give_by_method_stops():
-    with pytest.raises(ValueError, match="does not give apigateway UntagResource as authorized by method"):
-        methods(authorizedByMethod={"apigateway": ["TagResource"]})
-
-
-def test_a_url_encoded_arn_alone_makes_no_namespace_authorized_by_method():
-    other = {"apigatewayv2": {"Tags": TAGS_FORMAT}}
-    assert methods(arnFormats={**ARN_FORMATS, **other}) == {"apigateway": "Tags"}
-
-
-def test_api_gateway_is_checked_by_each_client_s_method_on_its_tags_resource(built):
-    entry = built["namespaces"]["apigateway"]["*"]
-    assert entry["tag"] == ["apigateway:PUT"] and entry["untag"] == ["apigateway:DELETE"]
-    assert entry["byPath"] == {"/apis/": {"tag": ["apigateway:POST"]}, "/portals/": {"tag": ["apigateway:POST"]}}
-    assert entry["on"] == TAGS_FORMAT and "unmeasured" not in entry
-    assert entry["requestKeys"]["apigateway:POST"] == [REQUEST_TAG, TAG_KEYS]
-
-
-def test_each_prefix_only_the_second_client_s_routes_use_names_its_resources():
-    # The clients iam-tag-on-create.json gives the namespace decide which client tags a resource, by the paths their
-    # routes alone use: no prefix is written into the generator.
-    clients = {"apigateway": ["apigateway", "apigatewayv2"]}
-    assert g.other_clients("apigateway", ROUTES, clients) == {"/apis/": "apigatewayv2", "/portals/": "apigatewayv2"}
-    routes = copy.deepcopy(ROUTES)
-    routes["models"]["apigatewayv2"]["operations"][2][1]["requestUri"] = "/v2/restapis/{apiId}"
-    assert g.other_clients("apigateway", routes, clients) == {"/portals/": "apigatewayv2"}
-    assert g.other_clients("apigateway", ROUTES, {}) == {}
-
-
-def test_what_a_namespace_authorized_by_method_also_needs_is_checked_on_the_resource_itself():
-    also = {("apigateway", "*", "tag"): ["apigateway:PATCH"], ("apigateway", "*", "untag"): ["apigateway:PATCH"]}
-    entries, problems = g.by_method(ROUTES, ARN_FORMATS, {"apigateway": "Tags"}, {}, SMITHY, also,
-                                    TAG_ON_CREATE["namespaces"])
-    entry = entries["apigateway"]["*"]
-    assert problems == []
-    assert entry["also"] == {"tag": ["apigateway:PATCH"], "untag": ["apigateway:PATCH"]}
-    assert entry["alsoOn"] == "arn"
-
-
-def test_api_gateway_s_clients_and_also_must_be_what_the_reference_lists_for_its_tagging_operations():
-    listed = document("apigateway", [], operations=[
-        operation("TagResource", "apigateway:POST", "apigateway:PUT", clients=("apigateway",)),
-        operation("UntagResource", "apigateway:DELETE", "apigateway:PATCH", clients=("apigateway",))])
-    also = {("apigateway", "*", "tag"): ["apigateway:PATCH"]}
-    _, problems = g.by_method(ROUTES, ARN_FORMATS, {"apigateway": "Tags"}, {"apigateway": listed}, SMITHY, also,
-                              TAG_ON_CREATE["namespaces"])
-    assert any("lists apigateway's TagResource for the clients ['apigateway']" in problem for problem in problems)
-    assert any("apigateway also needs apigateway:PATCH, which the reference does not list for both" in problem
-               for problem in problems)
-
-
-def test_api_gateway_s_operations_are_the_ones_the_smithy_model_names():
-    """The method is that of the operation the model says tags or untags the resources; with none it has no entry."""
-    smithy = copy.deepcopy(SMITHY)
-    api_gateway = next(each for each in smithy["services"] if each["namespace"] == "apigateway")
-    api_gateway["tagEnabled"] = {"apiConfig": {"tagApi": "com.example#GetRestApi",
-                                               "untagApi": "com.example#GetRestApi"}}
-    entries, _ = g.by_method(ROUTES, ARN_FORMATS, {"apigateway": "Tags"}, {}, smithy, {}, {})
-    assert entries["apigateway"]["*"]["tag"] == ["apigateway:GET"]
+def test_a_namespace_whose_sided_tagging_actions_name_no_type_stops_the_sync():
+    """IAM checks them on no ARN, which an entry has no way to say, so a sync that would write one stops."""
+    given = inputs(smithy=with_smithy_service("servicediscovery"))
+    document_, problems = g.build(DOCUMENTS, "test", given)
+    assert problems == [] and "*" in document_["namespaces"]["servicediscovery"]
+    assert g.derive(document_, given) == ["servicediscovery's tagging actions name no type, so they are checked on no "
+                                          "ARN, which an entry does not say"]
 
 
 def test_the_s3_bucket_whose_actions_no_source_sides_keeps_the_tag_check_alone(built):
@@ -450,24 +301,16 @@ def test_the_s3_bucket_whose_actions_no_source_sides_keeps_the_tag_check_alone(b
     assert built["undecided"]["s3"]["bucket"] == ["s3:PutBucketTagging", "s3:TagResource", "s3:UntagResource"]
 
 
-def test_what_a_type_also_needs_is_the_notes_of_the_pages_on_the_side_each_is_under():
-    """The TagResources page names s3:GetBucketTagging for tagging a bucket; no page names it for untagging one."""
-    also = g.vendored_also(PERMISSIONS)
-    assert also[("s3", "bucket", "tag")] == ["s3:GetBucketTagging"]
-    assert ("s3", "bucket", "untag") not in also
-
-
-def test_an_action_a_type_also_needs_is_given_only_where_the_type_has_a_candidate(built):
-    """The UntagResources page says untagging a Glue connection also needs glue:GetConnection, but no vendored source
-    says which of Glue's actions untags one, so the connection is undecided and checked for neither. Once a source says
-    so, it needs both."""
+def test_a_type_a_tagging_api_page_says_also_needs_another_action_stops_the_sync(built):
+    """The UntagResources page says untagging a Glue connection also needs glue:GetConnection. The connection is
+    undecided, as no vendored source says which of Glue's actions untags one, so nothing is left out yet. Once a source
+    says so, its entry would leave that action out."""
     assert "glue" not in built["namespaces"] and g.derive(built, inputs()) == []
-    smithy = copy.deepcopy(SMITHY)
-    smithy["services"].append({"namespace": "glue", "tagEnabled": {}})
-    document_, problems = g.build(DOCUMENTS, "test", inputs(smithy=smithy))
+    given = inputs(smithy=with_smithy_service("glue"))
+    document_, problems = g.build(DOCUMENTS, "test", given)
     assert problems == [] and "glue" not in document_["undecided"]
-    assert document_["namespaces"]["glue"]["connection"]["also"] == {"untag": ["glue:GetConnection"]}
-    assert "also" not in document_["namespaces"]["glue"]["job"]
+    assert g.derive(document_, given) == ["glue connection also needs glue:GetConnection to untag, as the "
+                                          "UntagResources page says, which an entry does not say"]
 
 
 def test_the_built_file_passes_its_offline_check(built):
@@ -479,42 +322,15 @@ def test_render_gives_the_document_back(built):
     assert json.loads(g.render(built)) == built
 
 
-def test_check_fails_on_a_hand_edited_also():
-    smithy = copy.deepcopy(SMITHY)
-    smithy["services"].append({"namespace": "glue", "tagEnabled": {}})
-    sided, _ = g.build(DOCUMENTS, "test", inputs(smithy=smithy))
-    assert g.derive(sided, inputs(smithy=smithy)) == []
-    edited = copy.deepcopy(sided)
-    edited["namespaces"]["glue"]["connection"]["also"]["untag"] = []
-    assert g.validate(edited)
-    edited["namespaces"]["glue"]["connection"]["also"].pop("untag")
-    assert any("glue connection also needs {}, not {'untag': ['glue:GetConnection']}, which the vendored sources give"
-               in problem for problem in g.derive(edited, inputs(smithy=smithy)))
-    edited = copy.deepcopy(sided)
-    edited["namespaces"]["glue"]["connection"]["also"]["tag"] = ["glue:GetConnection"]
-    assert any(problem.startswith("glue connection also needs {'untag': ['glue:GetConnection'], 'tag': ")
-               for problem in g.derive(edited, inputs(smithy=smithy)))
-
-
 def test_check_fails_on_a_hand_edited_entry(built):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["apigateway"]["*"]["byPath"]["/apis/"]["tag"] = ["apigateway:PUT"]
-    assert "apigateway is not what its ARN formats, rest-routes.json and the Smithy models give" in g.derive(
-        edited, inputs())
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"]["untag"] = []
+    edited["namespaces"]["ecs"]["cluster"].pop("untag")
     assert any(problem.startswith("ecs cluster gives the request keys") for problem in g.derive(edited, inputs()))
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"]["tag"] = ["ecs:TagResource", "ecs:UntagResource"]
-    problems = g.derive(edited, inputs())
-    assert any("ecs cluster gives ecs:UntagResource to tag, a side no vendored source gives it" in problem
-               for problem in problems)
-    assert any("ecs cluster has several tag candidates" in problem for problem in problems)
     edited = copy.deepcopy(built)
     edited["undecided"]["ecs"] = {"cluster": ["ecs:LabelCluster"]}
     assert "ecs cluster is undecided but has an entry" in g.derive(edited, inputs())
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"]["tag"] = ["ecs:UntagResource"]
+    edited["namespaces"]["ecs"]["cluster"]["tag"] = "ecs:UntagResource"
     assert "ecs cluster gives ecs:UntagResource to tag, a side no vendored source gives it" in g.derive(edited,
                                                                                                           inputs())
 
@@ -531,7 +347,7 @@ def test_check_fails_on_a_type_the_request_resources_table_dropped(built):
 
 def test_check_fails_when_the_vendored_source_s_example_no_longer_holds(built):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ec2"]["instance"]["untag"] = ["ec2:RemoveTags"]
+    edited["namespaces"]["ec2"]["instance"]["untag"] = "ec2:RemoveTags"
     assert any("does not give ec2:DeleteTags to untag" in problem for problem in g.derive(edited, inputs()))
 
 
@@ -540,7 +356,7 @@ def test_the_tagging_api_s_own_namespace_is_no_owning_service(built):
     file that does is refused."""
     assert g.TAGGING_API_NAMESPACE not in built["namespaces"]
     edited = copy.deepcopy(built)
-    edited["namespaces"]["tag"] = {"*": {"tag": ["tag:TagResources"], "untag": ["tag:UntagResources"], "on": "*"}}
+    edited["namespaces"]["tag"] = {"*": {"tag": "tag:TagResources", "untag": "tag:UntagResources"}}
     assert any("tagging API's own namespace" in problem for problem in g.validate(edited))
 
 
@@ -552,19 +368,11 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
     edited["namespaces"]["ecs"]["cluster"]["requestKeys"]["ecs:TagResource"] = ["ecs:cluster"]
     assert any("request keys other than" in problem for problem in g.validate(edited))
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"]["on"] = "queue"
-    assert any("checked on neither" in problem for problem in g.validate(edited))
+    edited["namespaces"]["ecs"]["cluster"] = {"requestKeys": {}}
+    assert "ecs cluster gives no action to tag or untag it with" in g.validate(edited)
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"] = {"tag": [], "untag": []}
-    assert any("gives neither side an action" in problem for problem in g.validate(edited))
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"]["alsoOn"] = "arn"
-    assert any("checks its also on something other than arn, or has no also" in problem
-               for problem in g.validate(edited))
-    edited = copy.deepcopy(built)
-    edited["namespaces"]["apigateway"]["*"]["alsoOn"] = "tags"
-    assert any("checks its also on something other than arn, or has no also" in problem
-               for problem in g.validate(edited))
+    edited["namespaces"]["ecs"]["cluster"]["tag"] = ["ecs:TagResource"]
+    assert "ecs cluster gives no action to tag or untag it with" in g.validate(edited)
     edited = copy.deepcopy(built)
     edited["undecided"]["glue"]["job"] = []
     assert "undecided glue job gives no list of actions" in g.validate(edited)
@@ -574,7 +382,7 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
 
 def test_verify_reports_a_hand_edited_entry_and_a_type_aws_has_added_since(built):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["ecs"]["cluster"]["tag"] = ["ecs:RunTask"]
+    edited["namespaces"]["ecs"]["cluster"]["tag"] = "ecs:RunTask"
     edited["undecided"]["glue"].pop("job")
     edited["namespaces"]["media"].pop("flow")
     untrue, added = g.verify_against(edited, built)
@@ -592,8 +400,8 @@ def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
     assert g.validate(vendored) == []
     assert g.derive(vendored) == []
     namespaces, undecided = vendored["namespaces"], vendored["undecided"]
-    assert namespaces["ecs"]["cluster"]["tag"] == ["ecs:TagResource"]
-    assert namespaces["ec2"]["instance"]["tag"] == ["ec2:CreateTags"]
+    assert namespaces["ecs"]["cluster"]["tag"] == "ecs:TagResource"
+    assert namespaces["ec2"]["instance"]["tag"] == "ec2:CreateTags"
     # No page or model gives S3, CloudWatch Logs, Kinesis, EFS, Kinesis Video Streams or API Gateway a side.
     assert not {"s3", "logs", "kinesis", "elasticfilesystem", "kinesisvideo", "apigateway"} & set(namespaces)
     assert {"s3", "logs", "kinesis", "elasticfilesystem", "kinesisvideo"} <= set(undecided)

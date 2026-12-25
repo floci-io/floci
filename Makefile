@@ -1194,9 +1194,8 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
 	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py tools/aws/regen_iam_request_resources.py
-# The generator keys on the request resources table's ARN formats, takes API Gateway's methods from rest-routes.json and
-# its clients from the tag-on-create table, and reads the Service Reference through the authorized-actions generator,
-# so those are its sources too.
+# The generator keys on the request resources table's ARN formats and reads the Service Reference through the
+# authorized-actions generator, so those are its sources too.
 IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.json \
 	tools/aws/regen_iam_tagging_api_actions.py tools/aws/test_regen_iam_tagging_api_actions.py \
 	tools/aws/sources/tagging-api-permissions.json tools/aws/fetch_tagging_api_permissions.py \
@@ -1206,10 +1205,8 @@ IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.
 	tools/aws/sources/tagging-api-request-keys.json tools/aws/fetch_tagging_api_request_keys.py \
 	tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/fetch_eks_conditions.py \
-	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/rest-routes.json \
-	src/main/resources/aws/iam-authorized-actions.json src/main/resources/aws/iam-global-condition-keys.json \
-	src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-global-condition-keys.json \
+	tools/aws/regen_iam_authorized_actions.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
@@ -1515,14 +1512,12 @@ SCHEDULER_UNSUPPORTED_ACTIONS_PATHS := tools/aws/sources/scheduler-unsupported-a
 SMITHY_TAGGING_OPERATIONS_PATHS := tools/aws/sources/smithy-tagging-operations.json \
 	tools/aws/fetch_smithy_tagging_operations.py tools/aws/test_fetch_smithy_tagging_operations.py \
 	tools/aws/fetch_smithy_required_actions.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
-# The fetcher reads the namespaces the request resources table maps, the request-tag keys the global condition key table
-# gives, the namespaces the authorized actions table gives as authorized by method, and the actions the tagging API
-# permissions source says a type also needs.
+# The fetcher reads the namespaces the request resources table maps and the request-tag keys the global condition key
+# table gives.
 TAGGING_API_REQUEST_KEYS_PATHS := tools/aws/sources/tagging-api-request-keys.json \
 	tools/aws/fetch_tagging_api_request_keys.py tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json \
-	src/main/resources/aws/iam-global-condition-keys.json src/main/resources/aws/iam-authorized-actions.json \
-	tools/aws/sources/tagging-api-permissions.json
+	src/main/resources/aws/iam-global-condition-keys.json
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
@@ -1905,7 +1900,7 @@ iam-request-resources-test: ## Run the IAM request resource generator's unit tes
 iam-tagging-api-actions-sync: ## Regenerate src/main/resources/aws/iam-tagging-api-actions.json from AWS (commit the result)
 	$(PYTHON) tools/aws/regen_iam_tagging_api_actions.py
 
-iam-tagging-api-actions-check: ## CI gate (offline): every type and override of the tagging API action table must hold
+iam-tagging-api-actions-check: ## CI gate (offline): every type of the tagging API action table must hold
 	@$(PYTHON) tools/aws/regen_iam_tagging_api_actions.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/iam-tagging-api-actions.json is malformed or out of date."; \
@@ -1917,7 +1912,7 @@ iam-tagging-api-actions-verify: ## CI gate (online): every type must still need 
 	@$(PYTHON) tools/aws/regen_iam_tagging_api_actions.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
 		echo ""; \
-		echo "error: could not reach AWS's service reference or a page an override quotes, so nothing was verified."; \
+		echo "error: could not reach AWS's service reference or a page of the tagging API, so nothing was verified."; \
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \

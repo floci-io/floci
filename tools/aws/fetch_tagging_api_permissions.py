@@ -23,10 +23,10 @@ type ("Amazon EC2 instance"), which give the IAM namespace and resource type the
 Reference document of the namespace of the action the same sentence names: the document must name the service so
 (`ServiceName`, "EC2"), and the type is the one of the action's resource types the last word names, in any case. A page
 naming a resource otherwise, wording either sentence otherwise, or giving an action of another service than its
-resource's is refused, so a reworded page fails rather than giving permissions. Nothing in the output is written by hand. The authorized-actions generator reads the
-first sentence to give each operation an action on each entry chosen by the entry's resource type (`perEntry`,
-`byResourceType`), and the tagging API actions generator reads the rest: the example as a check of what it generates,
-and each note as an action the resource also needs.
+resource's is refused, so a reworded page fails rather than giving permissions. Nothing in the output is written by
+hand. The authorized-actions generator reads the first sentence to give each operation an action on each entry chosen
+by the entry's resource type (`perEntry`, `byResourceType`), and the tagging API actions generator reads the rest: the
+example as a check of what it generates, and each note as an action the entry of the type it names may not leave out.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_tagging_api_permissions.py           # rewrite the vendored file

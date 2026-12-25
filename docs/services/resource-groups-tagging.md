@@ -84,10 +84,9 @@ Every other type needs `tag:TagResources` (or `tag:UntagResources`) alone, where
 AWS also requires the owning service's permission. The file lists the ones the
 Service Reference gives tagging actions but no source decides as `undecided`: an
 S3 bucket, a CloudWatch Logs log group, SQS queues, Lambda functions, Glue
-resources and KMS keys among them. An API Gateway resource has no entry, because
-the API Gateway model carries no `tagEnabled` trait. The rest are the types
-the Service Reference lists no action for and every ARN of a service the
-generated IAM tables give no ARN formats, such as Auto Scaling.
+resources and KMS keys among them. The rest are the types the Service Reference
+marks no action as only tagging for, such as API Gateway's, and every ARN of a
+service the generated IAM tables give no ARN formats, such as Auto Scaling.
 
 Each check carries the condition keys a direct request to the owning service
 would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the

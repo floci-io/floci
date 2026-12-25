@@ -22,43 +22,27 @@ KEYED = {
                        keyed("CreateBucket", REQUEST_TAG, TAG_KEYS)],
            "Resources": [{"Name": "bucket", "ConditionKeys": ["aws:ResourceTag/${TagKey}"]},
                          {"Name": "accessgrant", "ConditionKeys": [TAG_KEYS, REQUEST_TAG]}]},
-    "apigateway": {"Actions": [keyed("PUT", REQUEST_TAG, TAG_KEYS), keyed("GET")]},
+    "scheduler": {"Actions": [keyed("TagResource", tagging=True)]},
 }
 
 
-def test_the_request_keys_of_each_action_the_tagging_table_may_name_and_of_each_type_listing_any_are_copied():
-    found = f.request_keys(KEYED, {"s3:GetBucketTagging"}, {"apigateway"})
-    # Tagging-only actions, an action a type also needs (with none), and every action of a namespace authorized by
-    # method; not another action listing request-tag keys (CreateBucket).
-    assert found["actions"] == {"apigateway:GET": [], "apigateway:PUT": [REQUEST_TAG, TAG_KEYS],
-                                "s3:GetBucketTagging": [], "s3:TagResource": [REQUEST_TAG, TAG_KEYS],
-                                "s3:UntagResource": [TAG_KEYS]}
+def test_the_request_keys_of_each_tagging_only_action_and_of_each_type_listing_any_are_copied():
+    found = f.request_keys(KEYED)
+    # Tagging-only actions, one that lists none among them; not another action listing request-tag keys (CreateBucket).
+    assert found["actions"] == {"s3:TagResource": [REQUEST_TAG, TAG_KEYS], "s3:UntagResource": [TAG_KEYS],
+                                "scheduler:TagResource": []}
     # Only the types listing a request-tag key, each with those, in the table's order.
     assert found["types"] == {"s3": {"accessgrant": [REQUEST_TAG, TAG_KEYS]}}
 
 
-@pytest.mark.parametrize("also, refusal", [
-    ({"s3:GetBucketPolicy"}, "lists no s3:GetBucketPolicy"),
-    ({"glue:GetConnection"}, "namespaces this file does not read"),
-])
-def test_an_action_a_type_also_needs_that_the_reference_does_not_give_is_refused(also, refusal):
-    with pytest.raises(ValueError, match=refusal):
-        f.request_keys(KEYED, also, set())
-
-
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    """The Service Reference of `KEYED`'s namespaces, with the request resources table that maps them and the vendored
-    source naming what a type also needs."""
-    table, authorized, permissions = (tmp_path / name for name in ("table.json", "authorized.json", "permissions.json"))
+    """The Service Reference of `KEYED`'s namespaces, with the request resources table that maps them."""
+    table = tmp_path / "table.json"
     table.write_text(json.dumps({"arnFormats": {
         "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}"},
-        "apigateway": {"Tags": "arn:${Partition}:apigateway:${Region}::/tags/${Tag}"}}}))
-    authorized.write_text(json.dumps({"authorizedByMethod": {"apigateway": ["TagResource", "UntagResource"]}}))
-    permissions.write_text(json.dumps({"operations": [{"also": [{"action": "s3:GetBucketTagging"}]}]}))
+        "scheduler": {"schedule": "arn:${Partition}:scheduler:${Region}:${Account}:schedule/${Group}/${Name}"}}}))
     monkeypatch.setattr(f, "REQUEST_RESOURCES", table)
-    monkeypatch.setattr(f, "AUTHORIZED_ACTIONS", authorized)
-    monkeypatch.setattr(f, "PERMISSIONS", permissions)
     return {f.SERVICE.format(namespace=namespace): json.dumps(document) for namespace, document in KEYED.items()}
 
 
@@ -76,15 +60,9 @@ def test_the_request_tag_keys_are_the_ones_the_global_condition_key_table_gives(
     assert f.REQUEST_TAG_KEYS == f.request_tag_keys()
 
 
-def test_the_namespaces_authorized_by_method_are_the_authorized_actions_tables(served):
-    assert f.method_namespaces() == {"apigateway"}
-    assert "s3" not in f.method_namespaces()
-
-
-def test_the_namespaces_and_the_actions_a_type_also_needs_come_from_the_vendored_files(served):
+def test_the_namespaces_read_are_the_request_resources_tables(served):
     built = f.build(served.__getitem__)
-    assert {field: built[field] for field in f.FIELDS} == f.request_keys(KEYED, {"s3:GetBucketTagging"},
-                                                                         {"apigateway"})
+    assert {field: built[field] for field in f.FIELDS} == f.request_keys(KEYED)
 
 
 def test_verify_fails_once_the_reference_lists_another_key(served, monkeypatch, tmp_path, capsys):
@@ -105,8 +83,7 @@ def test_verify_fails_once_the_reference_lists_another_key(served, monkeypatch, 
 def test_the_vendored_file_holds_the_request_keys_of_every_action_the_tagging_table_names():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     table = json.loads((f.REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json").read_text("utf-8"))
-    named = {action for entries in table["namespaces"].values() for entry in entries.values()
-             for action in [*entry["tag"], *entry["untag"], *(a for side in (entry.get("also") or {}).values()
-                                                              for a in side)]}
+    named = {entry[side] for entries in table["namespaces"].values() for entry in entries.values()
+             for side in ("tag", "untag") if side in entry}
     assert named <= set(vendored["actions"])
     assert vendored["actions"]["kinesisvideo:UntagStream"] == [TAG_KEYS]

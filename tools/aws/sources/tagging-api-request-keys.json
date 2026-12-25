@@ -4,8 +4,8 @@
       "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
     ],
     "fetcher": "tools/aws/fetch_tagging_api_request_keys.py",
-    "retrieved": "2026-12-22",
-    "note": "The request-tag keys the Service Reference lists for each action the tagging API action table may name and for each resource type listing any."
+    "retrieved": "2026-12-23",
+    "note": "The request-tag keys the Service Reference lists for each tagging-only action and for each resource type listing any."
   },
   "actions": {
     "access-analyzer:TagResource": [
@@ -37,74 +37,6 @@
     "airflow:UntagResource": [
       "aws:TagKeys"
     ],
-    "apigateway:AddCertificateToDomain": [],
-    "apigateway:CreateAccessAssociation": [],
-    "apigateway:CreatePortal": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:CreatePortalProduct": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:CreateProductPage": [],
-    "apigateway:CreateProductRestEndpointPage": [],
-    "apigateway:CreateRoutingRule": [],
-    "apigateway:DELETE": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:DeletePortal": [],
-    "apigateway:DeletePortalProduct": [],
-    "apigateway:DeletePortalProductSharingPolicy": [],
-    "apigateway:DeleteProductPage": [],
-    "apigateway:DeleteProductRestEndpointPage": [],
-    "apigateway:DeleteRoutingRule": [],
-    "apigateway:DisablePortal": [],
-    "apigateway:GET": [],
-    "apigateway:GetPortal": [],
-    "apigateway:GetPortalProduct": [],
-    "apigateway:GetPortalProductSharingPolicy": [],
-    "apigateway:GetProductPage": [],
-    "apigateway:GetProductRestEndpointPage": [],
-    "apigateway:GetRoutingRule": [],
-    "apigateway:ListPortalProducts": [],
-    "apigateway:ListPortals": [],
-    "apigateway:ListProductPages": [],
-    "apigateway:ListProductRestEndpointPages": [],
-    "apigateway:ListRoutingRules": [],
-    "apigateway:PATCH": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:POST": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:PUT": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:PreviewPortal": [],
-    "apigateway:PublishPortal": [],
-    "apigateway:PutPortalProductSharingPolicy": [],
-    "apigateway:RejectAccessAssociation": [],
-    "apigateway:RemoveCertificateFromDomain": [],
-    "apigateway:SetWebACL": [],
-    "apigateway:UpdateDomainNameManagementPolicy": [],
-    "apigateway:UpdateDomainNamePolicy": [],
-    "apigateway:UpdatePortal": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:UpdatePortalProduct": [
-      "aws:RequestTag/${TagKey}",
-      "aws:TagKeys"
-    ],
-    "apigateway:UpdateProductPage": [],
-    "apigateway:UpdateProductRestEndpointPage": [],
-    "apigateway:UpdateRestApiPolicy": [],
-    "apigateway:UpdateRoutingRule": [],
     "app-integrations:TagResource": [
       "aws:RequestTag/${TagKey}",
       "aws:TagKeys"
@@ -484,7 +416,6 @@
     "globalaccelerator:UntagResource": [
       "aws:TagKeys"
     ],
-    "glue:GetConnection": [],
     "glue:TagResource": [
       "aws:RequestTag/${TagKey}",
       "aws:TagKeys"
@@ -793,7 +724,6 @@
     "s3:DeleteObjectTagging": [],
     "s3:DeleteObjectVersionTagging": [],
     "s3:DeleteStorageLensConfigurationTagging": [],
-    "s3:GetBucketTagging": [],
     "s3:PutBucketTagging": [],
     "s3:PutJobTagging": [
       "aws:RequestTag/${TagKey}",
