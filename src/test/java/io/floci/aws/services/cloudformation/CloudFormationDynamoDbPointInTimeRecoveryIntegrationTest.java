@@ -250,9 +250,7 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
 
         cloudFormation(stack, "UpdateStack",
                 GLOBAL_TABLE_TEMPLATE.replace("\"Resources\"", conditions + "\"Resources\"")
-                        .replace("\"BillingMode\": \"PAY_PER_REQUEST\",",
-                                "\"BillingMode\": \"PAY_PER_REQUEST\", \"Tags\": [{\"Key\": \"k\", \"Value\": \"v\"}],")
-                        .formatted(table, omitted, ""));
+                        .formatted(table, omitted + ",\n\"Tags\": [{\"Key\": \"k\", \"Value\": \"v\"}]", ""));
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         describeContinuousBackups(table)
             .body("ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus",
