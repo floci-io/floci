@@ -33,6 +33,8 @@ import software.amazon.awssdk.services.amp.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.amp.model.RuleGroupsNamespaceStatusCode;
 import software.amazon.awssdk.services.amp.model.ServiceQuotaExceededException;
 import software.amazon.awssdk.services.amp.model.ValidationException;
+import software.amazon.awssdk.services.amp.model.ValidationExceptionField;
+import software.amazon.awssdk.services.amp.model.ValidationExceptionReason;
 import software.amazon.awssdk.services.amp.model.WorkspaceConfigurationDescription;
 import software.amazon.awssdk.services.amp.model.WorkspaceConfigurationStatusCode;
 import software.amazon.awssdk.services.amp.model.WorkspacePolicyStatusCode;
@@ -267,9 +269,14 @@ class AmpTest {
         assertThat(failed.statusCode()).isEqualTo(LoggingConfigurationStatusCode.UPDATE_FAILED);
         assertThat(failed.statusReason()).startsWith("Destination log group").endsWith("does not exist.");
 
+        // The SDK reads the reason the model requires and the member that failed.
         assertThatThrownBy(() -> amp.createLoggingConfiguration(r -> r.workspaceId(workspaceId)
                 .logGroupArn(logGroupArn.substring(0, logGroupArn.length() - 2))))
-                .isInstanceOf(ValidationException.class);
+                .isInstanceOfSatisfying(ValidationException.class, refused -> {
+                    assertThat(refused.reason()).isEqualTo(ValidationExceptionReason.FIELD_VALIDATION_FAILED);
+                    assertThat(refused.fieldList()).extracting(ValidationExceptionField::name)
+                            .containsExactly("logGroupArn");
+                });
 
         amp.deleteLoggingConfiguration(r -> r.workspaceId(workspaceId));
         assertThatThrownBy(() -> amp.describeLoggingConfiguration(r -> r.workspaceId(workspaceId)))

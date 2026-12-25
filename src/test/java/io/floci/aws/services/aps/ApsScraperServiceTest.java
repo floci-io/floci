@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -372,10 +373,9 @@ class ApsScraperServiceTest {
         AwsException updated = assertThrows(AwsException.class,
                 () -> service.updateScraper(REGION, scraper.getScraperId(), named));
 
-        assertEquals("ValidationException", created.getErrorCode());
-        assertEquals(Map.of("reason", "FIELD_VALIDATION_FAILED"), created.getExtendedData());
         assertEquals("The global has scrape_interval 15s: The scraper config can't specify a scrape interval of less "
                 + "than 30 seconds.", created.getMessage());
+        assertInvalidField("scrapeConfiguration.configurationBlob", created);
         assertEquals("ValidationException", updated.getErrorCode());
         assertTrue(updated.getMessage().startsWith("The job app has the target app.internal:8080: Targets in the "
                 + "static_config must be specified as IP addresses."), updated.getMessage());

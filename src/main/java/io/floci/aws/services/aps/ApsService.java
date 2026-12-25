@@ -7,7 +7,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
@@ -105,6 +104,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final String UPDATE_CONFIGURATION = "UpdateWorkspaceConfiguration";
     /** Where a DeleteWorkspace receipt is kept: apart from the workspace's own receipts, which go with it. */
     private static final String WORKSPACE_DELETE_PREFIX = ":DeleteWorkspace::";
+    private static final String LABEL_SET = "limitsPerLabelSet.labelSet";
+    private static final String RESOURCE_ARN = "resourceArn";
     /** The label names a label set may use (the model's pattern for a LabelSet key). */
     private static final Pattern LABEL_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
     /** The metric names a {@code __name__} label set may give (the model's documentation of LabelSet). */
@@ -287,7 +288,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         }
         requireWithinQuota(CortexLimits.WORKSPACES, storage.scan(k -> k.startsWith(keyPrefix(region))).size() + 1L,
-                null);
+                null, null);
         String workspaceId = "ws-" + UUID.randomUUID();
         String arn = regionResolver.buildArn("aps", region, "workspace/" + workspaceId);
 
@@ -393,8 +394,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .filter(w -> prefix == null || prefix.isEmpty()
                         || (w.getAlias() != null && w.getAlias().startsWith(prefix)))
                 .toList();
-        return Pagination.paginate(all, PrometheusWorkspace::getWorkspaceId, maxResults, nextToken,
-                DEFAULT_PAGE, MAX_PAGE, "ValidationException");
+        return ApsRequestShapes.page(all, PrometheusWorkspace::getWorkspaceId, maxResults, nextToken,
+                DEFAULT_PAGE, MAX_PAGE);
     }
 
     /**
@@ -575,8 +576,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .filter(n -> namePrefix == null || namePrefix.isEmpty()
                         || (n.getName() != null && n.getName().startsWith(namePrefix)))
                 .toList();
-        return Pagination.paginate(all, RuleGroupsNamespace::getName, maxResults, nextToken,
-                DEFAULT_PAGE, MAX_PAGE, "ValidationException");
+        return ApsRequestShapes.page(all, RuleGroupsNamespace::getName, maxResults, nextToken,
+                DEFAULT_PAGE, MAX_PAGE);
     }
 
     public RuleGroupsNamespace putRuleGroupsNamespace(String region, String workspaceId, String name,
@@ -861,25 +862,27 @@ public class ApsService implements TagHandler, StoredResourceArns {
         if (limitsPerLabelSet == null && retentionPeriodInDays == null && outOfOrderTimeWindowInSeconds == null
                 && ruleQueryOffsetInSeconds == null) {
             // The model's UpdateWorkspaceConfiguration documentation, word for word.
-            throw invalid("You must specify at least one of limitsPerLabelSet or retentionPeriodInDays for the"
-                    + " request to be valid.");
+            throw ApsRequestShapes.validation("You must specify at least one of limitsPerLabelSet or"
+                    + " retentionPeriodInDays for the request to be valid.", "OTHER");
         }
         if (limitsPerLabelSet != null) {
             requireLabelSets(workspaceId, limitsPerLabelSet);
         }
         if (retentionPeriodInDays != null && (retentionPeriodInDays < 1
                 || retentionPeriodInDays > CortexLimits.MAX_RETENTION_DAYS)) {
-            throw invalid("retentionPeriodInDays must be between 1 and " + CortexLimits.MAX_RETENTION_DAYS + ".");
+            throw invalid("retentionPeriodInDays",
+                    "retentionPeriodInDays must be between 1 and " + CortexLimits.MAX_RETENTION_DAYS + ".");
         }
         if (outOfOrderTimeWindowInSeconds != null) {
             if (outOfOrderTimeWindowInSeconds < 0) {
-                throw invalid("outOfOrderTimeWindowInSeconds must be at least 0.");
+                throw invalid("outOfOrderTimeWindowInSeconds", "outOfOrderTimeWindowInSeconds must be at least 0.");
             }
-            requireWithinQuota(CortexLimits.OUT_OF_ORDER_WINDOW, outOfOrderTimeWindowInSeconds, workspaceId);
+            requireWithinQuota(CortexLimits.OUT_OF_ORDER_WINDOW, outOfOrderTimeWindowInSeconds, workspaceId,
+                    "outOfOrderTimeWindowInSeconds");
         }
         if (ruleQueryOffsetInSeconds != null && (ruleQueryOffsetInSeconds < 0
                 || ruleQueryOffsetInSeconds > CortexLimits.MAX_RULE_QUERY_OFFSET_SECONDS)) {
-            throw invalid("ruleQueryOffsetInSeconds must be between 0 and "
+            throw invalid("ruleQueryOffsetInSeconds", "ruleQueryOffsetInSeconds must be between 0 and "
                     + CortexLimits.MAX_RULE_QUERY_OFFSET_SECONDS + ".");
         }
         String key = key(region, workspaceId);
@@ -915,20 +918,20 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     private void requireLabelSets(String workspaceId, List<LabelSetLimit> limitsPerLabelSet) {
-        requireWithinQuota(CortexLimits.LABEL_SET_LIMITS, limitsPerLabelSet.size(), workspaceId);
+        requireWithinQuota(CortexLimits.LABEL_SET_LIMITS, limitsPerLabelSet.size(), workspaceId, "limitsPerLabelSet");
         Set<Map<String, String>> seen = new HashSet<>();
         for (LabelSetLimit limit : limitsPerLabelSet) {
             if (limit == null || limit.getLabelSet() == null) {
-                throw invalid("Each entry of limitsPerLabelSet must have limits and a labelSet.");
+                throw invalid("limitsPerLabelSet", "Each entry of limitsPerLabelSet must have limits and a labelSet.");
             }
             if (limit.getMaxSeries() != null && limit.getMaxSeries() < 0) {
-                throw invalid("maxSeries must be at least 0.");
+                throw invalid("limitsPerLabelSet.limits.maxSeries", "maxSeries must be at least 0.");
             }
             for (Map.Entry<String, String> label : limit.getLabelSet().entrySet()) {
                 requireLabel(label.getKey(), label.getValue());
             }
             if (!seen.add(limit.getLabelSet())) {
-                throw invalid("A label set is a unique combination of label-value pairs, and "
+                throw invalid(LABEL_SET, "A label set is a unique combination of label-value pairs, and "
                         + limit.getLabelSet() + " is given more than once.");
             }
         }
@@ -937,14 +940,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /** A label as the model's LabelSet documents it. */
     private static void requireLabel(String name, String value) {
         if (name == null || !LABEL_NAME.matcher(name).matches()) {
-            throw invalid("Label name " + name + " must match " + LABEL_NAME.pattern() + ".");
+            throw invalid(LABEL_SET, "Label name " + name + " must match " + LABEL_NAME.pattern() + ".");
         }
         if (value == null || value.isBlank() || value.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
-            throw invalid("The value of label " + name + " must be ASCII characters, not control characters, with at"
-                    + " least one that is not whitespace.");
+            throw invalid(LABEL_SET, "The value of label " + name + " must be ASCII characters, not control"
+                    + " characters, with at least one that is not whitespace.");
         }
         if ("__name__".equals(name) && !METRIC_NAME.matcher(value).matches()) {
-            throw invalid("The metric name " + value + " must match " + METRIC_NAME.pattern() + ".");
+            throw invalid(LABEL_SET, "The metric name " + value + " must match " + METRIC_NAME.pattern() + ".");
         }
     }
 
@@ -1296,7 +1299,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                                                          String revisionId, String clientToken) {
         describeWorkspace(region, workspaceId);
         if (!JsonDocuments.isObject(policyDocument)) {
-            throw ApsRequestShapes.validation("The policy document must be a JSON object.", "FIELD_VALIDATION_FAILED");
+            throw invalid("policyDocument", "The policy document must be a JSON object.");
         }
         return once(region, workspaceId, PUT_POLICY, clientToken, policyDocument, () -> {
             String key = key(region, workspaceId);
@@ -1681,19 +1684,19 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     private static void requireAccepted(String refusal) {
         if (refusal != null) {
-            throw invalid(refusal);
+            throw invalid("data", refusal);
         }
     }
 
     private String definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
-            throw invalid("data must not be empty.");
+            throw invalid("data", "data must not be empty.");
         }
         byte[] file = decode(encodedData);
         ApsAlertManagerDefinitionFile.Size size = ApsAlertManagerDefinitionFile.size(file,
                 ApsQuotas.table().value(CortexLimits.ROUTE_NODES));
-        requireWithinQuota(CortexLimits.INHIBITION_RULES, size.inhibitionRules(), workspace.getWorkspaceId());
-        requireWithinQuota(CortexLimits.ROUTE_NODES, size.routeNodes(), workspace.getWorkspaceId());
+        requireWithinQuota(CortexLimits.INHIBITION_RULES, size.inhibitionRules(), workspace.getWorkspaceId(), "data");
+        requireWithinQuota(CortexLimits.ROUTE_NODES, size.routeNodes(), workspace.getWorkspaceId(), "data");
         return ApsAlertManagerDefinitionFile.forCortex(file, flociEndpoint.get(), workspaceKey(workspace));
     }
 
@@ -1718,8 +1721,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         byte[] data = decode(encodedData);
         long maxSize = CortexLimits.bytes(ApsQuotas.table(), CortexLimits.RULES_FILE_SIZE);
         if (data.length > maxSize) {
-            throw invalid("The rule groups namespace definition file is " + data.length + " bytes; at most " + maxSize
-                    + " are accepted.");
+            throw invalid("data", "The rule groups namespace definition file is " + data.length + " bytes; at most "
+                    + maxSize + " are accepted.");
         }
         return ApsRulesFile.parse(data);
     }
@@ -1744,7 +1747,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 rules += storedRules(other).rules();
             }
         }
-        requireWithinQuota(CortexLimits.RULES_PER_WORKSPACE, rules, workspaceId);
+        requireWithinQuota(CortexLimits.RULES_PER_WORKSPACE, rules, workspaceId, null);
     }
 
     /** Refuses a rule group evaluated more often than AMP's minimum rule evaluation interval allows. */
@@ -1757,29 +1760,32 @@ public class ApsService implements TagHandler, StoredResourceArns {
             if (group.interval() != null && !group.interval().isZero() && group.interval().compareTo(minimum) < 0) {
                 refuse(quota, CortexLimits.RULE_EVALUATION_INTERVAL + " is " + minimum.toSeconds() + " seconds: the "
                         + "rule group " + group.name() + " is evaluated every " + group.interval().toMillis()
-                        + " milliseconds.", workspaceId);
+                        + " milliseconds.", workspaceId, "data");
             }
         }
     }
 
     /**
      * Refuses a value past one of AMP's quotas: as a quota exceeded when it is adjustable, naming its code, and
-     * otherwise as invalid. {@code workspaceId} is the workspace it is counted in, or null for a count of workspaces.
+     * otherwise as invalid. {@code workspaceId} is the workspace it is counted in, or null for a count of workspaces;
+     * {@code field} is the request member the value is, or null for a count across the workspace or Region.
      */
-    private static void requireWithinQuota(String quotaName, long value, String workspaceId) {
+    private static void requireWithinQuota(String quotaName, long value, String workspaceId, String field) {
         ApsQuotas.Quota quota = ApsQuotas.table().quota(quotaName);
         if (value > quota.value()) {
-            refuse(quota, quotaName + " is " + quota.value() + ": " + value + " exceeds it.", workspaceId);
+            refuse(quota, quotaName + " is " + quota.value() + ": " + value + " exceeds it.", workspaceId, field);
         }
     }
 
     /**
      * The refusal of a request past {@code quota}. The quota of a workspace's contents names the workspace as the
      * resource; the workspaces per Region have none to name, which the model's resource members give no source for.
+     * A quota that is not adjustable is a ValidationException of {@code field}, or of the whole request when null.
      */
-    private static void refuse(ApsQuotas.Quota quota, String message, String workspaceId) {
+    private static void refuse(ApsQuotas.Quota quota, String message, String workspaceId, String field) {
         if (!quota.adjustable()) {
-            throw invalid(message);
+            throw field != null ? ApsRequestShapes.invalidField(field, message)
+                    : ApsRequestShapes.validation(message, "OTHER");
         }
         throw new AwsException("ServiceQuotaExceededException", message, 402, workspaceId == null
                 ? Map.of("serviceCode", "aps", "quotaCode", quota.quotaCode())
@@ -1791,7 +1797,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         try {
             return Base64.getDecoder().decode(encodedData);
         } catch (IllegalArgumentException e) {
-            throw invalid("data must be base64-encoded.");
+            throw invalid("data", "data must be base64-encoded.");
         }
     }
 
@@ -1804,8 +1810,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return accountId + "_" + workspaceId;
     }
 
-    private static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
+    private static AwsException invalid(String field, String message) {
+        return ApsRequestShapes.invalidField(field, message);
     }
 
     // ── TagHandler: the shared /tags/{resourceArn} dispatcher routes aps ARNs here ──
@@ -1837,8 +1843,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         // (case-insensitive, matching the sibling checks in FisService and BatchService).
         for (String tagKey : tags.keySet()) {
             if (tagKey.regionMatches(true, 0, "aws:", 0, 4)) {
-                throw new AwsException("ValidationException",
-                        "Tag keys must not begin with aws:. Offending key: " + tagKey, 400);
+                throw invalid("tags", "Tag keys must not begin with aws:. Offending key: " + tagKey);
             }
         }
         Taggable taggable = taggableByArn(region, arn);
@@ -1868,12 +1873,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException", "Invalid resource ARN: " + arn, 400);
+            throw invalid(RESOURCE_ARN, "Invalid resource ARN: " + arn);
         }
         if (!"aps".equals(parsed.service()) || !region.equals(parsed.region())
                 || !regionResolver.getAccountId().equals(parsed.accountId())) {
-            throw new AwsException("ValidationException",
-                    "The resource ARN does not belong to this AMP account and region: " + arn, 400);
+            throw invalid(RESOURCE_ARN, "The resource ARN does not belong to this AMP account and region: " + arn);
         }
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
             return scraperTaggable(region, arn, parsed.resourceId());
@@ -1901,8 +1905,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 namespaceStorage.put(namespaceKey(region, ids.get(0), ids.get(1)), namespace);
             });
         }
-        throw new AwsException("ValidationException", "Tags are only supported on AMP workspaces, rule groups "
-                + "namespaces, scrapers and anomaly detectors: " + arn, 400);
+        throw invalid(RESOURCE_ARN, "Tags are only supported on AMP workspaces, rule groups namespaces, scrapers"
+                + " and anomaly detectors: " + arn);
     }
 
     /**
@@ -1913,7 +1917,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private Taggable detectorTaggable(String region, String arn, String resource) {
         String[] ids = resource.split("/", -1);
         if (ids.length != 3) {
-            throw new AwsException("ValidationException", "Invalid anomaly detector ARN: " + arn, 400);
+            throw invalid(RESOURCE_ARN, "Invalid anomaly detector ARN: " + arn);
         }
         describeWorkspace(region, ids[1]);
         String key = ApsAnomalyDetectorStore.key(region, ids[1], ids[2]);
@@ -2104,16 +2108,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static void requireNamespaceName(String name) {
         if (name == null || name.isEmpty() || name.length() > MAX_NAMESPACE_NAME_LENGTH
                 || !NAMESPACE_NAME.matcher(name).matches() || name.indexOf('/') >= 0) {
-            throw new AwsException("ValidationException",
-                    "name must be 1 to " + MAX_NAMESPACE_NAME_LENGTH
-                            + " characters matching " + NAMESPACE_NAME.pattern()
-                            + " and must not contain '/'.", 400);
+            throw invalid("name", "name must be 1 to " + MAX_NAMESPACE_NAME_LENGTH
+                    + " characters matching " + NAMESPACE_NAME.pattern() + " and must not contain '/'.");
         }
     }
 
     private static void requireNamespaceData(String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
-            throw new AwsException("ValidationException", "data must not be empty.", 400);
+            throw invalid("data", "data must not be empty.");
         }
     }
 

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
+import io.floci.aws.services.aps.model.LabelSetLimit;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
@@ -24,9 +25,11 @@ import org.mockito.Mockito;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -713,6 +716,30 @@ class ApsServiceTest {
             }
         }
         assertEquals("tokens", service.describeWorkspace(US_EAST_1, workspaceId).getAlias());
+    }
+
+    // Catches: a refusal of one member answered without it in fieldList, or a rule of the whole request given one.
+    @Test
+    void aRefusalNamesTheMemberItRefusesAndARuleOfTheWholeRequestNamesNone() {
+        String workspaceId = service.createWorkspace(US_EAST_1, "fields", null, null).getWorkspaceId();
+        String arn = service.describeWorkspace(US_EAST_1, workspaceId).getArn();
+        Map<String, Executable> refusedByField = new LinkedHashMap<>();
+        refusedByField.put("retentionPeriodInDays",
+                () -> service.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 0, null, null));
+        refusedByField.put("limitsPerLabelSet.labelSet", () -> service.updateWorkspaceConfiguration(US_EAST_1,
+                workspaceId, List.of(new LabelSetLimit(Map.of("bad-name", "x"), 1L)), null, null, null));
+        refusedByField.put("name", () -> service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "a/b", RULES, null));
+        refusedByField.put("data",
+                () -> service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", "not base64!", null));
+        refusedByField.put("tags", () -> service.tagResource(US_EAST_1, arn, Map.of("aws:team", "metrics")));
+        refusedByField.put("resourceArn", () -> service.tagResource(US_EAST_1, "not-an-arn", Map.of("a", "b")));
+        refusedByField.put("clientToken", () -> service.deleteWorkspace(US_EAST_1, workspaceId, ""));
+
+        refusedByField.forEach((field, request) -> assertInvalidField(field, assertThrows(AwsException.class, request,
+                field)));
+        AwsException empty = assertThrows(AwsException.class,
+                () -> service.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, null, null, null));
+        assertEquals(Map.of("reason", "OTHER"), empty.getExtendedData());
     }
 
     // Catches: a request whose receipt fails to be written after its change, as a stop in between leaves it, retried

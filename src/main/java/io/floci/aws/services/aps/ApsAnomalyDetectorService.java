@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -277,8 +276,8 @@ public class ApsAnomalyDetectorService {
                 .filter(detector -> alias == null || alias.equals(detector.getAlias()))
                 .map(ApsAnomalyDetectorService::copy)
                 .toList();
-        return Pagination.paginate(kept, AnomalyDetector::getAnomalyDetectorId, maxResults, nextToken, MAX_PAGE,
-                MAX_PAGE, "ValidationException");
+        return ApsRequestShapes.page(kept, AnomalyDetector::getAnomalyDetectorId, maxResults, nextToken, MAX_PAGE,
+                MAX_PAGE);
     }
 
     /**
@@ -464,7 +463,7 @@ public class ApsAnomalyDetectorService {
         try {
             RandomCutForestQuery.fromConfiguration(request.path("configuration"));
         } catch (RandomCutForestQuery.InvalidException e) {
-            throw ApsRequestShapes.validation(e.getMessage(), "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField("configuration.randomCutForest.query", e.getMessage());
         }
     }
 

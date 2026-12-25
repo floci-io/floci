@@ -80,8 +80,7 @@ final class ApsRulesFile {
             String name = CortexYaml.scalar(read, "name");
             if (name != null && !names.add(name)) {
                 // Prometheus's rulefmt, which Cortex's ruler reads a file with, words it so.
-                throw new AwsException("ValidationException", "groupname: \"" + name + "\" is repeated in the same file",
-                        400);
+                throw ApsRequestShapes.invalidField("data", "groupname: \"" + name + "\" is repeated in the same file");
             }
             Node rules = CortexYaml.member(read, "rules");
             groups.add(new Group(name, CortexYaml.serialize(group),
@@ -103,6 +102,6 @@ final class ApsRulesFile {
 
 
     private static AwsException malformed() {
-        return new AwsException("ValidationException", MALFORMED, 400);
+        return ApsRequestShapes.invalidField("data", MALFORMED);
     }
 }

@@ -113,8 +113,8 @@ public class RcfSidecarClient {
         try {
             Response response = FlociSidecarManager.post(httpClient, mapper, manager.ensureReady(), "/v1/detect", body);
             if (response.status() == 400) {
-                throw new AwsException("ValidationException",
-                        JsonNodes.asText(response.body().path("error"), "Anomaly detection failed."), 400);
+                throw ApsRequestShapes.validation(
+                        JsonNodes.asText(response.body().path("error"), "Anomaly detection failed."), "OTHER");
             }
             if (response.status() != 200) {
                 throw new AwsException("InternalServerException",
