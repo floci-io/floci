@@ -102,6 +102,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
+    private static final Set<String> ADVANCED_TIER_DATA_TYPES = Set.of("url", "json", "jsonc");
     private static final String DEFAULT_PARAMETER_TIER_SETTING = "/ssm/parameter-store/default-parameter-tier";
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
@@ -454,6 +455,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
+                    || ADVANCED_TIER_DATA_TYPES.contains(parameter.getDataType())
                     || characterCount(value) > STANDARD_TIER_MAX_VALUE_CHARS;
             tier = advanced ? "Advanced" : "Standard";
         }

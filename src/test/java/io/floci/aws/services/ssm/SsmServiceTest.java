@@ -24,6 +24,7 @@ import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -314,6 +315,22 @@ class SsmServiceTest {
         ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
         ssmService.putParameter("/limit/it-small", "w", "String", null, true, region);
         assertEquals("Standard", ssmService.getParameter("/limit/it-small", region).getTier());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"text, v, Standard", "url, https://example.com, Advanced", "json, {}, Advanced",
+            "jsonc, {}, Advanced"})
+    void intelligentTieringPicksAdvancedForADataTypeThatNeedsIt(String dataType, String value, String expected) {
+        String region = "eu-west-1";
+        ssmService.putParameter("/tier/new", value, "String", null, false, null, null, null, "Intelligent-Tiering",
+                null, dataType, null, region);
+        assertEquals(expected, ssmService.getParameter("/tier/new", region).getTier());
+
+        // Changing the data type of a Standard parameter upgrades it in the same way.
+        ssmService.putParameter("/tier/changed", "v", "String", null, false, region);
+        ssmService.putParameter("/tier/changed", value, "String", null, true, null, null, null,
+                "Intelligent-Tiering", null, dataType, null, region);
+        assertEquals(expected, ssmService.getParameter("/tier/changed", region).getTier());
     }
 
     @Test
