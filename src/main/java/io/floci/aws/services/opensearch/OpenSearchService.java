@@ -218,9 +218,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * after a create that fails while the caller waits.
      */
     private void startAfterImagePull(Domain domain, String accountId, String key, String region) {
-        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
-        restoringDomains.add(starting.lockKey());
-        domainStore.putForAccount(accountId, key, domain);
+        RestoringDomain starting = storeStarting(domain, accountId, key, region);
         CompletableFuture.runAsync(() -> {
             try {
                 restoreDomain(starting);
@@ -240,14 +238,19 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * once the start is through, and a container that does not start leaves no domain, the failure reaching the caller.
      */
     private void startWhileCallerWaits(Domain domain, String accountId, String key, String region) {
-        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
-        restoringDomains.add(starting.lockKey());
-        domainStore.putForAccount(accountId, key, domain);
+        RestoringDomain starting = storeStarting(domain, accountId, key, region);
         try {
             restoreDomain(starting);
         } finally {
             endRestore(starting);
         }
+    }
+
+    private RestoringDomain storeStarting(Domain domain, String accountId, String key, String region) {
+        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
+        restoringDomains.add(starting.lockKey());
+        domainStore.putForAccount(accountId, key, domain);
+        return starting;
     }
 
     private void restoreDomain(RestoringDomain restoring) {
