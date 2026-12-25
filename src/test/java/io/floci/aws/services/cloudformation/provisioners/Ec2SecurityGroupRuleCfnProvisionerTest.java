@@ -55,9 +55,16 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
+        return ctx(Map.of());
+    }
+
+    private ProvisionContext ctx(Map<String, String> parameters) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
+            if (node != null && node.hasNonNull("Ref")) {
+                return parameters.get(JsonNodes.asText(node.get("Ref")));
+            }
             return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
@@ -471,6 +478,45 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         assertEquals("-1", perm.getIpProtocol());
         assertNull(perm.getFromPort());
         assertNull(perm.getToPort());
+    }
+
+    @Test
+    void portsGivenAsParameterRefsResolveToTheParameterValues() {
+        // FromPort/ToPort as a Ref to a Number parameter used to be read off the raw
+        // {"Ref": ...} node and stored as port 0, inline and standalone alike, since both
+        // go through toIpPermission.
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-ref")));
+        ProvisionContext ctx = ctx(Map.of("From", "8000", "To", "8010"));
+        StackResource r = resource(INGRESS, "RefIngress");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123")
+                .put("IpProtocol", "tcp")
+                .put("CidrIp", "10.0.0.0/16");
+        props.putObject("FromPort").put("Ref", "From");
+        props.putObject("ToPort").put("Ref", "To");
+
+        provisioner.provision(r, props, ctx);
+
+        IpPermission perm = authorizedIngress();
+        assertEquals(8000, perm.getFromPort().intValue());
+        assertEquals(8010, perm.getToPort().intValue());
+    }
+
+    @Test
+    void aPortThatResolvesToNoIntegerIsRefused() {
+        StackResource r = resource(INGRESS, "BadPortIngress");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123")
+                .put("IpProtocol", "tcp")
+                .put("FromPort", "https")
+                .put("ToPort", 443)
+                .put("CidrIp", "10.0.0.0/16");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(ec2);
     }
 
     @Test
