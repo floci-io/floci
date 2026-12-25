@@ -246,11 +246,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // image it comes from, %s the cluster's release label.
     private final boolean flinkEnabled;
     private final String flinkImageTemplate;
-    // The Livy servers of the clusters that run Floci's Livy, the Zeppelin servers of those that run its Zeppelin, and
-    // the Oozie servers of those that run its Oozie.
+    // The Livy servers of the clusters that run Floci's Livy, the Zeppelin servers of those that run its Zeppelin, the
+    // Oozie servers of those that run its Oozie, and the HiveServer2s of those that run Hive.
     private final ClusterServers livyServers;
     private final ClusterServers zeppelinServers;
     private final ClusterServers oozieServers;
+    private final ClusterServers hiveServers;
     // What asks a cluster's Livy, Zeppelin or Oozie server whether it answers; null where Floci runs none.
     private final HttpClient serverProbes;
     // Whether IAM policies are enforced (floci.services.iam.enforcement-enabled), where a host of a cluster's own whose
@@ -500,6 +501,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.zeppelinServers = new ClusterServers(EmrZeppelin.APPLICATION, "zeppelin", EmrZeppelin.PROBE_PATH,
                 this::withZeppelin);
         this.oozieServers = new ClusterServers(EmrOozie.APPLICATION, "oozie", EmrOozie.PROBE_PATH, this::withOozie);
+        this.hiveServers = new ClusterServers(EmrHiveServer2.APPLICATION, "hiveserver2", null,
+                this::withHiveServer2);
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
         EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
@@ -661,6 +664,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         livyServers.clear();
         zeppelinServers.clear();
         oozieServers.clear();
+        hiveServers.clear();
         lastResizes.clear();
         sessionServers.reset();
         if (bootstrapRunner != null) {
@@ -1157,10 +1161,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     public void runOnCluster(String clusterId, String runId, String role, List<String> command,
                              Map<String, String> environment, Duration limit, int listenPort, ClusterRun run) {
+        runOnCluster(clusterId, runId, role, SparkJobRunner.Engine.SPARK, command, List.of(), environment, limit,
+                listenPort, run);
+    }
+
+    // runOnCluster, the command run as engine's: as a step's Spark command, or as a Hive step's hive, with Floci's
+    // settings, then arguments. A cluster's HiveServer2 runs so.
+    private void runOnCluster(String clusterId, String runId, String role, SparkJobRunner.Engine engine,
+                              List<String> command, List<String> arguments, Map<String, String> environment,
+                              Duration limit, int listenPort, ClusterRun run) {
         CommandLaunch launch;
         try {
-            launch = call(() -> commandLaunch(clusterId, runId, role, command, environment, limit, listenPort,
-                    run.work()));
+            launch = call(() -> commandLaunch(clusterId, runId, role, engine, command, arguments, environment, limit,
+                    listenPort, run.work()));
         } catch (RuntimeException e) {
             run.ended(SparkJobRunner.Outcome.couldNotStart(reasonOf(e)));
             return;
@@ -1204,7 +1217,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // A command's launch, under the service's lock, its cluster keeping its storage from now; null where the cluster
     // has shut down or a teardown has begun, which would stop it at once.
-    private CommandLaunch commandLaunch(String clusterId, String runId, String role, List<String> command,
+    private CommandLaunch commandLaunch(String clusterId, String runId, String role, SparkJobRunner.Engine engine,
+                                        List<String> command, List<String> arguments,
                                         Map<String, String> environment, Duration limit, int listenPort,
                                         boolean work) {
         EmrCluster cluster = requireCluster(clusterId);
@@ -1218,16 +1232,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             cluster.getWorkRunning().add(runId);
         }
         clusterStore.put(cluster.getId(), cluster);
-        SparkJobRunner.Job job = new SparkJobRunner.Job(SERVICE, runId, accountId, region,
+        String runRole = role != null ? role : instanceProfileRole(cluster, accountId);
+        SparkJobRunner.Job job = (engine == SparkJobRunner.Engine.HIVE
+                ? hiveJob(cluster, runId, accountId, region, onCluster.image(), runRole, arguments, command, limit,
+                null, environment, onCluster.storage())
+                : new SparkJobRunner.Job(SERVICE, runId, accountId, region,
                 cluster.getReleaseLabel(), SparkJobRunner.Engine.SPARK, onCluster.image(), null, dockerNetwork,
-                role != null ? role : instanceProfileRole(cluster, accountId),
-                EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER), List.of(), command,
+                runRole, EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER), List.of(), command,
                 limit, null, null, environment, List.of(), onCluster.storage(),
                 EmrSparkSteps.coreSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.mapredSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.hadoopLog4j(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
+                EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null))
                 .listeningOn(listenPort);
         if (listenPort > 0) {
             job = job.onPrimaryNode();
@@ -1236,6 +1253,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary());
         clusterRuns.put(runId, cluster.getId());
         return new CommandLaunch(job, preparation, cluster.getId(), generation, teardowns.get());
+    }
+
+    // A run of Hive on a cluster, as runId, in its image, as role: runner, what runs in place of hive, after Floci's
+    // settings, then arguments, for at most timeout, its logs in logFolder where it has one, with environment, on the
+    // cluster's storage. A Hive step's hive runs so, and the cluster's HiveServer2.
+    private SparkJobRunner.Job hiveJob(EmrCluster cluster, String runId, String accountId, String region, String image,
+                                       String role, List<String> arguments, List<String> runner, Duration timeout,
+                                       String logFolder, Map<String, String> environment,
+                                       SparkJobRunner.Storage storage) {
+        return new SparkJobRunner.Job(SERVICE, runId, accountId, region, cluster.getReleaseLabel(),
+                SparkJobRunner.Engine.HIVE, image, null, dockerNetwork, role, Map.of(), arguments, runner, timeout,
+                logFolder, null, environment, List.of(), storage, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                null);
     }
 
     private static String reasonOf(RuntimeException e) {
@@ -1523,6 +1553,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         });
     }
 
+    /**
+     * Starts the HiveServer2 of the cluster of that id, in the account of the request, as {@link #startOozieServer}
+     * starts an Oozie server: {@link EmrHiveServer2#COMMAND} as a Hive step's {@code hive} runs, with Floci's settings,
+     * then the cluster's Hive classifications ({@link EmrSparkSteps#hiveClassifications}), and its {@code hive-env}'s
+     * variables, listening at the port its {@code hive-site} names. With IAM enforcement on none starts (see {@link
+     * ClusterServers#start}).
+     */
+    public void startHiveServer2(String clusterId) {
+        hiveServers.start(clusterId, cluster -> {
+            String configurations = cluster.getConfigurations();
+            return new ServerLaunch(SparkJobRunner.Engine.HIVE, List.of(EmrHiveServer2.COMMAND),
+                    EmrSparkSteps.hiveClassifications(configurations, SNAPSHOT_MAPPER),
+                    EmrHiveServer2.environment(EmrSparkSteps.hiveEnvironment(configurations, SNAPSHOT_MAPPER)),
+                    hiveServerPort(cluster));
+        });
+    }
+
     // How a server a cluster runs ended of itself, as the message of its host completes it
     // (EmrClusterHostRoutes.NOT_RUN).
     private static String serverEnd(SparkJobRunner.Outcome outcome) {
@@ -1534,8 +1581,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 : "its server ended";
     }
 
-    // What runs a cluster's server: its command, the variables it runs with, and the port it listens on.
-    private record ServerLaunch(List<String> command, Map<String, String> environment, int port) {
+    // What runs a cluster's server: the engine it runs as a command of, as a step's Spark or Hive runs, its command,
+    // what follows Floci's settings where it runs as Hive's, the variables it runs with, and the port it listens on.
+    private record ServerLaunch(SparkJobRunner.Engine engine, List<String> command, List<String> arguments,
+                                Map<String, String> environment, int port) {
+
+        // A command run as a step's Spark command runs.
+        ServerLaunch(List<String> command, Map<String, String> environment, int port) {
+            this(SparkJobRunner.Engine.SPARK, command, List.of(), environment, port);
+        }
     }
 
     // A cluster's server: the run id of its command, the port it listens on, and where Floci reaches it once its
@@ -1553,11 +1607,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The servers an application runs on the clusters that run it ({@code runs}), each a command on its cluster
-     * ({@link #runOnCluster}), Livy's, Zeppelin's and Oozie's: by account and cluster id, each from its start until
-     * its command ends, and how each ended where it ended of itself while its cluster ran, after which none starts
-     * again for it, as it would end again, a container each time a client asks; one stopped with its primary node has
-     * not ended of itself, and starts again with the node in its place. A server answers once a request to
-     * {@code probePath} gets an answer. A reset drops both, which stops each server that still runs.
+     * ({@link #runOnCluster}), Livy's, Zeppelin's, Oozie's and HiveServer2: by account and cluster id, each from its
+     * start until its command ends, and how each ended where it ended of itself while its cluster ran, after which none
+     * starts again for it, as it would end again, a container each time a client asks; one stopped with its primary
+     * node has not ended of itself, and starts again with the node in its place. A server answers once a request to
+     * {@code probePath} gets an answer; one with none, HiveServer2, whose Thrift no HTTP route carries, Floci never
+     * asks. A reset drops both, which stops each server that still runs.
      */
     private final class ClusterServers {
 
@@ -1619,8 +1674,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
 
         // Starts the server of the cluster of that id, in the account of the request, as launch says for the cluster,
-        // unless one runs or is starting already, has ended, or the cluster runs none. With IAM enforcement on, which
-        // its host refuses, none starts.
+        // unless one runs or is starting already, has ended, or the cluster runs none. With IAM enforcement on none
+        // starts: its host refuses the ones Floci serves, and each runs as the cluster's instance profile, which a step
+        // with a runtime role would act as through HiveServer2, whose clients Hive does not authenticate, where that
+        // role's jobs "can't ... use the EC2 instance profile of the cluster" (Management Guide, "Runtime roles for
+        // Amazon EMR steps").
         void start(String clusterId, Function<EmrCluster, ServerLaunch> launch) {
             if (iamEnforced) {
                 return;
@@ -1641,8 +1699,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             ServerLaunch command = launch.apply(cluster);
             server.port = command.port();
-            runOnCluster(clusterId, server.runId, null, command.command(), command.environment(), Duration.ZERO,
-                    command.port(), new ClusterRun() {
+            runOnCluster(clusterId, server.runId, null, command.engine(), command.command(), command.arguments(),
+                    command.environment(), Duration.ZERO, command.port(), new ClusterRun() {
                         @Override
                         public void started() {
                             // Where it listens follows.
@@ -4164,12 +4222,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String image = onCluster.image();
             SparkJobRunner.Job job;
             if (hive != null) {
-                job = new SparkJobRunner.Job(SERVICE, step.getId(), accountId, region, cluster.getReleaseLabel(),
-                        SparkJobRunner.Engine.HIVE, image, null, dockerNetwork,
-                        executionRole(cluster, step, accountId), Map.of(), hive.arguments(), hive.runner(),
-                        Duration.ZERO, EmrSparkSteps.logFolder(cluster, step), null,
-                        EmrSparkSteps.hiveEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), List.of(),
-                        storage, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null).asInterruptible();
+                job = hiveJob(cluster, step.getId(), accountId, region, image, executionRole(cluster, step, accountId),
+                        hive.arguments(), hive.runner(), Duration.ZERO, EmrSparkSteps.logFolder(cluster, step),
+                        EmrSparkSteps.hiveEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), storage)
+                        .asInterruptible();
             } else if (application == null && command == null) {
                 job = null;
             } else {
@@ -4210,8 +4266,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
 
         // A cluster with a query engine, HBase or Hue starts its primary node, and what runs on it, as it becomes
-        // ready, steps or none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, and one with
-        // Oozie its Oozie server.
+        // ready, steps or none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, one with Oozie
+        // its Oozie server, and one with Hive its HiveServer2.
         @Override
         public void ready(EmrCluster cluster, String region) {
             if (tornDown) {
@@ -4220,16 +4276,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String accountId = regionResolver.getAccountId();
             String clusterId = cluster.getId();
             if (withLivy(cluster) && !iamEnforced) {
-                startServerOf(clusterId, accountId, region, EmrLivy.APPLICATION, EmrLivy.HOST_LABEL,
-                        () -> startLivyServer(clusterId));
+                startServerOf(clusterId, accountId, region, EmrLivy.APPLICATION + " server",
+                        reachedOutside(EmrLivy.HOST_LABEL, clusterId), () -> startLivyServer(clusterId));
             }
             if (withZeppelin(cluster) && !iamEnforced) {
-                startServerOf(clusterId, accountId, region, EmrZeppelin.APPLICATION, EmrZeppelin.HOST_LABEL,
-                        () -> startZeppelinServer(clusterId));
+                startServerOf(clusterId, accountId, region, EmrZeppelin.APPLICATION + " server",
+                        reachedOutside(EmrZeppelin.HOST_LABEL, clusterId), () -> startZeppelinServer(clusterId));
             }
             if (withOozie(cluster) && !iamEnforced) {
-                startServerOf(clusterId, accountId, region, EmrOozie.APPLICATION, EmrOozie.HOST_LABEL,
-                        () -> startOozieServer(clusterId));
+                startServerOf(clusterId, accountId, region, EmrOozie.APPLICATION + " server",
+                        reachedOutside(EmrOozie.HOST_LABEL, clusterId), () -> startOozieServer(clusterId));
+            }
+            // No client outside the cluster reaches it through Floci.
+            if (withHiveServer2(cluster)) {
+                startServerOf(clusterId, accountId, region, EmrHiveServer2.APPLICATION,
+                        "the cluster reaches at " + masterPrivateDnsName(cluster) + ":" + hiveServerPort(cluster),
+                        () -> startHiveServer2(clusterId));
             }
             EmrQueryEngine engine = runsQueryEngine(cluster) ? runningEngineOf(cluster) : null;
             boolean hue = runsHue(cluster);
@@ -4609,32 +4671,46 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster));
     }
 
-    // Starts the servers of a cluster's applications, Livy's, Zeppelin's and Oozie's, that it runs and that neither
-    // run, are starting nor have ended, in the cluster's account and Region, each on a thread of its own.
+    // Starts the servers of a cluster's applications, Livy's, Zeppelin's, Oozie's and HiveServer2, that it runs and
+    // that neither run, are starting nor have ended, in the cluster's account and Region, each on a thread of its own.
     private void startServers(String clusterId, String accountId, String region) {
         try {
             RequestScopes.runAs(accountId, region, () -> {
                 startLivyServer(clusterId);
                 startZeppelinServer(clusterId);
                 startOozieServer(clusterId);
+                startHiveServer2(clusterId);
             });
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not start the servers of EMR cluster {0}: {1}", clusterId, e.getMessage());
         }
     }
 
-    // Starts the server of a cluster's application, Livy's, Zeppelin's or Oozie's, off the caller's thread, in the
-    // cluster's account and Region, saying where clients outside the cluster reach it.
-    private void startServerOf(String clusterId, String accountId, String region, String application,
-                               String hostLabel, Runnable start) {
-        LOG.infov("EMR cluster {0} starts its {1} server, which clients outside the cluster reach at {2}", clusterId,
-                application, EmrClusterHostRoutes.address(hostLabel, baseUrl, clusterId));
+    // Starts a server of a cluster's application, Livy's, Zeppelin's, Oozie's or HiveServer2, off the caller's thread,
+    // in the cluster's account and Region, saying who reaches it where (reach).
+    private void startServerOf(String clusterId, String accountId, String region, String server, String reach,
+                               Runnable start) {
+        LOG.infov("EMR cluster {0} starts its {1}, which {2}", clusterId, server, reach);
         try {
             stepExecutor.execute(() -> RequestScopes.runAs(accountId, region, start));
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not start the {0} server of EMR cluster {1}: {2}", application, clusterId,
-                    e.getMessage());
+            LOG.warnv(e, "Could not start the {0} of EMR cluster {1}: {2}", server, clusterId, e.getMessage());
         }
+    }
+
+    // Where clients outside a cluster reach a server of its through Floci, at its host of hostLabel.
+    private String reachedOutside(String hostLabel, String clusterId) {
+        return "clients outside the cluster reach at " + EmrClusterHostRoutes.address(hostLabel, baseUrl, clusterId);
+    }
+
+    // Whether a cluster runs HiveServer2: it installs Hive, whose components have it, and runs YARN, which its
+    // queries' Tez runs on, as a Hive step's does, and which runs only on a network of the cluster's own, where its
+    // primary node runs the metastore service, so HiveServer2 shares the steps' metastore rather than holding an
+    // embedded one's database for itself. The cluster's image has it, as it has Hive. With IAM enforcement on it does
+    // not run (see ClusterServers.start).
+    private boolean withHiveServer2(EmrCluster cluster) {
+        return EmrSparkSteps.installsHiveServer2(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && runsYarn(cluster) && !iamEnforced;
     }
 
     // Whether a cluster's image has EMR's Flink: it installs Flink, floci.services.emr.flink.enabled adds it, its
@@ -4740,7 +4816,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // interfaces are there (EmrAppUiService), but for a release of the AWS runtime for Apache Spark; the Tez UI only
     // where the cluster's image has Tez, which one with Hive, Floci's Trino or Floci's Pig has (releaseImage). The
     // daemons of one with Floci's Oozie let its server act for the users whose workflows it runs (EmrOozie.PROXY_USER),
-    // and those of one whose Hue runs let Hue act for the users signed in to it (EmrHue.PROXY_USER).
+    // those of one whose Hue runs let Hue act for the users signed in to it (EmrHue.PROXY_USER), and those of one that
+    // runs HiveServer2 let it act for the users its clients connect as (EmrHiveServer2.PROXY_USER).
     private ClusterStorage.Yarn yarnOf(EmrCluster cluster) {
         List<ClusterStorage.Node> nodes = workerNodes(cluster);
         boolean timeline = EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Hadoop")
@@ -4762,11 +4839,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withServerPorts(serverPorts(cluster));
     }
 
-    // The ports of the servers a cluster runs on its primary node, Livy's, Zeppelin's and Oozie's, which the node
-    // publishes for Floci.
+    // The ports of the servers a cluster runs on its primary node, Livy's, Zeppelin's, Oozie's and HiveServer2's,
+    // which the node publishes for Floci.
     private List<Integer> serverPorts(EmrCluster cluster) {
         List<Integer> ports = new ArrayList<>();
-        for (int port : List.of(livyPort(cluster), zeppelinPort(cluster), ooziePort(cluster))) {
+        for (int port : List.of(livyPort(cluster), zeppelinPort(cluster), ooziePort(cluster),
+                hiveServerPort(cluster))) {
             if (port > 0) {
                 ports.add(port);
             }
@@ -4793,7 +4871,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 SNAPSHOT_MAPPER)) : 0;
     }
 
-    // The properties that let the servers a cluster runs act for their users, Oozie's and Hue's.
+    // The port of a cluster's HiveServer2, 0 where it runs none.
+    private int hiveServerPort(EmrCluster cluster) {
+        return withHiveServer2(cluster) ? EmrHiveServer2.port(EmrSparkSteps.hiveSite(cluster.getConfigurations(),
+                SNAPSHOT_MAPPER)) : 0;
+    }
+
+    // The properties that let the servers a cluster runs act for their users, Oozie's, Hue's and HiveServer2's.
     private Map<String, String> proxyUsers(EmrCluster cluster) {
         Map<String, String> properties = new LinkedHashMap<>();
         if (withOozie(cluster)) {
@@ -4801,6 +4885,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         if (runsHue(cluster)) {
             properties.putAll(EmrHue.PROXY_USER);
+        }
+        if (withHiveServer2(cluster)) {
+            properties.putAll(EmrHiveServer2.PROXY_USER);
         }
         return properties;
     }

@@ -2668,6 +2668,58 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithHiveRunsItsHiveServer2AsAHiveCommandOnItsPrimaryNodeAsItBecomesReady() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hive", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "hive-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"HADOOP_HEAPSIZE": "2048"}}]},
+                 {"Classification": "hive-site", "Properties": {"hive.server2.thrift.port": "10010",
+                  "hive.server2.enable.doAs": "false"}}]""");
+        String id = service.runJobFlow(requested, REGION).getId();
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // EMR's hiveserver2, run as a Hive step's hive is, with Floci's settings, then the cluster's hive-site, and its
+        // hive-env's variables.
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(SparkJobRunner.Engine.HIVE, job.engine());
+        assertEquals(List.of(EmrHiveServer2.COMMAND), job.command());
+        assertTrue(job.runId().startsWith("hiveserver2-" + id + "-"), job.runId());
+        assertEquals(List.of("--hiveconf", "hive.server2.thrift.port=10010", "--hiveconf",
+                "hive.server2.enable.doAs=false"), job.application());
+        // As the hive user, as on EMR, which the nodes and the metastore service let act for its users.
+        assertEquals(Map.of("HADOOP_USER_NAME", "hive", "HADOOP_HEAPSIZE", "2048"), job.environment());
+        assertEquals(EmrHiveServer2.PROXY_USER, fixture.clusterStorage.yarns.get(0).coreSite());
+        // At the port its hive-site names, on the primary node, which publishes it, with no time limit.
+        assertEquals(10010, job.listenPort());
+        assertTrue(job.primaryNode());
+        assertEquals(Duration.ZERO, job.timeout());
+        assertEquals(List.of(10010), fixture.clusterStorage.yarns.get(0).serverPorts());
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithHCatalogAloneRunsNoHiveServer2NorOneWithHiveUnderIamEnforcement() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster hcatalog = cluster("hcatalog", true);
+        hcatalog.setApplications("[{\"Name\": \"HCatalog\"}]");
+        service.runJobFlow(hcatalog, REGION);
+        assertEquals(0, fixture.stepThreadsWaiting());
+
+        // It runs as the instance profile and Hive does not authenticate its clients, so a step with a runtime role,
+        // whose jobs cannot use the instance profile, would act as it through the server.
+        EmrCluster hive = cluster("hive", true);
+        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        fixture.withIamEnforcement().runJobFlow(hive, REGION);
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
     void aClusterWithFlocisHueStartsItsPrimaryNodeAndHueOfItsReleaseAsItBecomesReadyWithItsHueIni() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withHue = fixture.withHue(false);
@@ -2898,12 +2950,12 @@ class EmrServiceContainerStepsTest {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);
         trino.setApplications(TRINO);
-        EmrCluster hive = cluster("hive", true);
-        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        EmrCluster spark = cluster("spark", true);
+        spark.setApplications("[{\"Name\": \"Spark\"}]");
 
         // Floci's Trino off, and on for a cluster that does not install Trino.
         service.runJobFlow(trino, REGION);
-        fixture.withTrino().runJobFlow(hive, REGION);
+        fixture.withTrino().runJobFlow(spark, REGION);
 
         assertEquals(0, fixture.stepThreadsWaiting());
     }

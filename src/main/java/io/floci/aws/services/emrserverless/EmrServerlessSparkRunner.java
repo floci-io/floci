@@ -119,6 +119,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The folder of a step's image holding the Hadoop its cluster's nodes run from, which its hadoop command runs from
     // on YARN, as the MapReduce home the local job runner uses has no YARN client to speak of.
     private static final String HADOOP_ROOT_VARIABLE = "FLOCI_HADOOP_ROOT";
+    // Where a step on YARN finds the hadoop command of the nodes' Hadoop (see HADOOP_CONF_SETUP).
+    private static final String YARN_HADOOP_BIN = "/tmp/floci-hadoop/bin";
     /**
      * S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
      * not.
@@ -313,8 +315,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "      mv \"$hadoop_conf/$1\" \"$hadoop_conf/" + ORIGINAL_SITE_PREFIX + "$1\"",
             "      include=\"<xi:include href=\\\"" + ORIGINAL_SITE_PREFIX + "$1\\\"/>\"",
             "    fi",
-            "    printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' \"$include\" \"$2\""
-                    + " '</configuration>' > \"$hadoop_conf/$1\"",
+            "    " + siteFile("\"$include\"", "\"$2\"", "\"$hadoop_conf/$1\""),
             "  }",
             "  site core-site.xml \"$" + HADOOP_SITE_VARIABLE + "\"",
             "  site mapred-site.xml \"$" + MAPRED_SITE_VARIABLE + "\"",
@@ -353,19 +354,24 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  export HADOOP_MAPRED_HOME=\"${HADOOP_MAPRED_HOME:-" + MAPRED_HOME + "}\"",
             "  export HADOOP_YARN_HOME=\"${HADOOP_YARN_HOME:-/usr/lib/hadoop}\"",
             // On YARN the hadoop command, and so hadoop-streaming and hdfs dfs, runs from the nodes' Hadoop, its homes
-            // set for it alone, so a spark-submit in the same step keeps the Hadoop the release gives Spark.
+            // set for it alone, so a spark-submit in the same step keeps the Hadoop the release gives Spark. Hive's
+            // launcher, which beeline's is too, takes Hadoop's home from the folder above the first hadoop on the PATH,
+            // and runs that home's bin/hadoop, so the command is in a bin folder of its own (YARN_HADOOP_BIN).
             "  if [ -n \"${" + HADOOP_ROOT_VARIABLE + ":-}\" ]; then",
             "    r=$" + HADOOP_ROOT_VARIABLE,
+            "    mkdir -p " + YARN_HADOOP_BIN,
             "    printf '%s\\n' '#!/bin/bash'"
                     + " \"export HADOOP_HOME=$r/hadoop HADOOP_COMMON_HOME=$r/hadoop"
                     + " HADOOP_LIBEXEC_DIR=$r/hadoop/libexec HADOOP_HDFS_HOME=$r/hadoop-hdfs"
                     + " HADOOP_MAPRED_HOME=$r/hadoop-mapreduce HADOOP_YARN_HOME=$r/hadoop-yarn\""
                     + " 'export HADOOP_CLASSPATH=\"${HADOOP_CLASSPATH:-}:" + String.join(":", AWS_SDK_JARS) + "\"'"
-                    + " \"exec $r/hadoop/bin/hadoop \\\"\\$@\\\"\" > /tmp/floci-bin/hadoop",
+                    + " \"exec $r/hadoop/bin/hadoop \\\"\\$@\\\"\" > " + YARN_HADOOP_BIN + "/hadoop",
             "    printf '%s\\n' '#!/bin/bash'"
-                    + " \"exec /tmp/floci-bin/hadoop jar $r/hadoop-mapreduce/hadoop-streaming.jar \\\"\\$@\\\"\""
+                    + " \"exec " + YARN_HADOOP_BIN + "/hadoop jar $r/hadoop-mapreduce/hadoop-streaming.jar"
+                    + " \\\"\\$@\\\"\""
                     + " > /tmp/floci-bin/hadoop-streaming",
-            "    chmod +x /tmp/floci-bin/hadoop /tmp/floci-bin/hadoop-streaming",
+            "    chmod +x " + YARN_HADOOP_BIN + "/hadoop /tmp/floci-bin/hadoop-streaming",
+            "    export PATH=\"" + YARN_HADOOP_BIN + ":$PATH\"",
             "  fi",
             "fi");
     /**
@@ -514,6 +520,10 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // output and error.
     private static final List<String> HIVE_ENVIRONMENT = List.of("LOGS_DIR=/tmp/floci-hive-logs");
     private static final String HIVE_SCRATCH_VARIABLE = "FLOCI_HIVE_SCRATCH";
+    // Set for a Hive job that listens on a port: its settings as site properties (see HIVE_WRAPPER).
+    private static final String HIVE_SITE_VARIABLE = "FLOCI_HIVE_SITE";
+    // The copy of Hive's configuration whose hive-site.xml and tez-site.xml have them.
+    private static final String HIVE_CONF = "/tmp/floci-hive-conf";
     // Set for a Hive step on a cluster, whose shell commands (Hive's "!") find the sudo a step has (see SUDO).
     private static final String CLUSTER_STEP_VARIABLE = "FLOCI_CLUSTER_STEP";
     /**
@@ -546,7 +556,10 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // as that user, in that user's home, as a Spark image's working directory is: Tez in local mode puts each task's
     // files in the working directory, and the Hive image names none, which leaves the root. In an EMR cluster's image
     // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), and a step on a cluster finds SUDO and AWS
-    // first on its PATH, as a Spark step does.
+    // first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set reads a copy of Hive's configuration
+    // whose hive-site.xml has its properties after the image's, which it includes by its absolute path, and whose
+    // tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class path, so that file is
+    // the one Tez reads, last, over the session's settings from hive-site.xml, where a --hiveconf's would stay.
     private static final String HIVE_WRAPPER = String.join("\n",
             "host=$(hostname)",
             "export CLIENT_AM_BIND_ADDRESS=0.0.0.0 TASK_AM_BIND_ADDRESS=0.0.0.0 SHUFFLE_BIND_ADDRESS=0.0.0.0",
@@ -556,6 +569,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     + HIVE_SCRATCH_VARIABLE + "\" || exit",
             "fi",
             "if [ -d " + HIVE_HADOOP_CONF + " ]; then export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF + "; fi",
+            "if [ -n \"${" + HIVE_SITE_VARIABLE + ":-}\" ]; then",
+            "  hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
+            "  mkdir -p " + HIVE_CONF + " && cp -rL \"$hive_conf/.\" " + HIVE_CONF + " || exit",
+            "  for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
+            "    include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
+            "    " + siteFile("\"$include\"", "\"$" + HIVE_SITE_VARIABLE + "\"",
+                    HIVE_CONF + "/\"$(basename \"$site\")\"") + " || exit",
+            "  done",
+            "  export HIVE_CONF_DIR=" + HIVE_CONF,
+            "fi",
             "if [ -n \"${" + CLUSTER_STEP_VARIABLE + ":-}\" ]; then",
             "  mkdir -p /tmp/floci-bin || exit",
             "  " + WRAPPERS,
@@ -675,8 +698,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 entrypoint.addAll(job.command() != null ? job.command() : List.of(HIVE));
                 container.withUser("root")
                         .withEntrypoint(entrypoint)
-                        .withCmd(hive)
                         .withEnv(HIVE_ENVIRONMENT);
+                // Hive's CLI applies each --hiveconf to its session; HiveServer2, which a job listening on a port is,
+                // makes only Hive's own of them (HiveConf's ConfVars) its sessions', so it gets them in hive-site.xml,
+                // which its sessions read, as on EMR, whose hive-site classification is in that file, and in the
+                // tez-site.xml its sessions' Tez reads.
+                if (job.listenPort() > 0) {
+                    container.withEnv(HIVE_SITE_VARIABLE, hiveSite(hive)).withCmd(List.of());
+                } else {
+                    container.withCmd(hive);
+                }
                 if (job.storage() != null) {
                     container.withEnv(CLUSTER_STEP_VARIABLE, "1");
                 }
@@ -1430,6 +1461,23 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return arguments;
     }
 
+    /**
+     * The {@code --hiveconf name=value} settings of {@code hiveArguments}, which has nothing else, as {@code
+     * hive-site.xml} properties, in their order, a later one winning, as a later {@code --hiveconf} does.
+     */
+    static String hiveSite(List<String> hiveArguments) {
+        List<String> properties = new ArrayList<>();
+        for (int i = 0; i < hiveArguments.size(); i += 2) {
+            String setting = i + 1 < hiveArguments.size() ? hiveArguments.get(i + 1) : "";
+            int equals = setting.indexOf('=');
+            if (!HIVECONF_OPTION.equals(hiveArguments.get(i)) || equals < 1) {
+                throw new IllegalArgumentException("Not a --hiveconf setting at " + i + ": " + hiveArguments);
+            }
+            properties.add(siteProperty(setting.substring(0, equals), setting.substring(equals + 1)));
+        }
+        return String.join("\n", properties);
+    }
+
     /** Each of {@code properties} as {@code hive}'s {@code --hiveconf name=value}, in their order. */
     public static List<String> hiveSettings(Map<String, String> properties) {
         List<String> arguments = new ArrayList<>();
@@ -1596,7 +1644,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // Tez on the cluster's YARN, its containers given classPath, then Tez's and Hadoop's jars, and variables, then
     // TEZ_HOME. The image's tez-site.xml names EMR Serverless's own plugins, whose stock counterparts are in the same
     // jars, named here as Tez's own defaults are; its port ranges and addresses are placeholders EMR Serverless fills,
-    // and its compression needs a native library the image lacks. An application master says where it is by
+    // and its compression needs a native library the image lacks. Its DAG recovery path is a folder of the container's
+    // own, file:///tmp/tez-am-data-recovery, as each EMR Serverless application master has a host to itself, which
+    // every application master on a cluster's node would share, the second to start failing its recovery ("File
+    // already exists") and ending its session once its DAG ends; the image's Tez reads an empty one as Tez's own, a
+    // folder in the application's staging folder. An application master says where it is by
     // ${env.NM_HOST}, which is left for its own node to fill in: the settings are read on the step's side first, and
     // $NM_HOST or an env of the step's would be filled in there. Where the cluster's primary node runs the YARN
     // timeline server, the application master logs its DAGs there, through the timeline server's REST interface, which
@@ -1636,7 +1688,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 new SparkSetting("tez.task.launch.env", environment),
                 new SparkSetting("tez.am.resource.memory.mb", "1024"),
                 new SparkSetting("tez.runtime.intermediate-output.should-compress", "false"),
-                new SparkSetting("tez.runtime.intermediate-input.is-compressed", "false")));
+                new SparkSetting("tez.runtime.intermediate-input.is-compressed", "false"),
+                new SparkSetting("tez.dag.recovery.path", "")));
         String timeline = job.storage().timelineServer();
         if (timeline != null) {
             settings.add(new SparkSetting("tez.history.logging.service.class",
@@ -1790,6 +1843,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         properties.forEach((key, value) ->
                 lines.add(propertiesEscaped(key, true) + " = " + propertiesEscaped(value, false)));
         return String.join("\n", lines);
+    }
+
+    /**
+     * The shell command writing a Hadoop {@code *-site.xml} at {@code file}: a configuration that takes in the shell
+     * word {@code include}, an XInclude of the site file it builds on or an empty word for none, then the
+     * {@link #siteProperty properties} the shell word {@code properties} gives, which win, as a later property does.
+     */
+    public static String siteFile(String include, String properties, String file) {
+        return "printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' " + include + " "
+                + properties + " '</configuration>' > " + file;
     }
 
     /** A property of a Hadoop {@code *-site.xml}, its name and value escaped for XML. */

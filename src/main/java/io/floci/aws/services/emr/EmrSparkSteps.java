@@ -259,13 +259,28 @@ final class EmrSparkSteps {
         } else {
             return null;
         }
+        List<String> arguments = new ArrayList<>(hiveClassifications(configurations, objectMapper));
+        arguments.addAll(own);
+        return new HiveCommand(List.copyOf(runner), arguments);
+    }
+
+    /**
+     * The cluster's Hive classifications as what its Hive gets after Floci's settings, each property a {@code
+     * --hiveconf}: {@code core-site}, {@code tez-site}, then {@code hive-site}, a later one winning, as Hive reads
+     * their files. A Hive step's {@code hive} and the cluster's HiveServer2 get them.
+     */
+    static List<String> hiveClassifications(String configurations, ObjectMapper objectMapper) {
         List<String> arguments = new ArrayList<>();
         for (String classification : HIVE_CLASSIFICATIONS) {
             arguments.addAll(EmrServerlessSparkRunner.hiveSettings(properties(configurations, objectMapper,
                     classification)));
         }
-        arguments.addAll(own);
-        return new HiveCommand(List.copyOf(runner), arguments);
+        return arguments;
+    }
+
+    /** The properties of a cluster's {@code hive-site}, which will "Change values in Hive's hive-site.xml". */
+    static Map<String, String> hiveSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, HIVE_SITE);
     }
 
     /**
@@ -293,6 +308,15 @@ final class EmrSparkSteps {
      */
     static boolean installsHive(String releaseLabel, String applications, ObjectMapper objectMapper) {
         return installs(releaseLabel, applications, objectMapper, HIVE, HCATALOG);
+    }
+
+    /**
+     * Whether a cluster runs HiveServer2: its {@code Applications} name Hive, among whose "Components Installed With
+     * Hive" is "hive-server2" (Release Guide, "Apache Hive"), and not HCatalog alone, whose components have
+     * "hive-client" and "hcatalog-server" but not it (Release Guide, "Apache HCatalog").
+     */
+    static boolean installsHiveServer2(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, HIVE);
     }
 
     /**

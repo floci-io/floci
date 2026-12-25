@@ -553,6 +553,24 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterRunsHiveServer2WithHiveButNotWithHCatalogAloneAndReadsItsHiveSite() {
+        // "hive-server2" is among the components installed with Hive, and not among HCatalog's.
+        assertTrue(EmrSparkSteps.installsHiveServer2(RELEASE, HIVE_AND_SPARK, objectMapper));
+        assertTrue(EmrSparkSteps.installsHiveServer2(RELEASE, "[{\"Name\": \"hive\"}]", objectMapper));
+        for (String applications : new String[]{"[{\"Name\": \"HCatalog\"}]", "[{\"Name\": \"Spark\"}]", "[]",
+                null}) {
+            assertFalse(EmrSparkSteps.installsHiveServer2(RELEASE, applications, objectMapper));
+        }
+        String configurations = "[{\"Classification\": \"hive-site\", \"Properties\": "
+                + "{\"hive.server2.thrift.port\": \"10010\"}}, {\"Classification\": \"core-site\", \"Properties\": "
+                + "{\"fs.trash.interval\": \"60\"}}]";
+        assertEquals(Map.of("hive.server2.thrift.port", "10010"), EmrSparkSteps.hiveSite(configurations, objectMapper));
+        // What its hive gets after Floci's settings, in the order Hive reads their files, hive-site last.
+        assertEquals(List.of("--hiveconf", "fs.trash.interval=60", "--hiveconf", "hive.server2.thrift.port=10010"),
+                EmrSparkSteps.hiveClassifications(configurations, objectMapper));
+    }
+
+    @Test
     void aReleaseOfTheAwsRuntimeForSparkInstallsNeitherHiveNorHCatalog() {
         // Each of its releases "includes the following applications: AmazonCloudWatchAgent, Delta, Hudi, Iceberg,
         // JupyterEnterpriseGateway, Livy, and Spark."

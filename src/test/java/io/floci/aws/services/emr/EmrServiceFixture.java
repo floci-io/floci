@@ -702,6 +702,11 @@ final class EmrServiceFixture {
 
     // A new service on the same storage and clock, with what on turns on in its configuration, and IAM enforcement as
     // given.
+    /** A new service on the same storage and clock, at its defaults, with IAM enforcement on. */
+    EmrService withIamEnforcement() {
+        return withEnabled(true, config -> { });
+    }
+
     private EmrService withEnabled(boolean iamEnforced, Consumer<EmulatorConfig> on) {
         EmulatorConfig config = config(false);
         on.accept(config);
