@@ -952,6 +952,29 @@
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <id>pack-sdk-models</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <!-- An up-to-date archive would keep the entry of a deleted file. -->
+                                <delete file="${project.build.outputDirectory}/aws/sdk-models.zip" quiet="true"/>
+                                <zip destfile="${project.build.outputDirectory}/aws/sdk-models.zip"
+                                     basedir="${project.basedir}/src/main/aws-sdk-models" includes="*.json"
+                                     level="9"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.16.0</version>
                 <configuration>

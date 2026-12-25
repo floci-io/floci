@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontService;
@@ -143,7 +144,8 @@ class ScheduleInvokerTest {
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
                 stepFunctionsService, redshiftDataService, cloudWatchJson,
                 snsJson, batchTags, fisService, cloudFrontService,
-                JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry, executionRole);
+                JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry, executionRole,
+                mock(SdkActionCaller.class));
     }
 
     /** Delivers one occurrence of a schedule in {@code region} whose target is {@code target}. */

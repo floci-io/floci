@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.TagDispatcher;
 import io.floci.aws.core.common.TagHandler;
@@ -67,12 +68,13 @@ import java.util.function.Supplier;
 /**
  * Delivers an EventBridge Scheduler target invocation to the underlying service.
  * Supports templated SQS, Lambda, SNS, Step Functions, and EventBridge PutEvents targets, plus
- * universal targets ({@code arn:aws:scheduler:::aws-sdk:<service>:<action>}) for
+ * universal targets ({@code arn:aws:scheduler:::aws-sdk:<service>:<action>}). Code of its own delivers
  * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
  * {@code cloudwatch:putMetricData}, {@code sns:tagResource}, {@code batch:tagResource},
  * {@code fis:tagResource}, {@code fis:startExperiment}, {@code cloudfront:createInvalidation},
- * {@code redshiftdata:executeStatement} and
- * {@code redshiftdata:batchExecuteStatement}. Mirrors the subset handled by
+ * {@code redshiftdata:executeStatement} and {@code redshiftdata:batchExecuteStatement}. Any other action
+ * of a service that speaks an AWS JSON protocol goes to Floci's own endpoint as that service's request.
+ * Mirrors the subset handled by
  * {@code EventBridgeInvoker} but using Scheduler's {@link Target} model (raw
  * {@code input} string, no JSONPath/template).
  */
@@ -112,6 +114,7 @@ public class ScheduleInvoker {
     private final RegionResolver regionResolver;
     private final ServiceRegistry serviceRegistry;
     private final SchedulerExecutionRole executionRole;
+    private final SdkActionCaller sdkActions;
 
     @Inject
     public ScheduleInvoker(SqsService sqsService,
@@ -132,7 +135,8 @@ public class ScheduleInvoker {
                            EmulatorConfig config,
                            RegionResolver regionResolver,
                            ServiceRegistry serviceRegistry,
-                           SchedulerExecutionRole executionRole) {
+                           SchedulerExecutionRole executionRole,
+                           SdkActionCaller sdkActions) {
         this.sqsService = sqsService;
         this.sqsJson = sqsJson;
         this.lambdaService = lambdaService;
@@ -152,6 +156,7 @@ public class ScheduleInvoker {
         this.regionResolver = regionResolver;
         this.serviceRegistry = serviceRegistry;
         this.executionRole = executionRole;
+        this.sdkActions = sdkActions;
     }
 
     /**
@@ -521,14 +526,22 @@ public class ScheduleInvoker {
     }
 
     private void requireAllowed(Schedule schedule, String serviceAction, JsonNode request, String region) {
-        int colon = serviceAction.indexOf(':');
-        String service = serviceAction.substring(0, colon);
-        String operation = UniversalTargetServices.operation(service, serviceAction.substring(colon + 1));
+        ServiceAction target = ServiceAction.of(serviceAction);
+        String service = target.service();
+        String operation = UniversalTargetServices.operation(service, target.action());
         // The check finds stored resources, such as a queue or a workgroup, in the account it runs as.
         Optional<String> refusal = RequestScopes.callAs(schedule.getAccountId(), region,
                 () -> executionRole.refusal(schedule, operation, request, region));
         if (refusal.isPresent()) {
             throw UniversalTargetServices.accessDenied(service, refusal.get());
+        }
+    }
+
+    private record ServiceAction(String service, String action) {
+
+        static ServiceAction of(String serviceAction) {
+            int colon = serviceAction.indexOf(':');
+            return new ServiceAction(serviceAction.substring(0, colon), serviceAction.substring(colon + 1));
         }
     }
 
@@ -565,15 +578,12 @@ public class ScheduleInvoker {
 
     /**
      * Dispatches an EventBridge Scheduler universal target ({@code aws-sdk:<service>:<action>}),
-     * reading the call parameters from the target's {@code Input} payload. Supports the
-     * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
-     * {@code cloudwatch:putMetricData}, {@code sns:tagResource}, {@code batch:tagResource},
-     * {@code fis:tagResource}, {@code fis:startExperiment}, {@code cloudfront:createInvalidation},
-     * {@code redshiftdata:executeStatement} and
-     * {@code redshiftdata:batchExecuteStatement}; other actions fail as unsupported.
-     * The schedule's account scopes every call but {@code sns:publish}, as storage is account-aware and
-     * the dispatcher thread carries no request account. Each call is first checked against the schedule's
-     * execution role.
+     * reading the call parameters from the target's {@code Input} payload. The actions listed on the
+     * class have code of their own. The schedule's account scopes each of them but {@code sns:publish},
+     * as storage is account-aware and the dispatcher thread carries no request account, and each is first
+     * checked against the schedule's execution role. Any other action of a service that speaks an AWS JSON
+     * protocol is sent to Floci's own endpoint, signed by a session of the execution role, so the endpoint
+     * checks it. An action of a service with another protocol fails as unsupported.
      */
     private void invokeUniversalTarget(Schedule schedule, String serviceAction, String input, String region) {
         String scheduleAccountId = schedule.getAccountId();
@@ -698,9 +708,21 @@ public class ScheduleInvoker {
                         () -> redshiftDataService.batchExecuteStatement(batchParams, region, principal));
                 LOG.debugv("Scheduler submitted to the Redshift Data API (universal target): {0}", serviceAction);
             }
-            default -> throw new UnsupportedOperationException(
+            default -> callSdkAction(schedule, serviceAction, params, region);
+        }
+    }
+
+    private void callSdkAction(Schedule schedule, String serviceAction, JsonNode params, String region) {
+        ServiceAction target = ServiceAction.of(serviceAction);
+        String service = target.service();
+        String action = target.action();
+        if (!sdkActions.supports(service, action)) {
+            throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
+        sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+                schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
+        LOG.debugv("Scheduler called {0} (universal target)", serviceAction);
     }
 
     private void tagThroughHandler(TagHandler handler, JsonNode params, String region, String accountId) {
