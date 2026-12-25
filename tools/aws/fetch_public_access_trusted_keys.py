@@ -69,8 +69,14 @@ From AWS's emulator, for each setting the table says refuses a call, it records 
 serving the service that refuse a request on it: a handler whose code joins a term naming the setting
 (`block_public_policy`, or a binding of one) with `&&` to a call whose name says `public`
 (`policy_grants_public_access`), or that calls a function of the crate doing so, read through the functions calling
-one. A page whose list or sentence is gone or reworded is refused, so a reworded page fails rather than
-dropping a key. Nothing in the output is written by hand.
+one. Where such a handler words its refusal with a text constant of the crate naming the setting, the message is that
+constant's text, recorded by the handler:
+
+    pub const BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE: &str =
+        "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access.";
+
+A page whose list or sentence is gone or reworded is refused, so a reworded page fails rather than dropping a key.
+Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_public_access_trusted_keys.py           # rewrite the vendored file from the pages
@@ -170,8 +176,16 @@ VALUES = {"TRUE", "FALSE"}
 # A comment, a string literal or a character literal of Rust, whose text the reading of the emulator never looks into.
 RUST_TOKEN_RE = re.compile(r'//[^\n]*|/\*.*?\*/|r#".*?"#|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'', re.S)
 RUST_FUNCTION_RE = re.compile(r"\bfn (\w+)\s*(?:<[^{;]*?>)?\s*\(")
+# A Rust string literal's escape: a line continued with a backslash, an ASCII byte, a Unicode scalar, or one character.
+RUST_ESCAPE_RE = re.compile(r"\\(?:\n\s*|x(?P<byte>[0-7][0-9a-fA-F])|u\{(?P<scalar>[0-9a-fA-F][0-9a-fA-F_]{0,5})\}"
+                            r"|(?P<char>.))", re.S)
+# The characters the Rust reference's quote escapes and ASCII escapes give one character each.
+RUST_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "0": "\0", "'": "'", '"': '"'}
 RUST_BINDING_RE = re.compile(r"\blet (?:mut )?(\w+)\s*(?::[^=;]+)?=\s*([^;]*);", re.S)
 RUST_CALL_RE = re.compile(r"\b(\w+)\s*(?:::<[^>]*>)?\s*\(")
+# A text constant of a crate: its name, then the one string literal it is.
+RUST_TEXT_CONSTANT_RE = re.compile(r'\bconst\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*&(?:\'static\s+)?str\s*=\s*'
+                                   r'"(?P<text>(?:\\.|[^"\\])*)"\s*;')
 
 
 def text(fragment: str) -> str:
@@ -341,6 +355,29 @@ def rust_code(source: str) -> str:
     return RUST_TOKEN_RE.sub(lambda token: " " * len(token[0]), source)
 
 
+def rust_comments_blanked(source: str) -> str:
+    """Rust source with its comments blanked and its literals kept, so a constant a comment quotes is not read."""
+    return RUST_TOKEN_RE.sub(lambda token: " " * len(token[0]) if token[0].startswith("/") else token[0], source)
+
+
+def rust_text(literal: str) -> str:
+    """What a Rust string literal's body says, its escapes decoded as the Rust reference gives them: a line it continues
+    with a backslash joined, `\\n`, `\\r`, `\\t`, `\\0`, `\\\\` and an escaped quote as the character they stand for,
+    `\\x` an ASCII byte and `\\u{...}` a Unicode scalar; an escape Rust does not give fails the fetch."""
+    def decoded(escape: re.Match) -> str:
+        if escape["byte"] is not None:
+            return chr(int(escape["byte"], 16))
+        if escape["scalar"] is not None:
+            return chr(int(escape["scalar"].replace("_", ""), 16))
+        if escape["char"] is None:
+            return ""
+        if escape["char"] not in RUST_ESCAPES:
+            raise ValueError(f"the emulator's text {literal!r} holds the escape \\{escape['char']}, which Rust does "
+                             "not give")
+        return RUST_ESCAPES[escape["char"]]
+    return RUST_ESCAPE_RE.sub(decoded, literal)
+
+
 def rust_block(source: str, start: int) -> str:
     """What the braces opening at `start` hold."""
     depth = 0
@@ -398,8 +435,9 @@ def refusing_handlers(files: dict[str, str], setting: str) -> list[str]:
                   if path.startswith(HANDLERS + "/") and guards(source, setting, guarding))
 
 
-def read_crate(fetch, crate: str) -> dict[str, str]:
-    """The Rust files of a crate's directories read, by their path in the crate, comments and literals blanked."""
+def read_crate(fetch, crate: str, constants: dict[str, str] | None = None) -> dict[str, str]:
+    """The Rust files of a crate's directories read, by their path in the crate, comments and literals blanked; the
+    text of each text constant they define is added to `constants`, by its name, where it is given."""
     files = {}
     for directory in CRATE_DIRECTORIES:
         entries = json.loads(fetch(LISTING.format(path=f"{crate}/{directory}")))
@@ -408,7 +446,11 @@ def read_crate(fetch, crate: str) -> dict[str, str]:
         for entry in entries:
             if entry.get("type") == "file" and entry["name"].endswith(".rs") and entry["name"] != "mod.rs":
                 path = f"{directory}/{entry['name']}"
-                files[path] = rust_code(fetch(RAW.format(path=f"{crate}/{path}")))
+                source = fetch(RAW.format(path=f"{crate}/{path}"))
+                if constants is not None:
+                    constants.update((found["name"], rust_text(found["text"]))
+                                     for found in RUST_TEXT_CONSTANT_RE.finditer(rust_comments_blanked(source)))
+                files[path] = rust_code(source)
     if not any(path.startswith(HANDLERS + "/") for path in files):
         raise ValueError(f"{EMULATOR}'s {crate} has no handlers: its layout changed")
     return files
@@ -421,16 +463,30 @@ def snake_case(name: str) -> str:
 
 def read_emulator(fetch, service: str, settings: dict) -> dict:
     """For each setting the service's table says refuses a call, the handlers of each crate serving the service that
-    refuse a request on it, by the botocore service of the crate."""
+    refuse a request on it, by the botocore service of the crate; and the message each such handler words its refusal
+    with, where it names a text constant of the crate naming the setting, by the handler."""
     refusing = sorted({row["setting"] for row in settings["rows"]
                        if any("operations" in sentence for sentence in row["sentences"])})
     crates = EMULATOR_CRATES[service]
-    files = {client: read_crate(fetch, crate) for client, crate in sorted(crates.items())}
+    constants: dict[str, dict[str, str]] = {client: {} for client in crates}
+    files = {client: read_crate(fetch, crate, constants[client]) for client, crate in sorted(crates.items())}
     found = {setting: {client: refusing_handlers(files[client], snake_case(setting)) for client in sorted(files)}
              for setting in refusing}
     if not any(handlers for clients in found.values() for handlers in clients.values()):
         raise ValueError(f"{EMULATOR} refuses no request on {refusing}: its code changed")
-    return {"repository": EMULATOR, "crates": crates, "refuses": found}
+    messages: dict[str, dict[str, dict[str, str]]] = {}
+    for setting, clients in found.items():
+        for client, handlers in clients.items():
+            for handler in handlers:
+                named = {constants[client][name] for name in re.findall(r"\b[A-Z][A-Z0-9_]*\b",
+                                                                        files[client][f"{HANDLERS}/{handler}"])
+                         if name in constants[client] and re.search(rf"\b{setting}\b", constants[client][name])}
+                if len(named) > 1:
+                    raise ValueError(f"{EMULATOR}'s {client} handler {handler} names {sorted(named)}, not one "
+                                     f"message of {setting}")
+                if named:
+                    messages.setdefault(setting, {}).setdefault(client, {})[handler] = named.pop()
+    return {"repository": EMULATOR, "crates": crates, "refuses": found, "messages": messages}
 
 
 def global_data_types(page: str) -> dict[str, str | None]:
@@ -511,7 +567,8 @@ def build(fetch) -> dict:
                     "`publicAcls` gives each service's sentence saying which predefined groups make an ACL public, "
                     "with the groups it names and the URI of each predefined group the list it links to gives. "
                     "`emulator` gives, for each setting that table says refuses a call, the "
-                    "handlers of AWS's emulator that refuse a request on it, by the botocore service of their crate.",
+                    "handlers of AWS's emulator that refuse a request on it, by the botocore service of their crate, "
+                    "and under `messages` the text constant naming the setting a handler words its refusal with.",
         },
         "lists": lists,
         "named": named,

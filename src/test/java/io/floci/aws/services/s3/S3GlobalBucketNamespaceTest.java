@@ -251,6 +251,72 @@ class S3GlobalBucketNamespaceTest {
                 .contains("<ID>" + AwsCanonicalUserId.forAccount(ACCOUNT_A) + "</ID>"));
     }
 
+    /**
+     * A bucket whose ACLs are disabled accepts an upload whose ACL grants nothing beyond what the canned ACL the Object
+     * Ownership page names (bucket-owner-full-control) grants the writer and the bucket owner, and gives the bucket
+     * owner full control: AWS stores the bucket owner's private, bucket-owner-full-control and bucket-owner-read
+     * uploads and refuses a grant to the LogDelivery group (aws-emulator-evaluation-suite,
+     * s3-oc-enforced-accepts-owner-only-canned-acls-on-put-object,
+     * s3-oc-enforced-put-object-with-a-grant-header-rejected).
+     */
+    @Test
+    void aBucketWithoutAclsAcceptsOnlyUploadsGivingTheBucketOwnerFullControl() {
+        S3Service service = globalOwnerService();
+        String bucket = "owner-enforced-acl-forms";
+        String ownerId = AwsCanonicalUserId.forAccount(ACCOUNT_A);
+        caller.set(ACCOUNT_A);
+        createBucketWithOwnership(service, bucket, "BucketOwnerEnforced");
+        for (String accepted : List.of("private", "bucket-owner-full-control", "bucket-owner-read")) {
+            assertDoesNotThrow(() -> putOwnedObject(service, bucket, accepted, accepted), accepted);
+        }
+        assertDoesNotThrow(() -> putWithGrant(service, bucket, "own-grant",
+                new PutObjectOptions().withGrantFullControl("id=\"" + ownerId + "\"")));
+        assertDoesNotThrow(() -> putWithGrant(service, bucket, "own-account-grant",
+                new PutObjectOptions().withGrantFullControl("id=\"" + ACCOUNT_A + "\"")));
+        for (String refused : List.of("public-read", "authenticated-read", "aws-exec-read", "log-delivery-write")) {
+            assertAclsNotSupported(() -> putOwnedObject(service, bucket, refused, refused), refused);
+        }
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "log-delivery",
+                new PutObjectOptions().withGrantRead("uri=\"http://acs.amazonaws.com/groups/s3/LogDelivery\"")),
+                "a grant to the LogDelivery group");
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "owner-read",
+                new PutObjectOptions().withGrantRead("id=\"" + ownerId + "\"")), "a READ grant to the owner");
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "owner-id-as-group",
+                new PutObjectOptions().withGrantFullControl("uri=\"" + ownerId + "\"")),
+                "a grant to a group spelled as the owner's canonical ID");
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "both",
+                new PutObjectOptions().withAcl("private").withGrantFullControl("id=\"" + ownerId + "\"")),
+                "a canned ACL beside a grant header");
+
+        caller.set(ACCOUNT_B);
+        String writerId = AwsCanonicalUserId.forAccount(ACCOUNT_B);
+        assertDoesNotThrow(() -> putOwnedObject(service, bucket, "writer-full-control", "bucket-owner-full-control"));
+        assertDoesNotThrow(() -> putWithGrant(service, bucket, "writer-owner-grant",
+                new PutObjectOptions().withGrantFullControl("id=\"" + writerId + "\",id=\"" + ownerId + "\"")));
+        assertAclsNotSupported(() -> putOwnedObject(service, bucket, "writer-private", "private"),
+                "another account's private");
+        assertAclsNotSupported(() -> putOwnedObject(service, bucket, "writer-read", "bucket-owner-read"),
+                "another account's bucket-owner-read");
+
+        // Once ACLs are enabled again, an ACL accepted while they were disabled reads back as the owner's
+        // FULL_CONTROL alone, whichever form it came in.
+        caller.set(ACCOUNT_A);
+        setOwnership(service, bucket, "ObjectWriter");
+        String grantHeaderForm = service.getObjectAcl(bucket, "writer-owner-grant", null);
+        assertEquals(service.getObjectAcl(bucket, "writer-full-control", null), grantHeaderForm);
+        assertFalse(grantHeaderForm.contains(writerId), grantHeaderForm);
+        assertTrue(grantHeaderForm.contains("<ID>" + ownerId + "</ID>"), grantHeaderForm);
+    }
+
+    private static void putWithGrant(S3Service service, String bucket, String key, PutObjectOptions options) {
+        service.putObject(bucket, key, "payload".getBytes(UTF_8), "text/plain", Map.of(), options);
+    }
+
+    private static void assertAclsNotSupported(Runnable upload, String what) {
+        AwsException refused = assertThrows(AwsException.class, upload::run, what);
+        assertEquals("AccessControlListNotSupported", refused.getErrorCode(), what);
+    }
+
     @Test
     void deletingOwnershipControlsRestoresWriterOwnershipForNewObjects() {
         S3Service service = globalOwnerService();

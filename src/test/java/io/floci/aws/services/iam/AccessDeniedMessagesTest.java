@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -44,6 +45,33 @@ class AccessDeniedMessagesTest {
                 PolicyType.VPC_ENDPOINT_POLICY.explicitDeny(MANAGED));
         assertEquals("User: arn:aws:iam::111111111111:root is not authorized to perform: sts:AssumeRole on resource: r",
                 AccessDeniedMessages.notAuthorized("arn:aws:iam::111111111111:root", "sts:AssumeRole", "r", null));
+    }
+
+    /**
+     * The S3 user guide's 403 page gives the reason a setting refusing a call itself ends its denial with, and words the
+     * denials IgnorePublicAcls and RestrictPublicBuckets cause as a resource-based policy's, which give none here.
+     */
+    @Test
+    void aBlockPublicAccessSettingRefusingACallEndsItsDenialWithTheReasonTheS3GuideGives() {
+        assertEquals(Optional.of("because public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public "
+                + "Access."), AccessDeniedMessages.blockPublicAccessReason("BlockPublicAcls"));
+        assertEquals(Optional.of("because public policies are prevented by the BlockPublicPolicy setting in S3 Block "
+                + "Public Access."), AccessDeniedMessages.blockPublicAccessReason("BlockPublicPolicy"));
+        assertEquals(Optional.empty(), AccessDeniedMessages.blockPublicAccessReason("IgnorePublicAcls"));
+        assertEquals(Optional.empty(), AccessDeniedMessages.blockPublicAccessReason("RestrictPublicBuckets"));
+    }
+
+    /**
+     * The S3 user guide's 403 page's example of a BlockPublicAcls refusal is a CopyObject naming s3:CopyObject, so a
+     * refused copy names it; another call names the action IAM authorizes it as, which the page does not give.
+     */
+    @Test
+    void aBlockPublicAccessRefusalNamesTheActionTheS3GuidesExampleOfTheSameCallNames() {
+        assertEquals(Optional.of("s3:CopyObject"),
+                AccessDeniedMessages.blockPublicAccessAction("BlockPublicAcls", "CopyObject"));
+        assertEquals(Optional.empty(), AccessDeniedMessages.blockPublicAccessAction("BlockPublicAcls", "PutObject"));
+        assertEquals(Optional.empty(), AccessDeniedMessages.blockPublicAccessAction("BlockPublicAcls", null));
+        assertEquals(Optional.empty(), AccessDeniedMessages.blockPublicAccessAction("IgnorePublicAcls", "GetObject"));
     }
 
     @Test

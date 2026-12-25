@@ -1,0 +1,76 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/toc-contents.json"
+    ],
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/s3",
+    "checks": [
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3/check_bucket_policy_over_twenty_kb_rejected.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3/check_bucket_policy_size_limit_ignores_whitespace_and_rejects_an_oversized_document.py"
+    ],
+    "record": "https://raw.githubusercontent.com/aws/aws-emulator/main/issues/things-that-now-work/20261102T111455Z-s3-bucket-policy-plane-accepts-malformed-policies-and.md",
+    "fetcher": "tools/aws/fetch_s3_policy_refusals.py",
+    "botocore": "botocore 1.45.5 (installed package)",
+    "retrieved": "2026-12-25",
+    "note": "Each kind of policy a page the S3 user guide's table of contents lists says is limited to a size (`limits`): the kind as the sentence names it, its first letter lower-cased, the size in KB, the sentences and the pages. Each refusal AWS's evaluation suite asserts of a bucket policy past a size the check defines, verified against real AWS (`refusals`): the operation as botocore's S3 model names it, the code, the message with that size written {limit}, the size and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, from the wire traffic of real AWS (`details`): the status, the code, the message and the detail, each value it names from the submitted document written {name}."
+  },
+  "limits": [
+    {
+      "kind": "access point",
+      "kilobytes": 20,
+      "sentences": [
+        "Access point policies are limited to 20 KB in size."
+      ],
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-restrictions-limitations-naming-rules.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-restrictions-limitations-naming-rules.html"
+      ]
+    },
+    {
+      "kind": "bucket",
+      "kilobytes": 20,
+      "sentences": [
+        "Bucket policies are limited to 20 KB in size.",
+        "S3 Access Grants allows you to specify varying object-level permissions at scale; whereas, bucket policies are limited to 20 KB in size.",
+        "You can use S3 Access Grants to specify varying object-level permissions at scale; whereas, bucket policies are limited to 20 KB in size.",
+        "However, if your access permissions vary by object, granting permissions to individual objects by using a bucket policy might not be practical, especially since bucket policies are limited to 20 KB in size."
+      ],
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-management.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-bucket-policy.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/add-bucket-policy.html"
+      ]
+    },
+    {
+      "kind": "table bucket and table access",
+      "kilobytes": 20,
+      "sentences": [
+        "Table bucket and table access policies are limited to 20 KB in size."
+      ],
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-restrictions.html"
+      ]
+    }
+  ],
+  "refusals": [
+    {
+      "operation": "PutBucketPolicy",
+      "code": "MalformedPolicy",
+      "message": "Normalized policy document exceeds the maximum allowed size of {limit} bytes",
+      "limit": 20480,
+      "checks": [
+        "bucket-policy-over-twenty-kb-rejected",
+        "bucket-policy-size-limit-ignores-whitespace-and-rejects-an-oversized-document"
+      ]
+    }
+  ],
+  "details": [
+    {
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Action does not apply to any resource(s) in statement",
+      "detail": "Action \"{action}\" in Statement \"{sid}\""
+    }
+  ]
+}

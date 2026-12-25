@@ -192,6 +192,28 @@ class S3BucketErrorResponseIntegrationTest {
         given().when().delete("/" + bucket).then().statusCode(204);
     }
 
+    /**
+     * A policy refused for an action of a statement that acts on none of its resources names the action and the
+     * statement in its Detail, as AWS sent it ("Action \"s3:GetObject\" in Statement
+     * \"AllowCloudFrontServicePrincipal\"", AWS's emulator's record of real AWS's wire traffic).
+     */
+    @Test
+    void aStatementWhoseActionActsOnNoneOfItsResourcesIsLocatedInTheRefusal() {
+        String bucket = "error-response-policy-detail-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+
+        given().body("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowTheRead\",\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"},"
+                        + "\"Action\":[\"s3:ListBucket\",\"s3:GetObject\"],"
+                        + "\"Resource\":\"arn:aws:s3:::" + bucket + "\"}]}")
+                .when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedPolicy"))
+                .body("Error.Message", equalTo("Action does not apply to any resource(s) in statement"))
+                .body("Error.Detail", equalTo("Action \"s3:GetObject\" in Statement \"AllowTheRead\""));
+
+        given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
     @Test
     void malformedBucketPolicyKeepsThePreviousPolicy() {
         String bucket = "error-response-policy-keep-bucket";

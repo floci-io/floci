@@ -73,6 +73,37 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "WRITE"));
     }
 
+    /**
+     * The S3 user guide's Object Ownership page lists Bucket owner enforced under "ACLs disabled", says such a bucket
+     * accepts "the bucket-owner-full-control canned ACL or equivalent forms of this ACL expressed in XML", and gives
+     * the bucket owner the new objects other accounts write with that canned ACL where Bucket owner preferred is set.
+     */
+    @Test
+    void eachObjectOwnershipSettingIsAsTheObjectOwnershipPageSays() {
+        assertEquals(Optional.of(new IamAuthorizedActions.ObjectOwnershipSetting(true, "bucket-owner-full-control",
+                null)), IamAuthorizedActions.objectOwnership("BucketOwnerEnforced"));
+        assertEquals(Optional.of(new IamAuthorizedActions.ObjectOwnershipSetting(false, null,
+                "bucket-owner-full-control")), IamAuthorizedActions.objectOwnership("BucketOwnerPreferred"));
+        assertEquals(Optional.of(new IamAuthorizedActions.ObjectOwnershipSetting(false, null, null)),
+                IamAuthorizedActions.objectOwnership("ObjectWriter"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.objectOwnership("bucketownerenforced"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.objectOwnership(null));
+        Set<String> canned = Set.of("private", "bucket-owner-full-control");
+        for (String broken : List.of("{\"aclsDisabled\": true}", "{\"aclsDisabled\": false, \"accepts\": \"private\"}",
+                "{\"aclsDisabled\": \"yes\", \"accepts\": \"private\"}",
+                "{\"aclsDisabled\": true, \"accepts\": \"owner-only\"}",
+                "{\"aclsDisabled\": false, \"ownedByBucketOwnerWith\": \"owner-only\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.readObjectOwnership(
+                    JacksonConfig.jsonMapper().readTree("{\"BucketOwnerEnforced\": " + broken + "}"), canned), broken);
+        }
+        for (String withoutAclsDisabled : List.of("{}", "{\"ObjectWriter\": {\"aclsDisabled\": false}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.readObjectOwnership(
+                    JacksonConfig.jsonMapper().readTree(withoutAclsDisabled), canned), withoutAclsDisabled);
+        }
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.readObjectOwnership(
+                JacksonConfig.jsonMapper().readTree("{}").path("objectOwnership"), canned));
+    }
+
     @Test
     void batchOperationsAreAuthorizedAsTheirSingleItemAction() {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessageBatch"));

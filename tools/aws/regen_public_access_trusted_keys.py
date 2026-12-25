@@ -34,6 +34,10 @@ kept:
 - each handler of AWS's emulator refusing a request on a setting, the operation its file is named for in botocore's
   model of its crate's service, refused on the resource.
 
+Where the emulator words a handler's refusal with a constant naming the setting, that constant's text is the message
+the handler's operation is refused with (`messages`, by the operation): "public ACLs are prevented by the
+BlockPublicAcls setting in S3 Block Public Access." for CreateMultipartUpload.
+
 A name none of these rules gives one operation of, or a call two settings are said to refuse, is refused: a call
 carries one document a setting reads as public, its ACL or its policy. The fetcher picks the keys out of each page's
 code and reads each sentence, and MEASURED holds only what AWS answered. `--check` is offline: the file is what the
@@ -192,18 +196,35 @@ def table_refusals(settings: dict, models: dict[str, dict]) -> list[tuple[str, s
     return found
 
 
+def handler_operation(model: dict, client: str, file: str) -> str:
+    """The operation of botocore's model of `client` an emulator handler's file is named for."""
+    named = [operation for operation in model["operations"]
+             if SNAKE_RE.sub("_", operation).lower() == file.removesuffix(".rs")]
+    if len(named) != 1:
+        raise ValueError(f"botocore's {client} model has {len(named)} operations named {file}, not one")
+    return named[0]
+
+
 def emulator_refusals(emulator: dict, models: dict[str, dict]) -> list[tuple[str, str, str | None]]:
     """Each operation whose handler in AWS's emulator refuses a request on a setting, refused on the resource."""
     found = []
     for setting, clients in sorted(emulator["refuses"].items()):
         for client, files in sorted(clients.items()):
-            model = models[client]
-            for file in files:
-                named = [operation for operation in model["operations"]
-                         if SNAKE_RE.sub("_", operation).lower() == file.removesuffix(".rs")]
-                if len(named) != 1:
-                    raise ValueError(f"botocore's {client} model has {len(named)} operations named {file}, not one")
-                found.append((setting, named[0], None))
+            found.extend((setting, handler_operation(models[client], client, file), None) for file in files)
+    return found
+
+
+def emulator_messages(emulator: dict, models: dict[str, dict]) -> dict[str, dict[str, str]]:
+    """For each setting, the message each operation whose handler in AWS's emulator words its refusal with a constant
+    is refused with, by the operation; a handler the emulator does not say refuses the setting is refused."""
+    found: dict[str, dict[str, str]] = {}
+    for setting, clients in sorted(emulator.get("messages", {}).items()):
+        for client, handlers in sorted(clients.items()):
+            for file, message in sorted(handlers.items()):
+                if file not in emulator["refuses"].get(setting, {}).get(client, []):
+                    raise ValueError(f"the emulator words a refusal on {setting} by {client}'s {file}, which it "
+                                     f"does not say refuses the setting")
+                found.setdefault(setting, {})[handler_operation(models[client], client, file)] = message
     return found
 
 
@@ -240,9 +261,11 @@ def block_public_access(source: dict, models: dict[str, dict[str, dict]]) -> dic
             raise ValueError(f"{service}'s settings are each said to refuse one call: {twice}")
         passthrough = {row["setting"] for row in settings["rows"]
                        if any(sentence.get("passthrough") for sentence in row["sentences"])}
+        messages = emulator_messages(source["emulator"][service], service_models)
         entries = {setting: {"passthrough": setting in passthrough,
                              "refuses": {operation: [{"scope": scope} if scope else {} for scope in sorted(scopes)]
-                                         for operation, scopes in sorted(refuses[setting].items())}}
+                                         for operation, scopes in sorted(refuses[setting].items())},
+                             **({"messages": messages[setting]} if setting in messages else {})}
                    for setting in sorted(refuses)}
         effective: dict[str, set[str]] = {}
         for paragraph in settings.get("effective", []):
@@ -277,8 +300,9 @@ def build(source: dict, measured: dict, generator: str, models: dict | None = No
                     "URIs of the predefined groups a grant to which makes an ACL public (`publicAclGrantees`); by "
                     "setting, whether an access point's setting acts as its bucket's for a request made through it "
                     "(`passthrough`) and the calls the setting refuses, each with the ways it is refused: on the "
-                    "resource the call is made on (`{}`) or in the scope the guide's sentence names, in its words; "
-                    "and the calls said to return the effective permissions under a setting.",
+                    "resource the call is made on (`{}`) or in the scope the guide's sentence names, in its words, "
+                    "and the message a call is refused with where AWS's emulator words it with a constant "
+                    "(`messages`); and the calls said to return the effective permissions under a setting.",
         },
         "services": services,
         "accessPointPolicies": access_point_policies(source, services),

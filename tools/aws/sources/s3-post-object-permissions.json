@@ -4,11 +4,12 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html",
-      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html"
     ],
     "fetcher": "tools/aws/fetch_s3_post_object_permissions.py",
     "retrieved": "2026-12-25",
-    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only, with the action the DeleteObject page says deleting an object needs, for the deletions the grant allows the bucket and object owners of existing objects; the default ACL S3 creates and what its sample grants the owner, each canned ACL as the table gives it with the sentence on adding its grants, and each predefined group with its URI and the sentences describing it."
+    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only, with the action the DeleteObject page says deleting an object needs, for the deletions the grant allows the bucket and object owners of existing objects; the default ACL S3 creates and what its sample grants the owner, each canned ACL as the table gives it with the sentence on adding its grants, and each predefined group with its URI and the sentences describing it; each Object Ownership setting with the title of its list and its sentences, and the sentence saying what a bucket whose ACLs are disabled accepts."
   },
   "postObject": {
     "permission": "WRITE",
@@ -192,5 +193,33 @@
         ]
       }
     ]
+  },
+  "objectOwnership": {
+    "settings": [
+      {
+        "setting": "Bucket owner enforced (default)",
+        "acls": "ACLs disabled",
+        "sentences": [
+          "ACLs are disabled, and the bucket owner automatically owns and has full control over every object in the bucket.",
+          "ACLs no longer affect permissions to data in the S3 bucket.",
+          "The bucket uses policies to define access control."
+        ]
+      },
+      {
+        "setting": "Bucket owner preferred",
+        "acls": "ACLs enabled",
+        "sentences": [
+          "The bucket owner owns and has full control over new objects that other accounts write to the bucket with the bucket-owner-full-control canned ACL."
+        ]
+      },
+      {
+        "setting": "Object writer",
+        "acls": "ACLs enabled",
+        "sentences": [
+          "The AWS account that uploads an object owns the object, has full control over it, and can grant other users access to it through ACLs."
+        ]
+      }
+    ],
+    "aclsDisabled": "After you disable ACLs, your bucket accepts only PUT requests that do not specify an ACL or PUT requests with bucket owner full control ACLs, for example, the bucket-owner-full-control canned ACL or equivalent forms of this ACL expressed in XML."
   }
 }

@@ -254,14 +254,27 @@ public final class IamAuthorizedActions {
      * overview's WRITE on a bucket allowing "deletions and overwrites" only to "the bucket and object owners of
      * existing objects", and those of the deletions it allows them ({@code ownersOnly}), which the API reference's
      * DeleteObject page says every deletion of an object needs; the grants of the ACL S3 creates with a resource
-     * ({@code defaultAcl}), each canned ACL's ({@code canned}), and the predefined groups a grant to which admits an
-     * unsigned request ({@code unsignedGroups}).
+     * ({@code defaultAcl}), each canned ACL's ({@code canned}), the predefined groups a grant to which admits an
+     * unsigned request ({@code unsignedGroups}), and what each Object Ownership setting does to ACLs
+     * ({@code objectOwnership}).
      */
     record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly,
                      Set<String> ownersOnly, List<AclGrant> defaultAcl, Map<String, CannedAcl> canned,
-                     Set<String> unsignedGroups) {
+                     Set<String> unsignedGroups, Map<String, ObjectOwnershipSetting> objectOwnership) {
         static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of(), Set.of(), List.of(), Map.of(),
-                Set.of());
+                Set.of(), Map.of());
+    }
+
+    /**
+     * What an Object Ownership setting does to ACLs, as the S3 user guide's Object Ownership page says: whether it
+     * disables them ({@code aclsDisabled}), the canned ACL a request may still carry where it does ({@code accepts}:
+     * "your bucket accepts only PUT requests that do not specify an ACL or PUT requests with bucket owner full control
+     * ACLs, for example, the bucket-owner-full-control canned ACL or equivalent forms of this ACL expressed in XML"),
+     * and the canned ACL whose new objects other accounts write the bucket owner owns ({@code ownedByBucketOwnerWith}:
+     * "The bucket owner owns and has full control over new objects that other accounts write to the bucket with the
+     * bucket-owner-full-control canned ACL"); either is null where the page names none.
+     */
+    public record ObjectOwnershipSetting(boolean aclsDisabled, String accepts, String ownedByBucketOwnerWith) {
     }
 
     /**
@@ -1303,6 +1316,16 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What the Object Ownership setting {@code setting}, as botocore's S3 model spells it
+     * ({@code BucketOwnerEnforced}), does to ACLs; none for a setting the S3 user guide's Object Ownership page does
+     * not list.
+     */
+    public static Optional<ObjectOwnershipSetting> objectOwnership(String setting) {
+        return setting == null ? Optional.empty()
+                : Optional.ofNullable(Holder.TABLE.aclGrants().objectOwnership().get(setting));
+    }
+
+    /**
      * Whether a grant to the predefined group whose URI is {@code uri} admits an unsigned request, as the S3 user
      * guide's ACL overview describes the group: the All Users group's "The requests can be signed (authenticated) or
      * unsigned (anonymous)", not the Authenticated Users group's "However, all requests must be signed
@@ -2253,7 +2276,39 @@ public final class IamAuthorizedActions {
                     + "canned ACL adding no grant");
         }
         return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly, ownersOnly, defaultAcl,
-                Map.copyOf(canned), Set.copyOf(unsignedGroups));
+                Map.copyOf(canned), Set.copyOf(unsignedGroups),
+                readObjectOwnership(grants.path("objectOwnership"), canned.keySet()));
+    }
+
+    /**
+     * The Object Ownership settings {@code settings} gives, refused where it gives none disabling ACLs, or one that
+     * does not say whether it disables ACLs, names the canned ACL it accepts where it does not or none where it does,
+     * or names a canned ACL not in {@code canned}: S3 reads which ACLs a bucket accepts and who owns its new objects
+     * from them, so a table without them is a build defect, not an empty answer.
+     */
+    static Map<String, ObjectOwnershipSetting> readObjectOwnership(JsonNode settings, Set<String> canned) {
+        if (!settings.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no Object Ownership settings for its S3 ACLs");
+        }
+        Map<String, ObjectOwnershipSetting> found = new LinkedHashMap<>();
+        settings.properties().forEach(setting -> {
+            JsonNode said = setting.getValue();
+            String accepts = JsonNodes.asText(said.path("accepts"), null);
+            String ownedWith = JsonNodes.asText(said.path("ownedByBucketOwnerWith"), null);
+            boolean disabled = said.path("aclsDisabled").asBoolean(false);
+            if (!said.path("aclsDisabled").isBoolean() || disabled != (accepts != null)
+                    || accepts != null && !canned.contains(accepts)
+                    || ownedWith != null && !canned.contains(ownedWith)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives the Object Ownership setting "
+                        + setting.getKey() + " " + said + ", not whether it disables ACLs with the canned ACLs it "
+                        + "reads");
+            }
+            found.put(setting.getKey(), new ObjectOwnershipSetting(disabled, accepts, ownedWith));
+        });
+        if (found.values().stream().noneMatch(ObjectOwnershipSetting::aclsDisabled)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no Object Ownership setting disabling ACLs");
+        }
+        return Map.copyOf(found);
     }
 
     private static List<AclGrant> aclGrantList(JsonNode grants, Set<String> permissions, Set<String> groups) {

@@ -3413,6 +3413,22 @@ def test_the_vendored_post_object_source_serves_a_post_as_put_object():
 ALL_USERS = "http://acs.amazonaws.com/groups/global/AllUsers"
 AUTHENTICATED_USERS = "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"
 LOG_DELIVERY = "http://acs.amazonaws.com/groups/s3/LogDelivery"
+OWNERSHIP_SOURCE = {
+    "settings": [
+        {"setting": "Bucket owner enforced (default)", "acls": "ACLs disabled",
+         "sentences": ["ACLs are disabled, and the bucket owner automatically owns every object in the bucket."]},
+        {"setting": "Bucket owner preferred", "acls": "ACLs enabled",
+         "sentences": ["The bucket owner owns and has full control over new objects that other accounts write to the "
+                       "bucket with the bucket-owner-full-control canned ACL."]},
+        {"setting": "Object writer", "acls": "ACLs enabled", "sentences": ["The uploading account owns the object."]}],
+    "aclsDisabled": "After you disable ACLs, your bucket accepts only PUT requests that do not specify an ACL or PUT "
+                    "requests with bucket owner full control ACLs, for example, the bucket-owner-full-control canned "
+                    "ACL or equivalent forms of this ACL expressed in XML."}
+OWNERSHIP_ENUMS = [["private", "public-read"], ["BucketOwnerPreferred", "ObjectWriter", "BucketOwnerEnforced"]]
+OWNERSHIP_READ = {
+    "BucketOwnerEnforced": {"aclsDisabled": True, "accepts": "bucket-owner-full-control"},
+    "BucketOwnerPreferred": {"aclsDisabled": False, "ownedByBucketOwnerWith": "bucket-owner-full-control"},
+    "ObjectWriter": {"aclsDisabled": False}}
 ACL_GRANTS_SOURCE = {**POST_OBJECT_SOURCE, "newObjectsOnly": {
     "permission": "WRITE", "on": "bucket", "sentence": "Allows grantee to create new objects",
     "deletions": {"sentence": "To delete an object", "actions": ["s3:DeleteObject"]}},
@@ -3436,7 +3452,8 @@ ACL_GRANTS_SOURCE = {**POST_OBJECT_SOURCE, "newObjectsOnly": {
         {"group": "All Users group", "uri": ALL_USERS,
          "sentences": ["The requests can be signed (authenticated) or unsigned (anonymous)."]},
         {"group": "Log Delivery group", "uri": LOG_DELIVERY,
-         "sentences": ["WRITE permission on a bucket enables this group to write server access logs to the bucket."]}]}}
+         "sentences": ["WRITE permission on a bucket enables this group to write server access logs to the bucket."]}]},
+    "objectOwnership": OWNERSHIP_SOURCE}
 ACL_GRANTS_READ = {
     "defaultAcl": [{"owner": "", "permissions": ["WRITE"]}],
     "canned": {"public-read": {"on": ["bucket", "object"], "grants": [{"owner": "", "permissions": ["WRITE"]},
@@ -3450,7 +3467,8 @@ ACL_GRANTS_READ = {
                                              "ignoredCreating": ["bucket"]},
                "log-delivery-write": {"on": ["bucket"],
                                       "grants": [{"group": LOG_DELIVERY, "permissions": ["WRITE", "READ"]}]}},
-    "groups": {ALL_USERS: {"unsigned": True}, AUTHENTICATED_USERS: {"unsigned": False}, LOG_DELIVERY: {}}}
+    "groups": {ALL_USERS: {"unsigned": True}, AUTHENTICATED_USERS: {"unsigned": False}, LOG_DELIVERY: {}},
+    "objectOwnership": OWNERSHIP_READ}
 ACL_GRANTS_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "PutObject"}, {"Name": "ListBucket"},
                                                    {"Name": "GetObject"}, {"Name": "DeleteObject"}],
                          "Operations": []}]
@@ -3554,6 +3572,55 @@ def test_a_create_only_grant_given_no_deletion_or_an_unlisted_one_is_refused():
                                                          if action["Name"] != "DeleteObject"]}]
     with pytest.raises(ValueError, match="does not list"):
         r.acl_grants(documents, ACL_GRANTS_SOURCE)
+
+
+def test_each_object_ownership_setting_says_whether_it_disables_acls_and_which_canned_acl_it_reads():
+    found = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE, OWNERSHIP_ENUMS)
+    assert found["objectOwnership"] == OWNERSHIP_READ
+    document = anchored()
+    document["aclGrants"] = found
+    assert r.validate(document, []) == []
+    for broken in ({**OWNERSHIP_READ, "ObjectWriter": {"aclsDisabled": False, "accepts": "private"}},
+                   {**OWNERSHIP_READ, "BucketOwnerEnforced": {"aclsDisabled": True}},
+                   {**OWNERSHIP_READ, "BucketOwnerPreferred": {"aclsDisabled": False,
+                                                               "ownedByBucketOwnerWith": "owner-only"}},
+                   {**OWNERSHIP_READ, "ObjectWriter": {"aclsDisabled": "no"}}, {},
+                   {"ObjectWriter": {"aclsDisabled": False}}):
+        document["aclGrants"] = {**found, "objectOwnership": broken}
+        assert any("aclGrants" in problem for problem in r.validate(document, [])), broken
+    document["aclGrants"] = {key: value for key, value in found.items() if key != "objectOwnership"}
+    assert any("aclGrants" in problem for problem in r.validate(document, []))
+    without = {key: value for key, value in ACL_GRANTS_SOURCE.items() if key != "objectOwnership"}
+    with pytest.raises(ValueError, match="no Object Ownership settings"):
+        r.acl_grants(ACL_GRANTS_DOCUMENTS, without, OWNERSHIP_ENUMS)
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda source: {**source, "settings": source["settings"][:2]}, "0 enums spelling"),
+    (lambda source: {**source, "settings": [{**source["settings"][0], "acls": "Disabled ACLs"}]
+                     + source["settings"][1:]}, "not a setting under whether it disables ACLs"),
+    (lambda source: {**source, "aclsDisabled": source["aclsDisabled"].replace("bucket-owner-full-control canned",
+                                                                              "owner-only canned")},
+     "naming no canned ACL"),
+    (lambda source: {**source, "settings": [{**setting, "acls": "ACLs enabled"} for setting in source["settings"]]},
+     "no setting disabling ACLs"),
+    (lambda source: {**source, "settings": source["settings"][:1] + [
+        {**source["settings"][1], "sentences": [sentence.replace("bucket-owner-full-control", "owner-only")
+                                                for sentence in source["settings"][1]["sentences"]]}]
+        + source["settings"][2:]}, "not one canned ACL"),
+])
+def test_object_ownership_read_otherwise_than_the_page_and_botocore_agree_is_refused(change, message):
+    canned = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE)["canned"]
+    with pytest.raises(ValueError, match=message):
+        r.object_ownership(change(OWNERSHIP_SOURCE), canned, OWNERSHIP_ENUMS)
+
+
+def test_the_vendored_object_ownership_is_read_against_botocores_enum():
+    grants = r.load_s3_post_object_permissions()
+    names = sorted({action.split(":")[1] for columns in grants["aclPermissions"].values()
+                    for actions in columns.values() for action in actions})
+    documents = [{"Name": "s3", "Actions": [{"Name": name} for name in names + ["DeleteObject"]], "Operations": []}]
+    assert r.acl_grants(documents, grants)["objectOwnership"] == OWNERSHIP_READ
 
 
 def test_the_vendored_acl_grants_admit_a_public_bucket_listing_and_a_new_object():

@@ -1,0 +1,163 @@
+package io.floci.aws.services.s3;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The size S3 limits a bucket policy to, and its answer to one past it, as the S3 user guide and AWS's evaluation
+ * suite give them.
+ */
+class S3PolicyRefusalsTest {
+
+    private static final String BUCKET = "sized-policies";
+    private static final String GRANT = """
+            {"Sid":"Padded","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},\
+            "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/%s"}""";
+
+    @TempDir
+    Path tempDir;
+
+    /** The limit the suite's checks give PutBucketPolicy is the guide's "Bucket policies are limited to 20 KB". */
+    @Test
+    void putBucketPolicyRefusesAPolicyPastTheSizeTheGuideGivesBucketPolicies() throws IOException {
+        JsonNode table;
+        try (InputStream in = S3PolicyRefusals.class.getClassLoader().getResourceAsStream(S3PolicyRefusals.RESOURCE)) {
+            table = JacksonConfig.jsonMapper().readTree(in);
+        }
+        int bucketKilobytes = 0;
+        for (JsonNode limit : table.path("limits")) {
+            if ("bucket".equals(limit.path("kind").asString())) {
+                bucketKilobytes = limit.path("kilobytes").asInt();
+            }
+        }
+        S3PolicyRefusals.Refusal refusal = S3PolicyRefusals.refusal("PutBucketPolicy").orElseThrow();
+
+        assertEquals(bucketKilobytes * 1024, refusal.limit());
+        assertEquals("MalformedPolicy", refusal.code());
+        assertEquals("Normalized policy document exceeds the maximum allowed size of 20480 bytes", refusal.worded());
+        assertTrue(S3PolicyRefusals.refusal("PutAccessPointPolicy").isEmpty());
+    }
+
+    @Test
+    void aDocumentIsMeasuredWithoutTheWhitespaceBetweenItsTokens() {
+        assertEquals(11, S3PolicyRefusals.normalizedSize("{ \"a\" :\t[ 1 ,\r\n2 ] }"));
+        assertEquals(16, S3PolicyRefusals.normalizedSize("{\"a b\":\"c \\\" d\"}"));
+        assertEquals(12, S3PolicyRefusals.normalizedSize("{\"é\": \"€\"}"));
+    }
+
+    /**
+     * An indented policy of over 25 KB whose JSON without its whitespace is 20000 bytes is stored, and one of 21504
+     * bytes is refused, the stored policy left as it was, as the suite's check
+     * bucket-policy-size-limit-ignores-whitespace-and-rejects-an-oversized-document records.
+     */
+    @Test
+    void aBucketPolicyIsJudgedByItsNormalizedSize() {
+        S3Service s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("s3"),
+                false);
+        s3Service.createBucket(BUCKET, "us-east-1");
+        String fitting = policyOf(20000);
+        String indented = fitting.replace(",", ",\n        ").replace("{", "{\n    ");
+        assertTrue(indented.length() > 25 * 1024);
+        assertEquals(20000, S3PolicyRefusals.normalizedSize(indented));
+
+        s3Service.putBucketPolicy(BUCKET, indented);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> s3Service.putBucketPolicy(BUCKET, policyOf(21 * 1024)));
+
+        assertEquals("MalformedPolicy", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals("Normalized policy document exceeds the maximum allowed size of 20480 bytes",
+                refused.getMessage());
+        assertEquals(indented, s3Service.getBucketPolicy(BUCKET));
+    }
+
+    /**
+     * S3 locates a statement refused for an action acting on none of its resources by the action and the statement's
+     * Sid, as AWS's emulator records AWS sending it, a statement naming no Sid quoted empty.
+     */
+    @Test
+    void aStatementRefusedForAnActionIsLocatedByTheActionAndItsSid() {
+        assertEquals("Action \"{action}\" in Statement \"{sid}\"", S3PolicyRefusals.detail("MalformedPolicy",
+                "Action does not apply to any resource(s) in statement").orElseThrow());
+        assertTrue(S3PolicyRefusals.detail("MalformedPolicy", "Policy has invalid resource").isEmpty());
+        S3Service s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("s3"),
+                false);
+        s3Service.createBucket(BUCKET, "us-east-1");
+        String statement = """
+                {"Version":"2012-10-17","Statement":[{%s"Effect":"Allow",\
+                "Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"s3:GetObject",\
+                "Resource":"arn:aws:s3:::%s"}]}""";
+
+        AwsException named = assertThrows(AwsException.class,
+                () -> s3Service.putBucketPolicy(BUCKET, statement.formatted("\"Sid\":\"AllowTheRead\",", BUCKET)));
+        AwsException unnamed = assertThrows(AwsException.class,
+                () -> s3Service.putBucketPolicy(BUCKET, statement.formatted("", BUCKET)));
+
+        assertEquals("Action does not apply to any resource(s) in statement", named.getMessage());
+        assertEquals(Map.of("Detail", "Action \"s3:GetObject\" in Statement \"AllowTheRead\""),
+                named.getExtendedData());
+        assertEquals(Map.of("Detail", "Action \"s3:GetObject\" in Statement \"\""), unnamed.getExtendedData());
+    }
+
+    @Test
+    void aTableGivingADetailTwiceOrWithoutItsMessageIsABuildDefect() {
+        String detail = "{\"code\":\"MalformedPolicy\",\"message\":%s,\"detail\":\"d {action}\"}";
+        assertEquals(Map.of(List.of("MalformedPolicy", "m"), "d {action}"),
+                S3PolicyRefusals.details(JacksonConfig.jsonMapper().readTree(
+                        "{\"details\":[" + detail.formatted("\"m\"") + "]}")));
+        assertThrows(IllegalStateException.class,
+                () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper().readTree("{\"details\":[]}")));
+        assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
+                .readTree("{\"details\":[" + detail.formatted("1") + "]}")));
+        assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
+                .readTree("{\"details\":[" + detail.formatted("\"m\"") + "," + detail.formatted("\"m\"") + "]}")));
+    }
+
+    @Test
+    void aTableGivingARefusalWithoutItsLimitOrAnOperationTwiceIsABuildDefect() throws IOException {
+        String refusal = "{\"operation\":\"PutBucketPolicy\",\"code\":\"MalformedPolicy\",\"message\":\"m {limit}\","
+                + "\"limit\":%s}";
+        assertEquals(Map.of("PutBucketPolicy", new S3PolicyRefusals.Refusal("MalformedPolicy", "m {limit}", 5)),
+                S3PolicyRefusals.refusals(table("[" + refusal.formatted("5") + "]")));
+        assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.refusals(table("[]")));
+        assertThrows(IllegalStateException.class,
+                () -> S3PolicyRefusals.refusals(table("[" + refusal.formatted("\"5\"") + "]")));
+        assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.refusals(
+                table("[" + refusal.formatted("5") + "," + refusal.formatted("6") + "]")));
+        assertFalse(new S3PolicyRefusals.Refusal("c", "m", 7).refuses("{ \"a\" : 1 }"));
+        assertTrue(new S3PolicyRefusals.Refusal("c", "m", 6).refuses("{ \"a\" : 1 }"));
+    }
+
+    private static JsonNode table(String refusals) {
+        return JacksonConfig.jsonMapper().readTree("{\"refusals\":" + refusals + "}");
+    }
+
+    /** A bucket policy granting this account's root GetObject on padding prefixes, exactly {@code bytes} compact. */
+    private static String policyOf(int bytes) {
+        String head = "{\"Version\":\"2012-10-17\",\"Statement\":[";
+        StringBuilder statements = new StringBuilder();
+        int count = 0;
+        while (head.length() + statements.length() + GRANT.length() + 64 < bytes - 128) {
+            statements.append(count == 0 ? "" : ",").append(GRANT.formatted(BUCKET, "pad" + count + "/*"));
+            count++;
+        }
+        int padding = bytes - (head.length() + statements.length() + 2 + GRANT.formatted(BUCKET, "").length() + 1);
+        statements.append(",").append(GRANT.formatted(BUCKET, "q".repeat(padding)));
+        return head + statements + "]}";
+    }
+}

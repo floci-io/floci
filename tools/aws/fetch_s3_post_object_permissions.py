@@ -37,6 +37,14 @@ row, as it stands, and that sentence are vendored as `cannedAcls`. Its list of p
 URI it is "Represented by" and says what a grant to it lets in ("However, all requests must be signed
 (authenticated)", "The requests can be signed (authenticated) or unsigned (anonymous)"); each group, its URI and the
 sentences describing it are vendored as `predefinedGroups`.
+
+The user guide's Object Ownership page lists the settings a bucket's Object Ownership can have, under whether each
+leaves ACLs enabled or disables them ("Bucket owner preferred - The bucket owner owns and has full control over new
+objects that other accounts write to the bucket with the bucket-owner-full-control canned ACL."), and says what a
+bucket whose ACLs are disabled still accepts: "After you disable ACLs, your bucket accepts only PUT requests that do
+not specify an ACL or PUT requests with bucket owner full control ACLs, for example, the bucket-owner-full-control
+canned ACL or equivalent forms of this ACL expressed in XML." Each setting, the title of the list it is in and its
+sentences, and that sentence, are vendored as `objectOwnership`.
 """
 from __future__ import annotations
 
@@ -54,11 +62,13 @@ POST_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObje
 ACL_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
 TAGGING_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html"
 DELETE_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
-SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE, DELETE_PAGE)
+OWNERSHIP_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html"
+SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE, DELETE_PAGE, OWNERSHIP_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-post-object-permissions.json"
-FIELDS = ("postObject", "aclPermissions", "newObjectsOnly", "defaultAcl", "cannedAcls", "predefinedGroups")
+FIELDS = ("postObject", "aclPermissions", "newObjectsOnly", "defaultAcl", "cannedAcls", "predefinedGroups",
+          "objectOwnership")
 ACCESS_RE = re.compile(r"To add an object to a bucket, you must have (?P<permission>[A-Z_]+) access on the "
                        r"(?P<on>bucket|object)\.")
 MAPPING_HEADING = "Mapping of ACL permissions and access policy permissions"
@@ -93,6 +103,13 @@ LISTED_RE = re.compile(r"<p>((?:(?!</p>).)*?)</p>\s*<div class=\"itemizedlist\">
                        re.S)
 # A note or warning box inside a list item, which says something about the item rather than what it is.
 NOTE_RE = re.compile(r'<div class="awsdocs-note[^"]*">.*?<div class="awsdocs-note-text">.*?</div></div>', re.S)
+# A titled list of the Object Ownership page: "ACLs disabled", then its items.
+TITLED_LIST_RE = re.compile(r'<h6 class="awsdocs-block-title">(?P<title>.*?)</h6>\s*<ul[^>]*>(?P<items>.*?)</ul>', re.S)
+OWNERSHIP_TITLE_RE = re.compile(r"^ACLs (?:disabled|enabled)$")
+OWNERSHIP_SETTING_RE = re.compile(r"^<p>\s*<b>(?P<setting>[^<]+)</b>\s*\u2013\s*(?P<says>.*)</p>$", re.S)
+ACLS_DISABLED_RE = re.compile(r"After you disable ACLs, your bucket accepts only PUT requests that do not specify an "
+                              r"ACL or PUT requests with bucket owner full control ACLs, for example, the [a-z-]+ "
+                              r"canned ACL or equivalent forms of this ACL expressed in XML\.")
 
 
 def read_access(page: str) -> dict[str, str]:
@@ -320,6 +337,28 @@ def read_predefined_groups(page: str) -> dict:
     raise ValueError(f"{ACL_PAGE} lists no predefined groups: its layout changed")
 
 
+def read_object_ownership(page: str) -> dict:
+    """Each setting the Object Ownership page lists, with the title of its list ("ACLs disabled", "ACLs enabled") and
+    the sentences saying what it does, and the sentence saying what a bucket whose ACLs are disabled still accepts."""
+    settings = []
+    for listed in TITLED_LIST_RE.finditer(page):
+        title = inline_text(listed.group("title"))
+        if not OWNERSHIP_TITLE_RE.match(title):
+            continue
+        for item in re.findall(r"<li[^>]*>(.*?)</li>", listed.group("items"), re.S):
+            named = OWNERSHIP_SETTING_RE.match(item.strip())
+            if named is None:
+                raise ValueError(f"{OWNERSHIP_PAGE} lists an Object Ownership setting as {inline_text(item)[:80]!r}, "
+                                 f"not by its name and what it does: its layout changed")
+            settings.append({"setting": inline_text(named.group("setting")), "acls": title,
+                             "sentences": sentences(named.group("says"))})
+    accepts = ACLS_DISABLED_RE.findall(text(page))
+    if not settings or len(accepts) != 1:
+        raise ValueError(f"{OWNERSHIP_PAGE} lists {len(settings)} Object Ownership settings and says {len(accepts)} "
+                         f"times what a bucket whose ACLs are disabled accepts: its layout changed")
+    return {"settings": settings, "aclsDisabled": accepts[0]}
+
+
 def build(fetch) -> dict:
     post_page = fetch(POST_PAGE)
     post_object = {**read_access(post_page), "fields": read_fields(post_page),
@@ -353,7 +392,8 @@ def build(fetch) -> dict:
                     "deletions the grant allows the bucket and object owners of existing objects; the default ACL "
                     "S3 creates and what its sample grants the owner, each canned ACL as the table gives it with the "
                     "sentence on adding its grants, and each predefined group with its URI and the sentences "
-                    "describing it.",
+                    "describing it; each Object Ownership setting with the title of its list and its sentences, and "
+                    "the sentence saying what a bucket whose ACLs are disabled accepts.",
         },
         "postObject": post_object,
         "aclPermissions": acl_permissions,
@@ -361,11 +401,13 @@ def build(fetch) -> dict:
         "defaultAcl": default_acl,
         "cannedAcls": read_canned_acls(acl_page),
         "predefinedGroups": read_predefined_groups(acl_page),
+        "objectOwnership": read_object_ownership(fetch(OWNERSHIP_PAGE)),
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """The POST Object page, the ACL overview, the object tagging page and the DeleteObject page, by URL."""
+    """The POST Object page, the ACL overview, the object tagging page, the DeleteObject page and the Object Ownership
+    page, by URL."""
     return {url: fetch(url) for url in SOURCES}
 
 
