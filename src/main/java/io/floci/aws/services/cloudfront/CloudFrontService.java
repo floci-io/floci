@@ -3592,9 +3592,28 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
+        if (functionInUse(functionArn(name))) {
+            throw new AwsException("FunctionInUse",
+                    "Cannot delete the function because it's attached to one or more cache behaviors.", 409);
+        }
         functionStore.delete(name);
         functionStore.delete(functionKey(name, "LIVE"));
         tagStore.delete(functionArn(name));
+    }
+
+    private boolean functionInUse(String functionArn) {
+        return distStore.scan(k -> true).stream()
+                .map(Distribution::getConfig)
+                .filter(Objects::nonNull)
+                .anyMatch(config -> (config.getDefaultCacheBehavior() != null
+                        && runsFunction(config.getDefaultCacheBehavior().getFunctionAssociations(), functionArn))
+                        || (config.getCacheBehaviors() != null && config.getCacheBehaviors().stream()
+                        .anyMatch(behavior -> runsFunction(behavior.getFunctionAssociations(), functionArn))));
+    }
+
+    private static boolean runsFunction(List<Map<String, String>> associations, String functionArn) {
+        return associations != null && associations.stream()
+                .anyMatch(association -> functionArn.equals(association.get("FunctionARN")));
     }
 
     public List<CloudFrontFunction> listFunctions(String stage, String marker, int maxItems) {
