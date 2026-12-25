@@ -5528,7 +5528,8 @@ public class S3Controller {
      * checks the destination. A no-op when IAM enforcement is disabled, matching
      * {@link IamEnforcementFilter}'s own bypass rules. Each companion the generated table gives
      * {@code operation} on the source ({@link IamAuthorizedActions.Companion#source}) that the request sets is
-     * checked on it as well, as the source's version where the copy names one.
+     * checked on it as well, as the source's version where the copy names one. A read that is allowed is still
+     * refused when the bucket's owner is not the one {@code x-amz-source-expected-bucket-owner} names.
      */
     private void authorizeCopySourceRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
                                          CopySourceRef source, S3Service.RequestAuthorization authorization) {
@@ -5562,6 +5563,8 @@ public class S3Controller {
             s3Service.authorizeObjectRead(source.bucket(), source.objectKey(), source.versionId(), action,
                     authorization);
         }
+        s3Service.requireExpectedBucketOwner(source.bucket(), source.objectKey(),
+                httpHeaders.getHeaderString("x-amz-source-expected-bucket-owner"));
     }
 
     /**

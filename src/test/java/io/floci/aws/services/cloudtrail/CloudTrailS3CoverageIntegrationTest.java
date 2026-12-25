@@ -494,6 +494,29 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void requestsRefusedForAnotherExpectedBucketOwnerAreRecordedWithTheirError() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-owner-" + suffix;
+        String logs = startTrail(suffix, bucket);
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        given().header("x-amz-expected-bucket-owner", "111122223333").body("one")
+                .when().put("/" + bucket + "/a.txt").then().statusCode(403);
+        given().header("x-amz-expected-bucket-owner", "111122223333")
+                .when().get("/" + bucket + "/a.txt").then().statusCode(403);
+        given().header("x-amz-expected-bucket-owner", "111122223333")
+                .when().get("/" + bucket + "?versioning").then().statusCode(403);
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("CreateBucket", "PutObject", "GetObject", "GetBucketVersioning"));
+        for (JsonNode refused : records.subList(1, records.size())) {
+            assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
+            assertThat(refused.path("errorMessage").asString(), equalTo("Access Denied"));
+        }
+        assertThat(records.get(0).path("errorCode").asString(""), equalTo(""));
+    }
+
+    @Test
     void listingsRecordTheQueryParametersTheyWereSent() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-s3-lists-" + suffix;

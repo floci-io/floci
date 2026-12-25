@@ -3,8 +3,9 @@ package io.floci.aws.services.s3;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
-import java.util.UUID;
 
+import static io.floci.aws.services.s3.S3RestFixtures.createBucket;
+import static io.floci.aws.services.s3.S3RestFixtures.putObject;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -59,17 +60,6 @@ class S3ConditionalGetIntegrationTest {
         given().header("If-Unmodified-Since", lastModified)
         .when().head("/" + bucket + "/obj.txt")
         .then().statusCode(200);
-    }
-
-    private static String createBucket(String label) {
-        String bucket = label + "-" + UUID.randomUUID().toString().substring(0, 8);
-        given().when().put("/" + bucket).then().statusCode(200);
-        return bucket;
-    }
-
-    private static String putObject(String bucket, String key, String body) {
-        return given().body(body).when().put("/" + bucket + "/" + key)
-                .then().statusCode(200).extract().header("ETag");
     }
 
     private static String lastModified(String bucket, String key) {
