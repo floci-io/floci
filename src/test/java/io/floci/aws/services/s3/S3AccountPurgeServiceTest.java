@@ -8,6 +8,7 @@ import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -18,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
@@ -118,6 +120,34 @@ class S3AccountPurgeServiceTest {
         AwsException refused = assertInstanceOf(AwsException.class, refusal.get());
         assertEquals("NoSuchBucket", refused.getErrorCode());
         assertFalse(Files.exists(dataRoot.resolve(".accounts").resolve(CLOSED)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("writes")
+    void aPurgedBucketThatASettingsRequestStoresAgainTakesNoWrite(boolean inMemory, Consumer<S3Service> write) {
+        AccountAwareStorageBackend<Bucket> buckets = accountStore();
+        S3Service s3 = new S3Service(buckets, accountStore(), dataRoot, inMemory);
+        storeAs(CLOSED, s3);
+        Bucket bucket = buckets.getForAccount(CLOSED, BUCKET).orElseThrow();
+
+        s3.purgeAccount(CLOSED);
+        buckets.putForAccount(CLOSED, BUCKET, bucket);
+
+        AwsException refused = assertThrows(AwsException.class, () -> write.accept(s3));
+        assertEquals("NoSuchBucket", refused.getErrorCode());
+        assertFalse(Files.exists(dataRoot.resolve(".accounts").resolve(CLOSED)));
+    }
+
+    @Test
+    void aBucketFromBeforeAccountsIsDeletedWithTheDefaultAccount() {
+        InMemoryStorage<String, Bucket> records = new InMemoryStorage<>();
+        S3Service s3 = new S3Service(new AccountAwareStorageBackend<>(records, null, CLOSED), accountStore(), dataRoot,
+                true);
+        records.put(BUCKET, new Bucket(BUCKET));
+
+        s3.purgeAccount(CLOSED);
+
+        assertEquals(Set.of(), records.keys());
     }
 
     static Stream<Arguments> writes() {
