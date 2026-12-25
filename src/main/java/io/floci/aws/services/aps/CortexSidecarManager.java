@@ -203,8 +203,9 @@ public class CortexSidecarManager implements ContainerTeardown {
         }
         Optional<String> configuredUrl = configuredUrl();
         if (configuredUrl.isPresent()) {
-            resolvedUrl = trimTrailingSlash(configuredUrl.get().strip());
+            // The generation moves before the URL is given, as inUse reads them without this manager's lock.
             generation++;
+            resolvedUrl = trimTrailingSlash(configuredUrl.get().strip());
             LOG.infov("Using the Cortex at {0}, from {1}", resolvedUrl, URL_ENV);
             return resolvedUrl;
         }
@@ -314,8 +315,8 @@ public class CortexSidecarManager implements ContainerTeardown {
             }
             throw e;
         }
-        resolvedUrl = url;
         generation++;
+        resolvedUrl = url;
         LOG.infov("Cortex for AMP is ready at {0}", resolvedUrl);
     }
 
@@ -379,6 +380,31 @@ public class CortexSidecarManager implements ContainerTeardown {
      * @param generation which of the instances this manager made ready it is
      */
     public record Ready(String url, long generation) {
+    }
+
+    /**
+     * The Cortex in use, without starting one, waiting for it to answer or for a start under way: empty while none is,
+     * or while another is being made ready. Read without this manager's lock, which a start holds until Cortex is
+     * ready: a URL is given only after its generation moved, and taken away before the next one does, so a generation
+     * read unchanged on both sides of the URL is that URL's.
+     */
+    public Optional<InUse> inUse() {
+        long before = generation;
+        String url = resolvedUrl;
+        boolean startedHere = containerId != null;
+        return url == null || generation != before ? Optional.empty()
+                : Optional.of(new InUse(url, before, startedHere));
+    }
+
+    /**
+     * A Cortex in use.
+     *
+     * @param url         its base URL
+     * @param generation  which of the instances this manager made ready it is
+     * @param startedHere whether this manager started it, so everything it has counted since was counted from its
+     *                    start; a Cortex given by {@value #URL_ENV} may have counted before Floci used it
+     */
+    public record InUse(String url, long generation, boolean startedHere) {
     }
 
     /**
