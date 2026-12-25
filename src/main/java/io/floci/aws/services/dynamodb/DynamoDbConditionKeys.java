@@ -11,7 +11,6 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -65,43 +64,11 @@ public final class DynamoDbConditionKeys {
     }
 
     /**
-     * Condition keys for the separately routed 2011-12-05 JSON requests. The generated table reads the members of the
-     * 2012-08-10 requests, so a 2011-12-05 request gives no request values.
+     * The keys of a request of the separately routed 2011-12-05 JSON API: none. botocore models the 2012-08-10 API
+     * alone, and no source reads the older one's members for IAM, so no generated table reads them.
      */
-    public static Result extractLegacy(String action, JsonNode body, TableDefinition table) {
-        if (body == null || !body.isObject()) {
-            return new Result(List.of(), List.of(), null, Map.of());
-        }
-        body = DynamoDbLoneSurrogates.replace(body);
-        String pkName = partitionKeyName(table);
-        List<String> leadingKeys = new ArrayList<>();
-        Set<String> attributes = new LinkedHashSet<>();
-        if ("dynamodb:Query".equals(action)) {
-            addLegacyKey(leadingKeys, attributes, body.get("HashKeyValue"), pkName);
-            if (body.hasNonNull("RangeKeyCondition") && table != null && table.getKeySchema() != null) {
-                table.getKeySchema().stream().filter(key -> "RANGE".equals(key.getKeyType()))
-                        .map(KeySchemaElement::getAttributeName).forEach(attributes::add);
-            }
-            addAttributesToGet(attributes, body.get("AttributesToGet"));
-        } else if ("dynamodb:BatchWriteItem".equals(action)) {
-            for (JsonNode tableRequest : requestItemsFor(body, table)) {
-                if (!tableRequest.isArray()) {
-                    continue;
-                }
-                for (JsonNode write : tableRequest) {
-                    JsonNode put = write.path("PutRequest").get("Item");
-                    addAttributeNames(attributes, put);
-                    addLeadingKey(leadingKeys, put, pkName);
-                    JsonNode key = write.path("DeleteRequest").path("Key");
-                    addLegacyKey(leadingKeys, attributes, key.get("HashKeyElement"), pkName);
-                    if (key.hasNonNull("RangeKeyElement") && table != null && table.getKeySchema() != null) {
-                        table.getKeySchema().stream().filter(element -> "RANGE".equals(element.getKeyType()))
-                                .map(KeySchemaElement::getAttributeName).forEach(attributes::add);
-                    }
-                }
-            }
-        }
-        return result(action, leadingKeys, attributes, legacySelect(action, body), Map.of());
+    public static Result legacy() {
+        return new Result(List.of(), List.of(), null, Map.of());
     }
 
     private static Result result(String action, List<String> leadingKeys, Set<String> attributes, String select,
@@ -310,34 +277,6 @@ public final class DynamoDbConditionKeys {
                 body);
     }
 
-    private static String legacySelect(String action, JsonNode body) {
-        if (!"dynamodb:Query".equals(action)) {
-            return null;
-        }
-        if (body.path("Count").isBoolean() && body.path("Count").booleanValue()) {
-            return "COUNT";
-        }
-        // The legacy adapter only forwards AttributesToGet, not modern selection members.
-        return hasProjectedAttributes(body) ? "SPECIFIC_ATTRIBUTES" : "ALL_ATTRIBUTES";
-    }
-
-    private static boolean hasProjectedAttributes(JsonNode body) {
-        JsonNode attributes = body.get("AttributesToGet");
-        return attributes != null && attributes.isArray() && !attributes.isEmpty();
-    }
-
-    private static void addLegacyKey(List<String> leadingKeys, Set<String> attributes, JsonNode value, String name) {
-        if (value != null) {
-            if (name != null) {
-                attributes.add(name);
-            }
-            String scalar = scalarValue(value);
-            if (scalar != null) {
-                leadingKeys.add(scalar);
-            }
-        }
-    }
-
     /**
      * The extracted keys. {@code leadingKeys} holds partition-key values in request order
      * (duplicates preserved), {@code attributes} holds attribute names in first-seen order
@@ -472,56 +411,6 @@ public final class DynamoDbConditionKeys {
                 .map(KeySchemaElement::getAttributeName)
                 .findFirst()
                 .orElse(null);
-    }
-
-    /**
-     * The RequestItems entries this request touches. Prefers the entry named by the resolved
-     * table, because only that table's HASH key name is known; falls back to every entry when
-     * nothing matches, so a stub or an aliased name still yields something.
-     */
-    private static List<JsonNode> requestItemsFor(JsonNode body, TableDefinition table) {
-        JsonNode requestItems = body.get("RequestItems");
-        if (requestItems == null || !requestItems.isObject()) {
-            return List.of();
-        }
-        String tableName = table == null ? null : table.getTableName();
-        if (tableName != null && requestItems.has(tableName)) {
-            return List.of(requestItems.get(tableName));
-        }
-        List<JsonNode> all = new ArrayList<>();
-        requestItems.values().iterator().forEachRemaining(all::add);
-        return all;
-    }
-
-    private static void addLeadingKey(List<String> leadingKeys, JsonNode attributeMap, String pkName) {
-        if (attributeMap == null || !attributeMap.isObject() || pkName == null) {
-            return;
-        }
-        String value = scalarValue(attributeMap.get(pkName));
-        if (value != null) {
-            leadingKeys.add(value);
-        }
-    }
-
-    private static void addAttributeNames(Set<String> attributes, JsonNode attributeMap) {
-        if (attributeMap == null || !attributeMap.isObject()) {
-            return;
-        }
-        Iterator<String> names = attributeMap.propertyNames().iterator();
-        while (names.hasNext()) {
-            attributes.add(names.next());
-        }
-    }
-
-    private static void addAttributesToGet(Set<String> attributes, JsonNode attributesToGet) {
-        if (attributesToGet == null || !attributesToGet.isArray()) {
-            return;
-        }
-        for (JsonNode attribute : attributesToGet) {
-            if (attribute.isString()) {
-                attributes.add(JsonNodes.asText(attribute));
-            }
-        }
     }
 
     /**
@@ -737,20 +626,6 @@ public final class DynamoDbConditionKeys {
             return JsonNodes.asText(exprAttrNames.get(segment));
         }
         return segment;
-    }
-
-    /** Unwraps an AttributeValue to its scalar text. Only S, N and B can be key values. */
-    private static String scalarValue(JsonNode attributeValue) {
-        if (attributeValue == null || !attributeValue.isObject()) {
-            return null;
-        }
-        for (String type : List.of("S", "N", "B")) {
-            JsonNode payload = attributeValue.get(type);
-            if (payload != null && payload.isString()) {
-                return JsonNodes.asText(payload);
-            }
-        }
-        return null;
     }
 
     private static String textOrNull(JsonNode node) {

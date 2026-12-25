@@ -2922,8 +2922,12 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("USER_alice"), contexts.getFirst().get("dynamodb:LeadingKeys"));
     }
 
+    /**
+     * A 2011-12-05 request gives none of DynamoDB's keys, as no generated table reads its members, while the same body
+     * under the 2012-08-10 target is read by the generated table: the members both versions name are not read across.
+     */
     @Test
-    void legacyQueryConditionsRequireTheLegacyJsonTarget() {
+    void aLegacyQueryGivesNoKeysAndTheModernTargetIsReadByTheGeneratedTable() {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"TableName":"FgacTable","HashKeyValue":{"S":"USER_bob"},
@@ -2936,18 +2940,16 @@ class IamConditionContextResolverTest {
         TableDefinition table = fgacTable();
         table.setKeySchema(List.of(new KeySchemaElement("PK", "HASH"), new KeySchemaElement("SK", "RANGE")));
         when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(table));
-        Map<String, List<String>> legacy = resolver.resolve("dynamodb", "dynamodb:Query", request);
-        assertEquals(List.of("USER_bob"), legacy.get("dynamodb:LeadingKeys"));
-        assertEquals(Set.of("PK", "SK", "secret"), new HashSet<>(legacy.get("dynamodb:Attributes")));
-        assertEquals(List.of("COUNT"), legacy.get("dynamodb:Select"));
+        assertNull(resolver.resolve("dynamodb", "dynamodb:Query", request));
         when(request.getHeaderString("X-Amz-Target")).thenReturn("DynamoDB_20120810.Query");
         Map<String, List<String>> modern = resolver.resolve("dynamodb", "dynamodb:Query", request);
         assertEquals(List.of("USER_alice"), modern.get("dynamodb:LeadingKeys"));
         assertEquals(List.of("SPECIFIC_ATTRIBUTES"), modern.get("dynamodb:Select"));
     }
 
+    /** Each table of a 2011-12-05 batch gives none of DynamoDB's keys either. */
     @Test
-    void legacyBatchDeleteCannotHidePartitionOrAttributeNames() {
+    void aLegacyBatchDeleteGivesNoKeys() {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"RequestItems":{"FgacTable":[{"DeleteRequest":{"Key":{
@@ -2959,8 +2961,7 @@ class IamConditionContextResolverTest {
         table.setKeySchema(List.of(new KeySchemaElement("PK", "HASH"), new KeySchemaElement("SK", "RANGE")));
         when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(table));
         Map<String, List<String>> conditions = resolver.resolve("dynamodb", "dynamodb:BatchWriteItem", request);
-        assertEquals(List.of("USER_bob"), conditions.get("dynamodb:LeadingKeys"));
-        assertEquals(Set.of("PK", "SK"), new HashSet<>(conditions.get("dynamodb:Attributes")));
+        assertTrue(conditions == null || conditions.isEmpty(), String.valueOf(conditions));
     }
 
     @Test

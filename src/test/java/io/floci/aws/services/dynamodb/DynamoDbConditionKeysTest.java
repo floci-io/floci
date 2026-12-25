@@ -94,19 +94,6 @@ class DynamoDbConditionKeysTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "{} | ALL_ATTRIBUTES",
-            "{\"Count\":false} | ALL_ATTRIBUTES",
-            "{\"AttributesToGet\":[\"PK\"]} | SPECIFIC_ATTRIBUTES",
-            "{\"Count\":true} | COUNT",
-            "{\"Count\":true,\"AttributesToGet\":[\"PK\"]} | COUNT",
-            "{\"Select\":\"COUNT\",\"ProjectionExpression\":\"PK\",\"IndexName\":\"ignored\"} | ALL_ATTRIBUTES"
-    })
-    void legacySelectionUsesOnlyMembersForwardedByTheAdapter(String body, String expected) {
-        assertEquals(expected, DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(body), table).select());
-    }
-
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {
             "Query | {\"ProjectionExpression\":\"\"} | ALL_ATTRIBUTES",
             "Scan | {\"ProjectionExpression\":\"   \"} | ALL_ATTRIBUTES",
             "Query | {\"AttributesToGet\":[]} | ALL_ATTRIBUTES",
@@ -121,17 +108,6 @@ class DynamoDbConditionKeysTest {
     })
     void emptyProjectionMembersRetainTheDefaultSelection(String action, String body, String expected) {
         assertEquals(expected, DynamoDbConditionKeys.extract("dynamodb:" + action, json(body), table).select());
-    }
-
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {
-            "{\"AttributesToGet\":[]} | ALL_ATTRIBUTES",
-            "{\"AttributesToGet\":null} | ALL_ATTRIBUTES",
-            "{\"AttributesToGet\":[\"PK\"]} | SPECIFIC_ATTRIBUTES",
-            "{\"Count\":true,\"AttributesToGet\":[]} | COUNT"
-    })
-    void legacyEmptyProjectionDoesNotClaimSpecificAttributes(String body, String expected) {
-        assertEquals(expected, DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(body), table).select());
     }
 
     @BeforeEach
@@ -151,33 +127,14 @@ class DynamoDbConditionKeysTest {
         }
     }
 
-    @Test
-    void legacyPartitionValuesRemainExplicitWhenTableMetadataIsUnavailable() {
-        DynamoDbConditionKeys.Result query = DynamoDbConditionKeys.extractLegacy("dynamodb:Query",
-                json("{\"TableName\":\"missing\",\"HashKeyValue\":{\"S\":\"USER_bob\"}}"), null);
-        assertEquals(List.of("USER_bob"), query.leadingKeys());
-        assertTrue(query.attributes().isEmpty());
-        DynamoDbConditionKeys.Result deletes = DynamoDbConditionKeys.extractLegacy("dynamodb:BatchWriteItem",
-                json("""
-                        {"RequestItems":{"missing":[{"DeleteRequest":{"Key":{
-                          "HashKeyElement":{"S":"USER_bob"},"RangeKeyElement":{"S":"profile"}}}}]}}
-                        """), null);
-        assertEquals(List.of("USER_bob"), deletes.leadingKeys());
-        assertTrue(deletes.attributes().isEmpty());
-    }
-
     /**
-     * A 2011-12-05 request has no {@code ReturnConsumedCapacity}: one sending it gives no
-     * {@code dynamodb:ReturnConsumedCapacity}, while the same 2012-08-10 request gives it.
+     * A 2011-12-05 request gives no keys: no generated table reads its members, so a policy's {@code Null} guard holds
+     * it out where a 2012-08-10 request carrying the same members is read.
      */
     @Test
-    void aLegacyRequestGivesNoRequestValues() {
-        String query = "{\"TableName\":\"missing\",\"HashKeyValue\":{\"S\":\"USER_bob\"},"
-                + "\"ReturnConsumedCapacity\":\"INDEXES\"}";
-        assertTrue(DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(query), null).requestValues().isEmpty());
-        assertFalse(DynamoDbConditionKeys.extractLegacy("dynamodb:BatchWriteItem",
-                json("{\"RequestItems\":{},\"ReturnConsumedCapacity\":\"INDEXES\"}"), null).conditionKeys()
-                .containsKey("dynamodb:ReturnConsumedCapacity"));
+    void aLegacyRequestGivesNoKeys() {
+        assertTrue(DynamoDbConditionKeys.legacy().conditionKeys().isEmpty());
+        String query = "{\"TableName\":\"missing\",\"ReturnConsumedCapacity\":\"INDEXES\"}";
         assertEquals(List.of("INDEXES"), DynamoDbConditionKeys.extract("dynamodb:Query", json(query), null)
                 .conditionKeys().get("dynamodb:ReturnConsumedCapacity"));
     }
