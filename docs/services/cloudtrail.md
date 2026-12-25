@@ -110,6 +110,12 @@ A request IAM enforcement refuses names the same caller in its `errorMessage`.
 
 `DescribeTrails` with no `trailNameList` returns the trails of the caller's Region and, as shadow trails, the multi-Region trails created in another Region. With `includeShadowTrails` set to false it returns only the trails whose home Region is the caller's, as on AWS, so a walk over every Region sees each trail once. A trail named by ARN is returned whatever the flag. Floci does not replicate organization trails into member accounts, so there are no organization shadow trails.
 
+## Recursive logging
+
+`CreateTrail` and `UpdateTrail` accept `RecursiveLogging`, which defaults to `true`, and `CreateTrail`,
+`UpdateTrail` and `DescribeTrails` report it. A trail with `RecursiveLogging` set to `false` leaves out the S3
+`PutObject` data events of CloudTrail's own log file deliveries, as AWS does; every other event reaches it as before.
+
 ## Encryption and CloudWatch Logs settings
 
 `CreateTrail` and `UpdateTrail` record `KmsKeyId`, `CloudWatchLogsLogGroupArn` and `CloudWatchLogsRoleArn`, and `DescribeTrails` returns them, so a Terraform `aws_cloudtrail` with encryption or log delivery reads back what it declared. `UpdateTrail` with an empty value clears one, as on AWS. A log group without a role is refused with `InvalidCloudWatchLogsRoleArnException`, and a role without a log group with `InvalidCloudWatchLogsLogGroupArnException`. The settings are recorded only: log files are not encrypted, events are not delivered to the log group, and `KmsKeyId` is stored as sent (an alias is not resolved to the key ARN, and an unknown key is not refused).
@@ -277,6 +283,31 @@ one STS ran, one STS refused, and, with `floci.services.iam.enforcement-enabled`
   event, an STS call also reaches the account's event history, whether or not a trail records it.
 - Not recorded yet: a refused or invalid `AssumeRoleWithSAML` or `AssumeRoleWithWebIdentity`, a successful
   `GetWebIdentityToken` (its refusals are recorded), and `GetDelegatedAccessToken`.
+
+## CloudTrail API Coverage
+
+CloudTrail's own calls are management events like any other service's: `CreateTrail`, `UpdateTrail`, `DeleteTrail`,
+`StartLogging`, `StopLogging`, `PutEventSelectors` and the rest reach the trails that select them.
+
+- `eventSource` is `cloudtrail.amazonaws.com` and `awsRegion` the request's Region.
+- `requestParameters` holds the request's members with a lower first letter (`{"name": "myTrail"}`,
+  `{"trailName": ..., "eventSelectors": [...]}`), as the guide's
+  [`StartLogging` event](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-events.html) shows.
+- `readOnly` is `true` for `Describe*`, `Get*`, `List*` and `Lookup*`, whose `responseElements` is `null`. A call that
+  answers nothing (`StartLogging`, `StopLogging`, `DeleteTrail`) has `"responseElements": null`; one that answers the
+  trail or its selectors (`CreateTrail`, `UpdateTrail`, `PutEventSelectors`) records that answer the same way.
+- A failed call carries CloudTrail's error code and message (`TrailNotFoundException`), its `requestParameters`, and
+  `"responseElements": null`, as the guide's
+  [failed `UpdateTrail`](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-examples.html)
+  shows. A call IAM enforcement refuses is recorded as `AccessDenied` with `"requestParameters": null`.
+- A trail receives a CloudTrail call when its logging had started before the call and had not stopped before it: a
+  `StopLogging` reaches the trail it stops, as on AWS, while the `CreateTrail` and the `StartLogging` that start a
+  trail do not reach it. `StartLogging`, `StopLogging` and `DeleteTrail` carry the trail in `resources`
+  (`AWS::CloudTrail::Trail`, its ARN and account). Events that occurred before the stop are delivered after it, and
+  calls made while a trail is stopped are never delivered to it. A deleted trail receives neither its `DeleteTrail`
+  nor any later event, and the events it had not delivered yet are lost.
+- `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`. Like every management
+  event, a CloudTrail call also reaches the account's event history, whether or not a trail records it.
 
 ## Management Write Coverage
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudtrail;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonNumberCoercion;
 import io.floci.aws.core.common.PaginatedResult;
@@ -36,11 +37,28 @@ public class CloudTrailJsonHandler {
 
     private final CloudTrailService service;
     private final ObjectMapper mapper;
+    private final CloudTrailApiEvents events;
 
     @Inject
-    public CloudTrailJsonHandler(CloudTrailService service, ObjectMapper mapper) {
+    public CloudTrailJsonHandler(CloudTrailService service, ObjectMapper mapper, CloudTrailApiEvents events) {
         this.service = service;
         this.mapper = mapper;
+        this.events = events;
+    }
+
+    /** Runs the call and records it in the trails that select it, as answered or as failed. */
+    public Response handle(String action, JsonNode request, String region, String authorization) throws Exception {
+        long occurredAt = System.currentTimeMillis();
+        Response response;
+        try {
+            response = handle(action, request, region);
+        } catch (AwsException e) {
+            events.record(action, request, region, authorization, occurredAt, null, e.getErrorCode(),
+                    e.getMessage());
+            throw e;
+        }
+        events.record(action, request, region, authorization, occurredAt, response, null, null);
+        return response;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -81,7 +99,7 @@ public class CloudTrailJsonHandler {
         Trail trail = service.createTrail(region, name, s3BucketName, s3KeyPrefix, snsTopicArn,
                 includeGlobal, isMultiRegion, enableLogFileValidation, isOrganizationTrail, tags,
                 textOrNull(req, "KmsKeyId"), textOrNull(req, "CloudWatchLogsLogGroupArn"),
-                textOrNull(req, "CloudWatchLogsRoleArn"));
+                textOrNull(req, "CloudWatchLogsRoleArn"), recursiveLogging(req));
 
         ObjectNode resp = mapper.createObjectNode();
         resp.put("Name", trail.name());
@@ -96,6 +114,7 @@ public class CloudTrailJsonHandler {
         resp.put("TrailARN", trail.trailArn());
         resp.put("LogFileValidationEnabled", trail.logFileValidationEnabled());
         resp.put("IsOrganizationTrail", trail.isOrganizationTrail());
+        resp.put("RecursiveLogging", trail.recursiveLogging());
         putIfSet(resp, "KmsKeyId", trail.kmsKeyId());
         putIfSet(resp, "CloudWatchLogsLogGroupArn", trail.cloudWatchLogsLogGroupArn());
         putIfSet(resp, "CloudWatchLogsRoleArn", trail.cloudWatchLogsRoleArn());
@@ -106,6 +125,15 @@ public class CloudTrailJsonHandler {
         String name = JsonNodes.asText(req.path("Name"), null);
         service.deleteTrail(region, name);
         return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    /**
+     * RecursiveLogging when the request sets it, read before the trail is stored: a value that names no boolean is
+     * refused as AWS's JSON deserializers refuse one, with a {@code SerializationException}.
+     */
+    private static Boolean recursiveLogging(JsonNode req) {
+        return req.hasNonNull("RecursiveLogging") ? JsonBooleanCoercion.fromJson(req.get("RecursiveLogging"),
+                "NUMBER_VALUE can not be converted to a Boolean") : null;
     }
 
     /** The member's text when present (an empty string included: UpdateTrail uses it to clear a setting). */
@@ -137,7 +165,7 @@ public class CloudTrailJsonHandler {
         Trail trail = service.updateTrail(region, name, s3BucketName, s3KeyPrefix, snsTopicName,
                 includeGlobal, isMultiRegion, enableLogFileValidation, isOrganizationTrail,
                 textOrNull(req, "KmsKeyId"), textOrNull(req, "CloudWatchLogsLogGroupArn"),
-                textOrNull(req, "CloudWatchLogsRoleArn"));
+                textOrNull(req, "CloudWatchLogsRoleArn"), recursiveLogging(req));
 
         ObjectNode resp = mapper.createObjectNode();
         resp.put("Name", trail.name());
@@ -152,6 +180,7 @@ public class CloudTrailJsonHandler {
         resp.put("TrailARN", trail.trailArn());
         resp.put("LogFileValidationEnabled", trail.logFileValidationEnabled());
         resp.put("IsOrganizationTrail", trail.isOrganizationTrail());
+        resp.put("RecursiveLogging", trail.recursiveLogging());
         putIfSet(resp, "KmsKeyId", trail.kmsKeyId());
         putIfSet(resp, "CloudWatchLogsLogGroupArn", trail.cloudWatchLogsLogGroupArn());
         putIfSet(resp, "CloudWatchLogsRoleArn", trail.cloudWatchLogsRoleArn());

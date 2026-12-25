@@ -63,6 +63,23 @@ class CloudTrailManagementEventTest {
         assertTrue(service.emitManagementEvent(event(REGION)).isEmpty());
     }
 
+    @Test
+    void aStoppedTrailReceivesTheCallsThatOccurredWhileItWasLogging() {
+        trail(false);
+        service.startLogging(REGION, "management-trail");
+        long started = service.getTrailStatus(REGION, "management-trail").startLoggingTime();
+        // The stop falls in a later millisecond than the start, so a call can occur between them.
+        while (System.currentTimeMillis() <= started) {
+            Thread.onSpinWait();
+        }
+        service.stopLogging(REGION, "management-trail");
+        CloudTrailService.TrailStatus status = service.getTrailStatus(REGION, "management-trail");
+
+        assertTrue(service.emitManagementEvent(event(REGION), status.startLoggingTime()).isEmpty());
+        assertTrue(service.emitManagementEvent(event(REGION), status.stopLoggingTime()).isPresent());
+        assertTrue(service.emitManagementEvent(event(REGION), status.stopLoggingTime() + 1).isEmpty());
+    }
+
     @ParameterizedTest
     @CsvSource({"All,true,true", "WriteOnly,true,true", "ReadOnly,true,false", "All,false,false"})
     void basicSelectorsRespectManagementAndWriteFilters(String mode, boolean management, boolean expected) {

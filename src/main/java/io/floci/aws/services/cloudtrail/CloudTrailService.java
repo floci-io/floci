@@ -134,6 +134,21 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                              boolean isMultiRegionTrail, boolean enableLogFileValidation,
                              boolean isOrganizationTrail, Map<String, String> tags, String kmsKeyId,
                              String cloudWatchLogsLogGroupArn, String cloudWatchLogsRoleArn) {
+        return createTrail(region, name, s3BucketName, s3KeyPrefix, snsTopicArn, includeGlobalServiceEvents,
+                isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail, tags, kmsKeyId,
+                cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn, null);
+    }
+
+    /**
+     * @param recursiveLogging whether the trail records CloudTrail's own log file deliveries; null for the default,
+     *                         true
+     */
+    public Trail createTrail(String region, String name, String s3BucketName, String s3KeyPrefix,
+                             String snsTopicArn, boolean includeGlobalServiceEvents,
+                             boolean isMultiRegionTrail, boolean enableLogFileValidation,
+                             boolean isOrganizationTrail, Map<String, String> tags, String kmsKeyId,
+                             String cloudWatchLogsLogGroupArn, String cloudWatchLogsRoleArn,
+                             Boolean recursiveLogging) {
         validateTrailName(name);
         validateCloudWatchLogs(cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
         if (s3BucketName == null || s3BucketName.isEmpty()) {
@@ -156,7 +171,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 name, arn, s3BucketName, s3KeyPrefix, snsTopicArn,
                 includeGlobalServiceEvents, isMultiRegionTrail, region,
                 enableLogFileValidation, false, false, isOrganizationTrail,
-                blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn));
+                blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn),
+                recursiveLogging);
         store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null,
                 initialTags, null, null));
         return trail;
@@ -197,19 +213,30 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 null, null, null);
     }
 
-    /**
-     * A null KMS or CloudWatch Logs argument leaves the setting as it is; an empty one removes it,
-     * as UpdateTrail does on AWS.
-     */
     public Trail updateTrail(String region, String trailNameOrArn,
                              String s3BucketName, String s3KeyPrefix, String snsTopicArn,
                              Boolean includeGlobalServiceEvents, Boolean isMultiRegionTrail,
                              Boolean enableLogFileValidation, Boolean isOrganizationTrail,
                              String kmsKeyId, String cloudWatchLogsLogGroupArn, String cloudWatchLogsRoleArn) {
+        return updateTrail(region, trailNameOrArn, s3BucketName, s3KeyPrefix, snsTopicArn, includeGlobalServiceEvents,
+                isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail, kmsKeyId, cloudWatchLogsLogGroupArn,
+                cloudWatchLogsRoleArn, null);
+    }
+
+    /**
+     * A null KMS or CloudWatch Logs argument leaves the setting as it is; an empty one removes it,
+     * as UpdateTrail does on AWS. A null {@code recursiveLogging} leaves it as it is too.
+     */
+    public Trail updateTrail(String region, String trailNameOrArn,
+                             String s3BucketName, String s3KeyPrefix, String snsTopicArn,
+                             Boolean includeGlobalServiceEvents, Boolean isMultiRegionTrail,
+                             Boolean enableLogFileValidation, Boolean isOrganizationTrail,
+                             String kmsKeyId, String cloudWatchLogsLogGroupArn, String cloudWatchLogsRoleArn,
+                             Boolean recursiveLogging) {
         return rewriteTrail(region, trailNameOrArn, existing -> {
             Trail updated = withSettings(existing, false, s3KeyPrefix, s3BucketName, snsTopicArn,
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
-                    kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
+                    kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn, recursiveLogging);
             validateCloudWatchLogs(updated.cloudWatchLogsLogGroupArn(), updated.cloudWatchLogsRoleArn());
             return updated;
         });
@@ -221,7 +248,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      */
     public Trail replaceTrailS3KeyPrefix(String region, String trailNameOrArn, String s3KeyPrefix) {
         return rewriteTrail(region, trailNameOrArn, existing -> withSettings(existing, true, s3KeyPrefix,
-                null, null, null, null, null, null, null, null, null));
+                null, null, null, null, null, null, null, null, null, null));
     }
 
     /** Reads the stored trail under its lock, stores what {@code change} returns for it, and returns that. */
@@ -229,8 +256,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         Trail resolved = findTrailOrThrow(region, trailNameOrArn);
         String key = regionKey(resolved.homeRegion(), resolved.name());
         return withTrailLock(key, () -> {
-            CloudTrailEntry entry = store.get(key).orElseThrow(() -> new AwsException(
-                    "TrailNotFoundException", "Unknown trail: " + trailNameOrArn, 400));
+            CloudTrailEntry entry = store.get(key).orElseThrow(() -> trailNotFound(region, trailNameOrArn));
             Trail updated = change.apply(entry.trail());
             store.put(key, entry.withTrail(updated));
             return updated;
@@ -246,7 +272,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                                       Boolean includeGlobalServiceEvents, Boolean isMultiRegionTrail,
                                       Boolean enableLogFileValidation, Boolean isOrganizationTrail,
                                       String kmsKeyId, String cloudWatchLogsLogGroupArn,
-                                      String cloudWatchLogsRoleArn) {
+                                      String cloudWatchLogsRoleArn, Boolean recursiveLogging) {
         return new Trail(
                 existing.name(),
                 existing.trailArn(),
@@ -263,7 +289,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 kmsKeyId != null ? blankToNull(kmsKeyId) : existing.kmsKeyId(),
                 cloudWatchLogsLogGroupArn != null
                         ? blankToNull(cloudWatchLogsLogGroupArn) : existing.cloudWatchLogsLogGroupArn(),
-                cloudWatchLogsRoleArn != null ? blankToNull(cloudWatchLogsRoleArn) : existing.cloudWatchLogsRoleArn());
+                cloudWatchLogsRoleArn != null ? blankToNull(cloudWatchLogsRoleArn) : existing.cloudWatchLogsRoleArn(),
+                recursiveLogging != null ? recursiveLogging : existing.recursiveLogging());
     }
 
     public List<Trail> describeTrails(String region, List<String> trailNameOrArnList) {
@@ -562,7 +589,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * a logging trail also selects it.
      */
     public Optional<ObjectNode> emitManagementEvent(ManagementEventInput in) {
-        return emitManagementEvent(in, Instant.now(), null);
+        return emitManagementEvent(in, Instant.now(), null, null);
+    }
+
+    /**
+     * Records a call that occurred at {@code occurredAt} (epoch milliseconds), before it changed
+     * the trails: a trail receives it when its logging had started before the call and had not
+     * stopped before it, so a {@code StopLogging} reaches the trail it stops and a
+     * {@code StartLogging} not the trail it starts. "After you turn off logging for a trail, the
+     * trail can still receive events that occurred before logging was turned off"
+     * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-turning-off-logging.html).
+     */
+    public Optional<ObjectNode> emitManagementEvent(ManagementEventInput in, Long occurredAt) {
+        return emitManagementEvent(in, Instant.now(), null, occurredAt);
     }
 
     /**
@@ -578,9 +617,9 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         Instant eventTime = Instant.now();
         String sharedEventId = UUID.randomUUID().toString();
         String requestId = in.requestId() != null ? in.requestId() : AwsRequestIds.current();
-        emitManagementEvent(withIdentity(in, in.userIdentity(), requestId), eventTime, sharedEventId);
+        emitManagementEvent(withIdentity(in, in.userIdentity(), requestId), eventTime, sharedEventId, null);
         RequestScopes.runAs(otherAccount, () ->
-                emitManagementEvent(withIdentity(in, otherIdentity, requestId), eventTime, sharedEventId));
+                emitManagementEvent(withIdentity(in, otherIdentity, requestId), eventTime, sharedEventId, null));
     }
 
     private static ManagementEventInput withIdentity(ManagementEventInput in, ObjectNode userIdentity,
@@ -592,7 +631,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     private Optional<ObjectNode> emitManagementEvent(ManagementEventInput in, Instant eventTime,
-                                                     String sharedEventId) {
+                                                     String sharedEventId, Long occurredAt) {
         try {
             String region = in.region() != null ? in.region() : regionResolver.getDefaultRegion();
             ObjectNode record = mapper.createObjectNode();
@@ -637,9 +676,11 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 record.set("resources", in.resources().deepCopy());
             }
             eventHistory.record(regionResolver.getAccountId(), region, eventTime, record);
-            List<MatchedTrail> matched = trailsMatching(region, entry ->
-                    (!in.globalService() || entry.trail().includeGlobalServiceEvents())
-                            && matchesManagementEvent(entry, record));
+            Predicate<CloudTrailEntry> selects = entry -> (!in.globalService() || entry.trail().includeGlobalServiceEvents())
+                    && matchesManagementEvent(entry, record);
+            List<MatchedTrail> matched = occurredAt == null
+                    ? trailsMatching(region, selects)
+                    : trailsMatching(region, selects, occurredAt);
             if (matched.isEmpty()) {
                 return Optional.empty();
             }
@@ -949,8 +990,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
     // --- Helpers ---
 
+    /**
+     * The trails that select an S3 data event. A trail with RecursiveLogging false leaves out CloudTrail's own log file
+     * deliveries: "CloudTrail filters out events where userIdentity.invokedBy is cloudtrail.amazonaws.com and the
+     * eventSource and eventName match ... eventSource is s3.amazonaws.com and eventName is PutObject"
+     * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-trail-recursive-logging.html).
+     */
     private List<MatchedTrail> trailsMatching(String region, S3EventInput in) {
         return trailsMatching(region, entry -> {
+            if (in.cloudTrailDelivery() && !entry.trail().recursiveLogging()) {
+                return false;
+            }
             List<AdvancedEventSelector> advanced = entry.advancedSelectors();
             return advanced != null && !advanced.isEmpty()
                     ? matchesAnyAdvancedSelector(advanced, in)
@@ -959,6 +1009,11 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     private List<MatchedTrail> trailsMatching(String region, Predicate<CloudTrailEntry> matches) {
+        return trailsMatching(region, matches, null);
+    }
+
+    /** The trails that select an event, among those logging when it occurred, or now when that is null. */
+    private List<MatchedTrail> trailsMatching(String region, Predicate<CloudTrailEntry> matches, Long occurredAt) {
         List<MatchedTrail> result = new ArrayList<>();
         for (String k : store.keys()) {
             String trailRegion = regionFromKey(k);
@@ -974,7 +1029,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             if (!regionResolver.partitionForRegion(region).equals(regionResolver.partitionForRegion(trail.homeRegion()))) {
                 continue;
             }
-            if (!entry.logging()) {
+            if (occurredAt == null ? !entry.logging() : !loggingWhen(entry, occurredAt)) {
                 continue;
             }
             if (matches.test(entry)) {
@@ -982,6 +1037,18 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             }
         }
         return result;
+    }
+
+    /**
+     * Whether the trail records a call to CloudTrail that occurred at {@code occurredAt} (epoch milliseconds),
+     * before the call changed the trail: its logging had started before the call and had not stopped before it.
+     * So a {@code StopLogging} reaches the trail it stops, and a {@code StartLogging} not the trail it starts.
+     */
+    private static boolean loggingWhen(CloudTrailEntry entry, long occurredAt) {
+        if (entry.startLoggingTime() == null || entry.startLoggingTime() >= occurredAt) {
+            return false;
+        }
+        return entry.logging() || entry.stopLoggingTime() != null && occurredAt <= entry.stopLoggingTime();
     }
 
     private boolean matchesManagementEvent(CloudTrailEntry entry, ObjectNode record) {
@@ -1452,11 +1519,27 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 .orElse(null);
     }
 
+    /**
+     * CloudTrail names the trail by its ARN and the caller by its account: "Unknown trail:
+     * arn:aws:cloudtrail:us-east-1:111122223333:trail/myTrail2 for the user: 111122223333"
+     * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-examples.html).
+     */
+    private AwsException trailNotFound(String region, String nameOrArn) {
+        return new AwsException("TrailNotFoundException", "Unknown trail: " + trailArn(region, nameOrArn)
+                + " for the user: " + regionResolver.getAccountId(), 400);
+    }
+
+    /** The ARN of the trail {@code nameOrArn} names: itself when it is one, else the caller's trail of that name. */
+    String trailArn(String region, String nameOrArn) {
+        return AwsArnUtils.isArn(nameOrArn) ? nameOrArn
+                : AwsArnUtils.Arn.of("cloudtrail", region, regionResolver.getAccountId(), TRAIL_RESOURCE + nameOrArn)
+                        .toString();
+    }
+
     private Trail findTrailOrThrow(String region, String nameOrArn) {
         Trail t = findTrail(region, nameOrArn);
         if (t == null) {
-            throw new AwsException("TrailNotFoundException",
-                    "Unknown trail: " + nameOrArn, 400);
+            throw trailNotFound(region, nameOrArn);
         }
         return t;
     }
@@ -1524,7 +1607,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             Map<String, String> queryParameters,
             ObjectNode requestHeaders,
             ObjectNode objectRetentionInfo,
-            ObjectNode responseElements) {
+            ObjectNode responseElements,
+            boolean cloudTrailDelivery) {
 
         public S3EventInput {
             queryParameters = queryParameters == null ? Map.of() : Map.copyOf(queryParameters);
@@ -1549,6 +1633,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             private ObjectNode requestHeaders;
             private ObjectNode objectRetentionInfo;
             private ObjectNode responseElements;
+            private boolean cloudTrailDelivery;
 
             public Builder region(String v) { this.region = v; return this; }
             public Builder eventName(String v) { this.eventName = v; return this; }
@@ -1570,12 +1655,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public Builder objectRetentionInfo(ObjectNode v) { this.objectRetentionInfo = v; return this; }
             /** What S3 answered that the record carries in {@code responseElements}; null for none. */
             public Builder responseElements(ObjectNode v) { this.responseElements = v; return this; }
+            /** Whether CloudTrail itself made the call, delivering a log file, which RecursiveLogging decides on. */
+            public Builder cloudTrailDelivery(boolean v) { this.cloudTrailDelivery = v; return this; }
 
             public S3EventInput build() {
                 return new S3EventInput(region, eventName, bucketName, key, accessKeyId,
                         sourceIp, userAgent, bytesIn, bytesOut,
                         errorCode, errorMessage, eventTimeMillis, queryParameters, requestHeaders,
-                        objectRetentionInfo, responseElements);
+                        objectRetentionInfo, responseElements, cloudTrailDelivery);
             }
         }
     }
