@@ -173,7 +173,7 @@ class S3AccessPointServiceTest {
         String publicPolicy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
-                   "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/pub-ap/object/*"}]}""";
+                   "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/%s/object/*"}]}""";
         String restrictedPolicy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"s3:GetObject",
@@ -182,7 +182,7 @@ class S3AccessPointServiceTest {
         // Default PAB blocks public policies
         service.create("priv-ap", "my-bucket", ACCOUNT, null, null, null);
         AwsException blocked = assertThrows(AwsException.class,
-                () -> service.putPolicy("priv-ap", ACCOUNT, REGION, publicPolicy));
+                () -> service.putPolicy("priv-ap", ACCOUNT, REGION, publicPolicy.formatted("priv-ap")));
         assertEquals("AccessDenied", blocked.getErrorCode());
         assertEquals(403, blocked.getHttpStatus());
 
@@ -198,7 +198,7 @@ class S3AccessPointServiceTest {
                 + "<RestrictPublicBuckets>false</RestrictPublicBuckets>"
                 + "</PublicAccessBlockConfiguration>";
         service.create("pub-ap", "my-bucket", ACCOUNT, null, null, openPab);
-        service.putPolicy("pub-ap", ACCOUNT, REGION, publicPolicy);
+        service.putPolicy("pub-ap", ACCOUNT, REGION, publicPolicy.formatted("pub-ap"));
         assertTrue(service.isPolicyPublic("pub-ap", ACCOUNT, REGION));
 
         service.deletePolicy("pub-ap", ACCOUNT, REGION);
@@ -242,6 +242,47 @@ class S3AccessPointServiceTest {
                 .thenReturn(S3BlockPublicAccessSettings.NONE);
         service.putPolicy("open-ap", ACCOUNT, REGION, publicPolicy);
         assertTrue(service.isPolicyPublic("open-ap", ACCOUNT, REGION));
+    }
+
+    /**
+     * An access point policy is refused, as S3 Control answered, an action S3 does not list and a role that does not
+     * exist, and a resource of an access point's form that is not this access point's, the guide saying "S3 policy
+     * actions for bucket operations require you to use the access point ARN for the Resource element". A condition key
+     * S3 does not list, an action acting on none of the statement's resources, every resource and a bucket's are not
+     * refused, no answer to them having been recorded.
+     */
+    @Test
+    void putPolicyRefusesAnUnlistedActionAnotherAccessPointsResourceAndAMissingRole() {
+        service.create("named-ap", "my-bucket", ACCOUNT, null, null, null);
+        String own = "arn:aws:s3:us-east-1:000000000000:accesspoint/named-ap";
+        String role = "arn:aws:iam::000000000000:role/reader";
+        String statement = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"%s",
+                  "Resource":"%s"%s}]}""";
+        String root = "arn:aws:iam::000000000000:root";
+
+        for (String[] refused : new String[][] {
+                {statement.formatted(root, "s3:GetObjects", own + "/object/*", ""), "Policy has invalid action"},
+                {statement.formatted(root, "s3:GetObject", own.replace("named-ap", "other-ap") + "/object/*", ""),
+                        "Policy has invalid resource"},
+                {statement.formatted(role, "s3:GetObject", own + "/object/*", ""), "Invalid principal in policy"}}) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.putPolicy("named-ap", ACCOUNT, REGION, refused[0]));
+            assertEquals("MalformedPolicy", ex.getErrorCode());
+            assertEquals(refused[1], ex.getMessage());
+        }
+
+        when(s3Service.holdsPrincipal(role)).thenReturn(true);
+        String unlistedKey = ",\"Condition\":{\"StringEquals\":{\"s3:NoSuchKey\":\"x\"}}";
+        for (String accepted : new String[] {
+                statement.formatted(role, "s3:GetObject", own + "/object/*", ""),
+                statement.formatted(root, "s3:GetObject", own + "/object/*", unlistedKey),
+                statement.formatted(root, "s3:GetObject", own, ""),
+                statement.formatted(root, "s3:GetObject", "*", ""),
+                statement.formatted(root, "s3:GetObject", "arn:aws:s3:::my-bucket/*", "")}) {
+            service.putPolicy("named-ap", ACCOUNT, REGION, accepted);
+            assertEquals(accepted, service.getPolicy("named-ap", ACCOUNT, REGION));
+        }
     }
 
     @Test

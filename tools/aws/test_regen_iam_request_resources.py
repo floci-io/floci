@@ -2230,6 +2230,8 @@ def good_document() -> dict:
             "notCovered": {"later": "a later batch"},
             "otherNamespaces": ["other"], "arnFormats": {"svc": {"thing": FORMATS["thing"], "group": FORMATS["group"]}},
             "pathFormats": {},
+            "policyActions": {"svc": {"A": ["thing"], "B": ["group"], "C": []}},
+            "policyConditionKeys": {"svc": {"keys": ["svc:Mode"], "variable": [["svc:Tag/", ""]]}},
             "unqualified": {"svc": ["thing"]}, "mintedIds": {"svc": ["thing"]}, "mintedSuffixes": {},
             "forwardedActions": {},
             "operations": {
@@ -9076,3 +9078,53 @@ def test_a_record_forwarded_request_no_page_or_model_gives_whole_is_refused(monk
     with pytest.raises(ValueError, match=refusal):
         record_forwarded(monkeypatch, tmp_path, **changed)
 
+
+
+def test_the_policy_actions_are_each_action_of_a_namespace_read_with_the_types_it_acts_on():
+    documents = [{"Name": "svc", "Actions": [
+        {"Name": "Put", "Resources": [{"Name": "thing"}, {"Name": "group"}, {"Name": "thing"}]},
+        {"Name": "List"}, {"Name": "Get", "Resources": []}]},
+        {"Name": "other", "Actions": [{"Name": "Skipped"}]}]
+    assert r.policy_actions(documents, {"svc"}) == {"svc": {"Get": [], "List": [], "Put": ["group", "thing"]}}
+
+
+def test_the_policy_condition_keys_hold_a_placeholder_as_the_parts_of_the_name_around_it():
+    documents = [{"Name": "svc", "ConditionKeys": [
+        {"Name": "svc:Mode"}, {"Name": "aws:ResourceTag/${TagKey}"}, {"Name": "svc:ExistingTag/<key>"},
+        {"Name": "svc:env.vars/${name}.value"}, {"Name": "agent.${Domain}.example:sub"}]},
+        {"Name": "other", "ConditionKeys": [{"Name": "other:Skipped"}]}]
+    assert r.policy_condition_keys(documents, {"svc"}) == {"svc": {
+        "keys": ["svc:Mode"],
+        "variable": [["agent.", ".example:sub"], ["aws:ResourceTag/", ""], ["svc:ExistingTag/", ""],
+                     ["svc:env.vars/", ".value"]]}}
+    for spelled in ("svc:Tag/{key}", "svc:Tag/$key", "svc:Tag/<key"):
+        with pytest.raises(ValueError, match="another spelling"):
+            r.policy_condition_keys([{"Name": "svc", "ConditionKeys": [{"Name": spelled}]}], {"svc"})
+
+
+def test_the_policy_tables_are_refused_unless_each_namespace_has_its_sorted_actions_and_keys():
+    document = good_document()
+    assert r._policy_tables_problems(document, document["arnFormats"]) == []
+    for broken in (
+            {"policyActions": {}},
+            {"policyActions": {"svc": {"B": ["group"], "A": ["thing"]}}},
+            {"policyActions": {"svc": {"A": ["unknown"]}}},
+            {"policyActions": {"svc": {"A": ["thing", "group"]}}},
+            {"policyActions": {"svc": {"svc:A": []}}},
+            {"policyConditionKeys": {"svc": {"keys": ["svc:Tag/${TagKey}"], "variable": []}}},
+            {"policyConditionKeys": {"svc": {"keys": ["Mode"], "variable": []}}},
+            {"policyConditionKeys": {"svc": {"keys": ["svc:b", "svc:a"], "variable": []}}},
+            {"policyConditionKeys": {"svc": {"keys": [], "variable": [["svc:Tag/"]]}}},
+            {"policyConditionKeys": {"svc": {"keys": [], "variable": [["svc:Tag/<key>", ""]]}}},
+            {"policyConditionKeys": {"svc": {"keys": []}}},
+            {"policyConditionKeys": {}}):
+        assert r._policy_tables_problems({**document, **broken}, document["arnFormats"]), broken
+
+
+def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["policyActions"]["s3"]["GetObject"] == ["accesspointobject", "object"]
+    assert table["policyActions"]["s3"]["ListBucket"] == ["accesspoint", "bucket"]
+    assert table["policyActions"]["s3"]["ListAllMyBuckets"] == []
+    assert "s3:prefix" in table["policyConditionKeys"]["s3"]["keys"]
+    assert ["s3:ExistingObjectTag/", ""] in table["policyConditionKeys"]["s3"]["variable"]

@@ -1110,6 +1110,9 @@ RESOURCE_TAG_KEY_RE = re.compile(r"(?P<prefix>[a-z0-9-]+:(?i:ResourceTag)/)(?:\$
 # A tag condition key, its placeholder for the tag's key written as the variable `${TagKey}` or as `tag-key`, by the
 # start of its name.
 TAG_KEY_PREFIX_RE = re.compile(r"(?P<prefix>.+/)(?:\$\{TagKey}|tag-key)")
+# A placeholder in a condition key's name for a part the policy names, the reference writing it as a variable
+# (`aws:ResourceTag/${TagKey}`) or in angle brackets (`s3:ExistingObjectTag/<key>`).
+POLICY_KEY_PLACEHOLDER_RE = re.compile(r"\$\{[A-Za-z]+}|<[A-Za-z-]+>")
 # A type's id with the example botocore documents it by: "the instance ID (for example, i-0123456789abcdef0)".
 ID_EXAMPLE_RE = re.compile(r"\b([a-z][a-z ]*?) ID \(for example, ([a-z0-9]+-)[0-9a-f]{8,}\)")
 # An id one of botocore's request or response examples gives a member: "GroupId": "sg-903004f8".
@@ -1968,6 +1971,41 @@ def sample_fill(models: dict[str, dict], operation: str, kind: str, spec: dict, 
 def _shape_name(kind: str) -> str:
     """The botocore shape a resource type of the reference names: `network-interface` is `NetworkInterface`."""
     return "".join(part[:1].upper() + part[1:] for part in kind.split("-"))
+
+
+def policy_actions(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, list[str]]]:
+    """For each namespace the file reads, each action the Service Reference lists, with the resource types it acts on:
+    what a resource policy of the namespace may name as an action and what each acts on. S3 refuses a bucket policy
+    naming an action it does not define ("Policy has invalid action") and one whose action acts on no resource of its
+    statement ("Action does not apply to any resource(s) in statement"), as PutBucketPolicy answered on AWS."""
+    return {document["Name"]: {action["Name"]: sorted({resource["Name"] for resource in action.get("Resources") or []})
+                               for action in sorted(document.get("Actions", []), key=lambda action: action["Name"])}
+            for document in sorted(documents, key=lambda document: document["Name"]) if document["Name"] in namespaces}
+
+
+def policy_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, list]]:
+    """For each namespace the file reads, the condition keys the Service Reference lists for it: by name (`keys`), and,
+    for one whose name holds a placeholder for a part the policy names (`s3:ExistingObjectTag/<key>`,
+    `codebuild:environment.environmentVariables/${name}.value`), as the parts of its name around its placeholders, each
+    placeholder standing for any nonempty text (`variable`: `["s3:ExistingObjectTag/", ""]`). S3 refuses a
+    bucket policy comparing an s3: key it does not define ("Policy has an invalid condition key"), as PutBucketPolicy
+    answered on AWS. A key whose name, its placeholders aside, still holds a placeholder's brackets fails the
+    generation, its placeholder being one of another spelling."""
+    found = {}
+    for document in sorted(documents, key=lambda document: document["Name"]):
+        if document["Name"] not in namespaces:
+            continue
+        keys, variable = set(), set()
+        for key in document.get("ConditionKeys", []):
+            if re.search(r"[$<>{}]", POLICY_KEY_PLACEHOLDER_RE.sub("", key["Name"])):
+                raise ValueError(f"the Service Reference lists {key['Name']} for {document['Name']}, a condition key "
+                                 f"with a placeholder of another spelling")
+            if POLICY_KEY_PLACEHOLDER_RE.search(key["Name"]):
+                variable.add(tuple(POLICY_KEY_PLACEHOLDER_RE.split(key["Name"])))
+            else:
+                keys.add(key["Name"])
+        found[document["Name"]] = {"keys": sorted(keys), "variable": [list(parts) for parts in sorted(variable)]}
+    return found
 
 
 def arn_formats(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, str]]:
@@ -10012,6 +10050,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                   if namespace not in NAMESPACES and namespace not in NOT_COVERED),
         "arnFormats": formats,
         "pathFormats": path_formats,
+        "policyActions": policy_actions(documents, read_namespaces),
+        "policyConditionKeys": policy_condition_keys(documents, read_namespaces),
         "resourceTagKeys": tag_keys,
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
@@ -10719,6 +10759,7 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
+                "policyActions", "policyConditionKeys",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "accessPoints",
                 "multiRegionAccessPoints", "recordForwarded",
@@ -10787,6 +10828,41 @@ ONE_VARIABLE_RE = re.compile(r"^[^$]*\$\{\w+}$")
 FOUND_ONLY = {"arnOf", "fixed"}
 
 
+def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) -> list[str]:
+    """Problems of the actions and condition keys a resource policy of each namespace the file reads may name
+    (`policyActions`, `policyConditionKeys`): an action of an unusable name, or acting on a type the namespace has no
+    ARN format for, and a key or the start of one outside its namespace's names."""
+    actions = document.get("policyActions")
+    keys = document.get("policyConditionKeys")
+    namespaces = set(document["namespaces"])
+    if not isinstance(actions, dict) or set(actions) != namespaces:
+        return ["policyActions is not the actions of each namespace the file reads"]
+    if not isinstance(keys, dict) or set(keys) != namespaces:
+        return ["policyConditionKeys is not the condition keys of each namespace the file reads"]
+    problems = []
+    for namespace, listed in actions.items():
+        if not isinstance(listed, dict) or list(listed) != sorted(listed):
+            problems.append(f"policyActions of {namespace} is not a sorted map of actions")
+            continue
+        for action, types in listed.items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", action) or not isinstance(types, list) \
+                    or types != sorted(set(types)) or set(types) - set(formats.get(namespace, {})):
+                problems.append(f"policyActions gives {namespace}:{action} acting on {types!r}, not sorted types "
+                                f"{namespace} has an ARN format for")
+    for namespace, named in keys.items():
+        if not isinstance(named, dict) or set(named) != {"keys", "variable"} \
+                or not isinstance(named["keys"], list) or named["keys"] != sorted(set(named["keys"])) \
+                or not all(isinstance(key, str) and re.fullmatch(r"[^\s$<>{}:]+:[^\s$<>{}]+", key)
+                           for key in named["keys"]) \
+                or not isinstance(named["variable"], list) or named["variable"] != sorted(named["variable"]) \
+                or not all(isinstance(parts, list) and len(parts) >= 2
+                           and all(isinstance(part, str) and not re.search(r"[\s$<>{}]", part) for part in parts)
+                           and ":" in "".join(parts) for parts in named["variable"]):
+            problems.append(f"policyConditionKeys of {namespace} is not its sorted keys and the sorted parts of each "
+                            f"key with a placeholder around its placeholders")
+    return problems
+
+
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than out of date."""
     namespaces = document.get("namespaces")
@@ -10812,6 +10888,7 @@ def validate(document: dict) -> list[str]:
             for namespace, kinds in path_formats.items()):
         return ["pathFormats is not an ARN format for each route type, of no reference type's name, of namespaces the "
                 "file reads routes of by their method"]
+    problems.extend(_policy_tables_problems(document, formats))
     # A route type is a resource type as the reference's are, wherever the file names one.
     formats = {namespace: {**formats.get(namespace, {}), **path_formats.get(namespace, {})}
                for namespace in sorted(set(formats) | set(path_formats))}
@@ -11736,6 +11813,13 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("inheritedKeys differ from AWS Service Reference and the vendored key rows")
         if document.get("inheritedAs", {}) != inherited_as(documents, document["operations"]):
             untrue.append("inheritedAs differs from AWS Service Reference and the vendored action rows")
+        if document.get("policyActions") != policy_actions(documents, set(document["namespaces"])):
+            untrue.append("policyActions differ from AWS Service Reference")
+        try:
+            if document.get("policyConditionKeys") != policy_condition_keys(documents, set(document["namespaces"])):
+                untrue.append("policyConditionKeys differ from AWS Service Reference")
+        except ValueError as e:
+            untrue.append(str(e))
         untrue += verify_route_keys(document, documents)
         untrue += verify_forwarded(document, documents)
         try:

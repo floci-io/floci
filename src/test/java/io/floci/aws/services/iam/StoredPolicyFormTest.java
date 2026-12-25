@@ -149,6 +149,36 @@ class StoredPolicyFormTest {
                 mapper.readTree("{\"principalTypes\":[\"AWS\",1]}")));
     }
 
+    @Test
+    void aRoleOrUserArnIsResolvedWhenAPolicyIsSaved() {
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:role/app"), equalTo(true));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:role/team/app"), equalTo(true));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:user/alice"), equalTo(true));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws-cn:iam::111122223333:user/alice"), equalTo(true));
+    }
+
+    @Test
+    void aPrincipalNamingNoOneRoleOrUserIsNotResolved() {
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:root"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("111122223333"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("*"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave(null), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:role/app-*"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:sts::111122223333:assumed-role/app/session"),
+                equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave(
+                "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE"), equalTo(false));
+    }
+
+    @Test
+    void resolvedTypesAreIamResourceTypes() {
+        assertThat(StoredPolicyForm.resolvedTypes(mapper.readTree("{\"resolvedOnSave\":[\"role\",\"user\"]}")),
+                containsInAnyOrder("role", "user"));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.resolvedTypes(mapper.readTree("{}")));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.resolvedTypes(
+                mapper.readTree("{\"resolvedOnSave\":[\"rolle\"]}")));
+    }
+
     private static List<String> names(ObjectNode node) {
         List<String> names = new ArrayList<>();
         node.propertyNames().forEach(names::add);

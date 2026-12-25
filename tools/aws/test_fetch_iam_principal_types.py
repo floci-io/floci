@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for fetch_iam_principal_types.py, on a page in the IAM User Guide's markup."""
+"""Tests for fetch_iam_principal_types.py, on pages in the IAM User Guide's markup."""
 from __future__ import annotations
 
 import pytest
@@ -11,9 +11,24 @@ PAGE = ('<pre class="programlisting"><code class="nohighlight">'
         '&lt;principal_map_entry&gt; = ("AWS" | "Federated" | "Service" | "CanonicalUser") :   \n'
         "    [&lt;principal_id_string&gt;, &lt;principal_id_string&gt;, ...]\n</code></pre>")
 
+ROLE_FORM = ('<pre class="programlisting"><code class="json">"Principal": { "AWS": "arn:aws:iam::'
+             '<code class="replaceable">AWS-account-ID</code>:role/<code class="replaceable">role-name</code>" }'
+             '</code></pre>')
+ROLE_NOTE = ('<div class="awsdocs-note"><p>If your <code class="code">Principal</code> element in a role trust policy '
+             'contains an ARN that points to a specific IAM role, then that ARN transforms to the role\'s unique '
+             'principal ID when you save the policy.</p></div>')
+ROLE = ROLE_FORM + ROLE_NOTE
+USER = ('<pre class="programlisting"><code class="json">"Principal": { "AWS": "arn:aws:iam::<code class="replaceable">'
+        'AWS-account-ID</code>:user/<code class="replaceable">user-name</code>" }</code></pre>'
+        '<pre class="programlisting"><code class="json">"Principal": { "AWS": [ "arn:aws:iam::1:user/a" ] }'
+        '</code></pre>'
+        '<p>If your Principal element in a role trust policy contains an ARN that points to a specific IAM user, then '
+        'IAM transforms the ARN to the user\'s unique principal ID when you save the policy.</p>')
+PRINCIPAL = ROLE + USER
 
-def page(served: str = PAGE):
-    return {f.PAGE: served}.__getitem__
+
+def page(served: str = PAGE, principal: str = PRINCIPAL):
+    return {f.PAGE: served, f.PRINCIPAL_PAGE: principal}.__getitem__
 
 
 def test_the_types_are_read_in_the_grammar_order_with_their_rule():
@@ -33,7 +48,30 @@ def test_a_page_giving_the_rule_otherwise_or_twice_is_refused(served):
         f.build(page(served))
 
 
-def test_the_file_is_stale_when_the_page_names_another_type():
+def test_each_principal_iam_resolves_on_save_is_read_with_the_form_given_before_it():
+    assert f.build(page())["resolvedOnSave"] == [
+        {"entity": "role", "principal": "arn:aws:iam::AWS-account-ID:role/role-name",
+         "sentence": "If your Principal element in a role trust policy contains an ARN that points to a specific IAM "
+                     "role, then that ARN transforms to the role's unique principal ID when you save the policy."},
+        {"entity": "user", "principal": "arn:aws:iam::AWS-account-ID:user/user-name",
+         "sentence": "If your Principal element in a role trust policy contains an ARN that points to a specific IAM "
+                     "user, then IAM transforms the ARN to the user's unique principal ID when you save the policy."},
+    ]
+
+
+@pytest.mark.parametrize("principal, message", [
+    (PRINCIPAL.replace("when you save the policy", "when you store the policy"), "says of no principal"),
+    (ROLE_NOTE + USER, "with no principal given before it"),
+    (PRINCIPAL + ROLE, "an entity twice"),
+])
+def test_a_principal_page_saying_it_otherwise_or_without_a_form_is_refused(principal, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(principal=principal))
+
+
+def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(page())
-    assert not f.stale(vendored, PAGE)
-    assert f.stale(vendored, PAGE.replace('"CanonicalUser"', '"CanonicalUser" | "Other"'))
+    pages = {f.PAGE: PAGE, f.PRINCIPAL_PAGE: PRINCIPAL}
+    assert not f.stale(vendored, pages)
+    assert f.stale(vendored, {**pages, f.PAGE: PAGE.replace('"CanonicalUser"', '"CanonicalUser" | "Other"')})
+    assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: ROLE})

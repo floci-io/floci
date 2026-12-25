@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -872,6 +873,20 @@ final class RequestResourceMembers {
     record RecordUse(String action, String type, String member, String forOperations) {
     }
 
+    /**
+     * The condition keys the Service Reference lists for a namespace ({@code policyConditionKeys}): by name, in lower
+     * case, condition key names not being case-sensitive, and, for one whose name holds a placeholder for a part the
+     * policy names ({@code s3:ExistingObjectTag/<key>}), as a pattern of the parts of its name around its
+     * placeholders, each placeholder matching any nonempty text.
+     */
+    record PolicyConditionKeys(Set<String> keys, List<Pattern> variable) {
+
+        boolean lists(String key) {
+            return keys.contains(key.toLowerCase(Locale.ROOT))
+                    || variable.stream().anyMatch(pattern -> pattern.matcher(key).matches());
+        }
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -890,7 +905,8 @@ final class RequestResourceMembers {
                  Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
                  Map<String, AccessPoints> accessPoints,
                  Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
-                 Map<String, RecordForwarded> recordForwarded) {
+                 Map<String, RecordForwarded> recordForwarded, Map<String, Map<String, List<String>>> policyActions,
+                 Map<String, PolicyConditionKeys> policyConditionKeys) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1340,7 +1356,68 @@ final class RequestResourceMembers {
                 keyResources(document.path("keyResources"), entries, formats, actsOn),
                 accessPoints(document.path("accessPoints"), actsOn, formats),
                 multiRegionAccessPoints(document.path("multiRegionAccessPoints"), actsOn, formats),
-                recordForwarded(document.path("recordForwarded"), actsOn));
+                recordForwarded(document.path("recordForwarded"), actsOn),
+                policyActions(document.path("policyActions"), namespaces, formats),
+                policyConditionKeys(document.path("policyConditionKeys"), namespaces));
+    }
+
+    /**
+     * By namespace, each action the Service Reference lists, with the resource types it acts on
+     * ({@code policyActions}); refused unless each namespace is one the table reads and each type one of its
+     * namespace's.
+     */
+    private static Map<String, Map<String, List<String>>> policyActions(JsonNode node, Set<String> namespaces,
+            Map<String, Map<String, ArnFormat>> formats) {
+        if (!namespaces.containsAll(keys(node))) {
+            throw new IllegalStateException(RESOURCE_NAME + " policyActions gives the actions of a namespace the "
+                    + "table does not read");
+        }
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> {
+            Map<String, List<String>> actions = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(action -> {
+                List<String> types = action.getValue().valueStream().map(JsonNodes::asText).toList();
+                if (!formats.getOrDefault(namespace.getKey(), Map.of()).keySet().containsAll(types)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " policyActions gives " + namespace.getKey() + ":"
+                            + action.getKey() + " acting on " + types + ", not all types of its namespace");
+                }
+                actions.put(action.getKey().toLowerCase(Locale.ROOT), types);
+            });
+            found.put(namespace.getKey(), Map.copyOf(actions));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * By namespace, the condition keys the Service Reference lists ({@code policyConditionKeys}); refused unless each
+     * namespace is one the table reads.
+     */
+    private static Map<String, PolicyConditionKeys> policyConditionKeys(JsonNode node, Set<String> namespaces) {
+        if (!namespaces.containsAll(keys(node))) {
+            throw new IllegalStateException(RESOURCE_NAME + " policyConditionKeys gives the keys of a namespace the "
+                    + "table does not read");
+        }
+        Map<String, PolicyConditionKeys> found = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> found.put(namespace.getKey(), new PolicyConditionKeys(
+                namespace.getValue().path("keys").valueStream()
+                        .map(key -> JsonNodes.asText(key).toLowerCase(Locale.ROOT))
+                        .collect(Collectors.toUnmodifiableSet()),
+                namespace.getValue().path("variable").valueStream()
+                        .map(parts -> keyPattern(namespace.getKey(), parts)).toList())));
+        return Map.copyOf(found);
+    }
+
+    /**
+     * A condition key holding placeholders, given as the parts of its name around them, as a pattern each placeholder
+     * matches any nonempty text in; refused unless there are two parts or more.
+     */
+    private static Pattern keyPattern(String namespace, JsonNode parts) {
+        List<String> around = parts.valueStream().map(part -> Pattern.quote(JsonNodes.asText(part))).toList();
+        if (around.size() < 2) {
+            throw new IllegalStateException(RESOURCE_NAME + " policyConditionKeys gives " + namespace + " a key with "
+                    + "a placeholder as " + parts + ", not the parts of its name around its placeholders");
+        }
+        return Pattern.compile(String.join(".+", around), Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     }
 
     /**
