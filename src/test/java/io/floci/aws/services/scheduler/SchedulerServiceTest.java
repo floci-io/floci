@@ -16,6 +16,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
@@ -425,6 +426,78 @@ class SchedulerServiceTest {
                 () -> service.updateSchedule(invalidUpdate, REGION));
         assertEquals("ValidationException", updateError.getErrorCode());
         assertEquals(validTarget.getRoleArn(), service.getSchedule("existing", null, REGION).getTarget().getRoleArn());
+    }
+
+    @Test
+    void aRoleOfAnotherAccountIsRefusedBeforeTheChecksBeyondTheModel() {
+        String role = "arn:aws:iam::111122223333:role/r";
+        String universal = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
+        String message = "{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}";
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+        ScheduleRequest badTimezone = newRequest("cross", null, "rate(1 hour)", window,
+                new Target(universal, role, message, null));
+        badTimezone.setScheduleExpressionTimezone("Mars/Phobos");
+        List<ScheduleRequest> requests = List.of(
+                newRequest("cross", null, "rate(1 hour)", window, new Target(universal, role, message, null)),
+                newRequest("cross", null, "rate(0 days)", window, new Target(universal, role, message, null)),
+                badTimezone,
+                newRequest("cross", null, "rate(1 hour)", new FlexibleTimeWindow("FLEXIBLE", null),
+                        new Target(universal, role, message, null)),
+                newRequest("cross", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", 5),
+                        new Target(universal, role, message, null)),
+                newRequest("cross", "no-such-group", "rate(1 hour)", window, new Target(universal, role, message, null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target(universal, role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target(universal, role, "{", null)),
+                newRequest("cross", null, "rate(1 hour)", window,
+                        new Target("arn:aws:scheduler:::aws-sdk:sqs:noSuch", role, "{}", null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target("notanarn", role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", window,
+                        new Target("arn:aws:sqs:us-east-1:000000000000:q", role, null, null)));
+        for (ScheduleRequest request : requests) {
+            for (Executable call : List.<Executable>of(() -> service.createSchedule(request, REGION),
+                    () -> service.updateSchedule(request, REGION))) {
+                AwsException error = assertThrows(AwsException.class, call);
+                assertEquals("AccessDeniedException", error.getErrorCode());
+                assertEquals(403, error.getHttpStatus());
+                assertEquals("Cross-account pass role is not allowed.", error.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void aRoleOfAnotherAccountIsRefusedAfterTheChecksOfTheModel() {
+        String role = "arn:aws:iam::111122223333:role/r";
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+        List<ScheduleRequest> requests = List.of(
+                newRequest("bad name!", null, "rate(1 hour)", window, new Target("arn:t", role, null, null)),
+                newRequest("cross", "bad group!", "rate(1 hour)", window, new Target("arn:t", role, null, null)),
+                newRequest("cross", null, null, window, new Target("arn:t", role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", null, new Target("arn:t", role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", new FlexibleTimeWindow("BAD", null),
+                        new Target("arn:t", role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target(null, role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target("arn:t", role, "", null)),
+                newRequest("cross", null, "rate(1 hour)", window,
+                        new Target("arn:t", "arn:aws:iam::111122223333:user/u", null, null)));
+        for (ScheduleRequest request : requests) {
+            for (Executable call : List.<Executable>of(() -> service.createSchedule(request, REGION),
+                    () -> service.updateSchedule(request, REGION))) {
+                AwsException error = assertThrows(AwsException.class, call);
+                assertEquals("ValidationException", error.getErrorCode());
+            }
+        }
+    }
+
+    @Test
+    void anUpdateToARoleOfAnotherAccountLeavesTheSchedule() {
+        Schedule created = createRateSchedule(service, "existing");
+        ScheduleRequest update = newRequest("existing", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                new Target("arn:t", "arn:aws:iam::111122223333:role/r", null, null));
+
+        assertThrows(AwsException.class, () -> service.updateSchedule(update, REGION));
+
+        assertEquals(created.getTarget().getRoleArn(),
+                service.getSchedule("existing", null, REGION).getTarget().getRoleArn());
     }
 
     @Test
