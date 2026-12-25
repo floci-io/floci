@@ -1,10 +1,12 @@
 package io.floci.aws.services.emr;
 
+import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
@@ -19,8 +21,11 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
@@ -28,6 +33,9 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -74,6 +82,8 @@ import static org.mockito.Mockito.when;
  * the Management Guide give it. A cluster's bootstrap actions run while it is BOOTSTRAPPING, and its steps
  * then in the image they left.
  */
+// A server on the primary node is reached at a loopback port of its own.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmrServiceContainerStepsTest {
 
     private static final String REPORT = "s3://bucket/jobs/report.py";
@@ -2365,6 +2375,40 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aServerOnThePrimaryNodeIsReachedAtTheNodesBindingOfItsPortOnceItAnswersThere() throws IOException {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        HttpServer livy = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        livy.createContext("/version", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        livy.start();
+        try {
+            ContainerLifecycleManager.EndpointInfo node = new ContainerLifecycleManager.EndpointInfo(
+                    livy.getAddress().getHostString(), livy.getAddress().getPort());
+            List<Optional<ContainerLifecycleManager.EndpointInfo>> reached = new ArrayList<>();
+            runner.whileRunning = () -> {
+                reached.add(withLivy.livyInterface(id));
+                fixture.clusterStorage.webInterfaces.put(EmrLivy.PORT, node);
+                reached.add(withLivy.livyInterface(id));
+            };
+
+            fixture.runStepThread();
+            fixture.runStepThread();
+
+            // Not where its run says it listens, where nothing answers, but at the primary node's binding of its port,
+            // once the node publishes it.
+            assertEquals(List.of(Optional.empty(), Optional.of(node)), reached);
+        } finally {
+            livy.stop(0);
+        }
+    }
+
+    @Test
     void aClusterWithLivyRunsItsServerAsItBecomesReadyWithItsClassificationsAndStartsNoOtherWhileItRuns() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withLivy = fixture.withLivy(false);
@@ -2404,7 +2448,10 @@ class EmrServiceContainerStepsTest {
         assertEquals("export LIVY_SERVER_JAVA_OPTS='-Xmx1g'", environment.get(EmrLivy.ENV_VARIABLE));
         assertEquals("log4j.logger.org.apache.livy = DEBUG", environment.get(EmrLivy.LOG4J_VARIABLE));
         assertEquals("8999", environment.get(EmrLivy.PORT_VARIABLE));
-        assertEquals(EmrServerlessSparkRunner.driverHost(job.runId()), environment.get(EmrLivy.HOST_VARIABLE));
+        // It runs on the primary node, whose name its sessions call it back at, and which publishes its port.
+        assertTrue(job.primaryNode());
+        assertEquals(fixture.clusterStorage.hdfs.get(0).get(1), environment.get(EmrLivy.HOST_VARIABLE));
+        assertEquals(List.of(8999), fixture.clusterStorage.yarns.get(0).serverPorts());
         // While it runs another start starts none, and a server that does not answer where it listens is not reached.
         assertEquals(0, startsWhileRunning.get());
         assertEquals(List.of(Optional.empty()), reachedWhileRunning);
@@ -2451,6 +2498,28 @@ class EmrServiceContainerStepsTest {
         assertNull(withLivy.livyCluster(id).orElseThrow().refusal());
         withLivy.startLivyServer(id);
         assertEquals(1, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aServerStoppedWithItsPrimaryNodeStartsAgainWithTheNodeAStepStartsInItsPlace() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        // Its server stops with the node it runs on.
+        runner.outcome = SparkJobRunner.Outcome.halted();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(0, fixture.stepThreadsWaiting());
+
+        // A step starts a node in its place, which starts the server again, on a thread of its own.
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
+        withLivy.addJobFlowSteps(id, List.of(sparkStep("after", "CONTINUE")));
+        fixture.runLastStepThread();
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        assertEquals(List.of(true, false, true), runner.jobs.stream().map(SparkJobRunner.Job::primaryNode).toList());
     }
 
     @Test
@@ -2573,12 +2642,14 @@ class EmrServiceContainerStepsTest {
         // It listens for Floci at the port its oozie-site names, with no time limit.
         assertEquals(11001, job.listenPort());
         assertEquals(Duration.ZERO, job.timeout());
-        // Its launchers call it back at its container's name on the cluster's network; the cluster's properties in
-        // its oozie-site's order.
+        // It runs on the primary node, which publishes its port, and its launchers call it back at the node's name;
+        // the cluster's properties in its oozie-site's order.
+        assertTrue(job.primaryNode());
+        assertEquals(List.of(11001), fixture.clusterStorage.yarns.get(0).serverPorts());
         Map<String, String> oozieSite = new LinkedHashMap<>();
         oozieSite.put("oozie.http.port", "11001");
         oozieSite.put("oozie.service.coord.check.maximum.frequency", "false");
-        assertEquals(EmrOozie.site(oozieSite, EmrServerlessSparkRunner.driverHost(job.runId())),
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
                 job.environment().get(EmrOozie.SITE_VARIABLE));
         assertEquals("export OOZIE_HEAPSIZE='2048'", job.environment().get(EmrOozie.ENV_VARIABLE));
         assertEquals("/user/oozie/share/lib", job.environment().get(EmrOozie.LIBPATH_VARIABLE));

@@ -252,8 +252,8 @@ final class EmrOozie {
 
     /**
      * The server's {@code oozie-site.xml}: {@link #SITE}, then the cluster's {@code oozie-site}, then the address the
-     * launchers call it back at ({@link #BASE_URL_PROPERTY}), at {@code host}, its container's name on the cluster's
-     * network, which the cluster's does not change.
+     * launchers call it back at ({@link #BASE_URL_PROPERTY}), at {@code host}, the name of the cluster's primary node,
+     * which the server runs on, which the cluster's does not change.
      */
     static String site(Map<String, String> oozieSite, String host) {
         Map<String, String> properties = new LinkedHashMap<>(SITE);
@@ -268,17 +268,17 @@ final class EmrOozie {
     /**
      * The variables the server's command runs with ({@link #SERVER_COMMAND}): those the cluster's {@code spark-env}
      * exports, as a step's container gets them, for its Spark actions; the cluster's {@code oozie-env} where it
-     * exports any; the server's {@code oozie-site.xml}, with the name {@code runId}'s container has on the cluster's
-     * network ({@link EmrServerlessSparkRunner#driverHost(String)}); the folder its sharelib goes in; and the class
-     * path of its launchers' containers on a cluster of {@code releaseLabel}.
+     * exports any; the server's {@code oozie-site.xml}, with {@code host}, the name of the cluster's primary node,
+     * which the server runs on; the folder its sharelib goes in; and the class path of its launchers' containers on a
+     * cluster of {@code releaseLabel}.
      */
     static Map<String, String> environment(Map<String, String> sparkEnvironment, Map<String, String> oozieEnvironment,
-                                           Map<String, String> oozieSite, String releaseLabel, String runId) {
+                                           Map<String, String> oozieSite, String releaseLabel, String host) {
         Map<String, String> variables = new LinkedHashMap<>(sparkEnvironment);
         if (!oozieEnvironment.isEmpty()) {
             variables.put(ENV_VARIABLE, EmrServerlessSparkRunner.exportLines(oozieEnvironment));
         }
-        variables.put(SITE_VARIABLE, site(oozieSite, EmrServerlessSparkRunner.driverHost(runId)));
+        variables.put(SITE_VARIABLE, site(oozieSite, host));
         variables.put(LIBPATH_VARIABLE, sharelibPath(oozieSite));
         variables.put(YARN_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperty(CLASSPATH_PROPERTY,
                 EmrServerlessSparkRunner.yarnApplicationClassPath(releaseLabel)));

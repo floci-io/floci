@@ -754,8 +754,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   resolves to Floci. The nodes' HDFS, YARN, HBase and ZooKeeper listen on their address on the cluster's network
   alone, so a container on the steps' network, another cluster's included, reaches none. Hive 3's metastore has no
   setting for the address it listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays
-  on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci
-  at its address on the cluster's network.
+  on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, and the
+  servers of its Livy, Zeppelin and Oozie, which share its network, reach Floci at its address on the cluster's network.
   Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
   with Hive too, as `floci`, which is how the metastore reaches Floci's S3, and leaves it when the HDFS container
   goes. The cluster's first step starts it, and waits for it: a step whose cluster's HDFS is not ready within two
@@ -1213,18 +1213,23 @@ holding the driver and its executors, or a command or a script. The cluster itse
   SHA-512 Apache publishes, from `livy.urls`, Apache's archive by default, which keeps Livy 0.8.0-incubating, in its
   build for Scala 2.12, the version `emr-7.14.0` ships; it is about 60 MB to download, and goes into
   `/usr/lib/livy-server`, as the image's `/usr/lib/livy` holds other Livy jars of its own. The server runs as a step's
-  command does, in a container of its own from the cluster's image on the cluster's network, with the cluster's Spark
-  settings and its instance profile's credentials, so each of its sessions and batches is a YARN application on the
-  cluster, in Livy's own default deploy mode, `client`, unless the cluster's `livy-conf` sets
-  `livy.spark.deploy-mode`. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on Corretto 17 "with
-  the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is Floci's, YARN as
-  its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its `livy-env.sh` takes
-  the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's `livy-log4j` properties
-  after Livy's own. It listens on 8998, the Management Guide's `http://master-public-dns-name:8998/`, or the
-  `livy.server.port` the cluster's `livy-conf` names; a value that is not a port from 1 to 65535 gives way to 8998.
-  Livy's own YARN client, which looks its sessions' applications up, gets the cluster's `yarn-site.xml` with the
-  timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and its sessions would stay `starting`
-  (measured on Livy 0.8.0). Clients outside the cluster reach the server at
+  command does, with the cluster's Spark settings and its instance profile's credentials, so each of its sessions and
+  batches is a YARN application on the cluster, in Livy's own default deploy mode, `client`, unless the cluster's
+  `livy-conf` sets `livy.spark.deploy-mode`. Its container, from the cluster's image, shares the primary node's network,
+  as the server runs on the primary node on EMR, so the cluster and its steps reach it at the primary node's name and
+  its port, a cluster-mode session's driver calling it back there, and the node publishes that port on the host's
+  loopback interface alone, for Floci. If the primary node stops, the server stops with it, and starts again with the
+  node that replaces it, which the cluster's next step, or a request to the server's host, starts. Where the node stays
+  off the steps' network (see **Storage**), the server reaches Floci at Floci's address on the cluster's network, as the
+  node's executors do. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on
+  Corretto 17 "with the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is
+  Floci's, YARN as its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its
+  `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's
+  `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
+  `http://master-public-dns-name:8998/`, or the `livy.server.port` the cluster's `livy-conf` names; a value that is not
+  a port from 1 to 65535 gives way to 8998. Livy's own YARN client, which looks its sessions' applications up, gets the
+  cluster's `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and
+  its sessions would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
   `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
   which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
   the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf`
@@ -1243,28 +1248,28 @@ holding the driver and its executors, or a command or a script. The cluster itse
   0.11.1, the version EMR ships from `emr-7.3.0`, in its build with the Spark interpreter. It is about 585 MB to
   download, of which the 370 MB the server runs from goes into `/usr/lib/zeppelin`: its Spark, Python, Jupyter, Markdown
   and Angular interpreters, without R's, as "Zeppelin on Amazon EMR does not support the SparkR interpreter", Flink's or
-  InfluxDB's. The server runs as Livy's does, in a container of its own from the cluster's image on the cluster's
-  network, with the cluster's Spark settings, the variables its `spark-env` exports and its instance profile's
+  InfluxDB's. The server runs as Livy's does, in a container of its own from the cluster's image that shares the primary
+  node's network, with the cluster's Spark settings, the variables its `spark-env` exports and its instance profile's
   credentials, so its Spark interpreter, a `spark-submit` in client mode in that container, is a YARN application on the
-  cluster. It runs on the image's Java. Floci starts it as the cluster becomes ready, and its `zeppelin-site.xml` is
-  Floci's, which keeps its notebooks, the web archives it unpacks and its interpreters' dependencies in
-  `/tmp/floci-zeppelin`, then the cluster's `zeppelin-site`; its Spark interpreter's `spark.submit.deployMode` is
-  `client` unless an interpreter setting saved in its UI gives another, as Zeppelin refuses a `yarn` master with none
-  and the driver runs beside the server, as EMR's beside Zeppelin on the primary node; its `zeppelin-env.sh` names the
-  image's Spark, YARN as the Spark interpreter's master, and PySpark's Python as the image's `spark-env.sh` names it,
-  Python 3, as "Python 3 is the default for Amazon EMR version 5.30.0 and later", unless the cluster's `spark-env`
-  exports another `PYSPARK_PYTHON`, then the cluster's `zeppelin-env`, then the address and port it listens on. It
-  listens on 8890, or the `ZEPPELIN_PORT` the cluster's `zeppelin-env` exports, else the `zeppelin.server.port` its
-  `zeppelin-site` names; a value that is not a port from 1 to 65535 gives way to the next. Clients outside the cluster
-  reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web UI, whose WebSocket Floci carries
-  too, and its REST API, which Floci's certificate covers with `*.emr-zeppelin.localhost` and
-  `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host answers with a `503`. A server
-  that ends while its cluster runs does not start again, and the host then answers with a `403` saying how it ended. The
-  server takes no credentials, and on AWS only those who reach the primary node's network reach it, so with
-  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
-  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
-  `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container (see
-  **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
+  cluster, whose executors reach its driver at the primary node's name. It runs on the image's Java. Floci starts it as
+  the cluster becomes ready, and its `zeppelin-site.xml` is Floci's, which keeps its notebooks, the web archives it
+  unpacks and its interpreters' dependencies in `/tmp/floci-zeppelin`, then the cluster's `zeppelin-site`; its Spark
+  interpreter's `spark.submit.deployMode` is `client` unless an interpreter setting saved in its UI gives another, as
+  Zeppelin refuses a `yarn` master with none and the driver runs beside the server, as EMR's beside Zeppelin on the
+  primary node; its `zeppelin-env.sh` names the image's Spark, YARN as the Spark interpreter's master, and PySpark's
+  Python as the image's `spark-env.sh` names it, Python 3, as "Python 3 is the default for Amazon EMR version 5.30.0 and
+  later", unless the cluster's `spark-env` exports another `PYSPARK_PYTHON`, then the cluster's `zeppelin-env`, then the
+  address and port it listens on. It listens on 8890, or the `ZEPPELIN_PORT` the cluster's `zeppelin-env` exports, else
+  the `zeppelin.server.port` its `zeppelin-site` names; a value that is not a port from 1 to 65535 gives way to the
+  next. Clients outside the cluster reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
+  UI, whose WebSocket Floci carries too, and its REST API, which Floci's certificate covers with
+  `*.emr-zeppelin.localhost` and `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host
+  answers with a `503`. A server that ends while its cluster runs does not start again, and the host then answers with a
+  `403` saying how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network
+  reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`,
+  as whoever reaches Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy
+  for its `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container
+  (see **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
   left, without Zeppelin, and runs no Zeppelin server. A nightly check runs a note's `%spark`, `%pyspark` and `%sql`
   paragraphs on an `emr-7.5.0` cluster's YARN through the cluster's host, and lists its notes over the web UI's
   WebSocket.
@@ -1281,23 +1286,23 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `oozie` command in `/usr/bin`, and Bigtop's configuration templates in `/etc/oozie/conf.dist`. Of Bigtop's 910 MB
   sharelib only Oozie's own jars and the `git` action's go in, the cluster's own Spark, Hive, Pig, Sqoop, DistCp and
   streaming jars taking the place of Bigtop's. The server runs as Livy's does, in a container of its own from the
-  cluster's image on the cluster's network, with the cluster's Hadoop and Spark settings, the variables its `spark-env`
-  exports and its instance profile's credentials, so the launchers of its workflows' actions are YARN applications on
-  the cluster. It runs on the image's Java 8, as Bigtop built it: on Java 17 its Jetty does not start, where "Oozie
-  Client and Server now use Java 17 by default" from `emr-7.0.0`. Floci starts it as the cluster becomes ready, as the
-  `oozie` user: its configuration is Bigtop's templates with copies of the container's Hadoop and Spark configurations,
-  its `oozie-site.xml` Floci's, which names those and the `oozie` user's sharelib, then the cluster's `oozie-site`,
-  then the address the launchers call it back at, its container's name on the cluster's network; its `oozie-env.sh`
-  names Java 8 and Oozie's folders in `/tmp/floci-oozie`, then the cluster's `oozie-env`. Each action's sharelib goes
-  into HDFS as `oozie-setup.sh sharelib create` puts it, in a new `lib_<time>` folder of the folder the
-  `oozie-site` names as `oozie.service.WorkflowAppService.system.libpath` (`/user/oozie/share/lib` unless the
-  cluster's names another), each action's folder holding its own copies of the cluster's jars, and its Derby
-  database, Oozie's default, is made in the container. The nodes' `core-site.xml` lets the `oozie` user act for any
-  user from any host, as Oozie does for each workflow's. A workflow names the cluster's HDFS and YARN by the primary
-  instance's private DNS name, as `ListInstances` gives it, as on EMR: its name node `hdfs://<name>:8020`, its
-  resource manager `<name>:8032`. It listens on 11000, or the `oozie.http.port` the cluster's `oozie-site` names.
-  Clients outside the cluster reach its web services API, which the `oozie` command's `-oozie` URL and `OOZIE_URL`
-  take, at `http://<cluster-id>.emr-oozie.<floci-host>:<port>/oozie`, which Floci's certificate covers with
+  cluster's image that shares the primary node's network, with the cluster's Hadoop and Spark settings, the variables
+  its `spark-env` exports and its instance profile's credentials, so the launchers of its workflows' actions are YARN
+  applications on the cluster. It runs on the image's Java 8, as Bigtop built it: on Java 17 its Jetty does not start,
+  where "Oozie Client and Server now use Java 17 by default" from `emr-7.0.0`. Floci starts it as the cluster becomes
+  ready, as the `oozie` user: its configuration is Bigtop's templates with copies of the container's Hadoop and Spark
+  configurations, its `oozie-site.xml` Floci's, which names those and the `oozie` user's sharelib, then the cluster's
+  `oozie-site`, then the address the launchers call it back at, the primary node's name; its `oozie-env.sh` names Java 8
+  and Oozie's folders in `/tmp/floci-oozie`, then the cluster's `oozie-env`. Each action's sharelib goes into HDFS as
+  `oozie-setup.sh sharelib create` puts it, in a new `lib_<time>` folder of the folder the `oozie-site` names as
+  `oozie.service.WorkflowAppService.system.libpath` (`/user/oozie/share/lib` unless the cluster's names another), each
+  action's folder holding its own copies of the cluster's jars, and its Derby database, Oozie's default, is made in the
+  container. The nodes' `core-site.xml` lets the `oozie` user act for any user from any host, as Oozie does for each
+  workflow's. A workflow names the cluster's HDFS and YARN by the primary instance's private DNS name, as
+  `ListInstances` gives it, as on EMR: its name node `hdfs://<name>:8020`, its resource manager `<name>:8032`. It
+  listens on 11000, or the `oozie.http.port` the cluster's `oozie-site` names. A step reaches its web services API at
+  `http://<name>:<port>/oozie`. Clients outside the cluster reach it, which the `oozie` command's `-oozie` URL and
+  `OOZIE_URL` take, at `http://<cluster-id>.emr-oozie.<floci-host>:<port>/oozie`, which Floci's certificate covers with
   `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is
   not supported on Amazon EMR", and Floci's Oozie has none either.
   Until the server answers, the host answers with a `503`. A server that ends while its cluster runs does not start
@@ -1621,33 +1626,34 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `localhost` to it.
 - **Livy is Apache's 0.8.0 build, in a container of its own, and only with `livy.enabled`.** Floci downloads Apache's
   Livy 0.8.0-incubating for every release (see **Livy**), where EMR ships each release's own, and runs none on a
-  release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its server runs beside the
-  primary node rather than on it, so a step does not reach it at the primary node's port 8998. `livy-log4j2` is not
-  applied, as Apache's Livy logs through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it
-  over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
-  client reaches it over HTTPS only through Floci with its TLS on.
+  release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its container shares the
+  primary node's network, so a step reaches it at the primary node's name and port 8998, but not at `localhost`, as a
+  Floci step runs in a container of its own rather than on the node. `livy-log4j2` is not applied, as Apache's Livy logs
+  through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it over HTTPS from `emr-7.4.0` with a
+  security configuration's in-transit encryption, which Floci does not apply, so a client reaches it over HTTPS only
+  through Floci with its TLS on.
 - **Zeppelin is Apache's 0.11.1 build, in a container of its own, and only with `zeppelin.enabled`.** Floci downloads
   Apache's Zeppelin 0.11.1 for every release (see **Zeppelin**), where EMR ships each release's own, and runs none on
-  a release of the AWS runtime for Apache Spark, whose applications do not include Zeppelin. Its server runs beside
-  the primary node rather than on it, so a step does not reach it at the primary node's port 8890. Its interpreters
-  are those of Apache's build with the Spark interpreter, without R, Flink and InfluxDB, so there is no `%sh`,
-  `%jdbc`, `%livy` or `%flink`. Its notebooks and interpreter settings are kept in the server's container, and go when
-  it stops, with its cluster's end or Floci's. The server serves plain HTTP, so a client reaches it over HTTPS only
-  through Floci with its TLS on. An `emr-5.36.2` cluster runs none, its Spark 2.4.8 being older than Zeppelin 0.11.1
-  takes. Floci gives up a request the server sends nothing back to for a minute with a `502`, as for the other
-  application interfaces it carries, so a paragraph run with `POST /api/notebook/run/<note>/<paragraph>`, which answers
-  once the paragraph has ended, is cut off when it runs longer; `POST /api/notebook/job/<note>/<paragraph>` runs it
-  without waiting.
+  a release of the AWS runtime for Apache Spark, whose applications do not include Zeppelin. Its container shares the
+  primary node's network, so a step reaches it at the primary node's name and port 8890, but not at `localhost`, as a
+  Floci step runs in a container of its own rather than on the node. Its interpreters are those of Apache's build with
+  the Spark interpreter, without R, Flink and InfluxDB, so there is no `%sh`, `%jdbc`, `%livy` or `%flink`. Its
+  notebooks and interpreter settings are kept in the server's container, and go when it stops, with its cluster's end or
+  Floci's. The server serves plain HTTP, so a client reaches it over HTTPS only through Floci with its TLS on. An
+  `emr-5.36.2` cluster runs none, its Spark 2.4.8 being older than Zeppelin 0.11.1 takes. Floci gives up a request the
+  server sends nothing back to for a minute with a `502`, as for the other application interfaces it carries, so a
+  paragraph run with `POST /api/notebook/run/<note>/<paragraph>`, which answers once the paragraph has ended, is cut off
+  when it runs longer; `POST /api/notebook/job/<note>/<paragraph>` runs it without waiting.
 - **Oozie is Apache Bigtop's 5.2.1 build, on Java 8, in a container of its own, and only with `oozie.enabled`.**
   Floci downloads Bigtop's Oozie for every release (see **Oozie**), where EMR ships each release's own build, and runs
   it on Java 8, so an `oozie-env` that exports a Java 17 `JAVA_HOME`, as EMR's own runs on, stops the server. Its
-  server runs beside the primary node rather than on it, so a step does not reach it at the primary node's port
-  11000, and the `oozie` command in a step has no server to call. Its database is Derby in the server's container,
-  and goes with its workflows' records when the server stops, with its cluster's end or Floci's; the sharelib stays
-  in the cluster's HDFS. Its sharelib's Spark is the cluster's, which the Spark action of Bigtop's Oozie, built for Spark
-  3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars where its image has them. The
-  server serves plain HTTP, and a client reaches it over HTTPS only through Floci with its TLS on. An `emr-5.36.2`
-  cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
+  container shares the primary node's network, so a step reaches it at the primary node's name and port 11000, but not
+  at `localhost`, as a Floci step runs in a container of its own rather than on the node. Its database is Derby in the
+  server's container, and goes with its workflows' records when the server stops, with its cluster's end or Floci's; the
+  sharelib stays in the cluster's HDFS. Its sharelib's Spark is the cluster's, which the Spark action of Bigtop's Oozie,
+  built for Spark 3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars where its image
+  has them. The server serves plain HTTP, and a client reaches it over HTTPS only through Floci with its TLS on. An
+  `emr-5.36.2` cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
 - **Hue runs from the Hue project's image, beside the primary node, and only with `hue.enabled`.** Its database is
   SQLite in its container, where EMR's is MySQL on the primary node, so its users and saved documents go with the
   container, at its cluster's end or Floci's. Its Hive editor finds no HiveServer2, which Floci's clusters do not run;
@@ -1887,13 +1893,13 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PHOENIX_SHA512` | `c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed`, `phoenix-hbase-2.6-5.3.0-bin.tar.gz`'s | The SHA-512 the Phoenix download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz` | Where Floci downloads the Phoenix Query Server's binary distribution from, the first that answers |
 | `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512` | `6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59`, `phoenix-queryserver-6.0.0-bin.tar.gz`'s | The SHA-512 the Query Server download must have |
-| `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own on the cluster's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own that shares the cluster's primary node's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
-| `FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED` | `false` | Run Apache Zeppelin's server on a `docker` cluster whose `Applications` name Zeppelin, in a container of its own on the cluster's network, its Spark interpreter on the cluster's YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED` | `false` | Run Apache Zeppelin's server on a `docker` cluster whose `Applications` name Zeppelin, in a container of its own that shares the cluster's primary node's network, its Spark interpreter on the cluster's YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_ZEPPELIN_URLS` | `https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz` | Where Floci downloads Zeppelin's binary distribution with the Spark interpreter from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_ZEPPELIN_SHA512` | `b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aaca1918757eb15473a2a99d447fa6c317015b`, `zeppelin-0.11.1-bin-netinst.tgz`'s | The SHA-512 the Zeppelin download must have; set it with another distribution |
-| `FLOCI_SERVICES_EMR_OOZIE_ENABLED` | `false` | Run Apache Oozie's server, Apache Bigtop's build, on a `docker` cluster whose `Applications` name Oozie, in a container of its own on the cluster's network, its workflows' actions on the cluster's YARN (see [Running steps](#running-steps)); the downloads are about 1.2 GB |
+| `FLOCI_SERVICES_EMR_OOZIE_ENABLED` | `false` | Run Apache Oozie's server, Apache Bigtop's build, on a `docker` cluster whose `Applications` name Oozie, in a container of its own that shares the cluster's primary node's network, its workflows' actions on the cluster's YARN (see [Running steps](#running-steps)); the downloads are about 1.2 GB |
 | `FLOCI_SERVICES_EMR_OOZIE_URLS` | `https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-5.2.1-2.el8.noarch.rpm` | Where Floci downloads Bigtop's Oozie server package from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_OOZIE_SHA512` | `85f86241345f3a83d1f4f9ffa23928908d93d7cb9a87e0aa85cae784c9975bb7f4c18d8553cbc9b1dc441cf9f2000cc2129fd9fd9ca56763b77b9d3c0297b873`, `oozie-5.2.1-2.el8.noarch.rpm`'s | The SHA-512 the server package must have; set it with another package |
 | `FLOCI_SERVICES_EMR_OOZIE_CLIENT_URLS` | `https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm` | Where Floci downloads Bigtop's Oozie client package from, the first that answers |

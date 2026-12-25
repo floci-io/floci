@@ -1150,7 +1150,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * {@link #runOnCluster(String, String, String, List, Map, Duration, ClusterRun)}, for a command that listens on
      * {@code listenPort} for Floci, which {@code run} is told where it reaches once the command's container runs
-     * ({@link ClusterRun#listening}); none where it is 0. A cluster's Livy server runs so.
+     * ({@link ClusterRun#listening}); none where it is 0. Such a command is a server of the cluster's, which runs on
+     * its primary node, as on EMR, in the network namespace of the node's container, so that the cluster reaches it at
+     * the node's name and its port, and the node publishes that port for Floci
+     * ({@link ClusterStorage.Yarn#serverPorts}). A cluster's Livy server runs so.
      */
     public void runOnCluster(String clusterId, String runId, String role, List<String> command,
                              Map<String, String> environment, Duration limit, int listenPort, ClusterRun run) {
@@ -1226,6 +1229,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.hadoopLog4j(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
                 .listeningOn(listenPort);
+        if (listenPort > 0) {
+            job = job.onPrimaryNode();
+        }
         ClusterPreparation preparation = new ClusterPreparation(cluster.getId(), accountId, region,
                 onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary());
         clusterRuns.put(runId, cluster.getId());
@@ -1425,17 +1431,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * already, or the cluster runs no Livy of Floci's: a command on the cluster ({@link #runOnCluster}), with no time
      * limit, which the cluster's end stops. It is no work that keeps the cluster from being idle; its sessions' and
      * batches' YARN applications are. A cluster with Livy starts it as it becomes ready, and a client of its host
-     * where none has run, after Floci restarts; one that has ended while its cluster runs, a {@code livy-conf} setting
-     * that stops it for one, does not start again, and its host says how it ended. With IAM enforcement on, which its
-     * host refuses, none starts.
+     * where none has run, after Floci restarts; the primary node it runs on, which it stops with, starts it again in
+     * place of one that has stopped. One that has ended while its cluster runs, a {@code livy-conf} setting that
+     * stops it for one, does not start again, and its host says how it ended. With IAM enforcement on, which its host
+     * refuses, none starts.
      */
     public void startLivyServer(String clusterId) {
-        livyServers.start(clusterId, (cluster, runId) -> {
+        livyServers.start(clusterId, cluster -> {
             String configurations = cluster.getConfigurations();
             Map<String, String> livyConf = EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER);
             return new ServerLaunch(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME),
                     EmrLivy.environment(livyConf, EmrSparkSteps.livyEnvironment(configurations, SNAPSHOT_MAPPER),
-                            EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER), runId),
+                            EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER),
+                            masterPrivateDnsName(cluster)),
                     EmrLivy.port(livyConf));
         });
     }
@@ -1464,10 +1472,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * Starts the Zeppelin server of the cluster of that id, in the account of the request, as {@link
      * #startLivyServer} starts a Livy server: a command on the cluster with no time limit, which is no work that keeps
      * the cluster from being idle, its Spark interpreter's YARN applications being; started as the cluster becomes
-     * ready, or by a client of its host where none has run, and not again once it has ended while its cluster runs.
+     * ready, by a client of its host where none has run, or with a primary node in place of one that has stopped, and
+     * not again once it has ended while its cluster runs.
      */
     public void startZeppelinServer(String clusterId) {
-        zeppelinServers.start(clusterId, (cluster, runId) -> {
+        zeppelinServers.start(clusterId, cluster -> {
             String configurations = cluster.getConfigurations();
             Map<String, String> zeppelinEnv = EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER);
             Map<String, String> zeppelinSite = EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER);
@@ -1499,17 +1508,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * Starts the Oozie server of the cluster of that id, in the account of the request, as {@link #startLivyServer}
      * starts a Livy server: a command on the cluster with no time limit, which is no work that keeps the cluster from
-     * being idle, its workflows' YARN applications being; started as the cluster becomes ready, or by a client of its
-     * host where none has run, and not again once it has ended while its cluster runs.
+     * being idle, its workflows' YARN applications being; started as the cluster becomes ready, by a client of its
+     * host where none has run, or with a primary node in place of one that has stopped, and not again once it has
+     * ended while its cluster runs.
      */
     public void startOozieServer(String clusterId) {
-        oozieServers.start(clusterId, (cluster, runId) -> {
+        oozieServers.start(clusterId, cluster -> {
             String configurations = cluster.getConfigurations();
             Map<String, String> oozieSite = EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER);
             return new ServerLaunch(List.of(EmrOozie.COMMAND_FOLDER + "/" + EmrOozie.COMMAND_NAME),
                     EmrOozie.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
                             EmrSparkSteps.oozieEnvironment(configurations, SNAPSHOT_MAPPER), oozieSite,
-                            cluster.getReleaseLabel(), runId),
+                            cluster.getReleaseLabel(), masterPrivateDnsName(cluster)),
                     EmrOozie.port(oozieSite));
         });
     }
@@ -1529,10 +1539,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private record ServerLaunch(List<String> command, Map<String, String> environment, int port) {
     }
 
-    // A cluster's server: the run id of its command, and where Floci reaches it once its container runs.
+    // A cluster's server: the run id of its command, the port it listens on, and where Floci reaches it once its
+    // container runs.
     private static final class ClusterServer {
 
         private final String runId;
+        private volatile int port;
         private volatile ContainerLifecycleManager.EndpointInfo endpoint;
 
         private ClusterServer(String runId) {
@@ -1544,7 +1556,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * The servers an application runs on the clusters that run it ({@code runs}), each a command on its cluster
      * ({@link #runOnCluster}), Livy's, Zeppelin's and Oozie's: by account and cluster id, each from its start until
      * its command ends, and how each ended where it ended of itself while its cluster ran, after which none starts
-     * again for it, as it would end again, a container each time a client asks. A server answers once a request to
+     * again for it, as it would end again, a container each time a client asks; one stopped with its primary node has
+     * not ended of itself, and starts again with the node in its place. A server answers once a request to
      * {@code probePath} gets an answer. A reset drops both, which stops each server that still runs.
      */
     private final class ClusterServers {
@@ -1583,13 +1596,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     });
         }
 
-        // Where Floci reaches the server of the cluster of that id, in the account of the request, once it answers.
+        // Where Floci reaches the server of the cluster of that id, in the account of the request, once it answers: at
+        // its port on the primary node, which it runs on, as Floci reaches the node's web interfaces, joining the
+        // cluster's network where Floci runs in a container; else, as on a node in a namespace the cluster's steps
+        // share, where its run says it listens.
         Optional<ContainerLifecycleManager.EndpointInfo> endpoint(String clusterId) {
             ClusterServer server = servers.get(regionResolver.getAccountId() + "/" + clusterId);
-            ContainerLifecycleManager.EndpointInfo endpoint = server != null ? server.endpoint : null;
-            if (endpoint == null || serverProbes == null) {
+            ContainerLifecycleManager.EndpointInfo listening = server != null ? server.endpoint : null;
+            if (listening == null || serverProbes == null) {
                 return Optional.empty();
             }
+            ContainerLifecycleManager.EndpointInfo endpoint = clusterStorage.webInterface(clusterId, server.port)
+                    .orElse(listening);
             String unanswered = HttpProbes.unanswered(serverProbes,
                     URI.create("http://" + endpoint.host() + ":" + endpoint.port() + probePath),
                     SERVER_PROBE_TIMEOUT);
@@ -1601,10 +1619,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return Optional.of(endpoint);
         }
 
-        // Starts the server of the cluster of that id, in the account of the request, as launch says for the cluster
-        // and the server's run id, unless one runs or is starting already, has ended, or the cluster runs none. With
-        // IAM enforcement on, which its host refuses, none starts.
-        void start(String clusterId, BiFunction<EmrCluster, String, ServerLaunch> launch) {
+        // Starts the server of the cluster of that id, in the account of the request, as launch says for the cluster,
+        // unless one runs or is starting already, has ended, or the cluster runs none. With IAM enforcement on, which
+        // its host refuses, none starts.
+        void start(String clusterId, Function<EmrCluster, ServerLaunch> launch) {
             if (iamEnforced) {
                 return;
             }
@@ -1622,7 +1640,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 servers.remove(key, server);
                 return;
             }
-            ServerLaunch command = launch.apply(cluster, server.runId);
+            ServerLaunch command = launch.apply(cluster);
+            server.port = command.port();
             runOnCluster(clusterId, server.runId, null, command.command(), command.environment(), Duration.ZERO,
                     command.port(), new ClusterRun() {
                         @Override
@@ -4282,6 +4301,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // A node a resize added since the cluster's bootstrap runs its actions before it starts.
                 bootstrapAddedNodes(clusterId, accountId, region);
                 SparkJobRunner.Storage storage = hdfs.apply(running, cancelled);
+                // Its applications' servers run on its primary node, which they stop with, so they start with one in
+                // its place, as Hue does; each that runs, is starting or has ended stays as it is.
+                if (storage.primaryNode() != null) {
+                    startServers(clusterId, accountId, region);
+                }
                 // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
                 running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
@@ -4586,6 +4610,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrHue.clusterIni(ini));
     }
 
+    // Starts the servers of a cluster's applications, Livy's, Zeppelin's and Oozie's, that it runs and that neither
+    // run, are starting nor have ended, in the cluster's account and Region, each on a thread of its own.
+    private void startServers(String clusterId, String accountId, String region) {
+        try {
+            RequestScopes.runAs(accountId, region, () -> {
+                startLivyServer(clusterId);
+                startZeppelinServer(clusterId);
+                startOozieServer(clusterId);
+            });
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not start the servers of EMR cluster {0}: {1}", clusterId, e.getMessage());
+        }
+    }
+
     // Starts the server of a cluster's application, Livy's, Zeppelin's or Oozie's, off the caller's thread, in the
     // cluster's account and Region, saying where clients outside the cluster reach it.
     private void startServerOf(String clusterId, String accountId, String region, String application,
@@ -4721,7 +4759,26 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withHbase(hbaseOf(cluster))
                 .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null)
                 .withHue(runsHue(cluster) ? hueOf(cluster) : null)
-                .withCoreSite(proxyUsers(cluster));
+                .withCoreSite(proxyUsers(cluster))
+                .withServerPorts(serverPorts(cluster));
+    }
+
+    // The ports of the servers a cluster runs on its primary node, Livy's, Zeppelin's and Oozie's, which the node
+    // publishes for Floci.
+    private List<Integer> serverPorts(EmrCluster cluster) {
+        String configurations = cluster.getConfigurations();
+        List<Integer> ports = new ArrayList<>();
+        if (withLivy(cluster)) {
+            ports.add(EmrLivy.port(EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER)));
+        }
+        if (withZeppelin(cluster)) {
+            ports.add(EmrZeppelin.port(EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER),
+                    EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER)));
+        }
+        if (withOozie(cluster)) {
+            ports.add(EmrOozie.port(EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER)));
+        }
+        return ports;
     }
 
     // The properties that let the servers a cluster runs act for their users, Oozie's and Hue's.

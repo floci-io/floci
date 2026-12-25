@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the cluster submits a workflow through Floci on the cluster's own host, naming the cluster's HDFS and YARN by the
  * primary instance's private DNS name, as on EMR: its shell action runs on the cluster's YARN and hands its output to
  * the workflow, and its Spark action runs SparkPi in cluster mode on the cluster's YARN from the sharelib Floci put in
- * HDFS, with the cluster's Spark.
+ * HDFS, with the cluster's Spark. A step reaches the server at the primary node's name, whose network it shares.
  *
  * <p>A nightly check: the release's Spark and Hive images, Bigtop's 1.2 GB of packages, the cluster's HDFS and YARN,
  * and three YARN applications take minutes and gigabytes.
@@ -51,7 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(EmrOozieNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 // Bounded waits: the cluster's image of up to twenty-five minutes with Bigtop's downloads and their conversion, its
-// HDFS and YARN, the step putting the workflow in HDFS, the server's sharelib, and the workflow's actions, fifty
+// HDFS and YARN, the step putting the workflow in HDFS, the server's sharelib, the step reaching the server, and the
+// workflow's actions, of five minutes, as the workflow has ended within a minute on the nightlies (2026-12-25), fifty
 // minutes together, five for the step that reports YARN's applications where the workflow does not succeed, and five
 // more for the requests between them; the Nightly checks job's timeout counts the 60.
 @Timeout(value = 60, unit = TimeUnit.MINUTES)
@@ -164,6 +165,10 @@ class EmrOozieNightlyIntegrationTest {
                 .jsonPath().getList("sharelib.name");
         assertTrue(sharelibs.containsAll(List.of("oozie", "spark", "distcp", "mapreduce-streaming")),
                 sharelibs.toString());
+        // A step reaches the server at the primary node's name, as the server shares that node's network.
+        String reached = EmrRequests.addStep(clusterId, "status", "command-runner.jar", "bash", "-c",
+                "curl -sf -m 30 http://" + primary + ":11000/oozie/v1/admin/status | grep -q NORMAL");
+        assertEquals("COMPLETED", awaitStep(clusterId, reached).jsonPath().getString("Step.Status.State"));
 
         String jobId = oozie(host).contentType("application/xml;charset=UTF-8").body("""
                 <configuration>
@@ -176,7 +181,7 @@ class EmrOozieNightlyIntegrationTest {
                 .post("/oozie/v1/jobs?action=start").then().statusCode(201).extract().jsonPath().getString("id");
         String status;
         try {
-            status = await("workflow " + jobId + " to end").atMost(Duration.ofMinutes(10))
+            status = await("workflow " + jobId + " to end").atMost(Duration.ofMinutes(5))
                     .pollInterval(Duration.ofSeconds(5))
                     .until(() -> info(host, jobId).getString("status"), ENDED::contains);
         } catch (ConditionTimeoutException e) {

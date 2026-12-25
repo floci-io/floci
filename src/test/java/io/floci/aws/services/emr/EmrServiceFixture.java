@@ -90,6 +90,8 @@ final class EmrServiceFixture {
         final List<List<String>> containerLogs = new ArrayList<>();
         // Floci's address on a cluster's network, which a node running YARN gives its executors.
         static final String FLOCI_ON_NETWORK = "http://floci:4566";
+        // The container of the primary node of a cluster that runs the servers of its applications.
+        static final String PRIMARY_NODE = "floci-emr-primary";
         // Whether a cluster's primary node has a network of its own, as with a docker-network that is not shared.
         boolean ownNetwork;
         RuntimeException hdfsFailure;
@@ -320,7 +322,13 @@ final class EmrServiceFixture {
             if (hiveMetastore != null) {
                 storage = storage.withHiveMetastore("thrift://" + host + ":9083");
             }
-            return yarn != null ? storage.withYarn(host, FLOCI_ON_NETWORK) : storage;
+            if (yarn == null) {
+                return storage;
+            }
+            storage = storage.withYarn(host, FLOCI_ON_NETWORK);
+            // A cluster whose primary node runs the servers of its applications, in its network namespace.
+            return yarns.get(yarns.size() - 1).serverPorts().isEmpty() ? storage
+                    : storage.withPrimaryNode(new SparkJobRunner.PrimaryNode(PRIMARY_NODE, FLOCI_ON_NETWORK));
         }
 
         @Override
