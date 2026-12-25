@@ -102,7 +102,6 @@ AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
 AWS::KinesisFirehose::DeliveryStream	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
-AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
 AWS::Lambda::Function	update not yet on the engine's changes (#6606)
 AWS::Lambda::LayerVersion	update not yet on the engine's changes (#6606)
 AWS::Lambda::MicrovmImage	update not yet on the engine's changes (#6606)

@@ -216,7 +216,7 @@ notes:
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
   AWS::Lambda::Function: Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket
-  AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored'
+  AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; a changed `EventSourceArn`, `StartingPosition`, `StartingPositionTimestamp` or `SelfManagedEventSource` replaces the mapping; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored'
   AWS::Lambda::Alias: also what SAM's `AutoPublishAlias` expands into
   AWS::Signer::SigningProfile: identifiers only; Floci has no Signer API
   AWS::Lambda::EventInvokeConfig: also what a SAM function's `EventInvokeConfig` expands into

@@ -169,7 +169,7 @@ AWS::KinesisFirehose::DeliveryStream	unchecked:not read yet
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
-AWS::Lambda::EventSourceMapping	unchecked:not read yet
+AWS::Lambda::EventSourceMapping	engine
 AWS::Lambda::Function	inline:Provision deletes the previously named function on replacement.
 AWS::Lambda::LayerVersion	unchecked:not read yet
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.

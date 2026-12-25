@@ -16,11 +16,12 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
- * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}.
+ * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}. A changed create-only property creates a
+ * new mapping. The {@code engine} row in {@code replacement-policy.tsv} has the old one deleted once the stack update
+ * commits, or kept when it fails.
  */
 @ApplicationScoped
 public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvisioner {
@@ -30,7 +31,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
     // Options that update in place: omitting one from an UpdateStack template clears it.
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig",
+            "SourceAccessConfigurations");
 
     private final LambdaService lambdaService;
 
@@ -147,37 +149,13 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             if (resolvedAccess != null && !resolvedAccess.isNull()) {
                 req.put("SourceAccessConfigurations", MAPPER.convertValue(resolvedAccess, List.class));
             }
-        } else if (ctx.isUpdate()) {
-            req.put("SourceAccessConfigurations", null);
         }
 
-        if (ctx.isUpdate()) {
+        if (ctx.isUpdate() && !ctx.changes("AWS::Lambda::EventSourceMapping", props).requiresReplacement()) {
             for (String name : CLEARABLE_OPTIONS) {
                 req.putIfAbsent(name, null);
             }
-        }
-
-        if (ctx.isUpdate() && ctx.priorPhysicalId() != null) {
             String uuid = ctx.priorPhysicalId();
-            EventSourceMapping existing = findExisting(uuid);
-            if (existing != null) {
-                rejectIfChanged("EventSourceArn", existing.getEventSourceArn(), (String) req.get("EventSourceArn"));
-                rejectIfChanged("StartingPosition", existing.getStartingPosition(), (String) req.get("StartingPosition"));
-
-                Long existingTs = existing.getStartingPositionTimestamp();
-                Long requestedTs = req.get("StartingPositionTimestamp") instanceof Number num
-                        ? Math.round(num.doubleValue() * 1000.0)
-                        : null;
-                if (!Objects.equals(existingTs, requestedTs)) {
-                    throw new AwsException("ValidationError",
-                            "Updating StartingPositionTimestamp requires resource replacement, which is not supported.", 400);
-                }
-
-                if (!Objects.equals(existing.getSelfManagedEventSource(), req.get("SelfManagedEventSource"))) {
-                    throw new AwsException("ValidationError",
-                            "Updating SelfManagedEventSource requires resource replacement, which is not supported.", 400);
-                }
-            }
             EventSourceMapping updated = lambdaService.updateEventSourceMapping(uuid, req);
             String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
             r.setPhysicalId(uuid);
@@ -234,27 +212,6 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             return out;
         }
         return node;
-    }
-
-    private EventSourceMapping findExisting(String uuid) {
-        try {
-            return lambdaService.getEventSourceMapping(uuid);
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
-    }
-
-    private void rejectIfChanged(String property, String existing, String requested) {
-        String a = existing == null || existing.isBlank() ? null : existing;
-        String b = requested == null || requested.isBlank() ? null : requested;
-        if (Objects.equals(a, b)) {
-            return;
-        }
-        throw new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
     }
 
     @Override
