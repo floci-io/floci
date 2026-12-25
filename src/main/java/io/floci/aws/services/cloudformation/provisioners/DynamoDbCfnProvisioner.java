@@ -720,7 +720,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * Applies the declared point-in-time recovery: a table's {@code PointInTimeRecoverySpecification}, or for a
      * global table the one on the replica in the deployment region. A table's block the previous template declared
      * and this one removed turns recovery off, as with TimeToLiveSpecification; a global table's replica block
-     * removed turns it off too, as AWS defaults an unspecified replica to recovery disabled.
+     * removed turns it off too.
      */
     private void reconcilePointInTimeRecovery(Scope scope, String tableName, StackResource r, JsonNode props,
                                               ProvisionContext ctx) {
@@ -997,12 +997,20 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    private void applyReplicaDiff(Scope scope, String tableName, List<String> wanted, List<String> existing) {
+        List<String> toAdd = wanted.stream().filter(region -> !existing.contains(region)).toList();
+        List<String> toRemove = existing.stream().filter(region -> !wanted.contains(region)).toList();
+        if (!toAdd.isEmpty() || !toRemove.isEmpty()) {
+            dynamoDb.tables().applyReplicaUpdates(scope, tableName, toAdd, toRemove);
+        }
+    }
+
     /**
-     * Puts back the tags, capacity, stream setting, TTL setting, point-in-time recovery, a global table's replica
-     * regions, resource policy and Kinesis streaming destinations an in-place table update changed. All of them go back or none is claimed: restoring one alone would report a
-     * rollback while the others stayed changed. A snapshot without destinations leaves them as they
-     * are. Only an in-place table or global table update takes the snapshot; a replacing update is
-     * undone by its recorded replacement. The
+     * Puts back the tags, capacity, stream setting, TTL setting, point-in-time recovery, a global table's
+     * replica regions, resource policy and Kinesis streaming destinations an in-place table update changed.
+     * All of them go back or none is claimed: restoring one alone would report a rollback while the others
+     * stayed changed. A snapshot without destinations leaves them as they are. Only an in-place table or
+     * global table update takes the snapshot; a replacing update is undone by its recorded replacement. The
      * snapshot is spent only once the restore succeeded: a restore that throws leaves it in place for the
      * next attempt.
      */
@@ -1070,11 +1078,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             List<String> priorRegions = new ArrayList<>();
             snapshot.path("replicaRegions").forEach(region -> priorRegions.add(JsonNodes.asText(region)));
             List<String> currentRegions = table.getReplicaRegions();
-            List<String> toAdd = priorRegions.stream().filter(region -> !currentRegions.contains(region)).toList();
-            List<String> toRemove = currentRegions.stream().filter(region -> !priorRegions.contains(region)).toList();
-            if (!toAdd.isEmpty() || !toRemove.isEmpty()) {
-                dynamoDb.tables().applyReplicaUpdates(scope, tableName, toAdd, toRemove);
-            }
+            applyReplicaDiff(scope, tableName, priorRegions, currentRegions);
         }
 
         if (snapshot.has(RESOURCE_POLICY)) {
@@ -1132,22 +1136,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // the single-region global table AWS reports (and CDK TableV2 emits by default).
         dynamoDb.tables().ensureGlobalTable(scope, tableName);
         List<String> existing = table.getReplicaRegions();
-        List<String> toAdd = new ArrayList<>();
-        for (String replicaRegion : declared) {
-            if (!existing.contains(replicaRegion)) {
-                toAdd.add(replicaRegion);
-            }
-        }
-        List<String> toRemove = new ArrayList<>();
-        for (String replicaRegion : existing) {
-            if (!declared.contains(replicaRegion)) {
-                toRemove.add(replicaRegion);
-            }
-        }
-        if (toAdd.isEmpty() && toRemove.isEmpty()) {
-            return;
-        }
-        dynamoDb.tables().applyReplicaUpdates(scope, tableName, toAdd, toRemove);
+        applyReplicaDiff(scope, tableName, declared, existing);
     }
 
     private void provisionReplica(StackResource r, JsonNode props, ProvisionContext ctx) {
