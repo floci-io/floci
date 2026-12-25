@@ -7,6 +7,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -545,16 +546,25 @@ public class SecretsManagerJsonHandler {
         return versionIdsToStages;
     }
 
-    /** Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. */
+    /**
+     * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. A filter
+     * that carries no key is an invalid parameter, whereas a key outside the Filter reference breaks the
+     * shape's own constraint, which is what AWS's validation layer reports.
+     */
     private List<SecretsManagerService.Filter> parseFilters(JsonNode request) {
         List<SecretsManagerService.Filter> filters = new ArrayList<>();
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
+            int position = 0;
             for (JsonNode f : filtersNode) {
+                position++;
                 String key = JsonNodes.asText(f.path("Key"));
+                if (key.isBlank()) {
+                    throw new AwsException("InvalidParameterException", "Invalid filter key.", 400);
+                }
                 if (!FILTER_KEYS.contains(key)) {
-                    throw new AwsException("InvalidParameterException",
-                            "Invalid filter key, must be one of " + String.join(" | ", FILTER_KEYS), 400);
+                    throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
+                            key, "filters." + position + ".member.key", FILTER_KEYS));
                 }
                 List<String> filterValues = new ArrayList<>();
                 f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));

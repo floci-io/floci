@@ -417,10 +417,12 @@ class SecretsManagerJsonHandlerTest {
 
     /**
      * The Filter reference constrains a filter key to "description | name | tag-key | tag-value |
-     * primary-region | owning-service | all", and ListSecrets answers an invalid parameter name or value
-     * with InvalidParameterException, the way this handler already answers a MaxResults out of range or an
-     * unknown SortBy. An unlisted key used to match nothing instead, so a caller filtering on
-     * {@code rotation-status} was told the account holds no secrets rather than that the key is wrong.
+     * primary-region | owning-service | all". Breaking a model constraint is what ValidationException is
+     * for, and Secrets Manager lists it among the errors common to every action ("The input fails to
+     * satisfy the constraints specified by the service"), so an unlisted key answers Smithy's enum
+     * violation under the member path. Before this a key outside the set matched nothing, and a caller
+     * filtering on {@code rotation-status} was told the account holds no secrets rather than that the key
+     * is wrong.
      */
     @Test
     void listSecretsRejectsAFilterKeyOutsideTheDocumentedSet() {
@@ -428,6 +430,31 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode req = MAPPER.createObjectNode();
         req.putArray("Filters").addObject().put("Key", "rotation-status").putArray("Values").add("true");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(),
+                containsString("Value 'rotation-status' at 'filters.1.member.key' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [description, name, tag-key, tag-value, "
+                        + "primary-region, owning-service, all]"));
+    }
+
+    /** AWS numbers the offending member within {@code Filters}, so the second filter names itself. */
+    @Test
+    void listSecretsReportsThePositionOfTheFilterKeyItRejects() {
+        ObjectNode req = MAPPER.createObjectNode();
+        ArrayNode filters = req.putArray("Filters");
+        filters.addObject().put("Key", "tag-key").putArray("Values").add("Env");
+        filters.addObject().put("Key", "tag-values").putArray("Values").add("prod");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), containsString("at 'filters.2.member.key'"));
+    }
+
+    /** A filter that carries no key is an invalid parameter name, which ListSecrets does model. */
+    @Test
+    void listSecretsRejectsAFilterWithoutAKey() {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().putArray("Values").add("x");
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
         assertThat(ex.getErrorCode(), is("InvalidParameterException"));
     }
@@ -473,9 +500,9 @@ class SecretsManagerJsonHandlerTest {
     }
 
     /**
-     * BatchGetSecretValue takes the Filter type ListSecrets takes and documents the same
-     * InvalidParameterException, and the key is checked in the parser both actions share. The plural
-     * spelling is what a caller reaches for first, so it is what a silent empty page hides.
+     * BatchGetSecretValue takes the Filter type ListSecrets takes, so the key check lives in the parser
+     * both actions share. The plural spelling is what a caller reaches for first, which is what a silent
+     * empty page used to hide.
      */
     @Test
     void batchGetSecretValueRejectsAFilterKeyOutsideTheDocumentedSet() {
@@ -483,7 +510,8 @@ class SecretsManagerJsonHandlerTest {
         batchReq.putArray("Filters").addObject().put("Key", "tag-keys").putArray("Values").add("Env");
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("BatchGetSecretValue", batchReq, REGION));
-        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), containsString("at 'filters.1.member.key'"));
     }
 
     @Test
