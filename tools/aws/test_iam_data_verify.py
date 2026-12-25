@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(42, len(calls))
+        self.assertEqual(46, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(42, len(calls))
+        self.assertEqual(46, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -357,6 +357,20 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assert_covers_every_source_vendored("regen_iam_tag_on_create", "iam-tag-on-create",
                                                  "fetch_tag_member_descriptions")
 
+    def test_the_tagging_api_actions_check_covers_every_source_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_iam_tagging_api_actions", "iam-tagging-api-actions",
+                                                 "fetch_tagging_api_permissions")
+
+    def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
+        """The generator keys on the request resources table, takes API Gateway's methods from the REST routes and its
+        clients from the tag-on-create table, so a change to one of them selects its check."""
+        for path in ("src/main/resources/aws/iam-request-resources.json", "src/main/resources/aws/rest-routes.json",
+                     "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/regen_iam_authorized_actions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-tagging-api-actions-verify", calls, path)
+
     def test_legacy_changed_argument_still_selects(self):
         result, calls = self.run_gate("CHANGED=  tools/aws/regen_service_namespaces.py  ")
         self.assertEqual(0, result.returncode, result.stderr)
@@ -526,6 +540,28 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["scheduler-unsupported-actions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_sources_of_the_tagging_api_actions_have_checks_covering_their_files_and_each_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for name in ("smithy-tagging-operations", "tagging-api-request-keys", "tagging-api-exceptions"):
+            fetcher = f"fetch_{name.replace('-', '_')}"
+            for path in (f"tools/aws/sources/{name}.json", f"tools/aws/{fetcher}.py", f"tools/aws/test_{fetcher}.py"):
+                self.calls.unlink(missing_ok=True)
+                result, calls = self.run_gate(self.changed_file(path + "\n"))
+                self.assertEqual(0, result.returncode, result.stderr)
+                # The request keys fetcher reads the exceptions file for the actions a type also needs, whose keys it
+                # holds.
+                readers = ["tagging-api-request-keys-verify"] if path.endswith("/tagging-api-exceptions.json") else []
+                self.assertEqual(["iam-tagging-api-actions-verify", *readers, f"{name}-verify"], calls, path)
+                self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_smithy_tagging_operations_check_covers_the_fetcher_its_fetcher_reads_the_models_with(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_smithy_required_actions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("smithy-tagging-operations-verify", calls)
+        self.assertIn("iam-tagging-api-actions-verify", calls)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,59 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_TagResources.html",
+      "https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_UntagResources.html"
+    ],
+    "fetcher": "tools/aws/fetch_tagging_api_permissions.py",
+    "retrieved": "2026-12-20",
+    "note": "Each operation's sentence saying it also needs the owning service's tagging permission, its example's resource and permissions, and each resource type its note says also needs another action, copied as they stand."
+  },
+  "operations": [
+    {
+      "operation": "TagResources",
+      "action": "tag:TagResources",
+      "side": "tag",
+      "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the tagging permission defined by the service that created the resource.",
+      "example": {
+        "namespace": "ec2",
+        "type": "instance",
+        "permissions": [
+          "tag:TagResources",
+          "ec2:CreateTags"
+        ],
+        "sentence": "For example, to tag an Amazon EC2 instance using the TagResources operation, you must have both of the following permissions:"
+      },
+      "also": [
+        {
+          "namespace": "s3",
+          "type": "bucket",
+          "action": "s3:GetBucketTagging",
+          "sentence": "For example, to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission."
+        }
+      ]
+    },
+    {
+      "operation": "UntagResources",
+      "action": "tag:UntagResources",
+      "side": "untag",
+      "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have the remove tags permission defined by the service that created the resource.",
+      "example": {
+        "namespace": "ec2",
+        "type": "instance",
+        "permissions": [
+          "tag:UntagResources",
+          "ec2:DeleteTags"
+        ],
+        "sentence": "For example, to remove the tags from an Amazon EC2 instance using the UntagResources operation, you must have both of the following permissions:"
+      },
+      "also": [
+        {
+          "namespace": "glue",
+          "type": "connection",
+          "action": "glue:GetConnection",
+          "sentence": "For example, to untag AWS Glue Connection, you must also have the glue:GetConnection permission."
+        }
+      ]
+    }
+  ]
+}

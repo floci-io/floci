@@ -77,6 +77,13 @@ does with an ETag (If-Match:* needing s3:DeleteObject alone) and DeleteObjects f
 element, each on a request carrying what botocore says the operation's request requires (CompleteMultipartUpload
 its uploadId). DeleteObjects names its versions in its entries, not its query, so the guide's choice for it is made
 entry by entry: s3:DeleteObject, or s3:DeleteObjectVersion for an entry naming a VersionId (`perEntry`).
+The Resource Groups Tagging API's writes need, on each resource they name, the tagging permission of the service that
+owns it, as their API reference's minimum permissions say, copied unchanged into
+tools/aws/sources/tagging-api-permissions.json by tools/aws/fetch_tagging_api_permissions.py: "In addition to the
+tag:TagResources permission required by this operation, you must also have the tagging permission defined by the
+service that created the resource". That action varies with the resource, so the `perEntry` row of each write names
+no action: it names the side of src/main/resources/aws/iam-tagging-api-actions.json its handler reads for each
+resource's type (`byResourceType`).
 
 Where the reference lists several actions for an operation of the Bedrock Runtime and none of its own name, the
 operation's page in the Amazon Bedrock API reference says which one it is checked as, copied unchanged into
@@ -376,6 +383,11 @@ LISTED_OPERATION_SOURCES = {"s3-object-lambda": REPO_ROOT / "tools/aws/sources/s
 # The page of an S3 API reference operation, named after it.
 API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/API_(?P<operation>[A-Z][A-Za-z0-9]+)"
                          r"\.html")
+# The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of the
+# service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
+TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
+# The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from.
+BY_RESOURCE_TYPE_SIDES = ("tag", "untag")
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -1321,6 +1333,11 @@ def web_identity_session(source: dict) -> dict:
 
 def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | None:
     """The vendored API reference's required permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_tagging_api_permissions(source: Path = TAGGING_API_PERMISSIONS) -> dict | None:
+    """The vendored Resource Groups Tagging API reference's minimum permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
@@ -6384,6 +6401,30 @@ def per_entry_actions(documents: list[dict], required: dict | None) -> dict[str,
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
+def tagging_api_per_entry(documents: list[dict], permissions: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The action each Resource Groups Tagging API write needs on each resource it names, beside its own: the tagging
+    permission of the service that owns the resource, as the vendored minimum permissions say ("In addition to the
+    tag:TagResources permission required by this operation, you must also have the tagging permission defined by the
+    service that created the resource", `permissions`, `load_tagging_api_permissions`). The action varies with the
+    resource, so the entry names none: it names the side of src/main/resources/aws/iam-tagging-api-actions.json the
+    handler reads for each resource's type (`byResourceType`), the tag side for TagResources and the untag side for
+    UntagResources, and the handler answers a denial in that resource's entry of `FailedResourcesMap`. Given where the
+    reference lists the operation in the `tag` namespace and its sentence names the operation's own action."""
+    if not permissions:
+        return {}
+    listed = {operation.get("Name") for document in documents if document.get("Name") == "tag"
+              for operation in document.get("Operations") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for entry in permissions.get("operations") or []:
+        operation = entry.get("operation")
+        if operation not in listed or entry.get("action") != f"tag:{operation}" \
+                or f"the tag:{operation} permission" not in entry.get("sentence", "") \
+                or entry.get("side") not in BY_RESOURCE_TYPE_SIDES:
+            continue
+        found.setdefault("tag", {})[operation] = [{"byResourceType": entry["side"]}]
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
 def s3_body_members(data: Path | None = None) -> dict[str, list[tuple[str, str]]]:
     """The members of each S3 operation's request body in botocore's model, as `Outer.List[].Member` paths with the
     shape each holds, as the request resources generator reads a body (`_body_members`), from the botocore
@@ -6611,7 +6652,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **sections,
         "companions": vendored_companions(documents, source_identity, requests, session_tags, page, renamed),
         "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
-                                       s3_per_entry(documents, page, sections["versioned"])),
+                                       s3_per_entry(documents, page, sections["versioned"]),
+                                       tagging_api_per_entry(documents, load_tagging_api_permissions())),
         "preconditions": preconditions(documents, load_s3_conditional_requests(), page, renamed),
         "returnedOnlyIf": returned_only_if(documents, merged_sources(
             "returnedOnlyIf", load_response_permissions(), load_s3_api_permissions()), page=page),
@@ -6845,6 +6887,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     for namespace, operations in (document.get("perEntry") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for each in (needed if isinstance(needed, list) else [None]):
+                if isinstance(each, dict) and "byResourceType" in each:
+                    if set(each) != {"byResourceType"} or each["byResourceType"] not in BY_RESOURCE_TYPE_SIDES:
+                        problems.append(f"perEntry {namespace}:{operation} chooses its action by resource type from "
+                                        f"no side of the tagging API actions table")
+                    continue
                 version = each.get("versioned") if isinstance(each, dict) else None
                 if not isinstance(each, dict) or set(each) - {"versioned"} != {"action", "type"} \
                         or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))) \
@@ -8080,6 +8127,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"Instance Scheduler on AWS implementation guide does (run "
                           f"tools/aws/fetch_instance_scheduler_permissions.py)", file=sys.stderr)
                     return 1
+            tagging_api_permissions = load_tagging_api_permissions()
+            if args.source_dir is None and tagging_api_permissions is not None:
+                import fetch_tagging_api_permissions
+                if fetch_tagging_api_permissions.stale(tagging_api_permissions,
+                                                       *fetch_tagging_api_permissions.fetch_all()):
+                    print(f"error: {TAGGING_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Resource "
+                          f"Groups Tagging API reference does (run tools/aws/fetch_tagging_api_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             conditional_requests = load_s3_conditional_requests()
             if args.source_dir is None:
                 import fetch_s3_conditional_requests
@@ -8118,7 +8174,8 @@ def main(argv: list[str] | None = None) -> int:
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
                     "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
-                                                   s3_per_entry(documents, page, named["versioned"])),
+                                                   s3_per_entry(documents, page, named["versioned"]),
+                                                   tagging_api_per_entry(documents, tagging_api_permissions)),
                     "preconditions": preconditions(documents, conditional_requests, page, upstream),
                     "returnedOnlyIf": returned_only_if(documents, merged_sources(
                         "returnedOnlyIf", load_response_permissions(), s3_api_permissions), page=page),

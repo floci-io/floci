@@ -70,7 +70,7 @@ class JdbcCrawlRunnerTest {
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         KmsService kmsService = new KmsService(storageFactory, regionResolver);
         glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, new ResourceGroupsTaggingService(storageFactory), kmsService);
+                regionResolver, new ResourceGroupsTaggingService(storageFactory, regionResolver), kmsService);
         jdbcTargets = mock(RedshiftJdbcTargets.class);
         when(jdbcTargets.resolve(eq(ACCOUNT_ID), eq(REGION), any(RedshiftJdbcUrl.class)))
                 .thenReturn(new RedshiftJdbcTargets.Backend("cluster analytics", "rs-backend", 15439, "dev", "admin"));

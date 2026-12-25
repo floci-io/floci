@@ -32,7 +32,8 @@ class GlueCustomEntityServiceTest {
     private static final String REGION = "us-east-1";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<CustomEntityType> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
-    private final ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+    private final ResourceGroupsTaggingService tagging =
+            new ResourceGroupsTaggingService(null, new RegionResolver(REGION, ACCOUNT));
     private final GlueCustomEntityService service = service(ACCOUNT);
 
     private GlueCustomEntityService service(String account) {

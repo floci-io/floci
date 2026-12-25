@@ -105,20 +105,23 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * The first of {@code checks} {@code decision} refuses ({@link #checkRefusal}). The checks of actions any one of
-     * which will do ({@link RequestChecks.Check#anyAction}) are passed where every check of any one of them passes,
-     * as the filter decides a create whose tags need either of two tagging actions, and refused as the first action
-     * is otherwise.
+     * The first of {@code checks} {@code decision} refuses ({@link #checkRefusal}). The checks of each group of
+     * actions any one of which will do ({@link RequestChecks.Check#anyOf}) pass where every check of any one of its
+     * actions passes, as the filter decides a create whose tags need either of two tagging actions, and are refused
+     * as the group's first action is otherwise; every group has to pass. A Resource Groups Tagging API write is refused
+     * whole when one of the resources it names is, where its handler answers that resource alone in
+     * {@code FailedResourcesMap} and writes the others: stricter than the direct request, never looser.
      */
     private Optional<String> checksRefusal(String operation, SentRequest request, String region, String accountId,
                                            List<RequestChecks.Check> checks, CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
-        Map<String, List<RequestChecks.Check>> anyAction = new LinkedHashMap<>();
+        Map<String, Map<String, List<RequestChecks.Check>>> groups = new LinkedHashMap<>();
         for (RequestChecks.Check check : checks) {
             if (check.anyAction()) {
-                anyAction.computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check);
+                groups.computeIfAbsent(check.anyOf(), group -> new LinkedHashMap<>())
+                        .computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check);
                 continue;
             }
             Optional<String> refused = checkRefusal(operation, request, region, accountId, check, decision);
@@ -126,29 +129,41 @@ public class RoleResourceAccessAuthorizer {
                 return refused;
             }
         }
-        Optional<String> first = Optional.empty();
-        for (List<RequestChecks.Check> each : anyAction.values()) {
-            Optional<String> refused = each.stream()
-                    .map(check -> checkRefusal(operation, request, region, accountId, check, decision))
-                    .flatMap(Optional::stream).findFirst();
-            if (refused.isEmpty()) {
-                return Optional.empty();
+        for (Map<String, List<RequestChecks.Check>> group : groups.values()) {
+            Optional<String> first = Optional.empty();
+            boolean passed = false;
+            for (List<RequestChecks.Check> each : group.values()) {
+                Optional<String> refused = each.stream()
+                        .map(check -> checkRefusal(operation, request, region, accountId, check, decision))
+                        .flatMap(Optional::stream).findFirst();
+                if (refused.isEmpty()) {
+                    passed = true;
+                    break;
+                }
+                if (first.isEmpty()) {
+                    first = refused;
+                }
             }
-            if (first.isEmpty()) {
-                first = refused;
+            if (!passed) {
+                return first;
             }
         }
-        return first;
+        return Optional.empty();
     }
 
     /**
      * Why {@code decision} refuses {@code check}, decided with each set of condition keys a direct request's check has
-     * ({@link #checkContexts}) and those its resource gives it.
+     * ({@link #checkContexts}) and those its resource gives it. A Resource Groups Tagging API write's check of an EC2
+     * resource also has the keys EC2 holds for it, a network interface's {@code ec2:Vpc}, as the direct request's check
+     * of it has them ({@link io.floci.aws.core.common.IamEnforcementFilter#entryRefusal}).
      */
     private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
                                           RequestChecks.Check check, CheckDecision decision) {
+        boolean taggingApiWrite = RequestChecks.taggingApiWrite(operation);
         for (Map<String, List<String>> requestKeys : checkContexts(operation, request, region, accountId, check)) {
-            Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
+            Map<String, List<String>> keys = taggingApiWrite ? conditionContext.withEc2EntryContext(check.action(),
+                    check.resource(), region, accountId, requestKeys) : requestKeys;
+            Map<String, List<String>> context = conditionContext.withResourceContext(keys, check.action(),
                     check.resource());
             Optional<String> refused = decision.refusal(check, context);
             if (refused.isPresent()) {

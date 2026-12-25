@@ -614,9 +614,7 @@ public class IamConditionContextResolver {
      */
     public Map<String, List<String>> resolve(String credentialScope, String action,
                                              ContainerRequestContext ctx) {
-        return resolve(credentialScope, action,
-                ctx.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY) instanceof String operation
-                        ? operation : null, ctx);
+        return resolve(credentialScope, action, IamEnforcementFilter.resolvedOperation(ctx), ctx);
     }
 
     /**
@@ -2786,8 +2784,28 @@ public class IamConditionContextResolver {
     public Map<String, List<String>> withEc2ResourceContext(String scope, String action, String resource,
                                                            String region, String accountId, Map<String, String> form,
                                                            Map<String, List<String>> context) {
-        if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource)
-                || !AwsArnUtils.isArn(resource) || !ec2Service.isResolvable()) {
+        if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource)) {
+            return context;
+        }
+        return withEc2ArnContext(action, resource, region, accountId, form, context);
+    }
+
+    /**
+     * As {@link #withEc2ResourceContext}, for a check of an EC2 resource made outside an EC2 request: the Resource
+     * Groups Tagging API's check of each resource it tags. The resource's keys are read even where the action reads
+     * resources of its type as targets, whose keys an EC2 request gives from its parameters
+     * ({@link #ec2ConditionContext}): this check has none. The context as it is for a resource of another service.
+     */
+    public Map<String, List<String>> withEc2EntryContext(String action, String resource, String region,
+                                                        String accountId, Map<String, List<String>> context) {
+        return region == null || accountId == null ? context
+                : withEc2ArnContext(action, resource, region, accountId, Map.of(), context);
+    }
+
+    private Map<String, List<String>> withEc2ArnContext(String action, String resource, String region,
+                                                        String accountId, Map<String, String> form,
+                                                        Map<String, List<String>> context) {
+        if (!AwsArnUtils.isArn(resource) || !ec2Service.isResolvable()) {
             return context;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);

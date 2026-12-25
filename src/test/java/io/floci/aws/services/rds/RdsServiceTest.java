@@ -6128,7 +6128,7 @@ class RdsServiceTest {
 
     @Test
     void aLegacySubnetGroupKeepsTheTagsAppliedUnderItsOldArnWhenItIsRenamed() {
-        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null, regionResolver);
         String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
         String newArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup");
         tagging.tagResources(List.of(oldArn), Map.of("k", "v"), "us-east-1");

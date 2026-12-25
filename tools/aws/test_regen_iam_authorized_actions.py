@@ -1210,6 +1210,48 @@ def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizin
     assert r.per_entry_actions([unlisted], REQUIRED) == {}
 
 
+TAGGING_API = service("tag", {"TagResources": ["tag:TagResources"], "UntagResources": ["tag:UntagResources"],
+                              "GetResources": ["tag:GetResources"]},
+                      ["TagResources", "UntagResources", "GetResources"])
+TAGGING_API_PERMISSIONS = {"operations": [
+    {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
+     "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the "
+                 "tagging permission defined by the service that created the resource."},
+    {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
+     "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have the "
+                 "remove tags permission defined by the service that created the resource."}]}
+
+
+def test_each_tagging_api_write_needs_on_each_entry_the_owning_service_s_action_chosen_by_its_resource_type():
+    # "you must also have the tagging permission defined by the service that created the resource"
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS) == {"tag": {
+        "TagResources": [{"byResourceType": "tag"}], "UntagResources": [{"byResourceType": "untag"}]}}
+    assert r.tagging_api_per_entry([TAGGING_API], None) == {}
+    unlisted = service("tag", {"GetResources": ["tag:GetResources"]}, ["GetResources"])
+    assert r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS) == {}
+    reworded = copy.deepcopy(TAGGING_API_PERMISSIONS)
+    reworded["operations"][0]["sentence"] = "You also need the owning service's permission."
+    assert r.tagging_api_per_entry([TAGGING_API], reworded) == {"tag": {
+        "UntagResources": [{"byResourceType": "untag"}]}}
+
+
+def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_of_the_tagging_api_table():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    baseline = r.validate(vendored, [])
+    assert not any(problem.startswith("perEntry tag:") for problem in baseline)
+    for malformed in ({"byResourceType": "both"}, {"byResourceType": "tag", "action": "tag:TagResources"}):
+        edited = copy.deepcopy(vendored)
+        edited["perEntry"]["tag"]["TagResources"] = [malformed]
+        assert any("perEntry tag:TagResources chooses its action by resource type" in problem
+                   for problem in r.validate(edited, []) if problem not in baseline)
+
+
+def test_the_vendored_table_gives_each_tagging_api_write_its_per_entry_row():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert vendored["perEntry"]["tag"] == {"TagResources": [{"byResourceType": "tag"}],
+                                           "UntagResources": [{"byResourceType": "untag"}]}
+
+
 RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
                                 "sentence": "Lambda returns tag data only if you have explicit allow permissions for "
                                             "lambda:ListTags."}]}

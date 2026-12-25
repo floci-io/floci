@@ -32,6 +32,7 @@ import tarfile
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 REPOSITORY = "https://github.com/aws/api-models-aws"
 ARCHIVE = "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main"
@@ -44,18 +45,22 @@ MODEL_RE = re.compile(r"^[^/]+/models/[^/]+/service/[^/]+/[^/]+\.json$")
 ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9*]+$")
 
 
+def arn_namespace(model: dict) -> str | None:
+    """The ARN namespace a model's service names, None where it names none."""
+    namespaces = {shape["traits"]["aws.api#service"].get("arnNamespace") for shape in model.get("shapes", {}).values()
+                  if shape.get("type") == "service" and "aws.api#service" in shape.get("traits", {})}
+    namespaces.discard(None)
+    return namespaces.pop() if len(namespaces) == 1 else None
+
+
 def required_actions(model: dict) -> dict[str, list[str]]:
     """Each operation of a model whose IAM traits name actions it requires, by `<arnNamespace>:<Operation>`; none for
     a model whose service names no ARN namespace."""
-    shapes = model.get("shapes", {})
-    namespaces = {shape["traits"]["aws.api#service"].get("arnNamespace") for shape in shapes.values()
-                  if shape.get("type") == "service" and "aws.api#service" in shape.get("traits", {})}
-    namespaces.discard(None)
-    if len(namespaces) != 1:
+    namespace = arn_namespace(model)
+    if namespace is None:
         return {}
-    namespace = namespaces.pop()
     found: dict[str, list[str]] = {}
-    for shape_id, shape in shapes.items():
+    for shape_id, shape in model["shapes"].items():
         if shape.get("type") != "operation":
             continue
         traits = shape.get("traits", {})
@@ -70,18 +75,21 @@ def required_actions(model: dict) -> dict[str, list[str]]:
     return found
 
 
+def models(archive: bytes) -> Iterator[tuple[str, dict]]:
+    """Every model the archive holds, with its path in the repository."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        for member in tar:
+            if member.isfile() and MODEL_RE.match(member.name):
+                yield member.name.split("/", 1)[1], json.load(tar.extractfile(member))
+
+
 def read_archive(archive: bytes) -> dict[str, list[str]]:
     """Each operation's required actions, over every model the archive holds."""
     found: dict[str, set[str]] = {}
-    models = 0
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        for member in tar:
-            if not member.isfile() or not MODEL_RE.match(member.name):
-                continue
-            models += 1
-            for operation, actions in required_actions(json.load(tar.extractfile(member))).items():
-                found.setdefault(operation, set()).update(actions)
-    if not models or not found:
+    for _, model in models(archive):
+        for operation, actions in required_actions(model).items():
+            found.setdefault(operation, set()).update(actions)
+    if not found:
         raise ValueError(f"{ARCHIVE} holds no model requiring an action: its layout changed")
     return {operation: sorted(actions) for operation, actions in sorted(found.items())}
 

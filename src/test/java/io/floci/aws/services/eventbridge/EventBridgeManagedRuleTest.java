@@ -47,7 +47,8 @@ class EventBridgeManagedRuleTest {
         service = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
-                dispatcher, mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
+                dispatcher, mock(ReplayDispatcher.class),
+                new ResourceGroupsTaggingService(null, new RegionResolver(REGION, "000000000000")),
                 mock(AppSyncTargetValidator.class), null);
         handler = new EventBridgeHandler(service, MAPPER);
         service.putManagedRule(RULE, PRINCIPAL, "{\"source\":[\"aws.ssm\"]}", new Target(RULE, BUS_ARN, null, null),

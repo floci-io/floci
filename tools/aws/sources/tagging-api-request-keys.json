@@ -1,0 +1,1549 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
+    ],
+    "fetcher": "tools/aws/fetch_tagging_api_request_keys.py",
+    "retrieved": "2026-12-22",
+    "note": "The request-tag keys the Service Reference lists for each action the tagging API action table may name and for each resource type listing any."
+  },
+  "actions": {
+    "access-analyzer:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "access-analyzer:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "acm:AddTagsToCertificate": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "acm:RemoveTagsFromCertificate": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "acm:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "acm:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "airflow:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "airflow:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "apigateway:AddCertificateToDomain": [],
+    "apigateway:CreateAccessAssociation": [],
+    "apigateway:CreatePortal": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:CreatePortalProduct": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:CreateProductPage": [],
+    "apigateway:CreateProductRestEndpointPage": [],
+    "apigateway:CreateRoutingRule": [],
+    "apigateway:DELETE": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:DeletePortal": [],
+    "apigateway:DeletePortalProduct": [],
+    "apigateway:DeletePortalProductSharingPolicy": [],
+    "apigateway:DeleteProductPage": [],
+    "apigateway:DeleteProductRestEndpointPage": [],
+    "apigateway:DeleteRoutingRule": [],
+    "apigateway:DisablePortal": [],
+    "apigateway:GET": [],
+    "apigateway:GetPortal": [],
+    "apigateway:GetPortalProduct": [],
+    "apigateway:GetPortalProductSharingPolicy": [],
+    "apigateway:GetProductPage": [],
+    "apigateway:GetProductRestEndpointPage": [],
+    "apigateway:GetRoutingRule": [],
+    "apigateway:ListPortalProducts": [],
+    "apigateway:ListPortals": [],
+    "apigateway:ListProductPages": [],
+    "apigateway:ListProductRestEndpointPages": [],
+    "apigateway:ListRoutingRules": [],
+    "apigateway:PATCH": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:POST": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:PUT": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:PreviewPortal": [],
+    "apigateway:PublishPortal": [],
+    "apigateway:PutPortalProductSharingPolicy": [],
+    "apigateway:RejectAccessAssociation": [],
+    "apigateway:RemoveCertificateFromDomain": [],
+    "apigateway:SetWebACL": [],
+    "apigateway:UpdateDomainNameManagementPolicy": [],
+    "apigateway:UpdateDomainNamePolicy": [],
+    "apigateway:UpdatePortal": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:UpdatePortalProduct": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "apigateway:UpdateProductPage": [],
+    "apigateway:UpdateProductRestEndpointPage": [],
+    "apigateway:UpdateRestApiPolicy": [],
+    "apigateway:UpdateRoutingRule": [],
+    "app-integrations:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "app-integrations:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "appconfig:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "appconfig:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "application-autoscaling:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "application-autoscaling:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "appsync:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "appsync:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "aps:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "aps:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "athena:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "athena:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "aws-marketplace:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "aws-marketplace:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "backup:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "backup:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "batch:SetCapacityTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "batch:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "batch:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "bcm-data-exports:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "bcm-data-exports:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "bcm-pricing-calculator:ListTagsForResource": [],
+    "bcm-pricing-calculator:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "bcm-pricing-calculator:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "bedrock:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "bedrock:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "bedrock-agentcore:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "bedrock-agentcore:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "budgets:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "budgets:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ce:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ce:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cloudformation:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cloudformation:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cloudfront:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cloudfront:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cloudtrail:AddTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cloudtrail:RemoveTags": [
+      "aws:TagKeys"
+    ],
+    "cloudwatch:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cloudwatch:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "codeartifact:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "codeartifact:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "codeguru-reviewer:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "codeguru-reviewer:UnTagResource": [
+      "aws:TagKeys"
+    ],
+    "codepipeline:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "codepipeline:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cognito-identity:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cognito-identity:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cognito-idp:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cognito-idp:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "comprehend:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "comprehend:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "config:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "config:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "connect:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "connect:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "controltower:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "controltower:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cur:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "cur:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "datasync:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "datasync:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "detective:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "detective:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "dlm:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "dlm:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "dms:AddTagsToResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "dms:RemoveTagsFromResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "dsql:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "dsql:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "dynamodb:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "dynamodb:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ec2:CreateTags": [],
+    "ec2:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "ecr:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ecr:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ecs:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ecs:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "eks:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "eks:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "elasticache:AddTagsToResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticache:RemoveTagsFromResource": [
+      "aws:TagKeys"
+    ],
+    "elasticbeanstalk:AddTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticbeanstalk:RemoveTags": [
+      "aws:TagKeys"
+    ],
+    "elasticbeanstalk:UpdateTagsForResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticfilesystem:CreateTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticfilesystem:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "elasticfilesystem:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticfilesystem:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "elasticloadbalancing:AddTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticloadbalancing:RemoveTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticloadbalancing:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticloadbalancing:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "elasticmapreduce:AddTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "elasticmapreduce:RemoveTags": [
+      "aws:TagKeys"
+    ],
+    "emr-containers:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "emr-containers:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "emr-serverless:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "emr-serverless:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "es:AddTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "es:RemoveTags": [
+      "aws:TagKeys"
+    ],
+    "events:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "events:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "firehose:TagDeliveryStream": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "firehose:UntagDeliveryStream": [
+      "aws:TagKeys"
+    ],
+    "fis:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "fis:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "globalaccelerator:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "globalaccelerator:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "glue:GetConnection": [],
+    "glue:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "glue:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "guardduty:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "guardduty:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "iam:TagInstanceProfile": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagMFADevice": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagOpenIDConnectProvider": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagPolicy": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagRole": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagSAMLProvider": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagServerCertificate": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagUser": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagWorkloadIdentityProvider": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:TagWorkloadIdentityTemplate": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iam:UntagInstanceProfile": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagMFADevice": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagOpenIDConnectProvider": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagPolicy": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagRole": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagSAMLProvider": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagServerCertificate": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagUser": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagWorkloadIdentityProvider": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagWorkloadIdentityTemplate": [
+      "aws:TagKeys"
+    ],
+    "inspector2:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "inspector2:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "iot:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "iot:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "kafka:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "kafka:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "kinesis:AddTagsToStream": [],
+    "kinesis:RemoveTagsFromStream": [],
+    "kinesis:TagResource": [],
+    "kinesis:UntagResource": [],
+    "kinesisanalytics:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "kinesisanalytics:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "kinesisvideo:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "kinesisvideo:TagStream": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "kinesisvideo:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "kinesisvideo:UntagStream": [
+      "aws:TagKeys"
+    ],
+    "kms:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "kms:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "lakeformation:AddLFTagsToResource": [],
+    "lakeformation:RemoveLFTagsFromResource": [],
+    "lambda:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "lambda:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "lightsail:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "lightsail:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "logs:TagLogGroup": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "logs:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "logs:UntagLogGroup": [
+      "aws:TagKeys"
+    ],
+    "logs:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "macie2:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "macie2:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "memorydb:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "memorydb:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "mq:CreateTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "mq:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "network-firewall:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "network-firewall:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "oam:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "oam:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "observabilityadmin:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "observabilityadmin:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "organizations:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "organizations:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "payment-cryptography:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "payment-cryptography:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "pipes:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "pipes:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "quicksight:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "quicksight:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ram:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ram:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "rds:AddTagsToDataGroup": [],
+    "rds:AddTagsToResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "rds:RemoveTagsFromDataGroup": [],
+    "rds:RemoveTagsFromResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "redshift:CreateTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "redshift:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "redshift-serverless:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "redshift-serverless:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "rekognition:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "rekognition:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "resource-explorer-2:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "resource-explorer-2:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "resource-groups:Tag": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "resource-groups:Untag": [
+      "aws:TagKeys"
+    ],
+    "route53:ChangeTagsForResource": [],
+    "route53resolver:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "route53resolver:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "rum:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "rum:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "s3:DeleteJobTagging": [],
+    "s3:DeleteObjectTagging": [],
+    "s3:DeleteObjectVersionTagging": [],
+    "s3:DeleteStorageLensConfigurationTagging": [],
+    "s3:GetBucketTagging": [],
+    "s3:PutBucketTagging": [],
+    "s3:PutJobTagging": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "s3:PutObjectTagging": [],
+    "s3:PutObjectVersionTagging": [],
+    "s3:PutStorageLensConfigurationTagging": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "s3:ReplicateTags": [],
+    "s3:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "s3:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "s3tables:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "s3tables:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "s3vectors:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "s3vectors:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "sagemaker:AddTags": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "sagemaker:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "scheduler:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "scheduler:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "secretsmanager:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "secretsmanager:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "securityhub:TagResource": [],
+    "securityhub:UntagResource": [],
+    "servicediscovery:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "servicediscovery:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "servicequotas:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "servicequotas:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ses:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ses:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "signer:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "signer:UntagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "sns:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "sns:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "sqs:TagQueue": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "sqs:UntagQueue": [
+      "aws:TagKeys"
+    ],
+    "ssm:AddTagsToResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "ssm:RemoveTagsFromResource": [
+      "aws:TagKeys"
+    ],
+    "sso:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "sso:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "states:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "states:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "sts:TagGetWebIdentityToken": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "sts:TagSession": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "tag:TagResources": [],
+    "tag:UntagResources": [],
+    "textract:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "textract:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "timestream-influxdb:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "timestream-influxdb:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "transcribe:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "transcribe:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "transfer:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "transfer:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "translate:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "translate:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "verifiedpermissions:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "verifiedpermissions:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "wafv2:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "wafv2:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "xray:TagResource": [
+      "aws:RequestTag/${TagKey}",
+      "aws:TagKeys"
+    ],
+    "xray:UntagResource": [
+      "aws:TagKeys"
+    ]
+  },
+  "types": {
+    "aps": {
+      "anomalydetector": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "rulegroupsnamespace": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "scraper": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "workspace": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "aws-marketplace": {
+      "DeploymentConfiguration": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "DeploymentParameter": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "budgets": {
+      "budget": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "budgetAction": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "ec2": {
+      "application-status-check": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-block": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-manager-data-export": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation-cancellation-quote": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation-fleet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "capacity-reservation-modification-quote": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "carrier-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "client-vpn-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "coip-pool": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "customer-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "declarative-policies-report": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dedicated-host": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dhcp-options": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "egress-only-internet-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elastic-gpu": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elastic-ip": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "export-image-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "export-instance-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "fleet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "fpga-image": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "host-reservation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "image": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "image-usage-report": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "import-image-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "import-snapshot-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "instance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "instance-connect-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "instance-event-window": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "internet-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-external-resource-verification-token": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-internet-registry-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-policy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-pool": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-pool-allocation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-prefix-list-resolver": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-prefix-list-resolver-target": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-resource-discovery": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-resource-discovery-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipam-scope": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipv4pool-ec2": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ipv6pool-ec2": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "key-pair": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "launch-template": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-route-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-route-table-virtual-interface-group-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-route-table-vpc-association": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-virtual-interface": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "local-gateway-virtual-interface-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "mac-modification-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "natgateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-acl": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-access-scope": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-access-scope-analysis": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-analysis": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-insights-path": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-interface": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "outpost-lag": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "placement-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "prefix-list": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "replace-root-volume-task": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "reserved-instances": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-server": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-server-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-server-peer": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secondary-interface": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secondary-network": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secondary-subnet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "security-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "security-group-rule": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "snapshot": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "spot-fleet-request": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "spot-instances-request": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "subnet": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "subnet-cidr-reservation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-filter": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-filter-rule": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-session": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "traffic-mirror-target": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-attachment": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-connect-peer": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-metering-policy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-multicast-domain": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-policy-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-route-table": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transit-gateway-route-table-announcement": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-endpoint-target": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-group": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-instance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-policy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verified-access-trust-provider": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "volume": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-block-public-access-exclusion": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-encryption-control": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint-connection": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint-service": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-endpoint-service-permission": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-flow-log": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpc-peering-connection": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpn-concentrator": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpn-connection": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "vpn-gateway": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "elasticache": {
+      "cluster": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "globalreplicationgroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "parametergroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "replicationgroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "reserved-instance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "securitygroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "serverlesscache": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "serverlesscachesnapshot": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "snapshot": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "subnetgroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "user": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "usergroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "rds-data": {
+      "cluster": [
+        "aws:TagKeys"
+      ]
+    },
+    "s3": {
+      "accessgrant": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "accessgrantsinstance": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "accessgrantslocation": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "job": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "storagelensconfiguration": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "storagelensgroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    },
+    "secretsmanager": {
+      "Secret": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ]
+    }
+  }
+}
