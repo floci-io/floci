@@ -43,7 +43,8 @@ import java.util.stream.Collectors;
  *
  * <p>The inline {@code SecurityGroupIngress}/{@code SecurityGroupEgress} properties share their
  * rule-object mapping with the standalone rule resources, through
- * {@link Ec2SecurityGroupRuleCfnProvisioner#toIpPermission}.
+ * {@link Ec2SecurityGroupRuleCfnProvisioner#toIpPermission}. The first inline egress rules replace the
+ * egress EC2 gives every new group; an omitted or empty list keeps it.
  *
  * <p>An update that keeps the group records what it is about to change (the rules it authorizes
  * and revokes, the tag keys it touches, and the ownership records it replaces) in
@@ -130,6 +131,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         boolean reused = reconciled != null;
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
         String groupId = sg.getGroupId();
+        boolean firstEgressRules = !egress.declaredKeys().isEmpty()
+                && (!reused || parseRuleKeys(r.getAttributes().get(EGRESS_RULES_ATTR)).isEmpty());
         CfnRollback.guarded(r, ctx, !reused, () -> delete(SECURITY_GROUP, groupId, region), () -> undoInPlace(r), () -> {
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, ingress, egress, ownedTags, desiredTags);
@@ -143,6 +146,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             }
             for (IpPermission perm : egress.revoke()) {
                 ec2Service.revokeSecurityGroupEgress(region, groupId, List.of(perm));
+            }
+            if (firstEgressRules) {
+                revokeDefaultEgress(groupId, egress.declaredKeys(), ctx);
             }
             for (IpPermission perm : egress.authorize()) {
                 ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
@@ -185,6 +191,21 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         CfnDeletes.safeDelete("security group", physicalId,
                 () -> ec2Service.deleteSecurityGroup(region, physicalId),
                 "InvalidGroup.NotFound");
+    }
+
+    /**
+     * Revokes the egress rules EC2 gave the group by itself, IPv4 and IPv6, except one its template
+     * declares. The update snapshot leaves them out on purpose: CloudFormation does not add them again,
+     * whether the declared rules are removed later or the update rolls back.
+     */
+    private void revokeDefaultEgress(String groupId, Set<String> declaredKeys, ProvisionContext ctx) {
+        for (SecurityGroupRule rule : Ec2SecurityGroupRuleCfnProvisioner.defaultEgressRules(ec2Service, groupId,
+                candidate -> declaredKeys.contains(ruleKey(candidate)), ctx)) {
+            CfnDeletes.safeDelete("default egress rule", rule.getSecurityGroupRuleId(),
+                    () -> ec2Service.revokeSecurityGroupRulesByIds(ctx.region(), groupId,
+                            List.of(rule.getSecurityGroupRuleId()), true),
+                    "InvalidSecurityGroupRuleId.NotFound");
+        }
     }
 
     /** The VPC a security group would land in for this template value: the default when omitted. */
