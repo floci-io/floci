@@ -15,6 +15,7 @@ import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.EventDestination;
 import io.floci.aws.services.ses.model.GuardianOptions;
 import io.floci.aws.services.ses.model.MessageSecurityOptions;
+import io.floci.aws.services.ses.model.MessageThreading;
 import io.floci.aws.services.ses.model.SigningScheme;
 import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
@@ -93,6 +94,7 @@ public class SesConfigurationSetController {
             SesV2RequestShapes.check("CreateConfigurationSet", request);
             String name = JsonNodes.asText(request.path("ConfigurationSetName"), null);
             ContactListOptions contactListOptions = parseContactListOptions(request.path("ContactListOptions"));
+            MessageThreading messageThreading = parseMessageThreading(request.path("TrackingOptions"));
             SesConfigurationSetService.validateName(name);
             ConfigurationSet cs = new ConfigurationSet(name);
             cs.setContactListOptions(contactListOptions);
@@ -122,7 +124,7 @@ public class SesConfigurationSetController {
             }
             JsonNode trackingNode = request.path("TrackingOptions");
             if (!trackingNode.isMissingNode() && !trackingNode.isNull()) {
-                cs.setTrackingOptions(parseTrackingOptions(trackingNode));
+                cs.setTrackingOptions(parseTrackingOptions(trackingNode, messageThreading));
             }
             JsonNode deliveryNode = request.path("DeliveryOptions");
             if (!deliveryNode.isMissingNode() && !deliveryNode.isNull()) {
@@ -225,7 +227,7 @@ public class SesConfigurationSetController {
             // The option models carry @JsonProperty/@JsonInclude(NON_NULL), so let
             // Jackson shape the response and omit unset members.
             if (cs.getTrackingOptions() != null) {
-                result.set("TrackingOptions", objectMapper.valueToTree(cs.getTrackingOptions()));
+                result.set("TrackingOptions", trackingOptionsNode(cs.getTrackingOptions()));
             }
             if (cs.getDeliveryOptions() != null) {
                 result.set("DeliveryOptions", objectMapper.valueToTree(cs.getDeliveryOptions()));
@@ -312,7 +314,13 @@ public class SesConfigurationSetController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode request = readOptionBody(objectMapper, body);
-            sesService.setConfigurationSetTrackingOptions(name, parseTrackingOptions(request), region);
+            TrackingOptions options = parseTrackingOptions(request, null);
+            // An all-null body clears the options rather than persisting an
+            // empty object that GetConfigurationSet would echo.
+            if (options.getCustomRedirectDomain() == null && options.getHttpsPolicy() == null) {
+                options = null;
+            }
+            sesService.setConfigurationSetTrackingOptions(name, options, region);
             LOG.infov("SES V2 PutConfigurationSetTrackingOptions on {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -387,7 +395,11 @@ public class SesConfigurationSetController {
             JsonNode messageSecurityNode = request.path("MessageSecurityOptions");
             MessageSecurityOptions messageSecurityOptions = (messageSecurityNode.isMissingNode() || messageSecurityNode.isNull())
                     ? null : parseMessageSecurityOptions(messageSecurityNode);
-            sesService.updateConfigurationSet(name, messageSecurityOptions, contactListOptions, region);
+            JsonNode trackingNode = request.path("TrackingOptions");
+            TrackingOptions trackingOptions = (trackingNode.isMissingNode() || trackingNode.isNull())
+                    ? null : parseTrackingOptions(trackingNode, parseMessageThreading(trackingNode));
+            sesService.updateConfigurationSet(name, messageSecurityOptions, contactListOptions, trackingOptions,
+                    region);
             LOG.infov("SES V2 UpdateConfigurationSet on {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -427,16 +439,47 @@ public class SesConfigurationSetController {
         return reasons;
     }
 
-    private static TrackingOptions parseTrackingOptions(JsonNode node) {
+    /**
+     * SES writes every member once {@code MessageThreading} is stored, an unset one as null and an
+     * unset {@code HttpsPolicy} as its default. Without {@code MessageThreading} this is unprobed.
+     */
+    private ObjectNode trackingOptionsNode(TrackingOptions options) {
+        MessageThreading threading = options.getMessageThreading();
+        if (threading == null) {
+            return objectMapper.valueToTree(options);
+        }
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("CustomRedirectDomain", options.getCustomRedirectDomain());
+        node.put("HttpsPolicy", options.getHttpsPolicy() != null ? options.getHttpsPolicy() : "OPTIONAL");
+        ObjectNode threadingNode = node.putObject("MessageThreading");
+        threadingNode.put("Status", threading.status());
+        threadingNode.put("ReplyToLocalPartPrefix", threading.replyToLocalPartPrefix());
+        threadingNode.put("ReplyToDisplayName", threading.replyToDisplayName());
+        threadingNode.put("ReplyRuleSetArn", threading.replyRuleSetArn());
+        return node;
+    }
+
+    /** Null when the tracking options name none; the model's constraints on it are checked here. */
+    private static MessageThreading parseMessageThreading(JsonNode trackingNode) {
+        JsonNode node = trackingNode.path("MessageThreading");
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        MessageThreading threading = new MessageThreading(
+                JsonNodes.asText(node.path("Status"), null),
+                JsonNodes.asText(node.path("ReplyToLocalPartPrefix"), null),
+                JsonNodes.asText(node.path("ReplyToDisplayName"), null),
+                JsonNodes.asText(node.path("ReplyRuleSetArn"), null));
+        SesMessageThreadingRules.requireModelConstraints(threading);
+        return threading;
+    }
+
+    private static TrackingOptions parseTrackingOptions(JsonNode node, MessageThreading messageThreading) {
         requireOptionObject(node);
         TrackingOptions t = new TrackingOptions();
         t.setCustomRedirectDomain(parseOptionString(node.path("CustomRedirectDomain"), "CustomRedirectDomain"));
         t.setHttpsPolicy(parseOptionString(node.path("HttpsPolicy"), "HttpsPolicy"));
-        // An all-null block (e.g. an empty PUT body) clears the options rather
-        // than persisting an empty object that GetConfigurationSet would echo.
-        if (t.getCustomRedirectDomain() == null && t.getHttpsPolicy() == null) {
-            return null;
-        }
+        t.setMessageThreading(messageThreading);
         return t;
     }
 
