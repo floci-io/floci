@@ -67,7 +67,10 @@ final class CortexLimits {
         flags.add("-validation.max-metadata-length=" + bytes(quotas, "Metadata length"));
         flags.add("-validation.max-native-histogram-buckets=" + quotas.value("Max Native Histogram bucket count"));
         flags.add("-distributor.ha-tracker.max-clusters=" + quotas.value("HA tracker clusters"));
+        // "The maximum request size for ingestion or query": a remote write's, and the form body of every query API,
+        // which Cortex's query-frontend reads in front of the querier in a single binary.
         flags.add("-distributor.max-recv-msg-size=" + bytes(quotas, "Request size"));
+        flags.add("-frontend.max-body-size=" + bytes(quotas, "Request size"));
         flags.add("-querier.max-samples=" + quotas.value("Query samples"));
         flags.add("-querier.max-fetched-series-per-query=" + quotas.value("Query series fetched"));
         flags.add("-querier.max-fetched-data-bytes-per-query=" + bytes(quotas, "Query bytes for instant queries"));

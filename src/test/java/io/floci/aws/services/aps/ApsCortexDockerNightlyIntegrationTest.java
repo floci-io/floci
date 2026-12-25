@@ -51,7 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * over the query logging threshold, and a rule that fails each evaluation of a group evaluated every
  * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log. Then, AMP's
  * records kept in persistent mode, the sample outlives the container on its volume: stopped as a
- * restart stops it, Cortex is replaced by the next request, and the replacement answers it.
+ * restart stops it, Cortex is replaced by the next request, and the replacement answers it. Last, a
+ * query and a remote write over AMP's request size quota, 1 MB "for ingestion or query", are each
+ * refused by Cortex with its own answer.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -63,6 +65,8 @@ class ApsCortexDockerNightlyIntegrationTest {
     private static final long SAMPLE_MILLIS = System.currentTimeMillis();
     private static final String ALERT = "FlociAmpNightlyAlert";
     private static final Duration LOG_TIMEOUT = Duration.ofSeconds(60);
+    /** Just over the 1 MB request size quota, which Floci starts Cortex with. */
+    private static final int OVER_REQUEST_SIZE = 1_100_000;
 
     private static String workspace;
     private static String otherWorkspace;
@@ -364,6 +368,30 @@ class ApsCortexDockerNightlyIntegrationTest {
         seriesOut.flush();
         byte[] timeSeries = series.toByteArray();
         return message(out -> out.writeByteArray(1, timeSeries));
+    }
+
+    // Catches: the request size quota held only for a remote write, or a flag Cortex does not take, which the
+    // flag list's own test cannot tell from one it does.
+    @Test
+    @Order(12)
+    void aQueryOrARemoteWriteOverTheRequestSizeQuotaIsRefusedByCortex() throws IOException {
+        given().header("Authorization", APS)
+                .formParam("query", "sum(" + METRIC + ")" + " ".repeat(OVER_REQUEST_SIZE))
+                .when().post("/workspaces/" + workspace + "/api/v1/query")
+                .then().statusCode(413)
+                .body(containsString("http: request body too large"));
+
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("__name__", METRIC);
+        labels.put("padding", "a".repeat(OVER_REQUEST_SIZE));
+        given().header("Authorization", APS)
+                .header("Content-Encoding", "snappy")
+                .header("X-Prometheus-Remote-Write-Version", "0.1.0")
+                .contentType("application/x-protobuf")
+                .body(Snappy.compress(writeRequest(labels, 1, System.currentTimeMillis())))
+                .when().post("/workspaces/" + workspace + "/api/v1/remote_write")
+                .then().statusCode(400)
+                .body(containsString("received message larger than max"));
     }
 
     @FunctionalInterface
