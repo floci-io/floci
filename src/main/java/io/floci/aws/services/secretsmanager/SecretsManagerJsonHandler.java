@@ -50,6 +50,7 @@ public class SecretsManagerJsonHandler {
     private static final String SORT_BY_CREATED_DATE = "created-date";
     private static final List<String> SORT_BY_VALUES =
             List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
+    private static final List<String> SORT_ORDER_VALUES = List.of("asc", "desc");
     /** The Valid Values of Filter.Key in the AWS Filter reference, which both filtered actions share. */
     private static final List<String> FILTER_KEYS =
             List.of("description", "name", "tag-key", "tag-value", "primary-region", "owning-service", "all");
@@ -584,20 +585,19 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
 
+        // Neither member is required, so leaving one out is not a violation: SortBy falls back to the
+        // created-date listing the reference documents, and SortOrder to ascending, which is our own
+        // choice. Only a value the request actually sends can break the Valid Values constraint.
         String sortBy = request.hasNonNull("SortBy") ? JsonNodes.asText(request.path("SortBy")) : SORT_BY_CREATED_DATE;
         if (!SORT_BY_VALUES.contains(sortBy)) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "Invalid SortBy value, must be one of " + String.join(" | ", SORT_BY_VALUES)))
-                    .build();
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(sortBy, "sortBy", SORT_BY_VALUES));
         }
 
         String sortOrder = request.hasNonNull("SortOrder") ? JsonNodes.asText(request.path("SortOrder")) : "asc";
-        if (!"asc".equals(sortOrder) && !"desc".equals(sortOrder)) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "Invalid SortOrder value, must be asc or desc"))
-                    .build();
+        if (!SORT_ORDER_VALUES.contains(sortOrder)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(sortOrder, "sortOrder", SORT_ORDER_VALUES));
         }
 
         boolean includePlannedDeletion = JsonBooleanCoercion.checked(request.path("IncludePlannedDeletion"));
