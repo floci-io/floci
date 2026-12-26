@@ -27,7 +27,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 |---|---|---|---|
 | [SSM](ssm.md) | `POST /` + `X-Amz-Target: AmazonSSM.*` / `AmazonSSMMessageDeliveryService.*`; Session Manager WebSockets | JSON 1.1 / WebSocket | 59 |
 | [SQS](sqs.md) | `POST /` with `Action=` param | Query / JSON | 23 |
-| [SNS](sns.md) | `POST /` with `Action=` param | Query / JSON | 39 |
+| [SNS](sns.md) | `POST /` with `Action=` param | Query / JSON | 40 |
 | [S3](s3.md) | `/{bucket}/{key}` | REST XML | 60 |
 | [S3 Vectors](s3vectors.md) | `POST /{OperationName}` | REST JSON | 16 |
 | [S3 Tables](s3tables.md) | `/buckets`, `/namespaces/*`, `/tables/*`, `/tag/*` | REST JSON | 36 |
