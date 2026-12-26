@@ -820,7 +820,7 @@ class ApsIamIntegrationTest {
         ScraperCollectorManager.Role writer = ScraperCollectorManager.role(scraper,
                 ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer");
         cleanup.register(() -> writer.revoke(sessions));
-        SessionCredential session = writer.current(sessions, Instant.now()).orElseThrow();
+        SessionCredential session = writer.current(sessions, () -> true, Instant.now()).orElseThrow();
         AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),
                 "aps").withSessionToken(session.getSessionToken());
 

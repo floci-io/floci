@@ -788,6 +788,13 @@ actions from what the guide documents of them.
   cross-account setups give only the target role's trust; as for any role assumed across accounts,
   the source role's own policies have to allow `sts:AssumeRole` on the target role too. A scraper
   that either role refuses fails with the reason, `CREATION_FAILED` or `UPDATE_FAILED`.
+- A running collector's next sessions are decided the same way, on the trusts as they are when each
+  is due: a trust changed to refuse the scraper gets the collector no further session, and the ones
+  it has keep working until they end, as the IAM user guide says "Temporary security credentials are
+  valid until they expire". Its writes then fail, and its discovery once the last cluster token
+  minted from its source role's session ends. Once the trust lets it again, its next session is
+  issued. AWS does not document what becomes of the scraper's status meanwhile, so it does not
+  change.
 - `CreateScraper` and `UpdateScraper` need `iam:PassRole` on `roleConfiguration.sourceRoleArn`
   only: the reference's `targetRoleArn` is "the role used in the target account", which the
   scraper's source role assumes, as the guide's cross-account setups have it, and passes to no
@@ -860,8 +867,6 @@ actions from what the guide documents of them.
   the samples it holds. What its recording rules write once its data is lost is never read, and
   is deleted again under the next Cortex Floci starts. A key policy taking AMP's access away,
   which the guide names with disabling the key, does not stop anything either.
-- **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
-  is read when it next starts, not when its sessions are renewed.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
   AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
   `kms:Decrypt` on the key is not needed.
