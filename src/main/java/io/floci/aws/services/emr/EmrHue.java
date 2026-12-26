@@ -94,11 +94,13 @@ final class EmrHue {
      * cluster's own, in place of the one every container of Hue's image shares; its server on every address of the
      * primary node at {@link #DEFAULT_PORT}; and the cluster's HDFS, its NameNode and WebHDFS, and YARN, its
      * ResourceManager and JobHistory server, on the primary node, {@code host}, and its Spark History Server where
-     * {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server, for Hue's Spark notebook, and
-     * its Oozie server, for Hue's Oozie editor, on that node at {@code livyPort} and {@code ooziePort}, each where it
-     * is not 0, as "To use the Hue Notebook for Spark, you must install Hue with Livy and Spark".
+     * {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server, for Hue's Spark notebook, its
+     * Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor, on that node at {@code
+     * livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To use the Hue Notebook for
+     * Spark, you must install Hue with Livy and Spark".
      */
-    static String flociIni(String host, String secret, boolean sparkHistory, int livyPort, int ooziePort) {
+    static String flociIni(String host, String secret, boolean sparkHistory, int livyPort, int ooziePort,
+                           int hiveServerPort) {
         String yarn = "http://" + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         StringBuilder ini = new StringBuilder()
                 .append("[").append(DESKTOP).append("]\n")
@@ -126,6 +128,10 @@ final class EmrHue {
         }
         if (ooziePort > 0) {
             ini.append("[liboozie]\noozie_url=http://").append(host).append(':').append(ooziePort).append("/oozie\n");
+        }
+        if (hiveServerPort > 0) {
+            ini.append("[beeswax]\nhive_server_host=").append(host).append("\nhive_server_port=").append(hiveServerPort)
+                    .append('\n');
         }
         return ini.toString();
     }

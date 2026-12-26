@@ -2,7 +2,6 @@ package io.floci.aws.services.emr;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,13 +20,18 @@ class EmrHiveServer2Test {
     }
 
     @Test
-    void itActsAsTheHiveUserWithItsProxyUserPropertiesUnlessTheClustersHiveEnvNamesAnother() {
+    void itActsAsTheHiveUserThroughAJvmOptionSoItsSessionsActForTheUsersTheirClientsConnectAs() {
         assertEquals(Map.of("hadoop.proxyuser.hive.hosts", "*", "hadoop.proxyuser.hive.groups", "*"),
                 EmrHiveServer2.PROXY_USER);
-        assertEquals(List.of("HADOOP_USER_NAME", "HADOOP_HEAPSIZE"),
-                List.copyOf(EmrHiveServer2.environment(Map.of("HADOOP_HEAPSIZE", "2048")).keySet()));
-        assertEquals("hive", EmrHiveServer2.environment(Map.of()).get("HADOOP_USER_NAME"));
-        // A hive-env export comes after it, as hive-env.sh is read after the variables the server starts with.
+        // A JVM option, not the HADOOP_USER_NAME variable, which Hive would take as the user of every session.
+        assertEquals(Map.of("HIVESERVER2_HADOOP_OPTS", "-DHADOOP_USER_NAME=hive"),
+                EmrHiveServer2.environment(Map.of()));
+        assertEquals(Map.of("HADOOP_HEAPSIZE", "2048", "HIVESERVER2_HADOOP_OPTS", "-DHADOOP_USER_NAME=hive"),
+                EmrHiveServer2.environment(Map.of("HADOOP_HEAPSIZE", "2048")));
+        // The options the cluster's hive-env exports follow it; a HADOOP_USER_NAME it exports is the cluster's, as its
+        // hive-env.sh's is on EMR.
+        assertEquals("-DHADOOP_USER_NAME=hive -Xss4m", EmrHiveServer2.environment(
+                Map.of("HIVESERVER2_HADOOP_OPTS", "-Xss4m")).get("HIVESERVER2_HADOOP_OPTS"));
         assertEquals("analyst", EmrHiveServer2.environment(Map.of("HADOOP_USER_NAME", "analyst"))
                 .get("HADOOP_USER_NAME"));
     }

@@ -2682,16 +2682,19 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
 
-        // EMR's hiveserver2, run as a Hive step's hive is, with Floci's settings, then the cluster's hive-site, and its
-        // hive-env's variables.
+        // EMR's hiveserver2, run as a Hive step's hive is, with Floci's settings, then the proxy users of the nodes'
+        // core-site.xml, then the cluster's hive-site, and its hive-env's variables.
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(SparkJobRunner.Engine.HIVE, job.engine());
         assertEquals(List.of(EmrHiveServer2.COMMAND), job.command());
         assertTrue(job.runId().startsWith("hiveserver2-" + id + "-"), job.runId());
-        assertEquals(List.of("--hiveconf", "hive.server2.thrift.port=10010", "--hiveconf",
-                "hive.server2.enable.doAs=false"), job.application());
+        List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(EmrHiveServer2.PROXY_USER));
+        arguments.addAll(List.of("--hiveconf", "hive.server2.thrift.port=10010", "--hiveconf",
+                "hive.server2.enable.doAs=false"));
+        assertEquals(arguments, job.application());
         // As the hive user, as on EMR, which the nodes and the metastore service let act for its users.
-        assertEquals(Map.of("HADOOP_USER_NAME", "hive", "HADOOP_HEAPSIZE", "2048"), job.environment());
+        assertEquals(Map.of("HIVESERVER2_HADOOP_OPTS", "-DHADOOP_USER_NAME=hive", "HADOOP_HEAPSIZE", "2048"),
+                job.environment());
         assertEquals(EmrHiveServer2.PROXY_USER, fixture.clusterStorage.yarns.get(0).coreSite());
         // At the port its hive-site names, on the primary node, which publishes it, with no time limit.
         assertEquals(10010, job.listenPort());
@@ -2741,7 +2744,7 @@ class EmrServiceContainerStepsTest {
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0), yarn.hue());
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0), yarn.hue());
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
@@ -2777,6 +2780,33 @@ class EmrServiceContainerStepsTest {
         oozieSite.put("oozie.http.port", "11001");
         assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
                 oozie.environment().get(EmrOozie.SITE_VARIABLE));
+    }
+
+    @Test
+    void aClustersHueReachesItsHiveServer2AtItsPortWhichLetsHueActForTheUsersSignedInToIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}, {\"Name\": \"Hue\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "hive-site", "Properties": {"hive.server2.thrift.port": "10010"}}]""");
+        withHue.runJobFlow(requested, REGION);
+
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        // Its Hive editor reaches the server at the port the cluster's hive-site names.
+        assertEquals(10010, fixture.clusterStorage.yarns.get(0).hue().hiveServerPort());
+        // The server lets Hue act for any user, as the nodes do, before the cluster's own Hive classifications.
+        SparkJobRunner.Job hiveServer = runner.jobs.stream().filter(job -> job.runId().startsWith("hiveserver2-"))
+                .findFirst().orElseThrow();
+        Map<String, String> proxyUsers = new LinkedHashMap<>(EmrHue.PROXY_USER);
+        proxyUsers.putAll(EmrHiveServer2.PROXY_USER);
+        assertEquals(proxyUsers, fixture.clusterStorage.yarns.get(0).coreSite());
+        List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers));
+        arguments.addAll(List.of("--hiveconf", "hive.server2.thrift.port=10010"));
+        assertEquals(arguments, hiveServer.application());
     }
 
     @Test

@@ -2337,7 +2337,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withMemoryMb(hue.memoryMb())
                 .withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT))
                 .withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(host, newSecret(), yarn.sparkHistory(),
-                        hue.livyPort(), hue.ooziePort()))
+                        hue.livyPort(), hue.ooziePort(), hue.hiveServerPort()))
                 .withEnv(EmrHue.CLUSTER_INI_VARIABLE, hue.clusterIni())
                 .withLogRotation()
                 .withLabels(labels(clusterId, accountId, region, EmrHue.COMPONENT))

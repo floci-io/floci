@@ -1556,15 +1556,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * Starts the HiveServer2 of the cluster of that id, in the account of the request, as {@link #startOozieServer}
      * starts an Oozie server: {@link EmrHiveServer2#COMMAND} as a Hive step's {@code hive} runs, with Floci's settings,
-     * then the cluster's Hive classifications ({@link EmrSparkSteps#hiveClassifications}), and its {@code hive-env}'s
-     * variables, listening at the port its {@code hive-site} names. With IAM enforcement on none starts (see {@link
-     * ClusterServers#start}).
+     * then the properties that let the cluster's servers act for their users ({@link #proxyUsers}), as on EMR it reads
+     * the primary node's {@code core-site.xml} that has them, then the cluster's Hive classifications ({@link
+     * EmrSparkSteps#hiveClassifications}), and its {@code hive-env}'s variables, listening at the port its {@code
+     * hive-site} names. With IAM enforcement on none starts (see {@link ClusterServers#start}).
      */
     public void startHiveServer2(String clusterId) {
         hiveServers.start(clusterId, cluster -> {
             String configurations = cluster.getConfigurations();
-            return new ServerLaunch(SparkJobRunner.Engine.HIVE, List.of(EmrHiveServer2.COMMAND),
-                    EmrSparkSteps.hiveClassifications(configurations, SNAPSHOT_MAPPER),
+            List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers(cluster)));
+            arguments.addAll(EmrSparkSteps.hiveClassifications(configurations, SNAPSHOT_MAPPER));
+            return new ServerLaunch(SparkJobRunner.Engine.HIVE, List.of(EmrHiveServer2.COMMAND), arguments,
                     EmrHiveServer2.environment(EmrSparkSteps.hiveEnvironment(configurations, SNAPSHOT_MAPPER)),
                     hiveServerPort(cluster));
         });
@@ -4668,7 +4670,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrHue.APPLICATION)
                 .orElseThrow();
         return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
-                EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster));
+                EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster), hiveServerPort(cluster));
     }
 
     // Starts the servers of a cluster's applications, Livy's, Zeppelin's, Oozie's and HiveServer2, that it runs and

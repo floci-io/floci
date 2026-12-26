@@ -941,16 +941,21 @@ holding the driver and its executors, or a command or a script. The cluster itse
   It acts as the `hive` user, as on EMR, where the primary node's `hive-server2.log` is the `hive` user's (Knowledge
   Center, "Use logs to troubleshoot issues with Hive queries in Amazon EMR"), so the cluster's nodes' `core-site.xml`
   gets `hadoop.proxyuser.hive.hosts` and `groups`, as the release image's own `core-site.xml` has them, to let it act
-  for the users its clients connect as; the metastore service gets the properties Floci's nodes' `core-site.xml` gets,
-  as on EMR it reads the primary node's, and so gives HiveServer2 its notifications, which Hive 3 gives only a proxy
-  user. It runs in a container of its own that shares the primary node's network, as Livy's server does, and listens on
-  10000, or the `hive.server2.thrift.port` the cluster's `hive-site` sets, so the cluster reaches it at the primary
-  node's name, DescribeCluster's `MasterPublicDnsName`, as a step's `beeline -u jdbc:hive2://<name>:10000/default` does.
-  It needs no `enabled` setting, as the cluster's image has it. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`
-  Floci starts none: it runs as the cluster's instance profile and Hive does not authenticate its clients, so a step
-  with an `ExecutionRoleArn` could act as the instance profile through it, which a runtime role's jobs "can't"
-  (Management Guide, "Runtime roles for Amazon EMR steps"). See **Known limitations** for what reaches it. A nightly
-  check runs a query through it with `beeline` from a step of an `emr-7.5.0` cluster, on a table a Hive step made.
+  for the users its clients connect as: its JVM's user is `hive`, while each session acts for the user its client
+  connects as (`hive.server2.enable.doAs`, on by default), and its queries' Tez applications run as that user.
+  HiveServer2 reads the proxy users the nodes' `core-site.xml` gets, as EMR's
+  reads the primary node's, ahead of the cluster's classifications, so a client that asks it to act for another user,
+  as Hue does (see **Hue**), is let through as on EMR; the metastore service gets the properties Floci's nodes'
+  `core-site.xml` gets, as on EMR it reads the primary node's, and so gives HiveServer2 its notifications, which Hive 3
+  gives only a proxy user. It runs in a container of its own that shares the primary node's network, as Livy's server
+  does, and listens on 10000, or the `hive.server2.thrift.port` the cluster's `hive-site` sets, so the cluster reaches
+  it at the primary node's name, DescribeCluster's `MasterPublicDnsName`, as a step's
+  `beeline -u jdbc:hive2://<name>:10000/default` does. It needs no `enabled` setting, as the cluster's image has it.
+  With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none: it runs as the cluster's instance profile and
+  Hive does not authenticate its clients, so a step with an `ExecutionRoleArn` could act as the instance profile
+  through it, which a runtime role's jobs "can't" (Management Guide, "Runtime roles for Amazon EMR steps"). See
+  **Known limitations** for what reaches it. A nightly check runs a query through it with `beeline` from a step of an
+  `emr-7.5.0` cluster, on a table a Hive step made.
 * **Pig steps**: no AWS image carries Pig, so Floci adds Apache Pig to a cluster whose `Applications` name it only
   with `pig.enabled` on (`FLOCI_SERVICES_EMR_PIG_ENABLED=true`), off by default. The cluster's image (see **Hive
   steps**) then gets the Tez of its EMR Serverless Hive image, which Pig runs its scripts on, with the HDFS, MapReduce
@@ -1350,14 +1355,18 @@ holding the driver and its executors, or a command or a script. The cluster itse
   container of its own that shares the primary node's network, as a daemon of that node does, which starts with the
   primary node as the cluster becomes ready. Hue reads its image's configuration, then Floci's, which names the
   cluster's HDFS, its NameNode and WebHDFS, YARN, its ResourceManager, its JobHistory server and, on a cluster with
-  Spark, its Spark History Server, and the cluster's Livy and Oozie servers where Floci runs them (see **Livy** and
+  Spark, its Spark History Server, the cluster's Livy and Oozie servers where Floci runs them (see **Livy** and
   **Oozie**), for Hue's Spark notebook, as "To use the Hue Notebook for Spark, you must install Hue with Livy and
-  Spark", and its Oozie editor, all on the primary node, and gives each cluster's Hue a session signing key of its own
+  Spark", and its Oozie editor, and its HiveServer2 where it runs one (see **HiveServer2**), for Hue's Hive editor, in
+  `[beeswax]` `hive_server_host` and `hive_server_port`, all on the primary node, and gives each cluster's Hue a
+  session signing key of its own
   in place of the one every container of the image shares, then the cluster's `hue-ini`, which "Change values in Hue's
   ini file", a later setting winning. Each classification nested in `hue-ini` is a section of the file, one nested in it
   a subsection, as the Release Guide nests `database` in `desktop` for Hue's `[desktop]` `[[database]]`. Each value
   reaches Hue as given, quoted where Hue's ini format would read a comma as a list or a `#` as a comment. The nodes'
-  `core-site.xml` lets the `hue` user act for any user from any host, as Hue asks WebHDFS as the user signed in. It
+  `core-site.xml` lets the `hue` user act for any user from any host, as Hue asks WebHDFS as the user signed in, and
+  so does HiveServer2's, which Hue's Hive editor opens its sessions on as `hue`, for the user signed in
+  (`hive.server2.proxy.user`, Hue 4.11.0's default with no `hive-site.xml` of its own to turn it off). It
   listens on 8888, or the `http_port` the cluster's `hue-ini` sets in `desktop`, and a browser reaches it at
   `http://<cluster-id>.emr-hue.<floci-host>:<port>/`, which Floci's certificate covers with `*.emr-hue.localhost` and
   `*.emr-hue.localhost.floci.io`, as for HBase. Until its container runs, the host answers with a `503`, and starts the
@@ -1366,12 +1375,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   request that opens a Spark notebook session only once Livy has the session idle. As on EMR, whoever signs in to it
   first creates Hue's superuser, and on AWS only those who reach the primary node's network reach it, so with
   `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`. Its file browser
-  and job browser show the cluster's HDFS and YARN, its Spark notebook runs its sessions on the cluster's Livy and its
-  Oozie editor shows the cluster's Oozie; its Hive editor and S3 browser do not reach the cluster's (see **Known
-  limitations**). A nightly check signs in to an `emr-7.5.0` cluster's Hue through the cluster's host, at the port the
-  cluster's `hue-ini` sets, finds a step's Spark application in Hue's job browser, reads a file a step put in the
-  cluster's HDFS through Hue's file browser with a token from Hue's API, and runs a PySpark statement in Hue's Spark
-  notebook on the cluster's Livy.
+  and job browser show the cluster's HDFS and YARN, its Spark notebook runs its sessions on the cluster's Livy, its
+  Oozie editor shows the cluster's Oozie and its Hive editor runs its queries on the cluster's HiveServer2; its S3
+  browser does not reach Floci's S3 (see **Known limitations**). A nightly check signs in to an `emr-7.5.0` cluster's
+  Hue through the cluster's host, at the port the cluster's `hue-ini` sets, finds a step's Spark application in Hue's
+  job browser, reads a file a step put in the cluster's HDFS through Hue's file browser with a token from Hue's API,
+  runs a PySpark statement in Hue's Spark notebook on the cluster's Livy, and runs a query in Hue's Hive editor, which
+  the cluster's HiveServer2 runs with Tez on its YARN.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1689,9 +1699,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `emr-5.36.2` cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
 - **Hue runs from the Hue project's image, beside the primary node, and only with `hue.enabled`.** Its database is
   SQLite in its container, where EMR's is MySQL on the primary node, so its users and saved documents go with the
-  container, at its cluster's end or Floci's. Its Hive editor finds no HiveServer2, which Floci's clusters do not run,
-  and its S3 browser is not pointed at Floci's S3. The image is built for amd64 alone, so an arm64 Docker host runs it
-  emulated. It serves plain HTTP, and a browser reaches it over HTTPS only through Floci with its TLS on.
+  container, at its cluster's end or Floci's. Its S3 browser is not pointed at Floci's S3. Hue reads no
+  `hive-site.xml`, where EMR's reads the primary node's, so a cluster's `hive-site` that changes HiveServer2's
+  authentication or transport leaves Hue's Hive editor on Hive's defaults. The image is built for amd64 alone, so an
+  arm64 Docker host runs it emulated. It serves plain HTTP, and a browser reaches it over HTTPS only through Floci
+  with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one

@@ -10,10 +10,12 @@ import java.util.Map;
  * jdbc:hive2://localhost:10000/default} through "an SSH tunnel to the master node" (Release Guide, "Use the Hive JDBC
  * driver"). The cluster's image has it, as it has Hive, so it runs on every such cluster, as Floci's metastore service
  * does. It runs as a command on the cluster, as a Hive step's {@code hive} does, with the same settings, Floci's S3 and
- * Glue, Tez on the cluster's YARN, the cluster's HDFS and metastore, then its Hive classifications, in a {@code
- * hive-site.xml} of its own, as it makes only Hive's own {@code --hiveconf} settings its sessions', on the primary
- * node, in the node's network namespace, so the cluster reaches it at the node's name and {@link #port}. Its Thrift is
- * binary, which no HTTP route of Floci's carries, so clients outside the cluster do not reach it through Floci.
+ * Glue, Tez on the cluster's YARN, the cluster's HDFS and metastore, then the proxy users of the nodes' {@code
+ * core-site.xml}, as EMR's reads the primary node's, which it checks a client asking it to act for another user
+ * against, as Hue does, then its Hive classifications, in a {@code hive-site.xml} of its own, as it makes only Hive's
+ * own {@code --hiveconf} settings its sessions', on the primary node, in the node's network namespace, so the cluster,
+ * and Hue on that node, reach it at the node's name and {@link #port}. Its Thrift is binary, which no HTTP route of
+ * Floci's carries, so clients outside the cluster do not reach it through Floci.
  */
 final class EmrHiveServer2 {
 
@@ -28,12 +30,21 @@ final class EmrHiveServer2 {
     /**
      * The user the server acts as, as on EMR, whose primary node's {@code /mnt/var/log/hive} holds a {@code
      * hive-server2.log} of the {@code hive} user's (Knowledge Center, "Use logs to troubleshoot issues with Hive
-     * queries in Amazon EMR"). The cluster's image has no such user, and under Hadoop's simple authentication a process
-     * acts as the one {@link #USER_VARIABLE} names, as Oozie's server does.
+     * queries in Amazon EMR"). The cluster's image has no such user, so the server's JVM gets {@link #USER_OPTION}.
      */
     static final String USER = "hive";
-    /** The variable naming the user a process of Hadoop acts as under its simple authentication. */
-    static final String USER_VARIABLE = "HADOOP_USER_NAME";
+    /**
+     * The variable of the JVM options the server's launcher, Hive's {@code bin/ext/hiveserver2.sh}, gives it, its own.
+     */
+    static final String OPTIONS_VARIABLE = "HIVESERVER2_HADOOP_OPTS";
+    /**
+     * The JVM option that makes {@link #USER} the user the server acts as: under Hadoop's simple authentication, a
+     * process with no {@code HADOOP_USER_NAME} variable acts as the user the system property of that name names
+     * (Hadoop's {@code UserGroupInformation}). Not the variable, which Hive's {@code Utils.getUGI} takes as the user of
+     * every session, so the server would run each client's queries as {@link #USER} rather than as the user the client
+     * connects as, which {@code hive.server2.enable.doAs}, on by default, has it act for.
+     */
+    static final String USER_OPTION = "-DHADOOP_USER_NAME=" + USER;
     /**
      * The properties of the cluster's {@code core-site.xml} that let the server act for its users, as the release
      * image's own {@code core-site.xml} does, which names "hadoop.proxyuser.hive.hosts" and "groups": toward HDFS and
@@ -54,11 +65,14 @@ final class EmrHiveServer2 {
         return EmrSparkSteps.port(hiveSite.get(PORT_PROPERTY), PORT);
     }
 
-    /** The server's environment: the user it acts as ({@link #USER}), then the cluster's {@code hive-env} exports. */
+    /**
+     * The server's environment: the cluster's {@code hive-env} exports, as its {@code hive-env.sh} gives them on EMR,
+     * and {@link #USER_OPTION} ahead of the JVM options an export of {@link #OPTIONS_VARIABLE} gives.
+     */
     static Map<String, String> environment(Map<String, String> hiveEnvironment) {
-        Map<String, String> environment = new LinkedHashMap<>();
-        environment.put(USER_VARIABLE, USER);
-        environment.putAll(hiveEnvironment);
+        Map<String, String> environment = new LinkedHashMap<>(hiveEnvironment);
+        String options = hiveEnvironment.get(OPTIONS_VARIABLE);
+        environment.put(OPTIONS_VARIABLE, options == null ? USER_OPTION : USER_OPTION + " " + options);
         return environment;
     }
 }
