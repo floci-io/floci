@@ -222,9 +222,8 @@ final class ExpressionEvaluator {
         }
 
         Expr parseExpression() {
-            Expr expr = parseOrExpr();
-            // Don't require EOF here — caller may stop before consuming all tokens (e.g. splitKeyCondition)
-            return expr;
+            // The caller checks that no token is left.
+            return parseOrExpr();
         }
 
         private Expr parseOrExpr() {
@@ -806,76 +805,6 @@ final class ExpressionEvaluator {
                 .collect(Collectors.joining(", ", "[", "]"));
     }
 
-    // ── Key condition splitting ──
-
-    /**
-     * Splits a key condition expression into [pkCondition, skCondition].
-     * Finds the top-level AND that is NOT part of a BETWEEN...AND.
-     * Returns a 2-element array; the second element is null if there is no SK condition.
-     */
-    static String[] splitKeyCondition(String expression) {
-        if (expression == null || expression.isBlank()) return new String[]{expression, null};
-
-        // Strip a single layer of outer parens when they wrap the entire expression,
-        // e.g. "(pk = :pk AND sk = :sk)" → "pk = :pk AND sk = :sk"
-        String stripped = expression.strip();
-        if (stripped.startsWith("(") && stripped.endsWith(")")) {
-            int depth = 0;
-            boolean wrapsAll = true;
-            for (int i = 0; i < stripped.length() - 1; i++) {
-                if (stripped.charAt(i) == '(') depth++;
-                else if (stripped.charAt(i) == ')') {
-                    depth--;
-                    if (depth == 0) { wrapsAll = false; break; }
-                }
-            }
-            if (wrapsAll) {
-                expression = stripped.substring(1, stripped.length() - 1).strip();
-            }
-        }
-
-        List<Token> tokens = tokenize(expression.trim());
-        // Find the top-level AND that separates PK from SK.
-        // We need to skip AND tokens that are part of BETWEEN...AND.
-        // Strategy: walk through tokens tracking parenthesis depth and BETWEEN state.
-
-        int depth = 0;
-        boolean inBetween = false;
-
-        for (int i = 0; i < tokens.size(); i++) {
-            Token t = tokens.get(i);
-            switch (t.type()) {
-                case LPAREN -> depth++;
-                case RPAREN -> depth--;
-                case BETWEEN -> { if (depth == 0) inBetween = true; }
-                case AND -> {
-                    if (depth == 0) {
-                        if (inBetween) {
-                            // This AND belongs to BETWEEN...AND — skip it
-                            inBetween = false;
-                        } else {
-                            // This is the top-level AND separating PK from SK
-                            int splitCharPos = t.pos();
-                            // Find end of AND keyword in source
-                            String trimmed = expression.trim();
-                            String pk = trimmed.substring(0, splitCharPos).trim();
-                            // The AND keyword is at splitCharPos, length varies (could be "AND" = 3 chars)
-                            // But we need to find the actual end in the original string.
-                            // Token value is the literal text, and pos is position in original.
-                            int andEnd = splitCharPos + t.value().length();
-                            String sk = trimmed.substring(andEnd).trim();
-                            return new String[]{pk, sk};
-                        }
-                    }
-                }
-                default -> {}
-            }
-        }
-
-        // No top-level AND found — expression is PK-only
-        return new String[]{expression.trim(), null};
-    }
-
     // ── Evaluator ──
 
     /**
@@ -1257,14 +1186,6 @@ final class ExpressionEvaluator {
         }
         if (a.has("NS") || b.has("NS")) return false;
         return false;
-    }
-
-    private static int compareValues(String a, String b) {
-        try {
-            return Double.compare(Double.parseDouble(a), Double.parseDouble(b));
-        } catch (NumberFormatException e) {
-            return a.compareTo(b);
-        }
     }
 
     static int compareAttributeValues(JsonNode a, JsonNode b) {

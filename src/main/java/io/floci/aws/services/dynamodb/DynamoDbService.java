@@ -3064,10 +3064,6 @@ public class DynamoDbService {
         }
     }
 
-    private TransactionCanceledException.CancellationReason evaluateTransactCondition(JsonNode transactItem, String region) {
-        return evaluateTransactCondition(transactItem, region, null);
-    }
-
     private TransactionCanceledException.CancellationReason evaluateTransactCondition(
             JsonNode transactItem, String region,
             Map<String, DynamoDbTableItems> stagedItems) {
@@ -3140,10 +3136,6 @@ public class DynamoDbService {
                         + ". This attribute is part of the key", 400);
             }
         }
-    }
-
-    private void validateTransactItem(JsonNode transactItem, String region) {
-        validateTransactItem(transactItem, region, null);
     }
 
     private void validateTransactItem(JsonNode transactItem, String region,
@@ -4958,14 +4950,6 @@ public class DynamoDbService {
         JsonNode attr = item.get(attrName);
         if (attr == null) return false;
         return !attr.has("NULL");
-    }
-
-    private int compareValues(String a, String b) {
-        try {
-            return Double.compare(Double.parseDouble(a), Double.parseDouble(b));
-        } catch (NumberFormatException e) {
-            return a.compareTo(b);
-        }
     }
 
     /**
