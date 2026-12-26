@@ -75,6 +75,10 @@ MEASURED_CODES = {
     "batch": ("AccessDeniedException", _DLQ_EVIDENCE.format("batch:tagResource target)")),
     "fis": ("AccessDeniedException", _DLQ_EVIDENCE.format("fis:tagResource and fis:startExperiment targets)")),
     "redshiftdata": ("AccessDeniedException", _DLQ_EVIDENCE.format("redshiftdata:executeStatement target)")),
+    "firehose": ("AccessDeniedException", (
+        "the ERROR_CODE of EventBridge Scheduler's dead-letter queue message for a Firehose stream target, measured on "
+        "2026-12-27 in us-east-1 with a role not allowed firehose:PutRecord, and the code "
+        "https://docs.aws.amazon.com/firehose/latest/APIReference/CommonErrors.html gives")),
 }
 MEASURED_SPELLINGS = {
     "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),

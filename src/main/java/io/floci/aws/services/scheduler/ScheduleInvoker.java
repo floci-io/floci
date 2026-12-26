@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.TagDispatcher;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.V1Tags;
@@ -25,7 +26,10 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.fis.FisService;
+import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaPayloads;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -33,6 +37,7 @@ import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
 import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgeParameters;
+import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsJsonHandler;
@@ -67,7 +72,7 @@ import java.util.function.Supplier;
 
 /**
  * Delivers an EventBridge Scheduler target invocation to the underlying service.
- * Supports templated SQS, Lambda, SNS, Step Functions, and EventBridge PutEvents targets, plus
+ * Supports templated SQS, Lambda, SNS, Step Functions, Kinesis, Firehose and EventBridge PutEvents targets, plus
  * universal targets ({@code arn:aws:scheduler:::aws-sdk:<service>:<action>}). Code of its own delivers
  * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
  * {@code cloudwatch:putMetricData}, {@code sns:tagResource}, {@code batch:tagResource},
@@ -105,6 +110,8 @@ public class ScheduleInvoker {
     private final EcsService ecsService;
     private final EcsJsonHandler ecsJson;
     private final StepFunctionsService stepFunctionsService;
+    private final KinesisService kinesisService;
+    private final FirehoseService firehoseService;
     private final RedshiftDataService redshiftDataService;
     private final CloudWatchMetricsJsonHandler cloudWatchJson;
     private final SnsJsonHandler snsJson;
@@ -127,6 +134,8 @@ public class ScheduleInvoker {
                            EcsService ecsService,
                            EcsJsonHandler ecsJson,
                            StepFunctionsService stepFunctionsService,
+                           KinesisService kinesisService,
+                           FirehoseService firehoseService,
                            RedshiftDataService redshiftDataService,
                            CloudWatchMetricsJsonHandler cloudWatchJson,
                            SnsJsonHandler snsJson,
@@ -147,6 +156,8 @@ public class ScheduleInvoker {
         this.ecsService = ecsService;
         this.ecsJson = ecsJson;
         this.stepFunctionsService = stepFunctionsService;
+        this.kinesisService = kinesisService;
+        this.firehoseService = firehoseService;
         this.redshiftDataService = redshiftDataService;
         this.cloudWatchJson = cloudWatchJson;
         this.snsJson = snsJson;
@@ -182,7 +193,8 @@ public class ScheduleInvoker {
         }
         String arn = target.getArn();
         String region = regionResolver.regionOf(schedule.getArn());
-        String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
+        Attempt attempt = new Attempt(scheduledAt, executionId, attemptNumber);
+        String input = attempt.replaceContext(schedule, target.getInput());
         if (isUniversalTarget(arn)) {
             if (assumesRole(schedule)) {
                 invokeUniversalTarget(schedule, AwsArnUtils.parse(arn).resourceAfterType(), input, region);
@@ -196,9 +208,9 @@ public class ScheduleInvoker {
         // ECS checks its own RunTask request, in the ECS API's form; an unsupported target is refused below.
         if (kind != TargetKind.UNSUPPORTED && kind != TargetKind.ECS_RUN_TASK) {
             if (!assumesRole(schedule)) {
-                return templatedTargetRequest(schedule, kind, payload, executionId);
+                return templatedTargetRequest(schedule, kind, payload, attempt);
             }
-            requireTemplated(schedule, kind, checkedRequest(schedule, kind, payload, executionId), targetRegion);
+            requireTemplated(schedule, kind, checkedRequest(schedule, kind, payload, attempt), targetRegion);
         }
         switch (kind) {
             case SQS -> {
@@ -230,17 +242,33 @@ public class ScheduleInvoker {
                 deliverToEventBridge(target, payload, targetRegion);
                 LOG.debugv("Scheduler delivered to EventBridge: {0}", arn);
             }
+            case KINESIS -> {
+                String partitionKey = partitionKey(schedule, attempt);
+                String violation = SmithyValidationErrors.lengthOutOfRange("partitionKey", partitionKey, 1, 256);
+                if (violation != null) {
+                    throw SmithyValidationErrors.validationException(violation);
+                }
+                AwsArnUtils.Arn stream = AwsArnUtils.parse(arn);
+                kinesisService.putRecordForAccount(stream.accountId(), stream.resourceAfterType(),
+                        payload.getBytes(StandardCharsets.UTF_8), partitionKey, targetRegion);
+                LOG.debugv("Scheduler delivered to Kinesis: {0}", arn);
+            }
+            case FIREHOSE -> {
+                firehoseService.putRecord(schedule.getAccountId(), targetRegion, deliveryStreamName(arn),
+                        new Record(payload.getBytes(StandardCharsets.UTF_8)));
+                LOG.debugv("Scheduler delivered to Firehose: {0}", arn);
+            }
             case UNSUPPORTED ->
                     throw new UnsupportedOperationException("Scheduler: unsupported target ARN type: " + arn);
         }
-        return templatedTargetRequest(schedule, kind, payload, executionId);
+        return templatedTargetRequest(schedule, kind, payload, attempt);
     }
 
     /**
      * Returns the JSON request sent to the target service, for invocation diagnostics and DLQs.
      * Templated targets use the members of the target service's SDK request (SQS SendMessage, Lambda
-     * Invoke, SNS Publish, ECS RunTask, Step Functions StartExecution, EventBridge PutEvents) in
-     * alphabetical order, as AWS writes them to a dead-letter queue.
+     * Invoke, SNS Publish, ECS RunTask, Step Functions StartExecution, EventBridge PutEvents, Kinesis and
+     * Firehose PutRecord) in alphabetical order, as AWS writes them to a dead-letter queue.
      */
     public String materializeRequest(Schedule schedule, Instant scheduledAt) {
         return materializeRequest(schedule, scheduledAt, newExecutionId(), 1);
@@ -253,13 +281,13 @@ public class ScheduleInvoker {
         if (target == null || target.getArn() == null) {
             return "{}";
         }
-        String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
+        Attempt attempt = new Attempt(scheduledAt, executionId, attemptNumber);
+        String input = attempt.replaceContext(schedule, target.getInput());
         if (isUniversalTarget(target.getArn())) {
             return universalTargetRequest(input);
         }
         TargetKind kind = TargetKind.of(target);
-        return templatedTargetRequest(schedule, kind, templatedPayload(kind, schedule, input, scheduledAt),
-                executionId);
+        return templatedTargetRequest(schedule, kind, templatedPayload(kind, schedule, input, scheduledAt), attempt);
     }
 
     static String formatScheduledTime(Instant scheduledAt) {
@@ -271,25 +299,20 @@ public class ScheduleInvoker {
         return UUID.randomUUID().toString();
     }
 
-    /**
-     * The target's {@code Input} with the Scheduler context attributes replaced: the schedule ARN,
-     * the scheduled time as UTC seconds with a {@code Z} suffix, the execution id and the 1-based
-     * attempt number. Null when the target has no {@code Input}, so the default event is untouched.
-     */
-    static String contextualInput(Schedule schedule, Instant scheduledAt, String executionId,
-                                  int attemptNumber) {
-        String input = schedule.getTarget().getInput();
-        if (input == null || input.indexOf('<') < 0) {
-            return input;
+    /** One attempt, {@code number} from 1, of the occurrence scheduled at {@code scheduledAt}. */
+    private record Attempt(Instant scheduledAt, String executionId, int number) {
+
+        /** {@code text}, a setting of {@code schedule}'s target, with the Scheduler context attributes replaced. */
+        String replaceContext(Schedule schedule, String text) {
+            if (text == null || text.indexOf('<') < 0) {
+                return text;
+            }
+            return text
+                    .replace(CONTEXT_SCHEDULE_ARN, schedule.getArn() == null ? "" : schedule.getArn())
+                    .replace(CONTEXT_SCHEDULED_TIME, scheduledAt == null ? "" : formatScheduledTime(scheduledAt))
+                    .replace(CONTEXT_EXECUTION_ID, executionId == null ? "" : executionId)
+                    .replace(CONTEXT_ATTEMPT_NUMBER, String.valueOf(number));
         }
-        String scheduledTime = scheduledAt == null
-                ? ""
-                : formatScheduledTime(scheduledAt);
-        return input
-                .replace(CONTEXT_SCHEDULE_ARN, schedule.getArn() == null ? "" : schedule.getArn())
-                .replace(CONTEXT_SCHEDULED_TIME, scheduledTime)
-                .replace(CONTEXT_EXECUTION_ID, executionId == null ? "" : executionId)
-                .replace(CONTEXT_ATTEMPT_NUMBER, String.valueOf(attemptNumber));
     }
 
     /**
@@ -298,7 +321,8 @@ public class ScheduleInvoker {
      * the Scheduler guide lists under each ({@link UniversalTargetServices#templatedAction(String, String)}).
      */
     private enum TargetKind {
-        SQS, LAMBDA, SNS, ECS_RUN_TASK, STEP_FUNCTIONS, EVENT_BRIDGE(EventBridgeParameters.class), UNSUPPORTED;
+        SQS, LAMBDA, SNS, ECS_RUN_TASK, STEP_FUNCTIONS, EVENT_BRIDGE(EventBridgeParameters.class), KINESIS, FIREHOSE,
+        UNSUPPORTED;
 
         private final Class<?> parameters;
 
@@ -330,6 +354,12 @@ public class ScheduleInvoker {
             if (isEventBridgePutEventsArn(arn)) {
                 return EVENT_BRIDGE;
             }
+            if (AwsArnUtils.isArnFor(arn, "kinesis", "stream")) {
+                return KINESIS;
+            }
+            if (AwsArnUtils.isArnFor(arn, "firehose", "deliverystream")) {
+                return FIREHOSE;
+            }
             return UNSUPPORTED;
         }
     }
@@ -346,7 +376,7 @@ public class ScheduleInvoker {
         return validJsonOrString(input != null ? input : "{}");
     }
 
-    private String templatedTargetRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
+    private String templatedTargetRequest(Schedule schedule, TargetKind kind, String payload, Attempt attempt) {
         Target target = schedule.getTarget();
         String arn = target.getArn();
         Map<String, Object> request = new TreeMap<>();
@@ -371,15 +401,34 @@ public class ScheduleInvoker {
             case ECS_RUN_TASK -> request.putAll(sdkObject(ecsRunTaskRequest(schedule, payload)));
             case STEP_FUNCTIONS -> {
                 request.put("Input", payload);
-                request.put("Name", executionId);
+                request.put("Name", attempt.executionId());
                 request.put("StateMachineArn", arn);
             }
             case EVENT_BRIDGE -> request.put("Entries", List.of(eventBridgeEntry(target, payload)));
+            case KINESIS -> {
+                request.put("Data", payload);
+                request.put("PartitionKey", partitionKey(schedule, attempt));
+                request.put("StreamARN", arn);
+            }
+            case FIREHOSE -> {
+                request.put("DeliveryStreamName", deliveryStreamName(arn));
+                request.put("Record", Map.of("Data", payload));
+            }
             case UNSUPPORTED -> {
                 return validJsonOrString(payload);
             }
         }
         return writeJson(request);
+    }
+
+    /** The target's partition key, or the execution id for a target without {@code KinesisParameters}. */
+    private static String partitionKey(Schedule schedule, Attempt attempt) {
+        KinesisParameters kinesis = schedule.getTarget().getKinesisParameters();
+        return kinesis == null ? attempt.executionId() : attempt.replaceContext(schedule, kinesis.getPartitionKey());
+    }
+
+    private static String deliveryStreamName(String arn) {
+        return AwsArnUtils.parse(arn).resourceAfterType();
     }
 
     /** The RunTask request an ECS target sends, in the ECS API's camelCase form. */
@@ -596,10 +645,10 @@ public class ScheduleInvoker {
      * read: the SDK request Scheduler sends, in the API's own members where they differ (Step Functions'
      * camelCase), as a universal target's is.
      */
-    private JsonNode checkedRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
+    private JsonNode checkedRequest(Schedule schedule, TargetKind kind, String payload, Attempt attempt) {
         JsonNode sent;
         try {
-            sent = objectMapper.readTree(templatedTargetRequest(schedule, kind, payload, executionId));
+            sent = objectMapper.readTree(templatedTargetRequest(schedule, kind, payload, attempt));
         } catch (JacksonException e) {
             throw new IllegalStateException("Scheduler built a target request that is not JSON", e);
         }

@@ -13,6 +13,7 @@ public class Target {
     private SqsParameters sqsParameters;
     private EcsParameters ecsParameters;
     private EventBridgeParameters eventBridgeParameters;
+    private KinesisParameters kinesisParameters;
 
     public Target() {}
 
@@ -46,4 +47,7 @@ public class Target {
 
     public EventBridgeParameters getEventBridgeParameters() { return eventBridgeParameters; }
     public void setEventBridgeParameters(EventBridgeParameters eventBridgeParameters) { this.eventBridgeParameters = eventBridgeParameters; }
+
+    public KinesisParameters getKinesisParameters() { return kinesisParameters; }
+    public void setKinesisParameters(KinesisParameters kinesisParameters) { this.kinesisParameters = kinesisParameters; }
 }
