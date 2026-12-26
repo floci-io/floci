@@ -8,13 +8,14 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.testutil.IamServiceTestHelper;
+import io.floci.aws.testutil.RecreatedIamRole;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -57,12 +58,11 @@ class CloudFormationRecreatedRoleTest {
     void stackDeleteLeavesTheNewRoleAlone() throws Exception {
         Stack stack = createStack();
         assertEquals("CREATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
-        iam.detachRolePolicy("app-role", READ_ONLY);
-        recreateRole();
+        RecreatedIamRole recreated = RecreatedIamRole.replace(iam, "app-role");
 
         cfn.deleteStackResources(stack, REGION, ACCOUNT);
 
-        assertNewRoleIsUntouched();
+        recreated.assertUntouched();
         assertEquals("DELETE_COMPLETE", stack.getStatus());
         assertRoleReportedDeleted(stack);
     }
@@ -70,26 +70,26 @@ class CloudFormationRecreatedRoleTest {
     @Test
     void updateThatDropsTheRoleLeavesTheNewRoleAlone() throws Exception {
         Stack stack = createStack();
-        iam.detachRolePolicy("app-role", READ_ONLY);
-        recreateRole();
+        RecreatedIamRole recreated = RecreatedIamRole.replace(iam, "app-role");
 
         execute("UPDATE", TEMPLATE.replace("\"Role\":", "\"Other\":").replace("app-role", "other-role"));
 
-        assertNewRoleIsUntouched();
+        recreated.assertUntouched();
         assertEquals("UPDATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
         assertRoleReportedDeleted(stack);
     }
 
     @Test
     void rollbackOfAFailedCreateLeavesTheNewRoleAlone() throws Exception {
+        AtomicReference<RecreatedIamRole> recreated = new AtomicReference<>();
         doAnswer(call -> {
-            recreateRole();
+            recreated.set(RecreatedIamRole.replace(iam, "app-role"));
             throw new AwsException("ServiceFailure", "attach failed", 500);
         }).doCallRealMethod().when(iam).attachRolePolicy("app-role", READ_ONLY);
 
         Stack stack = createStack();
 
-        assertNewRoleIsUntouched();
+        recreated.get().assertUntouched();
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus(), stack.getStatusReason());
         assertRoleReportedDeleted(stack);
     }
@@ -103,18 +103,6 @@ class CloudFormationRecreatedRoleTest {
         cfn.createChangeSet("recreated-role", type, type, template, null, Map.of(), List.of(), Map.of(),
                 REGION, ACCOUNT);
         cfn.executeChangeSet("recreated-role", type, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
-    }
-
-    private void recreateRole() {
-        iam.deleteRole("app-role");
-        iam.createRole("app-role", "/", DOCUMENT, "another", 3600, Map.of(), null);
-        iam.putRolePolicy("app-role", "theirs", DOCUMENT);
-    }
-
-    private void assertNewRoleIsUntouched() {
-        IamRole role = iam.getRole("app-role");
-        assertEquals("another", role.getDescription());
-        assertEquals(Map.of("theirs", DOCUMENT), role.getInlinePolicies());
     }
 
     private static void assertRoleReportedDeleted(Stack stack) {

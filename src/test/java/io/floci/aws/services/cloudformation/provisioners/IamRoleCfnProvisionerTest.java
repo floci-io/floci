@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
+import io.floci.aws.testutil.RecreatedIamRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,6 +25,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1635,7 +1637,7 @@ class IamRoleCfnProvisionerTest {
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
         StackResource r = resource();
         owner.provision(r, managedPolicies(), ctx());
-        recreateWithPolicies(realIam);
+        RecreatedIamRole recreated = RecreatedIamRole.replace(realIam, "app-role");
         if (heldByAnInstanceProfile) {
             realIam.createInstanceProfile("theirs", "/");
             realIam.addRoleToInstanceProfile("theirs", "app-role");
@@ -1643,7 +1645,7 @@ class IamRoleCfnProvisionerTest {
 
         owner.delete(r, "us-east-1");
 
-        assertRecreatedRoleIsUntouched(realIam);
+        recreated.assertUntouched();
     }
 
     /** Someone replaces the role between the look at whether it is there and the delete. */
@@ -1653,16 +1655,17 @@ class IamRoleCfnProvisionerTest {
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
         StackResource r = resource();
         owner.provision(r, managedPolicies(), ctx());
+        AtomicReference<RecreatedIamRole> recreated = new AtomicReference<>();
         doAnswer(call -> {
             Object found = call.callRealMethod();
             doCallRealMethod().when(realIam).getRole("app-role");
-            recreateWithPolicies(realIam);
+            recreated.set(RecreatedIamRole.replace(realIam, "app-role"));
             return found;
         }).when(realIam).getRole("app-role");
 
         owner.delete(r, "us-east-1");
 
-        assertRecreatedRoleIsUntouched(realIam);
+        recreated.get().assertUntouched();
     }
 
     /** A stored resource without a role ID has nothing to compare, so its delete goes by name. */
@@ -1688,27 +1691,12 @@ class IamRoleCfnProvisionerTest {
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
         StackResource r = resource();
         owner.provision(r, managedPolicies(), ctx());
-        recreateWithPolicies(realIam);
+        RecreatedIamRole.replace(realIam, "app-role");
         r.setLogicalId(null);
 
         owner.delete(r, "us-east-1");
 
         assertThrows(AwsException.class, () -> realIam.getRole("app-role"));
-    }
-
-    private static void recreateWithPolicies(IamService iam) {
-        iam.deleteRole("app-role");
-        iam.createRole("app-role", "/", EMPTY_TRUST, "another", 3600, Map.of(), null);
-        String arn = iam.createPolicy("theirs", "/", null, MANAGED_POLICY, Map.of()).getArn();
-        iam.attachRolePolicy("app-role", arn);
-        iam.putRolePolicy("app-role", "theirs", MANAGED_POLICY);
-    }
-
-    private static void assertRecreatedRoleIsUntouched(IamService iam) {
-        IamRole role = iam.getRole("app-role");
-        assertEquals("another", role.getDescription());
-        assertEquals(List.of(iam.listPolicies("Local", "/").getFirst().getArn()), role.getAttachedPolicyArns());
-        assertEquals(Map.of("theirs", MANAGED_POLICY), role.getInlinePolicies());
     }
 
     @Test
