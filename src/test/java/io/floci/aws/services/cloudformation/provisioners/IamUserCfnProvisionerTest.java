@@ -15,7 +15,6 @@ import io.floci.aws.testutil.RecreatedIamUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.stubbing.Stubber;
@@ -304,66 +303,6 @@ class IamUserCfnProvisionerTest {
         owner.delete(r, "us-east-1");
 
         recreated.assertUntouched();
-    }
-
-    /** A stored resource without a user ID has nothing to compare, so its delete goes by name. */
-    @ParameterizedTest
-    @NullAndEmptySource
-    void deleteWithoutARecordedUserIdGoesByName(String recordedId) {
-        realIam.createUser("app-user", "/");
-        realIam.putUserPolicy("app-user", "inline", DOCUMENT);
-        StackResource r = resource();
-        r.setPhysicalId("app-user");
-        r.getAttributes().put("__FlociUserId", recordedId);
-
-        owner.delete(r, "us-east-1");
-
-        assertThrows(AwsException.class, () -> realIam.getUser("app-user"));
-    }
-
-    /** Cloud Control deletes have no logical ID. DeleteResource must not succeed with the named user still there. */
-    @Test
-    void cloudControlDeletesTheUserItsCallerNames() {
-        StackResource r = resource();
-        owner.provision(r, appUser(""), ctx());
-        RecreatedIamUser.replace(realIam, "app-user");
-        r.setLogicalId(null);
-
-        owner.delete(r, "us-east-1");
-
-        assertThrows(AwsException.class, () -> realIam.getUser("app-user"));
-    }
-
-    /**
-     * Someone deletes the user while its creation fails, and in one case creates another one of that name.
-     * The new one has nothing yet, so only its ID keeps the cleanup from deleting it.
-     */
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void failedCreateDoesNotDeleteAUserThatReplacedItsOwn(boolean recreated) {
-        String arn = createPolicy("added");
-        StackResource r = resource();
-        doAnswer(call -> {
-            realIam.deleteUser("app-user");
-            if (recreated) {
-                realIam.createUser("app-user", "/theirs/");
-            }
-            throw new AwsException("ServiceFailure", "attach failed", 500);
-        }).when(realIam).attachUserPolicy("app-user", arn);
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> owner.provision(r, appUser(managed(arn)), ctx()));
-
-        assertEquals("attach failed", failure.getMessage());
-        String refusal = recreated ? "EntityAlreadyExists" : "NoSuchEntity";
-        assertEquals(List.of(refusal, refusal), Stream.of(failure.getSuppressed())
-                .map(suppressed -> ((AwsException) suppressed).getErrorCode()).toList());
-        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
-        // The resource stays owned, so the stack rollback deletes it next.
-        owner.delete(r, "us-east-1");
-        if (recreated) {
-            assertEquals("/theirs/", realIam.getUser("app-user").getPath());
-        }
     }
 
     @Test

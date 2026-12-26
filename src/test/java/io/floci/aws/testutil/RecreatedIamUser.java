@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.model.IamUser;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -17,9 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public record RecreatedIamUser(IamService iam, String userName, String userId, String policyArn,
                                String accessKeyId) {
 
-    private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-            + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
-
     /** Replaces the user named {@code userName}, which has at most managed policies. */
     public static RecreatedIamUser replace(IamService iam, String userName) {
         for (String policyArn : List.copyOf(iam.getUser(userName).getAttachedPolicyArns())) {
@@ -27,9 +25,9 @@ public record RecreatedIamUser(IamService iam, String userName, String userId, S
         }
         iam.deleteUser(userName);
         IamUser user = iam.createUser(userName, "/");
-        String policyArn = iam.createPolicy("theirs", "/", null, POLICY, Map.of()).getArn();
+        String policyArn = iam.createPolicy("theirs", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         iam.attachUserPolicy(userName, policyArn);
-        iam.putUserPolicy(userName, "theirs", POLICY);
+        iam.putUserPolicy(userName, "theirs", IDENTITY_POLICY);
         iam.createGroup("theirs", "/");
         iam.addUserToGroup("theirs", userName);
         AccessKey key = iam.createAccessKey(userName);
@@ -41,7 +39,7 @@ public record RecreatedIamUser(IamService iam, String userName, String userId, S
         IamUser user = iam.getUser(userName);
         assertEquals(userId, user.getUserId());
         assertEquals(List.of(policyArn), user.getAttachedPolicyArns());
-        assertEquals(Map.of("theirs", POLICY), user.getInlinePolicies());
+        assertEquals(Map.of("theirs", IDENTITY_POLICY), user.getInlinePolicies());
         assertEquals(List.of("theirs"), user.getGroupNames());
         assertEquals(List.of(userName), iam.getGroup("theirs").getUserNames());
         assertEquals(List.of(accessKeyId),

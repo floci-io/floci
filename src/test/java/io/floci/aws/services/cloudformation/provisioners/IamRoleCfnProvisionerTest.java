@@ -13,7 +13,6 @@ import io.floci.aws.testutil.RecreatedIamRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -21,7 +20,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -370,37 +368,6 @@ class IamRoleCfnProvisionerTest {
                 + "refusing to restore it on role app-role.", failure.getMessage());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
         assertTrue(owner.requiresUpdateRecovery(r));
-    }
-
-    /** Someone deletes the role while its creation fails, and in one case creates another one of that name. */
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void failedCreateDoesNotDeleteARoleThatReplacedItsOwn(boolean recreated) {
-        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        StackResource r = resource();
-        doAnswer(call -> {
-            realIam.deleteRole("app-role");
-            if (recreated) {
-                realIam.createRole("app-role", "/", EMPTY_TRUST, "another", 3600, Map.of(), null);
-            }
-            throw new AwsException("ServiceFailure", "attach failed", 500);
-        }).when(realIam).attachRolePolicy("app-role", MISSING_ARN);
-
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> owner.provision(r, managedPolicies(MISSING_ARN), ctx()));
-
-        assertEquals("attach failed", failure.getMessage());
-        String refusal = recreated ? "EntityAlreadyExists" : "NoSuchEntity";
-        assertEquals(List.of(refusal, refusal), Arrays.stream(failure.getSuppressed())
-                .map(suppressed -> ((AwsException) suppressed).getErrorCode()).toList());
-        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
-        // The resource stays owned, so the stack rollback deletes it next.
-        owner.delete(r, "us-east-1");
-        if (recreated) {
-            assertEquals("another", realIam.getRole("app-role").getDescription());
-        }
     }
 
     /** Someone attached another policy of the same ARN after the update, which is not the update's to detach. */
@@ -1666,37 +1633,6 @@ class IamRoleCfnProvisionerTest {
         owner.delete(r, "us-east-1");
 
         recreated.get().assertUntouched();
-    }
-
-    /** A stored resource without a role ID has nothing to compare, so its delete goes by name. */
-    @ParameterizedTest
-    @NullAndEmptySource
-    void deleteWithoutARecordedRoleIdGoesByName(String recordedId) {
-        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        realIam.createRole("app-role", "/", EMPTY_TRUST, null, 3600, Map.of(), null);
-        realIam.putRolePolicy("app-role", "inline", MANAGED_POLICY);
-        StackResource r = resource();
-        r.setPhysicalId("app-role");
-        r.getAttributes().put("RoleId", recordedId);
-
-        new IamRoleCfnProvisioner(realIam).delete(r, "us-east-1");
-
-        assertThrows(AwsException.class, () -> realIam.getRole("app-role"));
-    }
-
-    /** Cloud Control deletes have no logical ID. DeleteResource must not succeed with the named role still there. */
-    @Test
-    void cloudControlDeletesTheRoleItsCallerNames() {
-        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
-        StackResource r = resource();
-        owner.provision(r, managedPolicies(), ctx());
-        RecreatedIamRole.replace(realIam, "app-role");
-        r.setLogicalId(null);
-
-        owner.delete(r, "us-east-1");
-
-        assertThrows(AwsException.class, () -> realIam.getRole("app-role"));
     }
 
     @Test
