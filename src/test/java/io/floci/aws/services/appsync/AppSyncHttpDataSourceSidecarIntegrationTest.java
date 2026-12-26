@@ -118,9 +118,9 @@ class AppSyncHttpDataSourceSidecarIntegrationTest {
                             export function response(ctx) { return ctx.result; }
                             """));
         }
-        assertGraphqlResponse(404, "ResourceNotFoundException");
+        assertGraphqlResponse(404, "Schedule not found: missing");
         setPolicy("Deny");
-        assertGraphqlResponse(403, "AccessDeniedException");
+        assertGraphqlResponse(403, "is not authorized to perform: scheduler:GetSchedule");
     }
 
     @Test
@@ -162,12 +162,12 @@ class AppSyncHttpDataSourceSidecarIntegrationTest {
         }
     }
 
-    private void assertGraphqlResponse(int status, String code) {
+    private void assertGraphqlResponse(int status, String message) {
         given().header("x-api-key", apiKey).contentType("application/json")
                 .body(Map.of("query", "{ lookup { statusCode body } }"))
                 .when().post("/v1/apis/" + apiId + "/graphql")
                 .then().statusCode(200).body("errors", nullValue())
-                .body("data.lookup.statusCode", equalTo(status)).body("data.lookup.body", containsString(code));
+                .body("data.lookup.statusCode", equalTo(status)).body("data.lookup.body", containsString(message));
     }
 
     private void setPolicy(String effect) {
