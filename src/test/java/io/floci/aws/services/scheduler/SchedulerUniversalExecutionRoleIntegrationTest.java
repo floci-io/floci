@@ -39,10 +39,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.FOR_DEFAULT_GROUP;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.createRole;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.deniedPattern;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.newRequest;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.trust;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
@@ -279,9 +281,7 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
         }
         assertEquals(trusting.arn(), schedulerService.getSchedule(name, null, REGION).getTarget().getRoleArn());
 
-        Role ofTheGroup = role(trust(SCHEDULER, "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT
-                + "\",\"aws:SourceArn\":\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":schedule-group/default\"}}"),
-                allowAll);
+        Role ofTheGroup = role(trust(SCHEDULER, FOR_DEFAULT_GROUP), allowAll);
         schedulerService.updateSchedule(scheduleNaming(name, ofTheGroup.arn()), REGION);
         assertEquals(ofTheGroup.arn(), schedulerService.getSchedule(name, null, REGION).getTarget().getRoleArn());
     }
@@ -317,12 +317,8 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
     }
 
     private static ScheduleRequest scheduleNaming(String name, String roleArn) {
-        ScheduleRequest request = new ScheduleRequest();
-        request.setName(name);
-        request.setScheduleExpression("rate(1 hour)");
-        request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", null));
-        request.setTarget(new Target("arn:aws:sqs:us-east-1:" + ACCOUNT + ":sched-uni-none", roleArn, null, null));
-        return request;
+        return newRequest(name, null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                new Target("arn:aws:sqs:us-east-1:" + ACCOUNT + ":sched-uni-none", roleArn, null, null));
     }
 
     private Call call(String action) {

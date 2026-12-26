@@ -31,6 +31,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.FOR_DEFAULT_GROUP;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
@@ -165,9 +166,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
     @Test
     void roleTrustingSchedulerForTheScheduleGroup_runsTheTask() {
         Resources resources = resources(false);
-        String forGroup = "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT + "\",\"aws:SourceArn\":"
-                + "\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":schedule-group/default\"}}";
-        Scenario scenario = schedule(resources, trust(SCHEDULER, forGroup),
+        Scenario scenario = schedule(resources, trust(SCHEDULER, FOR_DEFAULT_GROUP),
                 SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
 
         fire(scenario);
