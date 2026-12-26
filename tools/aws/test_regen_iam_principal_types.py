@@ -12,8 +12,10 @@ import regen_iam_principal_types as r
 FORMATS = {"role": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"],
            "user": ["arn:${Partition}:iam::${Account}:user/${UserNameWithPath}"],
            "group": ["arn:${Partition}:iam::${Account}:group/${GroupNameWithPath}"]}
-RESOLVED = [{"entity": "role", "principal": "arn:aws:iam::AWS-account-ID:role/role-name", "sentence": "..."},
-            {"entity": "user", "principal": "arn:aws:iam::AWS-account-ID:user/user-name", "sentence": "..."}]
+RESOLVED = [{"entity": "role", "principal": "arn:aws:iam::AWS-account-ID:role/role-name", "sentence": "...",
+             "shown": "..."},
+            {"entity": "user", "principal": "arn:aws:iam::AWS-account-ID:user/user-name", "sentence": "...",
+             "shown": "..."}]
 NEVER = [{"entity": "group", "sentence": "..."}]
 ORIGIN = "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity <origin access identity ID>"
 RESOURCE_FORMATS = {
@@ -24,7 +26,7 @@ RESOURCE_FORMATS = {
 
 
 def source(types: list[str] | None = None, resolved: list[dict] | None = None,
-           never: list[dict] | None = None, origin: str = ORIGIN) -> dict:
+           never: list[dict] | None = None, origin: str = ORIGIN, renamed: str = "user") -> dict:
     return {
         "_source": {"pages": ["https://docs.aws.amazon.com/page.html"]},
         "principalTypes": {"types": ["AWS", "Federated", "Service", "CanonicalUser"] if types is None else types,
@@ -32,6 +34,7 @@ def source(types: list[str] | None = None, resolved: list[dict] | None = None,
         "resolvedOnSave": RESOLVED if resolved is None else resolved,
         "neverPrincipals": NEVER if never is None else never,
         "originAccessIdentity": {"principal": origin, "sentence": "..."},
+        "renamed": {"entity": renamed, "sentence": "..."},
     }
 
 
@@ -72,6 +75,7 @@ def test_an_entity_never_a_principal_iam_has_no_type_of_or_none_is_refused(never
     ([{**RESOLVED[0], "entity": "user"}], r"for an IAM user, which the ARN format of IAM's \['role'\] fits"),
     ([{**RESOLVED[0], "principal": "arn:aws:iam::AWS-account-ID:policy/p"}], "IAM's no type fits"),
     ([], "names no principal IAM resolves"),
+    ([{**RESOLVED[0], "shown": ""}], "without saying what a policy shows once it is deleted"),
 ])
 def test_a_form_of_another_type_than_its_entity_or_of_none_is_refused(resolved, message):
     with pytest.raises(ValueError, match=message):
@@ -118,3 +122,9 @@ def test_check_compares_the_file_with_what_its_source_gives(tmp_path, monkeypatc
 
 def test_the_generated_file_is_what_the_vendored_page_gives():
     assert r.main(["--check"]) == 0
+
+
+@pytest.mark.parametrize("renamed", ["group", ""])
+def test_a_renamed_entity_iam_does_not_resolve_when_a_policy_is_saved_is_refused(renamed):
+    with pytest.raises(ValueError, match="says a policy follows a renamed"):
+        build(source(renamed=renamed))

@@ -11,7 +11,8 @@ principal's unique id when the policy is saved, with the form it gives the princ
 resource type of each (`resolvedOnSave`): the one whose ARN format, as the Service Reference gives it
 (src/main/resources/aws/iam-action-resources.json), the form fits, refused unless it is the entity the page names. A
 policy naming such a principal can be saved only if it exists, as S3 refuses a bucket policy naming a role that does
-not ("Invalid principal in policy", recorded on AWS).
+not ("Invalid principal in policy", recorded on AWS). The entity the guide's page on renaming a user says a policy
+naming it follows to its new name or path must be one of them, or the source is refused.
 
 It gives too the IAM resource type of each entity that page says a policy cannot name as a principal
 (`neverPrincipals`): the type of IAM's ARN formats the entity is named, refused when IAM has no such type. S3 refuses a
@@ -75,6 +76,9 @@ def resolved_on_save(source: dict, formats: dict[str, list[str]]) -> list[str]:
     entity the page names."""
     types = []
     for entry in source["resolvedOnSave"]:
+        if not entry.get("shown"):
+            raise ValueError(f"{SOURCE.name} says IAM resolves an IAM {entry['entity']}'s ARN when a policy is saved "
+                             "without saying what a policy shows once it is deleted")
         fitting = sorted(kind for kind, arns in formats.items() if any(fits(entry["principal"], arn) for arn in arns))
         if fitting != [entry["entity"]]:
             raise ValueError(f"{SOURCE.name} gives {entry['principal']} for an IAM {entry['entity']}, which the ARN "
@@ -82,6 +86,10 @@ def resolved_on_save(source: dict, formats: dict[str, list[str]]) -> list[str]:
         types.append(entry["entity"])
     if not types:
         raise ValueError(f"{SOURCE.name} names no principal IAM resolves when a policy is saved")
+    followed = source.get("renamed", {}).get("entity")
+    if followed not in types:
+        raise ValueError(f"{SOURCE.name} says a policy follows a renamed {followed or 'principal of no type'}, which "
+                         "IAM does not resolve when a policy is saved")
     return sorted(types)
 
 
