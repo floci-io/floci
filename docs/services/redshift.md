@@ -1401,9 +1401,9 @@ DROP MODEL [IF EXISTS] [schema.]churn_model;
   explicit transaction block.
 - `DROP FUNCTION` refuses to drop a function owned by a model with SQLSTATE `0A000`; use `DROP MODEL` instead.
   `DROP SCHEMA ... CASCADE` cleans up model metadata and bindings after the schema drop succeeds.
-- Only BYOM remote inference DDL is supported here; SageMaker Runtime invocation is not yet implemented, and AutoML or
-  local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`, `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`,
-  `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
+- Only the DDL of BYOM remote inference is supported here: calling the prediction function does not invoke the
+  SageMaker endpoint yet. AutoML or local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`,
+  `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`, `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
 
 ### COPY from S3
 

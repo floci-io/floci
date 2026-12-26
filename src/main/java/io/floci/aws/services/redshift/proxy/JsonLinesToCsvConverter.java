@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.CsvFields;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
@@ -92,11 +93,11 @@ final class JsonLinesToCsvConverter {
                         if (text.isEmpty()) {
                             csvLine.append("\"\"");
                         } else {
-                            csvLine.append(escapeCsv(text));
+                            csvLine.append(CsvFields.escape(text));
                         }
                     } else {
                         // Nested Object or Array: serialize as JSON text
-                        csvLine.append(escapeCsv(MAPPER.writeValueAsString(val)));
+                        csvLine.append(CsvFields.escape(MAPPER.writeValueAsString(val)));
                     }
                 }
                 csvLine.append('\n');
@@ -109,17 +110,5 @@ final class JsonLinesToCsvConverter {
                     "JSON parse error in S3 data: " + cause.getMessage(), cause);
         }
         out.flush();
-    }
-
-    static String escapeCsv(String text) {
-        if (text == null) {
-            return "";
-        }
-        boolean needsQuotes = text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r");
-        String escaped = text.replace("\"", "\"\"");
-        if (needsQuotes) {
-            return "\"" + escaped + "\"";
-        }
-        return escaped;
     }
 }
