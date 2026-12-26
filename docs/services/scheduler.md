@@ -47,8 +47,11 @@ An error names its type in the `x-amzn-ErrorType` header, such as
 `ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/`, and gives its text in the
 `Message` member of the body.
 The body of an `AccessDeniedException` also holds a null `Context`.
-An authentication error such as `InvalidSignatureException` is not written this way. Its header names the type
-alone, and its body holds `__type` and `message`.
+An authentication error is not written this way. Its text is in `message`, and its type carries no namespace.
+Signature validation (`floci.auth.validate-signatures`) names the type, such as `InvalidSignatureException`, in
+the header and in `__type`. IAM enforcement names `MissingAuthenticationTokenException`, for an unsigned
+request, in the header alone. It names `UnrecognizedClientException` and `ExpiredTokenException` in `__type`
+alone.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
 window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`
