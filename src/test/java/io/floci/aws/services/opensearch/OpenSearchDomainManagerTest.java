@@ -925,7 +925,7 @@ class OpenSearchDomainManagerTest {
         verify(lifecycleManager, never()).ensureBindDirectory(anyString(), anyString(), anyString());
     }
 
-    /** Every kind of volume is mounted where the engine's image keeps its data, at the first start and a later one. */
+    /** A Floci-managed and a configured volume are mounted where the image keeps its data, at each start. */
     @ParameterizedTest
     @CsvSource({
             "OpenSearch_2.19, /usr/share/opensearch/data",
