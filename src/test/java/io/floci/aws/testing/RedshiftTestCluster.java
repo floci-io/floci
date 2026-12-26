@@ -52,6 +52,11 @@ public final class RedshiftTestCluster implements AutoCloseable {
         return RedshiftConnections.jdbcUrl(cluster);
     }
 
+    /** The JDBC URL of another database of the cluster, such as one a test created. */
+    public String jdbcUrl(String database) {
+        return RedshiftConnections.jdbcUrl(cluster, database);
+    }
+
     /** Opens a connection as {@code user}, waiting for the cluster to accept connections first. */
     public Connection connect(String user) throws SQLException {
         return connect(user, null);

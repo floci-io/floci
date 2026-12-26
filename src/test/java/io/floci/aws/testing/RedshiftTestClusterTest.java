@@ -3,7 +3,10 @@ package io.floci.aws.testing;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.services.redshift.model.Endpoint;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +22,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RedshiftTestClusterTest {
 
     private final RedshiftService service = mock(RedshiftService.class);
@@ -60,6 +64,18 @@ class RedshiftTestClusterTest {
 
         assertSame(failure, thrown);
         assertArrayEquals(new Throwable[] {cleanup}, thrown.getSuppressed());
+    }
+
+    @Test
+    void theUrlOfAnotherDatabaseUsesThePortOfTheClusterAndTheLoopbackAddress() {
+        Cluster created = cluster("seed");
+        created.setEndpoint(new Endpoint("localhost", 5439));
+        when(service.createCluster(anyString(), anyString(), anyString(), anyString())).thenReturn(created);
+
+        RedshiftTestCluster cluster = RedshiftTestCluster.create(service, "seed");
+
+        assertEquals("jdbc:postgresql://127.0.0.1:5439/dev", cluster.jdbcUrl());
+        assertEquals("jdbc:postgresql://127.0.0.1:5439/test_clone_db", cluster.jdbcUrl("test_clone_db"));
     }
 
     private void failTheCreate() {
