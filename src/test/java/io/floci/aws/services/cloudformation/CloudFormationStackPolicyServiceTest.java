@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -86,7 +88,7 @@ class CloudFormationStackPolicyServiceTest {
                 .toList();
         assertFalse(inProgress.isEmpty());
         assertTrue(inProgress.stream().allMatch(put -> POLICY.equals(put.stackPolicyBody())), inProgress::toString);
-        assertEquals(POLICY, service.describeStacks("policy-create", REGION, ACCOUNT).getFirst().getStackPolicyBody());
+        assertEquals(POLICY, stack(service, "policy-create").getStackPolicyBody());
     }
 
     @Test
@@ -104,7 +106,7 @@ class CloudFormationStackPolicyServiceTest {
                 .toList();
         assertFalse(completed.isEmpty());
         assertTrue(completed.stream().allMatch(put -> POLICY.equals(put.stackPolicyBody())), completed::toString);
-        assertEquals(POLICY, service.describeStacks("policy-update", REGION, ACCOUNT).getFirst().getStackPolicyBody());
+        assertEquals(POLICY, stack(service, "policy-update").getStackPolicyBody());
     }
 
     @Test
@@ -140,7 +142,7 @@ class CloudFormationStackPolicyServiceTest {
     @Test
     void setStackPolicy_refusesAStackAnUpdateClaimedWhileItsPolicyWasRead() throws Exception {
         createStack("policy-race");
-        Stack stack = service.describeStacks("policy-race", REGION, ACCOUNT).getFirst();
+        Stack stack = stack(service, "policy-race");
         when(templateStore.getObject("policies", "policy.json")).thenAnswer(invocation -> {
             stack.setStatus("UPDATE_IN_PROGRESS");
             return new S3Object("policies", "policy.json", POLICY.getBytes(StandardCharsets.UTF_8),
@@ -157,10 +159,8 @@ class CloudFormationStackPolicyServiceTest {
     }
 
     private void createStack(String stackName) throws Exception {
-        service.createChangeSet(stackName, "create", "CREATE", TEMPLATE, null,
-                Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-        service.executeChangeSet(stackName, "create", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
-        assertEquals("CREATE_COMPLETE", service.describeStacks(stackName, REGION, ACCOUNT).getFirst().getStatus());
+        deploy(service, stackName, "CREATE", TEMPLATE);
+        assertEquals("CREATE_COMPLETE", stack(service, stackName).getStatus());
     }
 
     private record PersistedStack(String status, String stackPolicyBody) {}

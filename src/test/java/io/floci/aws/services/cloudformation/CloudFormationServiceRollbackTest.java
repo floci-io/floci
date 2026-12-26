@@ -417,12 +417,9 @@ class CloudFormationServiceRollbackTest {
                 """.formatted(queueA, queueB);
 
         try {
-            realService.createChangeSet("queue-policy-create-rollback", "create", "CREATE", template, null,
-                    Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-            realService.executeChangeSet("queue-policy-create-rollback", "create", REGION, ACCOUNT)
-                    .get(30, TimeUnit.SECONDS);
+            CloudFormationServiceFixture.deploy(realService, "queue-policy-create-rollback", "CREATE", template);
 
-            Stack stack = realService.describeStacks("queue-policy-create-rollback", REGION, ACCOUNT).getFirst();
+            Stack stack = CloudFormationServiceFixture.stack(realService, "queue-policy-create-rollback");
             assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
             // The rollback must reach the policy resource itself, not only the queue it wrote to first.
             StackResource policyResource = realService.describeStackResources("queue-policy-create-rollback", REGION)

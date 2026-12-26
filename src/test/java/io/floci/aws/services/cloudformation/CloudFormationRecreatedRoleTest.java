@@ -1,22 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
-import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
-import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import io.floci.aws.testutil.RecreatedIamRole;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,9 +36,7 @@ class CloudFormationRecreatedRoleTest {
 
     private final IamService iam =
             spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", DOCUMENT));
-    private final CloudFormationService cfn = CloudFormationServiceFixture.create(new CfnResourceDispatcher(
-            JacksonConfig.jsonMapper(),
-            new CloudFormationResourceRegistry(List.of(new IamRoleCfnProvisioner(iam))), null, null));
+    private final CloudFormationService cfn = CloudFormationServiceFixture.create(new IamRoleCfnProvisioner(iam));
 
     @Test
     void stackDeleteDeletesTheRoleTheStackCreated() throws Exception {
@@ -72,7 +66,8 @@ class CloudFormationRecreatedRoleTest {
         Stack stack = createStack();
         RecreatedIamRole recreated = RecreatedIamRole.replace(iam, "app-role");
 
-        execute("UPDATE", TEMPLATE.replace("\"Role\":", "\"Other\":").replace("app-role", "other-role"));
+        deploy(cfn, "recreated-role", "UPDATE",
+                TEMPLATE.replace("\"Role\":", "\"Other\":").replace("app-role", "other-role"));
 
         recreated.assertUntouched();
         assertEquals("UPDATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
@@ -95,14 +90,8 @@ class CloudFormationRecreatedRoleTest {
     }
 
     private Stack createStack() throws Exception {
-        execute("CREATE", TEMPLATE);
-        return cfn.describeStacks("recreated-role", REGION, ACCOUNT).getFirst();
-    }
-
-    private void execute(String type, String template) throws Exception {
-        cfn.createChangeSet("recreated-role", type, type, template, null, Map.of(), List.of(), Map.of(),
-                REGION, ACCOUNT);
-        cfn.executeChangeSet("recreated-role", type, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        deploy(cfn, "recreated-role", "CREATE", TEMPLATE);
+        return stack(cfn, "recreated-role");
     }
 
     private static void assertRoleReportedDeleted(Stack stack) {
