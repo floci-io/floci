@@ -1712,6 +1712,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return segment.replace("~1", "/").replace("~0", "~");
     }
 
+    /** Escapes {@code segment} for a patch path or a method setting key; see {@link #unescapeJsonPointer}. */
+    public static String escapeJsonPointer(String segment) {
+        return segment.replace("~", "~0").replace("/", "~1");
+    }
+
     private void applyMethodSettingValue(MethodSetting setting, String settingKey, String value) {
         if (value == null) return;
         switch (settingKey) {

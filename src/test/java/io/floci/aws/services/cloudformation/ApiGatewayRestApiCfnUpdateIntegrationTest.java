@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.ApiGatewayRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -188,6 +189,68 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
         } finally {
             deleteStack(stack);
         }
+    }
+
+    @Test
+    void theDeclaredSettingsAreTheApisUntilTheTemplateDropsThem() {
+        String stack = "apigw-cfn-restapi-settings-" + System.nanoTime();
+        try {
+            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    declaredSettings("[\"image/png\",\"image/gif\"]", "AUTHORIZER", 1024), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertSettings(apiId, List.of("image/png", "image/gif"), "AUTHORIZER", 1024);
+
+            for (String failing : List.of("", declaredSettings("[\"image/webp\"]", "HEADER", 0))) {
+                stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(failing, FAILING_RESOURCE));
+                outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertSettings(apiId, List.of("image/png", "image/gif"), "AUTHORIZER", 1024);
+            }
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    declaredSettings("[\"image/png\",\"*/*\"]", "HEADER", 0), ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            assertSettings(apiId, List.of("image/png", "*/*"), "HEADER", 0);
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted("", ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            ApiGatewayRequests.getRestApi(apiId)
+                    .body("binaryMediaTypes", nullValue())
+                    .body("apiKeySource", equalTo("HEADER"))
+                    .body("minimumCompressionSize", nullValue());
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void theDocumentsSettingsTakePrecedenceAndItsBinaryTypesJoinTheDeclaredOnes() {
+        String stack = "apigw-cfn-restapi-body-settings-" + System.nanoTime();
+        String document = """
+                ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
+                  "x-amazon-apigateway-binary-media-types":["image/gif"],
+                  "x-amazon-apigateway-api-key-source":"HEADER"}""";
+        try {
+            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    document + declaredSettings("[\"image/png\"]", "AUTHORIZER", 1024), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertSettings(apiId, List.of("image/gif", "image/png"), "HEADER", 1024);
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    private static String declaredSettings(String binaryMediaTypes, String apiKeySource, int minimumCompressionSize) {
+        return """
+                ,"BinaryMediaTypes":%s,"ApiKeySourceType":"%s","MinimumCompressionSize":%d"""
+                .formatted(binaryMediaTypes, apiKeySource, minimumCompressionSize);
+    }
+
+    private static void assertSettings(String apiId, List<String> binaryMediaTypes, String apiKeySource,
+                                       int minimumCompressionSize) {
+        ApiGatewayRequests.getRestApi(apiId)
+                .body("binaryMediaTypes", containsInAnyOrder(binaryMediaTypes.toArray()))
+                .body("apiKeySource", equalTo(apiKeySource))
+                .body("minimumCompressionSize", equalTo(minimumCompressionSize));
     }
 
     private static String describedAs(String description, String endpointType) {

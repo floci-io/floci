@@ -9,13 +9,10 @@ AWS::ApiGateway::DomainName	MutualTlsAuthentication	accepted and ignored, as the
 AWS::ApiGateway::DomainName	OwnershipVerificationCertificateArn	accepted and ignored, as the ApiGatewayDomainCfnProvisioner javadoc records
 AWS::ApiGateway::DomainName	RoutingMode	accepted and ignored, as the ApiGatewayDomainCfnProvisioner javadoc records
 AWS::ApiGateway::Method	AuthorizationScopes	accepted and ignored
-AWS::ApiGateway::RestApi	ApiKeySourceType	accepted and ignored
-AWS::ApiGateway::RestApi	BinaryMediaTypes	accepted and ignored
 AWS::ApiGateway::RestApi	CloneFrom	accepted and ignored
 AWS::ApiGateway::RestApi	DisableExecuteApiEndpoint	accepted and ignored
 AWS::ApiGateway::RestApi	EndpointAccessMode	accepted and ignored
 AWS::ApiGateway::RestApi	FailOnWarnings	accepted and ignored
-AWS::ApiGateway::RestApi	MinimumCompressionSize	accepted and ignored
 AWS::ApiGateway::RestApi	Mode	accepted and ignored
 AWS::ApiGateway::RestApi	Parameters	accepted and ignored
 AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored

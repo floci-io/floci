@@ -1002,7 +1002,7 @@ public class ApiGatewayExecuteController {
     private static MethodSetting methodSettingFor(Stage stage, String resourcePath, String httpMethod) {
         Map<String, MethodSetting> settings = stage.getMethodSettings();
         if (resourcePath != null) {
-            MethodSetting escaped = settings.get(escapeJsonPointer(resourcePath) + "/" + httpMethod);
+            MethodSetting escaped = settings.get(ApiGatewayService.escapeJsonPointer(resourcePath) + "/" + httpMethod);
             if (escaped != null) {
                 return escaped;
             }
@@ -1013,10 +1013,6 @@ public class ApiGatewayExecuteController {
             }
         }
         return settings.get(MethodSetting.STAGE_WIDE_KEY);
-    }
-
-    private static String escapeJsonPointer(String segment) {
-        return segment.replace("~", "~0").replace("/", "~1");
     }
 
     /**
