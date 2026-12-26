@@ -57,7 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(OpenSearchDomainRestartNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits: the OpenSearch image's pull, then the node starting twice.
+// Bounded waits, for each test: the pulls of its images, two for the upgrade, then the node starting two or three times.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class OpenSearchDomainRestartNightlyIntegrationTest {
 
