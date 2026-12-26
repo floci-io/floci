@@ -602,28 +602,53 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(DURATION_SNAPSHOT_ATTR);
     }
 
+    /**
+     * Deletes the role this resource created. Another one that took its name since is left alone, and the
+     * resource counts as deleted, as its own role is gone. A resource stored without a role ID goes by name,
+     * and so does every Cloud Control delete, which has no logical ID: DeleteResource must not report
+     * success while the role it names is still there.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String roleId = resource.getLogicalId() == null ? null : resource.getAttributes().get("RoleId");
+        deleteRole(resource.getPhysicalId(), roleId == null || roleId.isBlank() ? null : roleId);
+    }
+
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        IamRole role;
+        deleteRole(physicalId, null);
+    }
+
+    private void deleteRole(String roleName, String expectedRoleId) {
         try {
-            role = iamService.getRole(physicalId);
+            iamService.getRole(roleName);
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode())) {
                 throw e;
             }
-            LOG.debugv("IAM role already gone, treating as deleted: {0}", physicalId);
+            LOG.debugv("IAM role already gone, treating as deleted: {0}", roleName);
             return;
         }
+        // EntityAlreadyExists is how IamService refuses a role with another ID.
+        CfnDeletes.safeDelete("IAM role", roleName,
+                () -> iamService.withVerifiedRole(roleName, expectedRoleId, role -> {
+                    clearAndDelete(role, expectedRoleId);
+                    return role;
+                }), "EntityAlreadyExists");
+    }
+
+    private void clearAndDelete(IamRole role, String expectedRoleId) {
+        String roleName = role.getRoleName();
         // Asked before anything is cleared: the delete can be refused for an instance profile
         // this stack does not own, and nothing takes a role out of one on the caller's behalf, so
         // detaching first would leave a role that is still there and no longer has its policies.
-        iamService.requireNotHeldByAnInstanceProfile(physicalId);
+        iamService.requireNotHeldByAnInstanceProfile(roleName);
         for (String policyArn : new ArrayList<>(role.getAttachedPolicyArns())) {
-            iamService.detachRolePolicy(physicalId, policyArn);
+            iamService.detachRolePolicy(roleName, policyArn);
         }
         for (String policyName : new ArrayList<>(role.getInlinePolicies().keySet())) {
-            iamService.deleteRolePolicy(physicalId, policyName);
+            iamService.deleteRolePolicy(roleName, policyName);
         }
-        iamService.deleteRole(physicalId);
+        iamService.deleteRole(roleName, expectedRoleId);
     }
 }

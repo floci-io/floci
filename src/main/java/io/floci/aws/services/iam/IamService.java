@@ -1935,8 +1935,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Refuses up front what {@link #deleteRole} refuses for an instance profile. A caller that
      * clears a role's own policies before deleting it asks first: otherwise a role held by a
      * profile it does not own is stripped of its permissions and then cannot be deleted, which
-     * leaves it live and weaker than it was. The pairing can still be made after this answers,
-     * and such a caller is no worse off then than it was before the delete checked at all.
+     * leaves it live and weaker than it was. Outside {@link #withVerifiedRole} the pairing can still
+     * be made after this answers, and such a caller is no worse off then than it was before the
+     * delete checked at all.
      */
     public void requireNotHeldByAnInstanceProfile(String roleName) {
         synchronized (resourceNameLock) {

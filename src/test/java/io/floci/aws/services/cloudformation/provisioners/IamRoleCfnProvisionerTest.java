@@ -12,6 +12,7 @@ import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -383,14 +384,18 @@ class IamRoleCfnProvisionerTest {
             throw new AwsException("ServiceFailure", "attach failed", 500);
         }).when(realIam).attachRolePolicy("app-role", MISSING_ARN);
 
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+
         AwsException failure = assertThrows(AwsException.class,
-                () -> new IamRoleCfnProvisioner(realIam).provision(r, managedPolicies(MISSING_ARN), ctx()));
+                () -> owner.provision(r, managedPolicies(MISSING_ARN), ctx()));
 
         assertEquals("attach failed", failure.getMessage());
         String refusal = recreated ? "EntityAlreadyExists" : "NoSuchEntity";
         assertEquals(List.of(refusal, refusal), Arrays.stream(failure.getSuppressed())
                 .map(suppressed -> ((AwsException) suppressed).getErrorCode()).toList());
         assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        // The resource stays owned, so the stack rollback deletes it next.
+        owner.delete(r, "us-east-1");
         if (recreated) {
             assertEquals("another", realIam.getRole("app-role").getDescription());
         }
@@ -1569,7 +1574,7 @@ class IamRoleCfnProvisionerTest {
         InOrder order = inOrder(iam);
         order.verify(iam).detachRolePolicy("app-role", "arn:aws:iam::aws:policy/ReadOnlyAccess");
         order.verify(iam).deleteRolePolicy("app-role", "bucket-read");
-        order.verify(iam).deleteRole("app-role");
+        order.verify(iam).deleteRole("app-role", null);
     }
 
     /**
@@ -1596,7 +1601,7 @@ class IamRoleCfnProvisionerTest {
         assertEquals("DeleteConflict", refused.getErrorCode());
         verify(iam, never()).detachRolePolicy(anyString(), anyString());
         verify(iam, never()).deleteRolePolicy(anyString(), anyString());
-        verify(iam, never()).deleteRole(anyString());
+        verify(iam, never()).deleteRole(anyString(), any());
     }
 
     @Test
@@ -1605,7 +1610,105 @@ class IamRoleCfnProvisionerTest {
 
         provisioner.delete("AWS::IAM::Role", "gone-role", "us-east-1");
 
-        verify(iam, never()).deleteRole("gone-role");
+        verify(iam, never()).deleteRole(eq("gone-role"), any());
+    }
+
+    @Test
+    void deleteRemovesTheRoleWithTheRecordedIdAndItsPolicies() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String arn = realIam.createPolicy("shared", "/", null, MANAGED_POLICY, Map.of()).getArn();
+        StackResource r = resource();
+        owner.provision(r, managedPolicies(arn), ctx());
+        realIam.putRolePolicy("app-role", "inline", MANAGED_POLICY);
+
+        owner.delete(r, "us-east-1");
+
+        assertThrows(AwsException.class, () -> realIam.getRole("app-role"));
+        assertEquals(0, realIam.getPolicy(arn).getAttachmentCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void deleteLeavesARoleRecreatedUnderTheSameNameAlone(boolean heldByAnInstanceProfile) {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, managedPolicies(), ctx());
+        recreateWithPolicies(realIam);
+        if (heldByAnInstanceProfile) {
+            realIam.createInstanceProfile("theirs", "/");
+            realIam.addRoleToInstanceProfile("theirs", "app-role");
+        }
+
+        owner.delete(r, "us-east-1");
+
+        assertRecreatedRoleIsUntouched(realIam);
+    }
+
+    /** Someone replaces the role between the look at whether it is there and the delete. */
+    @Test
+    void deleteLeavesARoleRecreatedWhileItRunsAlone() {
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, managedPolicies(), ctx());
+        doAnswer(call -> {
+            Object found = call.callRealMethod();
+            doCallRealMethod().when(realIam).getRole("app-role");
+            recreateWithPolicies(realIam);
+            return found;
+        }).when(realIam).getRole("app-role");
+
+        owner.delete(r, "us-east-1");
+
+        assertRecreatedRoleIsUntouched(realIam);
+    }
+
+    /** A stored resource without a role ID has nothing to compare, so its delete goes by name. */
+    @ParameterizedTest
+    @NullAndEmptySource
+    void deleteWithoutARecordedRoleIdGoesByName(String recordedId) {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        realIam.createRole("app-role", "/", EMPTY_TRUST, null, 3600, Map.of(), null);
+        realIam.putRolePolicy("app-role", "inline", MANAGED_POLICY);
+        StackResource r = resource();
+        r.setPhysicalId("app-role");
+        r.getAttributes().put("RoleId", recordedId);
+
+        new IamRoleCfnProvisioner(realIam).delete(r, "us-east-1");
+
+        assertThrows(AwsException.class, () -> realIam.getRole("app-role"));
+    }
+
+    /** Cloud Control deletes have no logical ID. DeleteResource must not succeed with the named role still there. */
+    @Test
+    void cloudControlDeletesTheRoleItsCallerNames() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, managedPolicies(), ctx());
+        recreateWithPolicies(realIam);
+        r.setLogicalId(null);
+
+        owner.delete(r, "us-east-1");
+
+        assertThrows(AwsException.class, () -> realIam.getRole("app-role"));
+    }
+
+    private static void recreateWithPolicies(IamService iam) {
+        iam.deleteRole("app-role");
+        iam.createRole("app-role", "/", EMPTY_TRUST, "another", 3600, Map.of(), null);
+        String arn = iam.createPolicy("theirs", "/", null, MANAGED_POLICY, Map.of()).getArn();
+        iam.attachRolePolicy("app-role", arn);
+        iam.putRolePolicy("app-role", "theirs", MANAGED_POLICY);
+    }
+
+    private static void assertRecreatedRoleIsUntouched(IamService iam) {
+        IamRole role = iam.getRole("app-role");
+        assertEquals("another", role.getDescription());
+        assertEquals(List.of(iam.listPolicies("Local", "/").getFirst().getArn()), role.getAttachedPolicyArns());
+        assertEquals(Map.of("theirs", MANAGED_POLICY), role.getInlinePolicies());
     }
 
     @Test
@@ -1616,7 +1719,7 @@ class IamRoleCfnProvisionerTest {
                 () -> provisioner.delete("AWS::IAM::Role", "denied-role", "us-east-1"));
 
         assertEquals("AccessDenied", failure.getErrorCode());
-        verify(iam, never()).deleteRole("denied-role");
+        verify(iam, never()).deleteRole(eq("denied-role"), any());
     }
 @Test
 void assumeRolePolicyIntrinsicsAreResolved() {

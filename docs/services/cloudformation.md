@@ -77,6 +77,10 @@ ARN, is still attached, or while an inline policy the update wrote could not be 
 An update that fails on the role itself is undone in the same way. A role that was deleted and
 recreated under the same name is left alone.
 
+Deleting the stack, rolling back its creation or dropping the role from the template also leaves such a
+recreated role alone, with its policies, and reports the resource `DELETE_COMPLETE`. A stored stack
+without the role's ID deletes the role by name, and so does Cloud Control's `DeleteResource`.
+
 ## IAM user update rollback
 
 An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
