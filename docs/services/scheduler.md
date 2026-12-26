@@ -39,6 +39,9 @@ background dispatcher fires schedule targets on time. Supported expressions:
 `Target.RoleArn` to be an IAM role ARN. Invalid values return HTTP 400 with
 `ValidationException`, including when a Step Functions task calls Scheduler.
 A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
+A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
+enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An
+`UpdateSchedule` that keeps the schedule's role does not check it again.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
 window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`

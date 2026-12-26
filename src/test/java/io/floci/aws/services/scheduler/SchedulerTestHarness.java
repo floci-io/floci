@@ -50,6 +50,10 @@ final class SchedulerTestHarness {
     static final String ROLE_ARN = "arn:aws:iam::000000000000:role/scheduler-role";
 
     private static final String ACCOUNT = "000000000000";
+
+    /** The trust condition a schedule of the default group meets. */
+    static final String FOR_DEFAULT_GROUP = "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT
+            + "\",\"aws:SourceArn\":\"arn:aws:scheduler:" + REGION + ":" + ACCOUNT + ":schedule-group/default\"}}";
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter SCHEDULE_TIME =
@@ -100,6 +104,18 @@ final class SchedulerTestHarness {
         iam.putRolePolicy(r -> r.roleName(roleName).policyName("run").policyDocument(document));
         cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("run")));
         return roleArn;
+    }
+
+    /** The request the service takes to create or update the schedule {@code name}. */
+    static ScheduleRequest newRequest(String name, String groupName, String expression,
+                                      FlexibleTimeWindow window, Target target) {
+        ScheduleRequest request = new ScheduleRequest();
+        request.setName(name);
+        request.setGroupName(groupName);
+        request.setScheduleExpression(expression);
+        request.setFlexibleTimeWindow(window);
+        request.setTarget(target);
+        return request;
     }
 
     /** The one message the dead-letter queue at {@code dlqUrl} holds. */
@@ -183,19 +199,19 @@ final class SchedulerTestHarness {
 
     /** As the four-argument form, for a schedule and a dead-letter queue in {@code account}. */
     String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName) {
+        return fireOnce(account, targetArn, roleArn, input, dlqName, () -> { });
+    }
+
+    /** As the five-argument form, running {@code beforeFiring} once the schedule is created. */
+    String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName,
+                    Runnable beforeFiring) {
         String scheduleName = uniqueName("once");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        Target target = new Target();
-        target.setArn(targetArn);
-        target.setRoleArn(roleArn);
-        target.setInput(input);
-        ScheduleRequest request = new ScheduleRequest();
-        request.setName(scheduleName);
-        request.setScheduleExpression(atExpression(fireAt));
-        request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", null));
-        request.setTarget(target);
+        ScheduleRequest request = newRequest(scheduleName, null, atExpression(fireAt),
+                new FlexibleTimeWindow("OFF", null), new Target(targetArn, roleArn, input, null));
         RequestScopes.runAs(account, REGION, () -> schedulerService.createSchedule(request, REGION));
         scheduleNames.add(scheduleName);
+        beforeFiring.run();
         return fire(scheduleName, fireAt, dlqName, account);
     }
 

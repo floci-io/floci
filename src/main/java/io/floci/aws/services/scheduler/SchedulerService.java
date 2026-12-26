@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -48,15 +49,19 @@ public class SchedulerService implements StoredResourceArns {
     private final StorageBackend<String, Schedule> scheduleStore;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final Function<Schedule, Optional<String>> assumeRefusal;
 
     @Inject
-    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver,
+                            SchedulerExecutionRole executionRole) {
         this(
                 storageFactory.create("scheduler", "scheduler-groups.json",
                         new TypeReference<Map<String, ScheduleGroup>>() {}),
                 storageFactory.create("scheduler", "scheduler-schedules.json",
                         new TypeReference<Map<String, Schedule>>() {}),
-                regionResolver
+                regionResolver,
+                Clock.systemUTC(),
+                executionRole::assumeRefusal
         );
     }
 
@@ -70,10 +75,19 @@ public class SchedulerService implements StoredResourceArns {
                      StorageBackend<String, Schedule> scheduleStore,
                      RegionResolver regionResolver,
                      Clock clock) {
+        this(groupStore, scheduleStore, regionResolver, clock, schedule -> Optional.empty());
+    }
+
+    SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
+                     StorageBackend<String, Schedule> scheduleStore,
+                     RegionResolver regionResolver,
+                     Clock clock,
+                     Function<Schedule, Optional<String>> assumeRefusal) {
         this.clock = clock;
         this.groupStore = groupStore;
         this.scheduleStore = scheduleStore;
         this.regionResolver = regionResolver;
+        this.assumeRefusal = assumeRefusal;
     }
 
     // ──────────────────────────── IAM lookups ────────────────────────────
@@ -262,19 +276,12 @@ public class SchedulerService implements StoredResourceArns {
 
     // ──────────────────────────── Schedules ────────────────────────────
 
-    public Schedule createSchedule(ScheduleRequest req, String region) {
+    public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
         validateScheduleRequest(req);
         getScheduleGroup(effectiveGroup, region); // verify group exists
 
-        String key = scheduleKey(region, effectiveGroup, req.getName());
-        if (scheduleStore.get(key).isPresent()) {
-            throw new AwsException("ConflictException",
-                    "Schedule already exists: " + req.getName(), 409);
-        }
-
-        Instant now = clock.instant();
         Schedule schedule = new Schedule();
         schedule.setName(req.getName());
         schedule.setArn(buildScheduleArn(region, effectiveGroup, req.getName()));
@@ -289,10 +296,18 @@ public class SchedulerService implements StoredResourceArns {
         schedule.setStartDate(req.getStartDate());
         schedule.setEndDate(req.getEndDate());
         schedule.setKmsKeyArn(req.getKmsKeyArn());
+        schedule.setAccountId(regionResolver.getAccountId());
+        requireRoleSchedulerCanAssume(schedule);
+
+        String key = scheduleKey(region, effectiveGroup, req.getName());
+        if (scheduleStore.get(key).isPresent()) {
+            throw new AwsException("ConflictException",
+                    "Schedule already exists: " + req.getName(), 409);
+        }
+
+        Instant now = clock.instant();
         schedule.setCreationDate(now);
         schedule.setLastModificationDate(now);
-        schedule.setAccountId(regionResolver.getAccountId());
-
         scheduleStore.put(key, schedule);
         LOG.infov("Created schedule: {0} in group {1}, region {2}", req.getName(), effectiveGroup, region);
         return schedule;
@@ -335,6 +350,11 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
+        // AWS checks the role of an update only when the update names another one.
+        if (existing.getTarget() == null
+                || !Objects.equals(existing.getTarget().getRoleArn(), updated.getTarget().getRoleArn())) {
+            requireRoleSchedulerCanAssume(updated);
+        }
         scheduleStore.put(key, updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
         return updated;
@@ -535,6 +555,20 @@ public class SchedulerService implements StoredResourceArns {
                 && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
             throw SmithyValidationErrors.validationException(
                     "Value at 'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must be null when flexibleTimeWindow.mode is OFF");
+        }
+    }
+
+    private void requireRoleSchedulerCanAssume(Schedule schedule) {
+        String partition = AwsArnUtils.parse(schedule.getArn()).partition();
+        if (!partition.equals(AwsArnUtils.parse(schedule.getTarget().getRoleArn()).partition())) {
+            throw new AwsException("ValidationException",
+                    "The execution role you provide must belong to \"" + partition + "\" partition.", 400);
+        }
+        Optional<String> refusal = assumeRefusal.apply(schedule);
+        if (refusal.isPresent()) {
+            LOG.debugv("Schedule {0} names a role Scheduler cannot assume: {1}", schedule.getArn(), refusal.get());
+            throw new AwsException("ValidationException",
+                    "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.", 400);
         }
     }
 

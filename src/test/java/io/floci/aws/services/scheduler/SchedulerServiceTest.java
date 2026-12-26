@@ -21,13 +21,18 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.newRequest;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SchedulerServiceTest {
@@ -48,17 +53,6 @@ class SchedulerServiceTest {
     private static SchedulerService serviceWithClock(TestTime time) {
         return new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), time.clock());
-    }
-
-    private ScheduleRequest newRequest(String name, String groupName, String expression,
-                                       FlexibleTimeWindow ftw, Target target) {
-        ScheduleRequest req = new ScheduleRequest();
-        req.setName(name);
-        req.setGroupName(groupName);
-        req.setScheduleExpression(expression);
-        req.setFlexibleTimeWindow(ftw);
-        req.setTarget(target);
-        return req;
     }
 
 
@@ -418,7 +412,7 @@ class SchedulerServiceTest {
                     + "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$", error.getMessage());
         }
 
-        Target validTarget = new Target("arn:t", "arn:aws-us-gov:iam::000000000000:role/path/r", null, null);
+        Target validTarget = new Target("arn:t", "arn:aws:iam::000000000000:role/path/r", null, null);
         service.createSchedule(newRequest("existing", null, "rate(1 hour)", window, validTarget), REGION);
         ScheduleRequest invalidUpdate = newRequest("existing", null, "rate(1 hour)", window,
                 new Target("arn:t", "not-a-role-arn", null, null));
@@ -498,6 +492,92 @@ class SchedulerServiceTest {
 
         assertEquals(created.getTarget().getRoleArn(),
                 service.getSchedule("existing", null, REGION).getTarget().getRoleArn());
+    }
+
+    @Test
+    void aRoleOfAnotherPartitionIsRefusedBeforeAnExistingScheduleIsNamed() {
+        assertRoleIsRefusedBeforeAnExistingScheduleIsNamed(service, "arn:aws-us-gov:iam::000000000000:role/path/r",
+                "The execution role you provide must belong to \"aws\" partition.");
+    }
+
+    @Test
+    void aRoleIsHeldToThePartitionOfTheSchedulesRegion() {
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+
+        service.createSchedule(newRequest("china", null, "rate(1 hour)", window,
+                new Target("arn:t", "arn:aws-cn:iam::000000000000:role/r", null, null)), "cn-north-1");
+        AwsException error = assertThrows(AwsException.class, () -> service.createSchedule(
+                newRequest("commercial", null, "rate(1 hour)", window,
+                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)), "cn-north-1"));
+
+        assertEquals("The execution role you provide must belong to \"aws-cn\" partition.", error.getMessage());
+    }
+
+    @Test
+    void aRoleSchedulerCannotAssumeIsRefusedBeforeAnExistingScheduleIsNamed() {
+        String refused = "arn:aws:iam::000000000000:role/refused";
+        SchedulerService schedulers = new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), Clock.systemUTC(),
+                schedule -> refused.equals(schedule.getTarget().getRoleArn())
+                        ? Optional.of("The role " + refused + " does not exist.") : Optional.empty());
+
+        assertRoleIsRefusedBeforeAnExistingScheduleIsNamed(schedulers, refused,
+                "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.");
+    }
+
+    /** Asserts where the check of {@code roleArn} sits among the other checks of a create and an update. */
+    private void assertRoleIsRefusedBeforeAnExistingScheduleIsNamed(SchedulerService schedulers, String roleArn,
+                                                                    String message) {
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+        Target target = new Target("arn:t", roleArn, null, null);
+        createRateSchedule(schedulers, "existing");
+
+        for (Executable call : List.<Executable>of(
+                () -> schedulers.createSchedule(newRequest("fresh", null, "rate(1 hour)", window, target), REGION),
+                () -> schedulers.createSchedule(newRequest("existing", null, "rate(1 hour)", window, target), REGION),
+                () -> schedulers.updateSchedule(newRequest("existing", null, "rate(1 hour)", window, target),
+                        REGION))) {
+            AwsException error = assertThrows(AwsException.class, call);
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals(message, error.getMessage());
+        }
+        assertThrows(AwsException.class, () -> schedulers.getSchedule("fresh", null, REGION));
+        assertEquals("arn:aws:iam::000000000000:role/r",
+                schedulers.getSchedule("existing", null, REGION).getTarget().getRoleArn());
+
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> schedulers.updateSchedule(
+                newRequest("fresh", null, "rate(1 hour)", window, target), REGION)).getErrorCode());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> schedulers.createSchedule(
+                newRequest("fresh", "no-such-group", "rate(1 hour)", window, target), REGION)).getErrorCode());
+        for (Executable call : List.<Executable>of(
+                () -> schedulers.createSchedule(newRequest("fresh", null, "rate(0 days)", window, target), REGION),
+                () -> schedulers.updateSchedule(newRequest("existing", null, "rate(0 days)", window, target),
+                        REGION))) {
+            assertTrue(assertThrows(AwsException.class, call).getMessage().startsWith("Invalid ScheduleExpression: "));
+        }
+    }
+
+    @Test
+    void anUpdateThatKeepsTheRoleDoesNotCheckItAgain() {
+        String kept = "arn:aws:iam::000000000000:role/r";
+        String other = "arn:aws:iam::000000000000:role/other";
+        Set<String> refused = new HashSet<>();
+        SchedulerService schedulers = new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), Clock.systemUTC(),
+                schedule -> refused.contains(schedule.getTarget().getRoleArn())
+                        ? Optional.of("The role lost its trust.") : Optional.empty());
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+        createRateSchedule(schedulers, "existing");
+        refused.addAll(List.of(kept, other));
+
+        Schedule updated = schedulers.updateSchedule(
+                newRequest("existing", null, "rate(2 hours)", window, new Target("arn:t", kept, null, null)), REGION);
+
+        assertEquals("rate(2 hours)", updated.getScheduleExpression());
+        assertThrows(AwsException.class, () -> schedulers.updateSchedule(
+                newRequest("existing", null, "rate(1 hour)", window, new Target("arn:t", other, null, null)), REGION));
+        assertThrows(AwsException.class, () -> createRateSchedule(schedulers, "fresh"));
     }
 
     @Test
