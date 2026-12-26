@@ -20,8 +20,8 @@ class DynamoDbPlaceholdersTest {
         JsonNode names = MAPPER.readTree("{\"#a\":\"x\",\"#1\":\"y\",\"#_B2\":\"z\"}");
         JsonNode values = MAPPER.readTree("{\":a\":{\"S\":\"\"},\":1\":{\"S\":\"y\"}}");
 
-        assertDoesNotThrow(() -> DynamoDbPlaceholders.requireValid(names, values));
-        assertDoesNotThrow(() -> DynamoDbPlaceholders.requireValid(null, null));
+        assertDoesNotThrow(() -> requireValid(names, values));
+        assertDoesNotThrow(() -> requireValid(null, null));
     }
 
     @ParameterizedTest
@@ -40,8 +40,13 @@ class DynamoDbPlaceholdersTest {
             """)
     void namesTheFirstFaultOfTheNamesThenOfTheValues(String names, String values, String message) {
         AwsException e = assertThrows(AwsException.class,
-                () -> DynamoDbPlaceholders.requireValid(MAPPER.readTree(names), MAPPER.readTree(values)));
+                () -> requireValid(MAPPER.readTree(names), MAPPER.readTree(values)));
 
         assertEquals(message, e.getMessage());
+    }
+
+    private static void requireValid(JsonNode names, JsonNode values) {
+        DynamoDbPlaceholders.requireValidNames(names);
+        DynamoDbPlaceholders.requireValidValueKeys(values);
     }
 }
