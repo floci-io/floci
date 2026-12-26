@@ -19,8 +19,9 @@ import java.util.TreeSet;
 /**
  * The writable properties of each supported resource type that Floci accepts and does not apply, read from
  * {@value #RESOURCE_NAME}. {@code CfnSchemaCoverageTest} keeps that file complete: every writable property in a
- * supported type's registry schema that its provisioner never reads has a row there with the reason, and a row
- * is deleted once the property is read.
+ * supported type's registry schema that its provisioner never hands to the service has a row there with the
+ * reason, and a row is deleted once the property is applied. A property read only to weigh a template against
+ * the rules of its type is named in {@code CfnSchemaCoverageTest}'s {@code CHECK_ONLY_READS} and keeps its row.
  *
  * <p>A row whose reason starts with "rejected" is left out. Such a property fails the resource with a
  * ValidationError of its own rather than being ignored, and keeps that error.

@@ -157,6 +157,15 @@ class CfnSchemaCoverageTest {
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
             "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**
+     * Properties a provisioner reads to weigh a template against the rules of its resource type and never
+     * hands to the service, so they stay gaps and keep their warning. {@code DynamoDbCfnProvisioner} checks
+     * which consistency mode and table type a {@code AWS::DynamoDB::GlobalTable} template asks for and applies
+     * neither. Keyed per type, not per class: the name is credited as read for every type a class serves, and
+     * an entry must not free a property another type gets.
+     */
+    private static final Map<String, Set<String>> CHECK_ONLY_READS = Map.of(
+            "AWS::DynamoDB::GlobalTable", Set.of("TableType", "MultiRegionConsistency"));
+    /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
      * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
@@ -476,6 +485,28 @@ class CfnSchemaCoverageTest {
         }
     }
 
+    /**
+     * A property held back as read only to check is read by name somewhere, or the entry carves out nothing
+     * and outlives the code it was written for.
+     */
+    @Test
+    void everyCheckOnlyReadIsAPropertyTheProvisionerNames() {
+        Map<String, ProvisionerScan> scans = scanProvisioners();
+        Map<String, String> types = inventory();
+        List<String> dead = new ArrayList<>();
+        CHECK_ONLY_READS.forEach((type, properties) -> {
+            ProvisionerScan scan = scans.get(types.get(type));
+            Set<String> read = scan == null ? Set.of() : scan.propertiesReadBy(type);
+            properties.stream().filter(property -> !read.contains(property)).forEach(
+                    property -> dead.add(type + "\t" + property));
+        });
+
+        if (!dead.isEmpty()) {
+            throw new AssertionError("These CHECK_ONLY_READS entries name a property their provisioner never "
+                    + "reads, so it is a gap without one and the entry should be deleted: " + dead);
+        }
+    }
+
     @Test
     void sesDkimDnsAttributesAreVisibleToTheCoverageScan() {
         Set<String> expected = Set.of("DkimDNSTokenName1", "DkimDNSTokenName2", "DkimDNSTokenName3",
@@ -604,7 +635,11 @@ class CfnSchemaCoverageTest {
         return gaps;
     }
 
-    /** The writable properties no provisioner reads, computed from the schemas and the sources. */
+    /**
+     * The writable properties no provisioner applies, computed from the schemas and the sources. Those read
+     * only to weigh a template (see {@link #CHECK_ONLY_READS}) are applied no less ignored than one never
+     * named, so their rows stay.
+     */
     private static Map<String, String> actualPropertyGaps() {
         Map<String, ProvisionerScan> scans = scanProvisioners();
         Map<String, String> gaps = new TreeMap<>();
@@ -612,8 +647,10 @@ class CfnSchemaCoverageTest {
             String type = entry.getKey();
             ProvisionerScan scan = scans.get(entry.getValue());
             Set<String> read = scan == null ? Set.of() : scan.propertiesReadBy(type);
+            Set<String> checkedOnly = CHECK_ONLY_READS.getOrDefault(type, Set.of());
             for (String property : schemaWritableProperties(type)) {
-                if (!read.contains(ALL_PROPERTIES) && !read.contains(property)) {
+                if (checkedOnly.contains(property)
+                        || (!read.contains(ALL_PROPERTIES) && !read.contains(property))) {
                     gaps.put(type + "\t" + property, "");
                 }
             }
