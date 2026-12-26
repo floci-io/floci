@@ -307,15 +307,21 @@ END
 $$;
 
 -- Whether the statement running was issued by the sys function named, a pattern for its name and
--- arguments. The call stack says, and a client can put no PL/pgSQL function on it, since DSQL
--- refuses the language, nor change it, as it could a setting.
+-- arguments. The call stack says, which a client cannot change as it could a setting. PostgreSQL
+-- names a function there without its schema when the search path finds it, so once a client has a
+-- function of the same name, only the schema-qualified name is taken for Floci's.
 CREATE OR REPLACE FUNCTION sys._issued_by(function_pattern text) RETURNS boolean
 LANGUAGE plpgsql AS $$
 DECLARE
     stack text;
 BEGIN
     GET DIAGNOSTICS stack = PG_CONTEXT;
-    RETURN stack ~ ('(^|\n)PL/pgSQL function (sys\.)?' || function_pattern || ' line ');
+    RETURN stack ~ ('(^|\n)PL/pgSQL function '
+        || CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                             WHERE p.proname = split_part(function_pattern, '\(', 1)
+                               AND p.pronamespace <> 'sys'::regnamespace)
+                THEN 'sys\.' ELSE '(sys\.)?' END
+        || function_pattern || ' line ');
 END
 $$;
 
@@ -366,9 +372,6 @@ BEGIN
     IF tg_tag IN ('CREATE TABLE AS', 'SELECT INTO', 'CREATE MATERIALIZED VIEW') THEN
         RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'unsupported statement: CreateTableAs';
     END IF;
-    IF tg_tag = 'CREATE TRIGGER' THEN
-        RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'CREATE TRIGGER not supported';
-    END IF;
     IF tg_tag = 'CREATE TYPE' THEN
         RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'CREATE TYPE not supported';
     END IF;
@@ -396,6 +399,7 @@ LANGUAGE plpgsql AS $$
 DECLARE
     command record;
     relation record;
+    client_trigger record;
     key_type text;
 BEGIN
     IF sys._issued_by('_watch_table\(regclass\)') THEN
@@ -437,11 +441,16 @@ BEGIN
                AND command.command_tag IN ('CREATE TABLE', 'ALTER TABLE') THEN
                 PERFORM sys._watch_table(command.objid::regclass);
             END IF;
-        ELSIF command.object_type IN ('function', 'procedure') THEN
-            IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-                       WHERE p.oid = command.objid AND l.lanname = 'plpgsql') THEN
+        ELSIF command.object_type = 'trigger' THEN
+            SELECT t.tgname, t.tgtype, t.tgfoid INTO client_trigger FROM pg_trigger t WHERE t.oid = command.objid;
+            -- DSQL has no TRUNCATE, so no trigger on it either.
+            IF client_trigger.tgtype & 32 <> 0 THEN
+                RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'TRUNCATE triggers not supported';
+            END IF;
+            -- Replacing or renaming one of the triggers that count a table's writes would lift its limits.
+            IF client_trigger.tgname LIKE 'dsql\_rows\_%' OR client_trigger.tgfoid = 'sys._count_dml()'::regprocedure THEN
                 RAISE EXCEPTION USING ERRCODE = '0A000',
-                    MESSAGE = format('CREATE %s with language plpgsql not supported', upper(command.object_type));
+                    MESSAGE = 'triggers named dsql_rows_* and the function sys._count_dml() are reserved by Floci';
             END IF;
         END IF;
     END LOOP;
@@ -453,7 +462,7 @@ CREATE EVENT TRIGGER dsql_ddl_start ON ddl_command_start EXECUTE FUNCTION sys._o
 DROP EVENT TRIGGER IF EXISTS dsql_ddl_end;
 CREATE EVENT TRIGGER dsql_ddl_end ON ddl_command_end EXECUTE FUNCTION sys._on_ddl_end();
 
--- The triggers that count a table's writes do not exist for a client, as no trigger does on DSQL.
+-- The triggers that count a table's writes do not exist for a client, as DSQL has none of its own.
 CREATE OR REPLACE FUNCTION sys._on_sql_drop() RETURNS event_trigger
 LANGUAGE plpgsql AS $$
 DECLARE
