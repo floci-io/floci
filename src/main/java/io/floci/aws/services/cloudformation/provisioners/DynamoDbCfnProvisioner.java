@@ -176,6 +176,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (replaces && ctx.reusesPriorEntity(tableName)) {
             throw CfnExceptions.customNamedReplacement(tableName);
         }
+        if (GLOBAL_TABLE.equals(r.getResourceType())) {
+            validateGlobalTableTemplate(props, tableName, ctx);
+        }
         JsonNode ttlSpec = props != null ? engine.resolveNode(props.get("TimeToLiveSpecification")) : null;
         boolean ttlDeclared = ttlSpec != null && !ttlSpec.isNull();
         if (ttlDeclared) {
@@ -356,7 +359,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // block resolves to another document than the one attached last (a reference to a replaced resource).
             // A policy changed outside the stack survives an update that leaves the document as it was.
             boolean policyApplies = policyManaged
-                    && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
+                    && (created || !ctx.isUpdate() || ctx.changes(TABLE, props).edited(RESOURCE_POLICY)
                     || desiredPolicy != null
                     && !desiredPolicy.equals(r.getAttributes().get(APPLIED_POLICY_ATTR)));
             if (inPlaceUpdate) {
@@ -710,11 +713,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(APPLIED_POLICY_ATTR, policy);
         }
-    }
-
-    private static boolean policyEdited(PropertyChanges changes) {
-        PropertyChanges.Kind kind = changes.kindOf(RESOURCE_POLICY);
-        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
     /** Attaches {@code desired}, or detaches the table's policy when it is null; a table without one is left alone. */
@@ -1124,6 +1122,108 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * The rules the CloudFormation reference sets for a global table template, weighed before DynamoDB
+     * is reached so a template that breaks one deploys nothing: {@code Replicas} names the Region the stack
+     * deploys to, a table of more than one replica declares {@code StreamSpecification}, the streams
+     * settings change only while the table the update starts from has one replica, and one update moves a
+     * single replica. Both stream rules are dropped for a {@code STRONG} table, which needs no stream and
+     * may change one at any time. The two update rules weigh the table the update keeps: an update under
+     * another {@code TableName} creates a new table and moves nothing of the old one, and a strong table
+     * lifts the replica limit for either direction of the conversion between one Region and a global table,
+     * which the reference allows in a single update and lets carry three replicas, weighed against the
+     * consistency either template names. The limit is lifted as well for the update that sets
+     * {@code TableType} to {@code Regional}, which drops every other replica on purpose, and for no other
+     * {@code Regional} template: naming a second Region there describes a global table, which the reference
+     * rejects. Floci checks {@code MultiRegionConsistency} and {@code TableType} and applies neither, so a
+     * template gets the rules of the mode it names and the warning for the setting it does not.
+     */
+    private void validateGlobalTableTemplate(JsonNode props, String tableName, ProvisionContext ctx) {
+        String region = ctx.region();
+        List<String> declared = declaredReplicaRegions(props, ctx.engine());
+        if (!declared.contains(region)) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " Replicas must include the stack Region "
+                    + region, 400);
+        }
+        // The stream rules are the ones the reference lifts outright for a strong table.
+        boolean strong = isMultiRegionStrong(props, ctx.engine());
+        JsonNode stream = props != null ? ctx.engine().resolveNode(props.get("StreamSpecification")) : null;
+        if (!strong && declared.size() > 1 && (stream == null || stream.isNull())) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " requires StreamSpecification for a table"
+                    + " of more than one replica", 400);
+        }
+        // Under another name the arm creates that table instead of keeping this one, so the update
+        // moved no replica of it and its streams settings are its own.
+        if (!ctx.reusesPriorEntity(tableName) || ctx.priorProperties() == null) {
+            return;
+        }
+        List<String> prior = declaredReplicaRegions(ctx.priorProperties(), ctx.priorEngine());
+        // Disassociation keeps the table by removing every other replica, which is the one update the
+        // replica limit exempts. The stack Region is already known to be in the list, so one entry in it
+        // is that Region and nothing else.
+        boolean disassociates = "Regional".equals(ctx.resolveOptional(props, "TableType")) && declared.size() == 1;
+        // The reference lets a strong table convert between one Region and a global table in a single
+        // update, in either direction, so only a strong table that stays multi-Region moves one replica.
+        // A table strong under either template is one here, since the update that ends at a single Region
+        // can stop naming the consistency it was created with.
+        boolean converts = (strong || isMultiRegionStrong(ctx.priorProperties(), ctx.priorEngine()))
+                && (prior.size() <= 1 || declared.size() == 1);
+        // A previous template that declared no replicas leaves nothing this update moved, so the
+        // limit is weighed only against a list it did declare.
+        if (!disassociates && !converts && ctx.previouslyDeclared("Replicas")
+                && countMissing(prior, declared) + countMissing(declared, prior) > 1) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " can add or remove one replica in each"
+                    + " update", 400);
+        }
+        // The rule weighs the table the update starts from, so a template that adds its first replica
+        // together with the stream that replica needs changes the setting while one replica is left,
+        // which is the case the reference means.
+        if (!strong && ctx.changes(GLOBAL_TABLE, props).edited("StreamSpecification") && prior.size() > 1) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " can change StreamSpecification only while"
+                    + " it has one replica", 400);
+        }
+    }
+
+    /**
+     * The Regions a template's {@code Replicas} declares, resolved, with blanks and repeats dropped.
+     * The Region the stack deploys to belongs in the list, as the reference requires, and the table
+     * serves it itself, so {@link #reconcileGlobalTableReplicas} filters it back out.
+     */
+    private List<String> declaredReplicaRegions(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<String> regions = new ArrayList<>();
+        JsonNode replicas = props != null ? engine.resolveNode(props.get("Replicas")) : null;
+        if (replicas != null && replicas.isArray()) {
+            for (JsonNode replica : replicas) {
+                String replicaRegion = engine.resolve(replica.path("Region"));
+                if (replicaRegion != null && !replicaRegion.isBlank() && !regions.contains(replicaRegion)) {
+                    regions.add(replicaRegion);
+                }
+            }
+        }
+        return regions;
+    }
+
+    /**
+     * Whether a template's {@code MultiRegionConsistency} resolves to {@code STRONG}, which is what lifts the stream
+     * rules and the conversion's replica limit. Read from either template: the update back to a single Region is a
+     * strong table's conversion even where it stops naming the consistency it was created with.
+     */
+    private static boolean isMultiRegionStrong(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode consistency = props != null ? props.get("MultiRegionConsistency") : null;
+        return consistency != null && !consistency.isNull() && "STRONG".equals(engine.resolve(consistency));
+    }
+
+    /** How many of {@code regions} {@code known} does not list. */
+    private static int countMissing(List<String> known, List<String> regions) {
+        int missing = 0;
+        for (String region : regions) {
+            if (!known.contains(region)) {
+                missing++;
+            }
+        }
+        return missing;
+    }
+
+    /**
      * Reconciles a global table's tracked replica regions to its declared {@code Replicas} property.
      * Serves create and update: declared regions absent from the table are added and tracked regions
      * no longer declared are removed, so an UpdateStack that edits the Replicas list converges rather
@@ -1133,19 +1233,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * lists the deployment region as an ACTIVE replica alongside the others, as AWS does.
      */
     private void reconcileGlobalTableReplicas(String tableName, JsonNode props, ProvisionContext ctx) {
-        CloudFormationTemplateEngine engine = ctx.engine();
         String localRegion = ctx.region();
-        List<String> declared = new ArrayList<>();
-        JsonNode replicas = props != null ? engine.resolveNode(props.get("Replicas")) : null;
-        if (replicas != null && replicas.isArray()) {
-            for (JsonNode replica : replicas) {
-                String replicaRegion = engine.resolve(replica.path("Region"));
-                if (replicaRegion != null && !replicaRegion.isBlank()
-                        && !replicaRegion.equals(localRegion) && !declared.contains(replicaRegion)) {
-                    declared.add(replicaRegion);
-                }
-            }
-        }
+        List<String> declared = declaredReplicaRegions(props, ctx.engine());
+        declared.removeIf(localRegion::equals);
 
         Scope scope = new Scope(ctx.accountId(), localRegion);
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);

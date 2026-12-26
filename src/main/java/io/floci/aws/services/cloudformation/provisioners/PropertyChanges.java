@@ -140,6 +140,17 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         return found == null ? null : found.kind();
     }
 
+    /**
+     * Whether this update declared {@code name} with anything other than the value it already had:
+     * added, changed or dropped. A name in neither template was not edited, and one that reads
+     * UNCHANGED was left as it was, which is all this says; see the type's note on what UNCHANGED
+     * is worth for a property whose value comes from a replaced resource.
+     */
+    public boolean edited(String name) {
+        Kind kind = kindOf(name);
+        return kind != null && kind != Kind.UNCHANGED;
+    }
+
     public Set<String> added() {
         return names(Kind.ADDED);
     }

@@ -45,7 +45,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * The DynamoDB CFN provisioner in isolation: the exact {@code Fn::GetAtt} keys the registry
- * schema declares, the delete contract for each of its three types, the
+ * schema declares, the delete contract for each of its three types, the template rules a
+ * {@code AWS::DynamoDB::GlobalTable} is held to, the
  * {@code TimeToLiveSpecification} reconcile, and the snapshot a failed table update rolls back
  * from. The stream and replica
  * behaviour keeps its own coverage in {@code DynamoDbStreamSpecificationCfnProvisionerTest} and
@@ -61,6 +62,8 @@ class DynamoDbCfnProvisionerTest {
     private static final String TTL_PROPS = "{\"TableName\":\"orders\","
             + "\"BillingMode\":\"PAY_PER_REQUEST\",\"TimeToLiveSpecification\":"
             + "{\"AttributeName\":\"expiresAt\",\"Enabled\":true}}";
+    /** More than one replica needs a stream, as the reference requires, so these templates declare one. */
+    private static final String STREAM = "\"StreamSpecification\":{\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"}";
 
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -126,6 +129,37 @@ class DynamoDbCfnProvisionerTest {
         return table;
     }
 
+    /** A {@code Replicas} entry for {@code region}, as the template writes it. */
+    private static String replica(String region) {
+        return "{\"Region\":\"" + region + "\"}";
+    }
+
+    /** A global table named {@value #TABLE_NAME} with the stream more than one Region needs. */
+    private String globalTable(String... replicas) {
+        return "{\"TableName\":\"" + TABLE_NAME + "\"," + STREAM + ",\"Replicas\":["
+                + String.join(",", replicas) + "]}";
+    }
+
+    /**
+     * The DynamoDB side of a global table update: {@value #TABLE_NAME} exists and tracks these replicas,
+     * and a create answers with the plain table while turning its stream on answers with the streamed one.
+     */
+    private void stubGlobalTable(String... trackedReplicas) {
+        when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(), anyString()))
+                .thenReturn(table(false));
+        TableDefinition existing = table(false);
+        existing.setReplicaRegions(new ArrayList<>(List.of(trackedReplicas)));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(existing);
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+    }
+
+    /** The resource of an update that keeps the table it was provisioned with. */
+    private StackResource keptGlobalTable() {
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        return r;
+    }
+
     private JsonNode props(String json) throws Exception {
         return mapper.readTree(json);
     }
@@ -152,66 +186,274 @@ class DynamoDbCfnProvisionerTest {
 
     @Test
     void globalTableIsProvisionedAsATableAndPublishesTableId() throws Exception {
-        when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(), anyString()))
-                .thenReturn(table(false));
-        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        stubGlobalTable();
         StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
 
-        provisioner.provision(r, props("{\"TableName\":\"orders\"}"), ctx());
+        provisioner.provision(r, props("{\"TableName\":\"orders\","
+                + "\"Replicas\":[" + replica("us-east-1") + "]}"), ctx());
 
         verify(dynamoDb).createTable(eq(TABLE_NAME), anyList(), anyList(), any(), any(), anyList(), anyList(),
                 eq("us-east-1"));
         assertEquals(TABLE_NAME, r.getPhysicalId());
         assertEquals(Set.of("Arn", "TableId"), r.getAttributes().keySet());
         assertEquals(TABLE_ID, r.getAttributes().get("TableId"));
-        // No Replicas declared and none tracked, so nothing to reconcile.
+        // The single replica is the stack Region, which the table serves itself, so there is nothing
+        // to reconcile.
         verify(dynamoDb, never()).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
     }
 
     @Test
     void globalTableCreateAddsDeclaredReplicaRegionsFilteringTheDeploymentRegion() throws Exception {
-        when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(), anyString()))
-                .thenReturn(table(false));
-        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        stubGlobalTable();
         StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
 
-        provisioner.provision(r, props("{\"TableName\":\"orders\",\"Replicas\":["
-                + "{\"Region\":\"us-east-1\"},{\"Region\":\"us-west-2\"},{\"Region\":\"eu-west-1\"}]}"), ctx());
+        provisioner.provision(r, props(globalTable(replica("us-east-1"), replica("us-west-2"),
+                replica("eu-west-1"))), ctx());
 
-        // us-east-1 is the deployment region served by the table itself, so it is filtered out.
+        // us-east-1 is the deployment region served by the table itself, so it is filtered out. A create
+        // may declare them all at once, which an update may not.
         verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2", "eu-west-1"), List.of(), "us-east-1");
     }
 
     @Test
-    void globalTableUpdateAddsNewReplicasAndRemovesDroppedOnes() throws Exception {
-        when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(), anyString()))
-                .thenReturn(table(false));
-        TableDefinition existing = table(false);
-        existing.setReplicaRegions(new ArrayList<>(List.of("us-west-2", "eu-west-1")));
-        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(existing);
-        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
-        r.setPhysicalId(TABLE_NAME);
+    void globalTableUpdateAddsItsOneNewReplica() throws Exception {
+        stubGlobalTable("us-west-2");
 
-        provisioner.provision(r, props("{\"TableName\":\"orders\",\"Replicas\":["
-                + "{\"Region\":\"us-west-2\"},{\"Region\":\"ap-south-1\"}]}"), updateCtx(TABLE_NAME));
+        provisioner.provision(keptGlobalTable(),
+                props(globalTable(replica("us-east-1"), replica("us-west-2"), replica("ap-south-1"))),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"))));
 
-        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("ap-south-1"), List.of("eu-west-1"), "us-east-1");
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("ap-south-1"), List.of(), "us-east-1");
+    }
+
+    @Test
+    void globalTableUpdateRemovesItsOneDroppedReplica() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props(globalTable(replica("us-east-1"), replica("us-west-2"))),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"),
+                        replica("eu-west-1"))));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("eu-west-1"), "us-east-1");
     }
 
     @Test
     void globalTableWithUnchangedReplicasSkipsTheReplicaUpdate() throws Exception {
-        when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(), anyString()))
-                .thenReturn(table(false));
-        TableDefinition existing = table(false);
-        existing.setReplicaRegions(new ArrayList<>(List.of("us-west-2")));
-        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(existing);
-        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
-        r.setPhysicalId(TABLE_NAME);
+        stubGlobalTable("us-west-2");
+        String declared = globalTable(replica("us-east-1"), replica("us-west-2"));
 
-        provisioner.provision(r, props("{\"TableName\":\"orders\",\"Replicas\":[{\"Region\":\"us-west-2\"}]}"),
-                updateCtx(TABLE_NAME));
+        provisioner.provision(keptGlobalTable(), props(declared), updateCtx(TABLE_NAME, declared));
 
         verify(dynamoDb, never()).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
+    }
+
+    @Test
+    void globalTableWithoutTheStackRegionIsRefused() throws Exception {
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
+                r, props(globalTable(replica("us-west-2"))), ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable Replicas must include the stack Region us-east-1",
+                e.getMessage());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    @Test
+    void globalTableOfSeveralReplicasWithoutAStreamIsRefused() throws Exception {
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + ","
+                        + replica("us-west-2") + "]}"), ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable requires StreamSpecification for a table of more than one replica",
+                e.getMessage());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    /**
+     * A strong-consistency table needs no stream and may change one whenever it likes, so neither stream rule
+     * weighs its template. Floci applies no such mode, which the gap warning says.
+     */
+    @Test
+    void globalTableOfStrongConsistencyNeedsNoStream() throws Exception {
+        stubGlobalTable();
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\","
+                + "\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + "]}"), ctx());
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2"), List.of(), "us-east-1");
+        verify(dynamoDb, never()).enableStream(anyString(), anyString(), anyString());
+    }
+
+    /** The reference converts a strong table from one Region to a global table of three in one update. */
+    @Test
+    void globalTableStrongUpdateConvertsOneRegionIntoThree() throws Exception {
+        stubGlobalTable();
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2", "eu-west-1"), List.of(), "us-east-1");
+    }
+
+    /** The same conversion in the other direction, which the reference also allows in one update. */
+    @Test
+    void globalTableStrongUpdateConvertsThreeRegionsIntoOne() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("us-west-2", "eu-west-1"), "us-east-1");
+    }
+
+    /** The conversion is weighed against the consistency either template names, which this one drops. */
+    @Test
+    void globalTableUpdateBackToOneRegionWeighsThePriorConsistency() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("us-west-2", "eu-west-1"), "us-east-1");
+    }
+
+    /** The exemption is that conversion, not the mode, so a strong table of several replicas moves one. */
+    @Test
+    void globalTableStrongUpdateOfTwoReplicasAtOnceIsRefused() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + ","
+                        + replica("ap-south-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\","
+                        + "\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + "]}")));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable can add or remove one replica in each update", e.getMessage());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    @Test
+    void globalTableUpdateOfTwoReplicasAtOnceIsRefused() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props(globalTable(replica("us-east-1"), replica("us-west-2"), replica("ap-south-1"),
+                        replica("eu-west-1"))),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2")))));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable can add or remove one replica in each update", e.getMessage());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    /** The disassociation update keeps one replica by dropping every other, which the limit exempts. */
+    @Test
+    void globalTableRegionalUpdateRemovesEveryOtherReplica() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1", "ap-south-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\"," + STREAM + ",\"TableType\":\"Regional\",\"Replicas\":["
+                        + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"), replica("eu-west-1"),
+                        replica("ap-south-1"))));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(),
+                List.of("us-west-2", "eu-west-1", "ap-south-1"), "us-east-1");
+        // Only the limit is exempt here: the resource is still marked a global table, as Floci models
+        // no disassociation beyond it.
+        verify(dynamoDb).ensureGlobalTable(TABLE_NAME, "us-east-1");
+    }
+
+    /**
+     * A {@code Regional} template that keeps a second replica describes a global table, which the reference
+     * rejects, so it carries no exemption from the limit the disassociation update is given.
+     */
+    @Test
+    void globalTableRegionalUpdateOfSeveralReplicasIsRefused() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\"," + STREAM + ",\"TableType\":\"Regional\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "]}"),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"),
+                        replica("eu-west-1"), replica("ap-south-1")))));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable can add or remove one replica in each update", e.getMessage());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    /** The stream-change rule still weighs a disassociation, which the reference keeps unrelated settings out of. */
+    @Test
+    void globalTableRegionalUpdateStillCarriesTheStreamRule() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamViewType\":\"KEYS_ONLY\"},"
+                        + "\"TableType\":\"Regional\",\"Replicas\":[" + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"), replica("eu-west-1"),
+                        replica("ap-south-1")))));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable can change StreamSpecification only while it has one replica",
+                e.getMessage());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    /** A changed {@code TableName} is another table, which this arm creates, so nothing was moved. */
+    @Test
+    void globalTableUpdateUnderAnotherNameSkipsTheUpdateLimits() throws Exception {
+        stubGlobalTable("us-west-2");
+        when(dynamoDb.describeTable("orders-new", "us-east-1")).thenReturn(table(false));
+        when(dynamoDb.enableStream("orders-new", "KEYS_ONLY", "us-east-1")).thenReturn(table(true));
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders-new\",\"StreamSpecification\":{\"StreamViewType\":\"KEYS_ONLY\"},"
+                        + "\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + ","
+                        + replica("eu-west-1") + "," + replica("ap-south-1") + "]}"),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"))));
+
+        verify(dynamoDb).createTable(eq("orders-new"), anyList(), anyList(), any(), any(), anyList(), anyList(),
+                eq("us-east-1"));
+        verify(dynamoDb).applyReplicaUpdates("orders-new", List.of("us-west-2", "eu-west-1", "ap-south-1"),
+                List.of(), "us-east-1");
+    }
+
+    /**
+     * The stream rule weighs the table the update starts from, so an update that adds the first replica
+     * together with the stream that replica needs, which is what CDK's {@code TableV2} emits, passes.
+     */
+    @Test
+    void globalTableFirstReplicaWithItsStreamIsAllowed() throws Exception {
+        stubGlobalTable();
+
+        provisioner.provision(keptGlobalTable(),
+                props(globalTable(replica("us-east-1"), replica("us-west-2"))),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"));
+
+        verify(dynamoDb).enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1");
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2"), List.of(), "us-east-1");
+    }
+
+    @Test
+    void globalTableStreamChangeWithSeveralReplicasIsRefused() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamViewType\":\"KEYS_ONLY\"},"
+                        + "\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + "]}"),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2")))));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable can change StreamSpecification only while it has one replica",
+                e.getMessage());
+        verifyNoInteractions(dynamoDb);
     }
 
     @Test
