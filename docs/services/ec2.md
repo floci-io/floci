@@ -2029,6 +2029,15 @@ launches. An instance's reported private IP is then an address its container act
 from the subnet CIDR the caller declared, not a plausible-looking number. Instances in the same
 VPC reach each other at those addresses; instances in different VPCs sit on different bridges.
 
+Inside such an instance its own host name, the container's, leads to that private address alone, so a
+program that tells its peers the address of its own name (`hostname -i`, Java's
+`InetAddress.getLocalHost()`) gives them one they can reach. Docker's hosts file also gives that name
+the container's address on the default bridge. A short-lived container of the network helper image
+removes that line at launch, before user data runs, and just after each start or reboot, and leaves
+every other line as it is. If that fails, the instance runs anyway and Floci logs a warning. Under security-group
+enforcement an instance is not on the VPC's Docker network, so there its name still leads to its
+Docker address.
+
 `CreateVpc` and `CreateSubnet` record declarations without contacting Docker. CIDR collision
 checks and fallback address planning run when a consumer first needs an effective address or
 network attachment. This keeps management calls responsive even when the Docker daemon is slow.
