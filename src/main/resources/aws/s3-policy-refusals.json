@@ -9,10 +9,11 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3/check_bucket_policy_size_limit_ignores_whitespace_and_rejects_an_oversized_document.py"
     ],
     "record": "https://raw.githubusercontent.com/aws/aws-emulator/main/issues/things-that-now-work/20261102T111455Z-s3-bucket-policy-plane-accepts-malformed-policies-and.md",
+    "wire": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-policy-rejection-collapses-eight-causes-into-one-code.json",
     "fetcher": "tools/aws/fetch_s3_policy_refusals.py",
     "botocore": "botocore 1.45.5 (installed package)",
-    "retrieved": "2026-12-25",
-    "note": "Each kind of policy a page the S3 user guide's table of contents lists says is limited to a size (`limits`): the kind as the sentence names it, its first letter lower-cased, the size in KB, the sentences and the pages. Each refusal AWS's evaluation suite asserts of a bucket policy past a size the check defines, verified against real AWS (`refusals`): the operation as botocore's S3 model names it, the code, the message with that size written {limit}, the size and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, from the wire traffic of real AWS (`details`): the status, the code, the message and the detail, each value it names from the submitted document written {name}."
+    "retrieved": "2026-12-26",
+    "note": "Each kind of policy a page the S3 user guide's table of contents lists says is limited to a size (`limits`): the kind as the sentence names it, its first letter lower-cased, the size in KB, the sentences and the pages. Each refusal AWS's evaluation suite asserts of a bucket policy past a size the check defines, verified against real AWS (`refusals`): the operation as botocore's S3 model names it, the code, the message with that size written {limit}, the size and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, from the wire traffic of real AWS, and each detail S3 Control sent beside a refusal of an access point policy AWS's evaluation suite recorded (`details`): the operation, the status, the code, the message and the detail, each value it names from the submitted document written {name}. Each policy put on an access point that recording holds (`answers`): the operation, the access point's name, the policy, the account and the Region written {{account}} and {{region}}, the status and, for a refusal, the code, the message and the detail."
   },
   "limits": [
     {
@@ -67,10 +68,121 @@
   ],
   "details": [
     {
+      "operation": "PutBucketPolicy",
       "status": 400,
       "code": "MalformedPolicy",
       "message": "Action does not apply to any resource(s) in statement",
       "detail": "Action \"{action}\" in Statement \"{sid}\""
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "{action}"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "{resource}"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid principal in policy",
+      "detail": "\"{principal_type}\" : \"{principal}\""
+    }
+  ],
+  "answers": [
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "this is not json",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policies must be valid JSON and the first byte must be '{'"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policies must be valid JSON and the first byte must be '{'"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"hello\":\"world\"}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Unknown field hello"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"2012-10-17\"}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Missing required field Statement"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"1999-01-01\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "The policy must contain a valid version string"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:NotARealAction\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:NotARealAction"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-absent-a7f3c1/object/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-absent-a7f3c1/object/*"
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:role/sim2real-probe-s3c-pol-norole-a7f3c1\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid principal in policy",
+      "detail": "\"AWS\" : \"arn:aws:iam::{{account}}:role/sim2real-probe-s3c-pol-norole-a7f3c1\""
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":null,\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\",\"NotAction\":\"s3:PutObject\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid policy syntax."
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
+      "status": 204
+    },
+    {
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-pol-a7f3c1",
+      "policy": "{\n    \"Version\": \"2012-10-17\",\n    \"Statement\": [\n        {\n            \"Sid\": \"sim2real\",\n            \"Effect\": \"Allow\",\n            \"Principal\": {\n                \"AWS\": \"arn:aws:iam::{{account}}:root\"\n            },\n            \"Action\": \"s3:GetObject\",\n            \"Resource\": \"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"\n        }\n    ]\n}",
+      "status": 204
     }
   ]
 }

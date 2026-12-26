@@ -34,6 +34,18 @@ bucket policy refused for a statement, naming where in the document the refusal 
     https://github.com/aws/aws-emulator/blob/main/issues/things-that-now-work/
     20261102T111455Z-s3-bucket-policy-plane-accepts-malformed-policies-and.md (CC0-1.0)
 
+and AWS's evaluation suite records, as wire traffic of real AWS, what S3 Control answered each policy put on an access
+point, eight malformed and two accepted, the refusals of a statement carrying the detail that locates them:
+
+    "metadata": {"source": "recorded", "service": "s3control", ...}
+    "input": {"method": "PUT", "path": "/v20180820/accesspoint/{{ap}}/policy", "body": "<PutAccessPointPolicyRequest
+      ...><Policy>{... "Action":"s3:NotARealAction" ...}</Policy></PutAccessPointPolicyRequest>"}
+    "output": {"status": 400, "body": {"ErrorResponse": {"Error": {"Code": "MalformedPolicy",
+      "Message": "Policy has invalid action", "Detail": "s3:NotARealAction"}, ...}}}
+
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/s3control/
+    access-point-policy-rejection-collapses-eight-causes-into-one-code.json (CC0-1.0)
+
 This script reads every page the guide's table of contents lists and copies each sentence saying what size a kind of
 policy is limited to (`limits`): the kind, the size in KB, the sentences and the pages giving it. A kind is what a
 sentence opening with it names, its first letter lower-cased ("Access point policies are limited to 20 KB in size."); a
@@ -46,8 +58,15 @@ defines (`refusals`): the operation, from the S3 client method the check calls, 
 the code; the message, the size written `{limit}`; the size; and the checks asserting it. A check asserting no such
 refusal is refused. It copies each detail the emulator's record gives AWS sending (`details`): the status, the code,
 the message and the detail, each value it names from the submitted document written as a placeholder (`{action}`,
-`{sid}`). A record giving none, or naming values its detail does not hold, is refused. Nothing in the output is
-written by hand.
+`{sid}`), and the operation the record is of. A record giving none, or naming values its detail does not hold, is
+refused. It copies each step of the recording whose request carries a policy (`answers`): the operation, named as
+botocore's S3 Control model names it, the access point the request's path names by the model's URI, the policy, the
+status and, for a refusal, the code, the message and the detail; a value the recording pins is written in, the
+account and the Region stay `{{account}}` and `{{region}}`. Each detail an answer carries is a detail too, each value
+of the refused statement it holds written as a placeholder named after the element holding it (`{action}`,
+`{resource}`, `{principal}`, and a principal's type `{principal_type}`). A recording not of real AWS, giving no
+answer, or a detail holding no value of the statement, or a value twice, is refused. Nothing in the output is written
+by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_s3_policy_refusals.py           # rewrite the vendored file from its sources
@@ -62,6 +81,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from xml.etree import ElementTree
 
 import vendored_sources
 from fetch_bedrock_reranking_permissions import Pages
@@ -83,11 +103,15 @@ CHECKS = (
 # The emulator's record of what AWS sent for a bucket policy refused for a statement, read from its wire traffic.
 RECORD = ("https://raw.githubusercontent.com/aws/aws-emulator/main/issues/things-that-now-work/"
           "20261102T111455Z-s3-bucket-policy-plane-accepts-malformed-policies-and.md")
+# AWS's evaluation suite's recording of what S3 Control answered real AWS's callers for policies put on an access point.
+WIRE = ("https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/"
+        "access-point-policy-rejection-collapses-eight-causes-into-one-code.json")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/s3-policy-refusals.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("limits", "refusals", "details")
+FIELDS = ("limits", "refusals", "details", "answers")
 MODEL = Path("s3/2006-03-01")
+CONTROL_MODEL = Path("s3control/2018-08-20")
 CLIENT = "s3"
 
 # A paragraph of a page, in its markup, and the sentences of its text.
@@ -106,6 +130,12 @@ DETAIL_RE = re.compile(r"AWS: (?P<status>\d{3}) Code '(?P<code>[A-Za-z]+)', Mess
                        r"submitted document\.")
 DETAIL_MENTION_RE = re.compile(r"<Detail> '")
 PLACEHOLDER_RE = re.compile(r"<(?P<name>[a-z]+)>")
+# The operation a record is of, under its heading.
+RECORD_OPERATION_RE = re.compile(r"^## Operation\n(?P<operation>[A-Za-z]+)$", re.M)
+# A value the recording binds, written where it is used: {{account}}.
+BINDING_RE = re.compile(r"\{\{(?P<name>[a-z]+)\}\}")
+# A label of a model's request URI: {name}, {Bucket+}.
+URI_LABEL_RE = re.compile(r"\{(?P<name>[A-Za-z]+)\+?\}")
 
 
 def sentences(page: str) -> list[str]:
@@ -265,9 +295,11 @@ def refusals(fetch, model: dict) -> list[dict]:
     return found
 
 
-def details(record: str) -> list[dict]:
-    """Each detail the record gives AWS sending, with the status, code and message it sent it beside, each value it
-    names from the submitted document written `{name}`; a record giving one in other words, or none, is refused."""
+def details(record: str, model: dict) -> list[dict]:
+    """Each detail the record gives AWS sending, with the operation, status, code and message it sent it beside, each
+    value it names from the submitted document written `{name}`; a record giving one in other words, or none, is
+    refused."""
+    operation = record_operation(record, model)
     found = []
     for line in record.splitlines():
         if not DETAIL_MENTION_RE.search(line):
@@ -280,23 +312,141 @@ def details(record: str) -> list[dict]:
         if sorted(named) != sorted(held) or "{" in said.group("detail") or "}" in said.group("detail"):
             raise ValueError(f"{RECORD} names {named} from the document, and its detail holds {held}: {line}")
         detail = PLACEHOLDER_RE.sub(lambda value: "{" + value.group("name") + "}", said.group("detail"))
-        found.append({"status": int(said.group("status")), "code": said.group("code"),
+        found.append({"operation": operation, "status": int(said.group("status")), "code": said.group("code"),
                       "message": said.group("message"), "detail": detail})
     if not found:
         raise ValueError(f"{RECORD} gives no detail AWS sent: the record changed")
     return found
 
 
-def build(fetch, model: dict | None = None, provenance: str | None = None) -> dict:
-    if model is None:
+def record_operation(record: str, model: dict) -> str:
+    """The operation the record is of, as botocore's S3 model names it; a record naming none, or another, is refused."""
+    said = RECORD_OPERATION_RE.search(record)
+    if said is None or said.group("operation") not in model["operations"]:
+        raise ValueError(f"{RECORD} is of no operation botocore's S3 model has")
+    return said.group("operation")
+
+
+def policy_of(body: str) -> str | None:
+    """The text of the `Policy` element of a request body, empty for an empty element; none for a body without one."""
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        return None
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] == "Policy":
+            return element.text or ""
+    return None
+
+
+def labelled(path: str, operation: dict) -> str:
+    """The value of the one label of the model's request URI of `operation` that `path` gives."""
+    uri = operation["http"]["requestUri"].split("?", 1)[0]
+    labels = URI_LABEL_RE.findall(uri)
+    pattern = URI_LABEL_RE.sub("(?P<label>[^/]+)", re.escape(uri).replace(r"\{", "{").replace(r"\}", "}"))
+    matched = re.fullmatch(pattern, path)
+    if len(labels) != 1 or matched is None:
+        raise ValueError(f"{WIRE} puts a policy at {path}, which is not the model's {uri}")
+    return matched.group("label")
+
+
+def answers(recording: str, model: dict) -> list[dict]:
+    """Each step of the recording whose request carries a policy: the operation, the access point, the policy, the
+    status and, for a refusal, the code, the message and the detail, the values the recording pins written in."""
+    fixture = json.loads(recording)
+    if fixture.get("metadata", {}).get("source") != "recorded":
+        raise ValueError(f"{WIRE} is not a recording of real AWS")
+    pinned = {binding["name"]: binding["pinned"] for binding in fixture.get("bindings", []) if "pinned" in binding}
+
+    def bound(text: str) -> str:
+        return BINDING_RE.sub(lambda used: pinned.get(used.group("name"), used.group(0)), text)
+
+    found = []
+    for step in fixture.get("steps", []):
+        request = step.get("input", {})
+        policy = policy_of(request.get("body") or "")
+        if policy is None:
+            continue
+        name = step.get("operation")
+        if name not in model["operations"]:
+            raise ValueError(f"{WIRE} puts a policy with {name}, which botocore's S3 Control model does not have")
+        output = step.get("output", {})
+        answer = {"operation": name, "name": bound(labelled(request.get("path", ""), model["operations"][name])),
+                  "policy": bound(policy), "status": output.get("status")}
+        error = (output.get("body") or {}).get("ErrorResponse", {}).get("Error")
+        if error is not None:
+            answer.update({"code": error["Code"], "message": error["Message"]})
+            if "Detail" in error:
+                answer["detail"] = bound(error["Detail"])
+        found.append(answer)
+    if not found:
+        raise ValueError(f"{WIRE} records no policy put: the recording changed")
+    return found
+
+
+def statement_values(policy: str) -> list[tuple[str, str]]:
+    """Each text value of each statement of `policy`, named after its element lower-cased, the type of a principal
+    `principal_type`."""
+    statement = json.loads(policy)["Statement"]
+    values = []
+    for entry in statement if isinstance(statement, list) else [statement]:
+        for element, value in entry.items():
+            name = element.lower()
+            if isinstance(value, dict):
+                for key, held in value.items():
+                    values.append((name + "_type", key))
+                    values.extend((name, text) for text in (held if isinstance(held, list) else [held]))
+            else:
+                values.extend((name, text) for text in (value if isinstance(value, list) else [value]))
+    return [(name, text) for name, text in values if isinstance(text, str) and text]
+
+
+def located(answer: dict) -> dict:
+    """The detail `answer` carries, each value of the refused statement it holds written `{name}`."""
+    detail = answer["detail"]
+    template = detail
+    filled = {}
+    for name, value in sorted(statement_values(answer["policy"]), key=lambda named: -len(named[1])):
+        if value not in template or filled.get(name) == value:
+            continue
+        if template.count(value) != 1 or name in filled:
+            raise ValueError(f"{WIRE} gives the detail {detail!r}, holding a value of the statement twice")
+        template = template.replace(value, "{" + name + "}")
+        filled[name] = value
+    rebuilt = template
+    for name, value in filled.items():
+        rebuilt = rebuilt.replace("{" + name + "}", value)
+    if not filled or BINDING_RE.search(template) or rebuilt != detail:
+        raise ValueError(f"{WIRE} gives the detail {detail!r}, holding no value of the refused statement")
+    return {"operation": answer["operation"], "status": answer["status"], "code": answer["code"],
+            "message": answer["message"], "detail": template}
+
+
+def all_details(record: list[dict], answered: list[dict]) -> list[dict]:
+    """The record's details and those the answers carry, one per operation, code and message; one given two different
+    details is refused."""
+    found = {}
+    for entry in record + [located(answer) for answer in answered if "detail" in answer]:
+        key = (entry["operation"], entry["code"], entry["message"])
+        if found.setdefault(key, entry) != entry:
+            raise ValueError(f"{entry['message']} of {entry['operation']} is given two details")
+    return list(found.values())
+
+
+def build(fetch, model: dict | None = None, provenance: str | None = None,
+          control_model: dict | None = None) -> dict:
+    if model is None or control_model is None:
         data, provenance = resolve_botocore_data(None)
         model = load_model(data, MODEL)
+        control_model = load_model(data, CONTROL_MODEL)
+    answered = answers(fetch(WIRE), control_model)
     return {
         "_source": {
             "pages": [TOC_PAGE],
             "suite": SUITE,
             "checks": [RAW + name for name in CHECKS],
             "record": RECORD,
+            "wire": WIRE,
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "botocore": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -306,12 +456,17 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
                     "past a size the check defines, verified against real AWS (`refusals`): the operation as "
                     "botocore's S3 model names it, the code, the message with that size written {limit}, the size "
                     "and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, "
-                    "from the wire traffic of real AWS (`details`): the status, the code, the message and the "
-                    "detail, each value it names from the submitted document written {name}.",
+                    "from the wire traffic of real AWS, and each detail S3 Control sent beside a refusal of an access "
+                    "point policy AWS's evaluation suite recorded (`details`): the operation, the status, the code, "
+                    "the message and the detail, each value it names from the submitted document written {name}. "
+                    "Each policy put on an access point that recording holds (`answers`): the operation, the access "
+                    "point's name, the policy, the account and the Region written {{account}} and {{region}}, the "
+                    "status and, for a refusal, the code, the message and the detail.",
         },
         "limits": limits(fetch),
         "refusals": refusals(fetch, model),
-        "details": details(fetch(RECORD)),
+        "details": all_details(details(fetch(RECORD), model), answered),
+        "answers": answered,
     }
 
 
@@ -324,6 +479,7 @@ def fetch_all(fetch=fetch_url) -> dict[str, str]:
     for name in CHECKS:
         pages(RAW + name)
     pages(RECORD)
+    pages(WIRE)
     return pages.read
 
 
@@ -331,7 +487,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, fetch_all, FIELDS, fetch, build,
                                 "the S3 user guide, AWS's evaluation suite and AWS's emulator", None,
                                 lambda built: f"{len(built['limits'])} limits, {len(built['refusals'])} refusals, "
-                                              f"{len(built['details'])} details")
+                                              f"{len(built['details'])} details, "
+                                              f"{len(built['answers'])} answers")
 
 
 if __name__ == "__main__":

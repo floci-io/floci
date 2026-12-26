@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -53,13 +55,21 @@ import java.util.regex.Pattern;
  * {@code PutBucketPolicy} answered AWS's evaluation suite ({@link S3PolicyRefusals}).
  *
  * <p>An access point policy is checked for its grammar, its actions, its resources and its principals the same
- * way, S3 Control's answers to an unlisted action ("Policy has invalid action") and to a role that does not exist
- * ("Invalid principal in policy") having been recorded, and the guide saying "In access point policies, S3 policy
+ * way, as S3 Control answered the policies AWS's evaluation suite recorded it refusing ({@link S3PolicyRefusals}'s
+ * answers): an unlisted action ("Policy has invalid action"), a resource naming another access point ("Policy has
+ * invalid resource") and a role that does not exist ("Invalid principal in policy"), each with the detail locating it,
+ * and the guide saying "In access point policies, S3 policy
  * actions for bucket operations require you to use the access point ARN for the Resource element" and "When you use
  * access point policies, S3 policy actions for object operations require you to use the access point ARN for the
  * Resource element": a resource of the form of an access point or of its objects has to be the access point's. Its
  * condition keys, and whether its actions act on its resources, are not checked, no answer of S3 Control's to either
  * having been recorded.
+ *
+ * <p>A statement element that is {@code null} is refused as invalid syntax before its repeated elements are: S3
+ * Control answered {@code "Action": null} beside a {@code NotAction} with "Invalid policy syntax.", not as a repeat of
+ * {@code Action}. A bucket policy is read by the same grammar, so it is refused the same way, which no answer of
+ * {@code PutBucketPolicy}'s recorded covers. Whether S3 reads another value of the wrong type before a repeat is not
+ * recorded.
  */
 final class S3BucketPolicyValidator {
 
@@ -69,9 +79,12 @@ final class S3BucketPolicyValidator {
     private static final String WILDCARD = "*";
     private static final String INAPPLICABLE = "Action does not apply to any resource(s) in statement";
     private static final String PUT_BUCKET_POLICY = "PutBucketPolicy";
+    private static final String PUT_ACCESS_POINT_POLICY = "PutAccessPointPolicy";
     private static final String MALFORMED_POLICY = "MalformedPolicy";
     /** {@code service:action}: a service prefix such as {@code execute-api}, then a name that may use wildcards. */
     private static final Pattern ACTION = Pattern.compile("(?:[A-Za-z0-9_.-]+|\\*):[A-Za-z0-9_*?-]+");
+    /** A value of the refused statement a detail names, written {@code {name}} ({@link S3PolicyRefusals#detail}). */
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{([a-z_]+)}");
 
     private S3BucketPolicyValidator() {
     }
@@ -88,7 +101,7 @@ final class S3BucketPolicyValidator {
             // The status S3 answers every MalformedPolicy with, as S3BucketPolicyAwsCorpusTest's records give it.
             throw new AwsException(tooLarge.get().code(), tooLarge.get().worded(), 400);
         }
-        validate(policy, new Named(scope, principalExists, true));
+        validate(policy, new Named(PUT_BUCKET_POLICY, scope, principalExists, true));
     }
 
     /**
@@ -97,7 +110,7 @@ final class S3BucketPolicyValidator {
      */
     static void validateAccessPointPolicy(String policy, ResourcePolicyScope scope,
                                           Predicate<String> principalExists) {
-        validate(policy, new Named(scope, principalExists, false));
+        validate(policy, new Named(PUT_ACCESS_POINT_POLICY, scope, principalExists, false));
     }
 
     private static void validate(String policy, Named named) {
@@ -185,6 +198,11 @@ final class S3BucketPolicyValidator {
         for (Value effect : statement.all("Effect")) {
             checkEffect(effect);
         }
+        for (Member member : statement.members()) {
+            if (member.value() instanceof Scalar scalar && scalar.token() == JsonToken.VALUE_NULL) {
+                throw malformed(INVALID_SYNTAX);
+            }
+        }
         rejectRepeatedElements(statement);
         for (Value sid : statement.all("Sid")) {
             if (!isText(sid)) {
@@ -201,9 +219,10 @@ final class S3BucketPolicyValidator {
         }
         for (String name : List.of("Action", "NotAction")) {
             if (statement.has(name)) {
-                checkStrings(name, statement.first(name), "Policy has invalid action",
+                checkStrings(name, statement.first(name),
                         action -> (WILDCARD.equals(action) || ACTION.matcher(action).matches())
-                                && named.action(action));
+                                && named.action(action),
+                        action -> located(named, "Policy has invalid action", Map.of("action", action)));
             }
         }
         if (!statement.has("Resource") && !statement.has("NotResource")) {
@@ -211,9 +230,10 @@ final class S3BucketPolicyValidator {
         }
         for (String name : List.of("Resource", "NotResource")) {
             if (statement.has(name)) {
-                checkStrings(name, statement.first(name), "Policy has invalid resource",
+                checkStrings(name, statement.first(name),
                         resource -> (WILDCARD.equals(resource) || AwsArnUtils.isArn(resource))
-                                && named.resource(resource));
+                                && named.resource(resource),
+                        resource -> located(named, "Policy has invalid resource", Map.of("resource", resource)));
             }
         }
         boolean excluded = statement.has("NotResource");
@@ -221,7 +241,9 @@ final class S3BucketPolicyValidator {
             Optional<String> inapplicable = named.inapplicable(textsOf(statement.first("Action")),
                     textsOf(statement.first(excluded ? "NotResource" : "Resource")), excluded);
             if (inapplicable.isPresent()) {
-                throw locatedMalformed(INAPPLICABLE, inapplicable.get(), statement);
+                Value sid = statement.has("Sid") ? statement.first("Sid") : null;
+                throw located(named, INAPPLICABLE,
+                        Map.of("action", inapplicable.get(), "sid", sid != null ? textOf(sid) : ""));
             }
         }
     }
@@ -255,9 +277,11 @@ final class S3BucketPolicyValidator {
             if (!StoredPolicyForm.principalTypes().contains(type)) {
                 throw malformed(INVALID_SYNTAX);
             }
-            checkStrings(name, entry.value(), "Invalid principal in policy",
+            checkStrings(name, entry.value(),
                     identifier -> !identifier.isBlank()
-                            && (!"AWS".equals(type) || isAwsPrincipal(identifier) && named.principal(identifier)));
+                            && (!"AWS".equals(type) || isAwsPrincipal(identifier) && named.principal(identifier)),
+                    identifier -> located(named, "Invalid principal in policy",
+                            Map.of("principal_type", type, "principal", identifier)));
         }
     }
 
@@ -315,11 +339,15 @@ final class S3BucketPolicyValidator {
         return value instanceof Scalar scalar && scalar.token() != JsonToken.VALUE_NULL;
     }
 
-    /** One string or a nonempty array of strings, each accepted by {@code valid}; else {@code invalid}. */
-    private static void checkStrings(String name, Value value, String invalid, Predicate<String> valid) {
+    /**
+     * One string or a nonempty array of strings, each accepted by {@code valid}; else the refusal {@code invalid} gives
+     * the first string it does not accept.
+     */
+    private static void checkStrings(String name, Value value, Predicate<String> valid,
+                                     Function<String, AwsException> invalid) {
         if (isText(value)) {
             if (!valid.test(textOf(value))) {
-                throw malformed(invalid);
+                throw invalid.apply(textOf(value));
             }
             return;
         }
@@ -334,7 +362,7 @@ final class S3BucketPolicyValidator {
                 throw malformed(INVALID_SYNTAX);
             }
             if (!valid.test(textOf(entry))) {
-                throw malformed(invalid);
+                throw invalid.apply(textOf(entry));
             }
         }
     }
@@ -383,16 +411,35 @@ final class S3BucketPolicyValidator {
     }
 
     /**
-     * A {@code MalformedPolicy} refusal of {@code statement} for {@code action}, carrying the {@code Detail} S3 locates
-     * it with where it sends one for {@code message} ({@link S3PolicyRefusals#detail}): the action and the statement's
-     * {@code Sid}, empty for a statement naming none, as AWS's emulator reads the record of it.
+     * A {@code MalformedPolicy} refusal worded {@code message}, carrying the {@code Detail} S3 locates it with where it
+     * sends one for {@code message} in answer to the operation {@code named} checks a policy of
+     * ({@link S3PolicyRefusals#detail}), each value of the refused statement the detail names written in as
+     * {@code values} gives it: the action, the resource, the principal and its type, or the statement's {@code Sid},
+     * empty for a statement naming none.
+     *
+     * @throws IllegalStateException when the detail names a value {@code values} does not give
      */
-    private static AwsException locatedMalformed(String message, String action, Members statement) {
-        Value sid = statement.has("Sid") ? statement.first("Sid") : null;
-        return S3PolicyRefusals.detail(MALFORMED_POLICY, message)
-                .map(detail -> new AwsException(MALFORMED_POLICY, message, 400, Map.<String, Object>of("Detail",
-                        detail.replace("{action}", action).replace("{sid}", sid != null ? textOf(sid) : ""))))
+    private static AwsException located(Named named, String message, Map<String, String> values) {
+        return S3PolicyRefusals.detail(named.operation(), MALFORMED_POLICY, message)
+                .map(detail -> new AwsException(MALFORMED_POLICY, message, 400,
+                        Map.<String, Object>of("Detail", filled(detail, values))))
                 .orElseGet(() -> malformed(message));
+    }
+
+    /** {@code detail}, each placeholder written as the value {@code values} gives it, in one pass. */
+    private static String filled(String detail, Map<String, String> values) {
+        Matcher placeholder = PLACEHOLDER.matcher(detail);
+        StringBuilder filled = new StringBuilder();
+        while (placeholder.find()) {
+            String value = values.get(placeholder.group(1));
+            if (value == null) {
+                throw new IllegalStateException(S3PolicyRefusals.RESOURCE + " locates a refusal by "
+                        + placeholder.group() + ", which the refused statement gives no value for");
+            }
+            placeholder.appendReplacement(filled, Matcher.quoteReplacement(value));
+        }
+        placeholder.appendTail(filled);
+        return filled.toString();
     }
 
     private static AwsException malformed(String message) {
@@ -484,11 +531,12 @@ final class S3BucketPolicyValidator {
     }
 
     /**
-     * What a policy names, checked on top of the grammar against what {@code scope} says it can name, and
-     * a principal IAM resolves when the policy is saved where {@code principalExists} says it exists; its
+     * What a policy put by {@code operation} names, checked on top of the grammar against what {@code scope} says it
+     * can name, and a principal IAM resolves when the policy is saved where {@code principalExists} says it exists; its
      * condition keys, and whether its actions act on its resources, only where {@code keysAndApplicability}.
      */
-    private record Named(ResourcePolicyScope scope, Predicate<String> principalExists, boolean keysAndApplicability) {
+    private record Named(String operation, ResourcePolicyScope scope, Predicate<String> principalExists,
+                         boolean keysAndApplicability) {
 
         boolean action(String action) {
             return scope.namesAction(action);

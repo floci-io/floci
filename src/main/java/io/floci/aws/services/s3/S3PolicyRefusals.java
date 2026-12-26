@@ -13,8 +13,9 @@ import java.util.Optional;
  * What S3 answers a policy past the size it limits it to, and the detail it locates a refused statement with, read once
  * from {@code aws/s3-policy-refusals.json}, which {@code tools/aws/fetch_s3_policy_refusals.py} vendors from the S3
  * user guide ("Bucket policies are limited to 20 KB in size."), from AWS's evaluation suite, whose checks record what
- * {@code PutBucketPolicy} answered real AWS's callers, and from AWS's emulator's record of the wire traffic of real
- * AWS, and nothing else writes.
+ * {@code PutBucketPolicy} answered real AWS's callers and whose recording of S3 Control's wire traffic gives what
+ * {@code PutAccessPointPolicy} answered each policy put on an access point (its {@code answers}), and from AWS's
+ * emulator's record of the wire traffic of real AWS, and nothing else writes.
  *
  * <p>S3 measures a policy as the document normalized ("Normalized policy document exceeds the maximum allowed size of
  * 20480 bytes"), the suite's check bucket-policy-size-limit-ignores-whitespace-and-rejects-an-oversized-document
@@ -58,18 +59,20 @@ final class S3PolicyRefusals {
     }
 
     /**
-     * The detail S3 sends beside the refusal {@code code} worded {@code message}, the values it names from the refused
-     * document written as placeholders ({@code {action}}, {@code {sid}}); none for a refusal it sends none with.
+     * The detail S3 sends beside the refusal {@code code} worded {@code message} in answer to {@code operation}, the
+     * values it names from the refused document written as placeholders ({@code {action}}, {@code {sid}},
+     * {@code {resource}}, {@code {principal}}, {@code {principal_type}}); none for a refusal it sends none with, or one
+     * whose detail no record gives.
      */
-    static Optional<String> detail(String code, String message) {
-        return Optional.ofNullable(Details.DETAILS.get(List.of(code, message)));
+    static Optional<String> detail(String operation, String code, String message) {
+        return Optional.ofNullable(Details.DETAILS.get(List.of(operation, code, message)));
     }
 
     /**
-     * The details of {@code table}, by the code and the message each is sent beside.
+     * The details of {@code table}, by the operation, the code and the message each is sent beside.
      *
-     * @throws IllegalStateException when the table gives none, an entry missing its code, message or detail, or a
-     *                               refusal two details
+     * @throws IllegalStateException when the table gives none, an entry missing its operation, code, message or
+     *                               detail, or a refusal two details
      */
     static Map<List<String>, String> details(JsonNode table) {
         JsonNode entries = table.path("details");
@@ -78,14 +81,16 @@ final class S3PolicyRefusals {
         }
         Map<List<String>, String> details = new HashMap<>();
         for (JsonNode entry : entries) {
+            JsonNode operation = entry.path("operation");
             JsonNode code = entry.path("code");
             JsonNode message = entry.path("message");
             JsonNode detail = entry.path("detail");
-            if (!code.isString() || !message.isString() || !detail.isString()) {
-                throw new IllegalStateException(RESOURCE + " gives a detail without its code, message or detail: "
-                        + entry);
+            if (!operation.isString() || !code.isString() || !message.isString() || !detail.isString()) {
+                throw new IllegalStateException(RESOURCE + " gives a detail without its operation, code, message or "
+                        + "detail: " + entry);
             }
-            if (details.put(List.of(code.stringValue(), message.stringValue()), detail.stringValue()) != null) {
+            if (details.put(List.of(operation.stringValue(), code.stringValue(), message.stringValue()),
+                    detail.stringValue()) != null) {
                 throw new IllegalStateException(RESOURCE + " gives " + message.stringValue() + " two details");
             }
         }
