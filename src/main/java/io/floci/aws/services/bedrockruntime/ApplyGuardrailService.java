@@ -261,8 +261,8 @@ public class ApplyGuardrailService {
 
     /**
      * One unit per started 1,000 guarded characters for each policy configured, for PII entities only when one applies
-     * to the source, for content filters only when one looks at the source, for regexes only once one matched, and for
-     * grounding on an output only, at least one unit.
+     * to the source and no custom word or denied topic already blocked the request, for content filters only when one
+     * looks at the source, for regexes only once one matched, and for grounding on an output only, at least one unit.
      */
     private static ObjectNode usage(Guardrail guardrail, String source, List<String> guarded,
             GuardrailTextMatcher matcher) {
