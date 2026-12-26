@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamActionRegistry.ModelOperation;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
@@ -101,6 +102,10 @@ import static org.mockito.Mockito.when;
  * envelope.
  */
 class IamEnforcementFilterTest {
+
+    private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final IamAuthorizedActions.Forwarded DECRYPT_THROUGH_S3 = new IamAuthorizedActions.Forwarded(
+            "kms:Decrypt", "key", "kms:ViaService", "s3", false, null, null, null, null);
 
     private EmulatorConfig config;
     private EmulatorConfig.ServicesConfig services;
@@ -3731,12 +3736,7 @@ class IamEnforcementFilterTest {
      */
     @Test
     void aCheckAskedAfterTheRequestRefusesACallerIamNoLongerHolds() {
-        signedForExecuteApi("ASIAROLEB");
-        requestContext.setAccessKeyId("ASIAROLEB");
-        requestContext.setAccountId("111122223333");
-        String sessionArn = "arn:aws:sts::111122223333:assumed-role/role-b/session";
-        when(iamService.resolveCallerArns("ASIAROLEB"))
-                .thenReturn(Optional.of(new CallerArns(sessionArn, "arn:aws:iam::111122223333:role/role-b")));
+        String sessionArn = callingAfterTheRequest();
         IamEnforcementFilter filter = newFilter();
 
         BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck();
@@ -3763,6 +3763,107 @@ class IamEnforcementFilterTest {
         assertEquals(Optional.of("User: " + userArn + " is not authorized to perform: s3:PutObject on resource: "
                         + "arn:aws:s3:::data/t/f because no identity-based policy allows the s3:PutObject action"),
                 check.apply("s3:PutObject", "arn:aws:s3:::data/t/f"));
+    }
+
+    /**
+     * A request a service makes to another as its caller, asked after the caller's request was answered, is decided on
+     * the resource its service holds by the name given, read in the caller's account, with the condition keys the
+     * request carries.
+     */
+    @Test
+    void aForwardedCheckAskedAfterTheRequestDecidesTheServicesRequestAsItsCaller() {
+        String sessionArn = callingAfterTheRequest();
+        StoredResourceArns kms = heldKey(true);
+        when(conditionContextResolver.forwardedConditions(eq(DECRYPT_THROUGH_S3), eq(KEY_ARN), eq("us-east-1"), any(),
+                eq("111122223333"), isNull()))
+                .thenReturn(new HashMap<>(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), eq(KEY_ARN), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        IamEnforcementFilter filter = newFilter();
+
+        IamEnforcementFilter.ForwardedRequestCheck check = filter.forwardedRequestCheck();
+        Optional<String> refusal = check.refusal(DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
+
+        assertTrue(refusal.orElseThrow().startsWith("User: " + sessionArn + " is not authorized to perform: "
+                + "kms:Decrypt on resource: " + KEY_ARN), refusal.toString());
+        verify(kms).findInAccount("key", List.of("alias/data"), "111122223333", "us-east-1");
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"),
+                eq(KEY_ARN), context.capture());
+        assertEquals(List.of("s3.us-east-1.amazonaws.com"), context.getValue().get("kms:ViaService"));
+    }
+
+    /**
+     * The request the service sends is decided on no connection, as {@code authorizeForwarded} decides it: the address
+     * the caller's own request arrived from is not the one it is sent from, nor its VPC endpoint the one it goes
+     * through.
+     */
+    @Test
+    void aForwardedCheckIsDecidedOnNoConnectionAsTheRequestItsServiceSends() {
+        callingAfterTheRequest();
+        heldKey(true);
+        when(conditionContextResolver.forwardedConditions(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new HashMap<>(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(4000, "203.0.113.9"));
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(request);
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        when(current.getCurrent()).thenReturn(routing);
+        IamEnforcementFilter filter = newFilter(current);
+
+        IamEnforcementFilter.ForwardedRequestCheck check = filter.forwardedRequestCheck();
+        when(current.getCurrent()).thenReturn(null);
+        check.refusal(DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"),
+                eq(KEY_ARN), context.capture());
+        assertEquals(List.of("s3.us-east-1.amazonaws.com"), context.getValue().get("kms:ViaService"));
+        assertFalse(context.getValue().containsKey("aws:SourceIp"), context.getValue().toString());
+    }
+
+    /** A key KMS holds but no longer acts on is refused as {@code authorizeForwarded} refuses it, with S3's words. */
+    @Test
+    void aForwardedCheckRefusesAResourceItsServiceNoLongerActsOn() {
+        callingAfterTheRequest();
+        heldKey(false);
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(Optional.of("Access Denied"), filter.forwardedRequestCheck()
+                .refusal(DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null));
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), any(), any());
+    }
+
+    /** A name the service holds nothing under is not checked, as the handler answers for it. */
+    @Test
+    void aForwardedCheckChecksNothingOnANameItsServiceHoldsNothingUnder() {
+        callingAfterTheRequest();
+        when(arnBuilder.storedResourceArns("kms")).thenReturn(mock(StoredResourceArns.class));
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(Optional.empty(), filter.forwardedRequestCheck()
+                .refusal(DECRYPT_THROUGH_S3, "alias/missing", null, "us-east-1", null));
+    }
+
+    /** The caller a check asked after the request acts as, by the session ARN IAM gives its key. */
+    private String callingAfterTheRequest() {
+        signedForExecuteApi("ASIAROLEB");
+        requestContext.setAccessKeyId("ASIAROLEB");
+        requestContext.setAccountId("111122223333");
+        String sessionArn = "arn:aws:sts::111122223333:assumed-role/role-b/session";
+        when(iamService.resolveCallerArns("ASIAROLEB"))
+                .thenReturn(Optional.of(new CallerArns(sessionArn, "arn:aws:iam::111122223333:role/role-b")));
+        return sessionArn;
+    }
+
+    /** KMS holding {@code alias/data} as {@link #KEY_ARN}, acting on it or not. */
+    private StoredResourceArns heldKey(boolean usable) {
+        StoredResourceArns kms = mock(StoredResourceArns.class);
+        when(kms.findInAccount(eq("key"), eq(List.of("alias/data")), any(), any())).thenReturn(Optional.of(KEY_ARN));
+        when(kms.usable(KEY_ARN)).thenReturn(usable);
+        when(arnBuilder.storedResourceArns("kms")).thenReturn(kms);
+        return kms;
     }
 
     @Test

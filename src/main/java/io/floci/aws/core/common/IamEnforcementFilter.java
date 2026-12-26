@@ -78,6 +78,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -2848,16 +2849,85 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (!enforces()) {
             return (action, resource) -> Optional.empty();
         }
+        DeferredCaller caller = deferredCaller();
+        return (action, resource) -> caller.call(() -> serviceRequestRefusal(
+                List.of(new RequestResources.StatementRequest(action, resource)), caller.connection(), Map.of(),
+                caller.callerArn()));
+    }
+
+    /**
+     * {@link #authorizeForwarded} for the caller of the current request, asked as {@link #serviceRequestCheck} asks
+     * its checks: on any thread, after the request was answered, a caller IAM no longer holds refused. A request the
+     * service of the caller's request makes to another as the caller on what that service holds by {@code name}, read
+     * in {@code account} (the caller's where null) and {@code region}, is decided against the policies IAM holds when
+     * asked and the resource's own, with the condition keys {@code use} gives it and those its body {@code request}
+     * carries ({@link IamConditionContextResolver#forwardedConditions}). Nothing is checked for a name its service
+     * holds nothing under, and one it holds but no longer acts on (a disabled key) is refused, as
+     * {@link #authorizeForwarded} decides them. It is decided on no connection, as {@link #authorizeForwarded} decides
+     * it: the service sends the request, not the caller over the connection its own request arrived on.
+     */
+    public ForwardedRequestCheck forwardedRequestCheck() {
+        if (!enforces()) {
+            return ForwardedRequestCheck.UNCHECKED;
+        }
+        DeferredCaller caller = deferredCaller();
+        return (use, name, account, region, request) -> caller.call(
+                () -> deferredForwardedRefusal(caller, use, name, account, region, request));
+    }
+
+    /** A check of a request a service makes to another as a caller taken earlier ({@link #forwardedRequestCheck}). */
+    @FunctionalInterface
+    public interface ForwardedRequestCheck {
+
+        /** Checks nothing, as with IAM enforcement off. */
+        ForwardedRequestCheck UNCHECKED = (use, name, account, region, request) -> Optional.empty();
+
+        /** The refusal of {@code use} on what its service holds by {@code name}; empty where it is allowed. */
+        Optional<String> refusal(IamAuthorizedActions.Forwarded use, String name, String account, String region,
+                                 JsonNode request);
+    }
+
+    /**
+     * What a check asked after the current request was answered acts as: the request's account, Region, partition,
+     * credentials and connection, and the caller's ARN as the request named it.
+     */
+    private record DeferredCaller(String accountId, String region, String partition, String accessKeyId,
+                                  String sessionToken, RequestConnection connection, String callerArn) {
+
+        /** {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}). */
+        <T> T call(Supplier<T> body) {
+            return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken, body);
+        }
+    }
+
+    private DeferredCaller deferredCaller() {
         String accountId = requestContext.getAccountId();
-        String region = requestRegion();
         String accessKeyId = requestContext.getAccessKeyId();
-        String sessionToken = requestContext.getSessionToken();
-        RequestConnection connection = requestConnection();
-        String callerArn = accessKeyId == null ? null : callerArn(
-                iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId);
-        return (action, resource) -> RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
-                () -> serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
-                        connection, Map.of(), callerArn));
+        return new DeferredCaller(accountId, requestRegion(), requestPartition(), accessKeyId,
+                requestContext.getSessionToken(), requestConnection(), accessKeyId == null ? null
+                        : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId));
+    }
+
+    private Optional<String> deferredForwardedRefusal(DeferredCaller caller, IamAuthorizedActions.Forwarded use,
+                                                      String name, String account, String region,
+                                                      JsonNode request) {
+        StoredResourceArns service = forwardedService(use);
+        if (service == null || name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<String> target = service.findInAccount(use.type(), List.of(name),
+                account != null ? account : caller.accountId(), region);
+        if (target.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!service.usable(target.get())) {
+            LOG.infov("IAM enforcement DENY: action={0} resource={1}, which its service does not act on",
+                    use.action(), loggable(target.get()));
+            return Optional.of("Access Denied");
+        }
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(use.action(), target.get())),
+                null, conditionContextResolver.forwardedConditions(use, target.get(), region,
+                        caller.partition(), caller.accountId(), request), caller.callerArn());
     }
 
     private String requestRegion() {

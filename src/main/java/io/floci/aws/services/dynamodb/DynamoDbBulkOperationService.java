@@ -751,14 +751,16 @@ public class DynamoDbBulkOperationService implements Resettable {
     }
 
     /**
-     * Opens an input object once the caller may read it; a refusal throws S3's {@code AccessDenied}, which fails the
-     * operation as a bucket's does.
+     * Opens an input object once the caller may read it, and use the KMS key the snapshot read is encrypted under, in
+     * the order S3's GetObject decides them; a refusal throws S3's {@code AccessDenied}, which fails the operation as a
+     * bucket's does.
      */
     private DynamoDbS3InputReader.ObjectLines open(Job job, String bucket, String key, boolean gzip)
             throws IOException {
-        job.caller().requireAllowed(DynamoDbBulkCallerAccess.INPUT,
-                S3ResourceArns.object(partition(job), bucket, key));
-        return s3Input.open(bucket, key, gzip);
+        String arn = S3ResourceArns.object(partition(job), bucket, key);
+        job.caller().requireAllowed(DynamoDbBulkCallerAccess.INPUT, arn);
+        return s3Input.open(bucket, key, gzip, object -> job.caller()
+                .requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, arn, () -> s3Service.objectKmsKey(object)));
     }
 
     /** A line that is not a record: it is reported with its index and stops its object, as AWS stops it. */
@@ -909,10 +911,17 @@ public class DynamoDbBulkOperationService implements Resettable {
         }
     }
 
-    /** Writes one output object once the caller may write it; a refusal throws S3's {@code AccessDenied}. */
+    /**
+     * Writes one output object once the caller may write it, and use the KMS key it is encrypted under, its own
+     * ({@code options}) or the bucket's default, with the S3 Bucket Key the write uses, in the order S3's PutObject
+     * decides them; a refusal throws S3's {@code AccessDenied}.
+     */
     private void put(Job job, String bucket, String key, byte[] body, String contentType, PutObjectOptions options) {
-        job.caller().requireAllowed(DynamoDbBulkCallerAccess.OUTPUT,
-                S3ResourceArns.object(partition(job), bucket, key));
+        String arn = S3ResourceArns.object(partition(job), bucket, key);
+        job.caller().requireAllowed(DynamoDbBulkCallerAccess.OUTPUT, arn);
+        job.caller().requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, arn, () -> s3Service.creationKmsKey(bucket,
+                key, options.getServerSideEncryption(), options.getSseKmsKeyId(), false,
+                options.getBucketKeyEnabled(), Map.of()));
         s3Service.putObject(bucket, key, body, contentType, Map.of(), options);
     }
 

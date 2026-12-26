@@ -16,6 +16,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -70,9 +71,19 @@ final class DynamoDbS3InputReader {
      * archived or SSE-C object.
      */
     ObjectLines open(String bucket, String key, boolean gzip) throws IOException {
+        return open(bucket, key, gzip, object -> { });
+    }
+
+    /**
+     * {@link #open(String, String, boolean)}, {@code readable} deciding the snapshot before anything else is read of
+     * it, as S3's GetObject decides the KMS key of the version it serves: one a concurrent overwrite cannot swap for
+     * another's. What it throws closes the snapshot and is thrown.
+     */
+    ObjectLines open(String bucket, String key, boolean gzip, Consumer<S3Object> readable) throws IOException {
         S3Service.ObjectRead read = s3Service.openObject(bucket, key, null);
         try {
             S3Object object = read.object();
+            readable.accept(object);
             s3Service.requireArchivedObjectReadable(object);
             if (object.getSseCustomerAlgorithm() != null) {
                 throw new AwsException("InvalidRequest",

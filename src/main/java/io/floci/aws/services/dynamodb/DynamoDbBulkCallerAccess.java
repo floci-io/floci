@@ -3,18 +3,26 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /**
  * Decides the requests a bulk put items operation has DynamoDB make to Amazon S3 while it runs. The DynamoDB developer
  * guide: "DynamoDB uses the caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service
  * principal, needs bucket access", the actions it lists for the input and the output, which the generated table gives
  * StartBulkPutItems by the member naming each ({@link IamAuthorizedActions#callerRunRequests}), and "the operation
- * fails with S3AccessDenied".
+ * fails with S3AccessDenied". Each such request is S3's own, so the requests S3 makes to AWS KMS as its caller for it
+ * are the caller's to make too ({@link IamAuthorizedActions#forwarded}): a read of an object under a KMS key needs
+ * {@code kms:Decrypt} on the key, a write under one {@code kms:GenerateDataKey}, as the page's {@code AllowKMSAccess}
+ * statement grants "If you use AWS KMS encryption on the Amazon S3 objects".
  */
 @ApplicationScoped
 public class DynamoDbBulkCallerAccess {
@@ -25,25 +33,37 @@ public class DynamoDbBulkCallerAccess {
     private static final String NAMESPACE = "dynamodb";
 
     private final IamEnforcementFilter iamEnforcement;
+    private final S3Service s3Service;
 
     @Inject
-    public DynamoDbBulkCallerAccess(IamEnforcementFilter iamEnforcement) {
+    public DynamoDbBulkCallerAccess(IamEnforcementFilter iamEnforcement, S3Service s3Service) {
         this.iamEnforcement = iamEnforcement;
+        this.s3Service = s3Service;
     }
 
     /**
      * The caller of the current request, as an operation it starts reads and writes as it: decided on the worker's
      * thread after the request was answered, against the policies IAM holds when asked
-     * ({@link IamEnforcementFilter#serviceRequestCheck}). Unchecked with IAM enforcement off.
+     * ({@link IamEnforcementFilter#serviceRequestCheck}, {@link IamEnforcementFilter#forwardedRequestCheck}).
+     * Unchecked with IAM enforcement off.
      */
     Caller currentCaller() {
-        return iamEnforcement.enforces() ? new Caller(iamEnforcement.serviceRequestCheck()) : Caller.UNCHECKED;
+        return iamEnforcement.enforces()
+                ? new Caller(iamEnforcement.serviceRequestCheck(), iamEnforcement.forwardedRequestCheck(),
+                        s3Service::forwardedKmsRequest)
+                : Caller.UNCHECKED;
     }
 
-    /** A caller an operation reads and writes Amazon S3 as, {@code check} deciding each request it makes. */
-    record Caller(BiFunction<String, String, Optional<String>> check) {
+    /**
+     * A caller an operation reads and writes Amazon S3 as: {@code check} deciding each request it makes, and
+     * {@code forwarded} each S3 makes to AWS KMS for one, with the body {@code keyRequest} writes for a key.
+     */
+    record Caller(BiFunction<String, String, Optional<String>> check,
+                  IamEnforcementFilter.ForwardedRequestCheck forwarded,
+                  BiFunction<IamAuthorizedActions.ForwardedContext, S3Service.NamedKmsKey, JsonNode> keyRequest) {
 
-        static final Caller UNCHECKED = new Caller((action, resource) -> Optional.empty());
+        static final Caller UNCHECKED = new Caller((action, resource) -> Optional.empty(),
+                IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null);
 
         /**
          * Throws S3's {@code AccessDenied}, the refusal its message, for the first request made on {@code arn} for what
@@ -51,16 +71,56 @@ public class DynamoDbBulkCallerAccess {
          * table gives the member whose ARN formats describe {@code arn}, in its order.
          */
         void requireAllowed(String member, String arn) {
-            for (IamAuthorizedActions.RunRequest request
-                    : IamAuthorizedActions.callerRunRequests(NAMESPACE, OPERATION, member)) {
-                if (!request.describes(arn)) {
-                    continue;
-                }
-                Optional<String> refusal = check.apply(request.action(), arn);
-                if (refusal.isPresent()) {
-                    throw new AwsException("AccessDenied", refusal.get(), 403);
-                }
+            for (IamAuthorizedActions.RunRequest request : describing(member, arn)) {
+                refuse(check.apply(request.action(), arn));
             }
+        }
+
+        /**
+         * Throws S3's {@code AccessDenied} for the first request S3 makes to AWS KMS as the caller, for those
+         * {@link #requireAllowed(String, String)} decides, that the caller may not make, on {@code key}: the KMS key
+         * the object is read or written under, null for none, as {@link S3Service#objectKmsKey(S3Object)} and
+         * {@link S3Service#creationKmsKey} answer. It is looked up only where a request is decided on it, so never
+         * with IAM enforcement off.
+         */
+        void requireKeyAllowed(String member, String arn, Supplier<S3Service.NamedKmsKey> key) {
+            if (forwarded == IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED) {
+                return;
+            }
+            List<IamAuthorizedActions.Forwarded> uses = describing(member, arn).stream()
+                    .flatMap(request -> forwardedFor(request.action()).stream()).toList();
+            S3Service.NamedKmsKey named = uses.isEmpty() ? null : key.get();
+            if (named == null) {
+                return;
+            }
+            for (IamAuthorizedActions.Forwarded use : uses) {
+                refuse(forwarded.refusal(use, named.name(), named.account(), named.region(),
+                        keyRequest.apply(use.context(), named)));
+            }
+        }
+
+        /** The requests the table gives the member {@code member} whose ARN formats describe {@code arn}. */
+        private static List<IamAuthorizedActions.RunRequest> describing(String member, String arn) {
+            return IamAuthorizedActions.callerRunRequests(NAMESPACE, OPERATION, member).stream()
+                    .filter(request -> request.describes(arn)).toList();
+        }
+
+        private static void refuse(Optional<String> refusal) {
+            if (refusal.isPresent()) {
+                throw new AwsException("AccessDenied", refusal.get(), 403);
+            }
+        }
+
+        /**
+         * The requests S3 makes to another service as its caller for {@code action}'s request: those of the operation
+         * the action is named after where the table has that operation checked as the action
+         * ({@link IamAuthorizedActions#actionFor}), the GetObject and PutObject the worker makes.
+         */
+        private static List<IamAuthorizedActions.Forwarded> forwardedFor(String action) {
+            int colon = action.indexOf(':');
+            String operation = action.substring(colon + 1);
+            return action.equals(IamAuthorizedActions.actionFor(action.substring(0, colon), operation))
+                    ? IamAuthorizedActions.forwarded(action) : List.of();
         }
     }
 }

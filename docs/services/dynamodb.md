@@ -66,6 +66,12 @@ table of that name, the one DynamoDB acts on.
   `s3:AbortMultipartUpload` on each output object, for `OutputS3Configuration`. Each is decided when the request is
   made, against the caller's policies and the bucket's own policy, with `aws:ViaAWSService` true. One the caller may
   not make ends the operation `FAILED` with `S3AccessDenied`, as the page says, keeping the items already written.
+  Each of those requests is S3's own, so the requests S3 makes to AWS KMS as its caller for it are checked too, as the
+  page's `AllowKMSAccess` statement grants them "If you use AWS KMS encryption on the Amazon S3 objects": reading an
+  input object under a KMS key needs `kms:Decrypt` on the key, and writing a report under one (the output's
+  `S3SseKmsKeyId`, or the bucket's default) `kms:GenerateDataKey`, each through S3 (`kms:ViaService`) with the
+  encryption context S3 sends: the object's ARN, or the bucket's under an S3 Bucket Key. A refusal fails the operation
+  with `S3AccessDenied` the same way.
 - A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
   that key, as
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
@@ -904,9 +910,8 @@ Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionTy
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
 size and total size quotas are not enforced, and global tables are not refused. Another account's bucket is refused
 even when its bucket policy grants the caller, where AWS reads and writes it when the caller's policies and the
-bucket's both allow it. With IAM enforcement on, the caller's AWS KMS permissions on the keys of the input and output
-objects are not checked, nor are its permissions checked again while the operation runs. Reports are written once,
-when the operation ends, instead of while it runs.
+bucket's both allow it. With IAM enforcement on, the caller's permissions on the table and its key are not checked
+again while the operation runs. Reports are written once, when the operation ends, instead of while it runs.
 
 ## Replica auto scaling
 
