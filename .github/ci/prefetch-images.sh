@@ -118,22 +118,24 @@ starts ContainerHostNetworkDockerIntegrationTest ContainerBindDirectoryDockerInt
        BatchDockerRunnerDockerIntegrationTest SageMakerDockerNightlyIntegrationTest DockerPoolSaturationNightlyIntegrationTest \
     && [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
 # Bind-directory ownership uses the default OpenSearch image, whose cold pull can outlast a test, and the nightly
-# OpenSearchDomainRestartNightlyIntegrationTest and ApsScraperDockerNightlyIntegrationTest run a domain on it.
+# OpenSearchDomainRestartNightlyIntegrationTest and ApsScraperDockerNightlyIntegrationTest run a domain on it. The
+# restart check also takes an Elasticsearch 7.10 domain through an upgrade to OpenSearch 1.3, on those two images.
 OPENSEARCH_VERSIONS="$(find src/main/java -name OpenSearchVersions.java -print -quit)"
-opensearch_default_image() {
-    file="${OPENSEARCH_VERSIONS:-/dev/null}"
-    default_version="$(grep -oE 'DEFAULT_VERSION = "[^"]+"' "$file" | cut -d '"' -f 2)"
-    image=""
-    if [ -n "$default_version" ]; then
-        image="$(grep -F "VERSION_TO_IMAGE.put(\"$default_version\"" "$file" \
-            | grep -oE 'opensearchproject/opensearch:[^"]+')"
-    fi
-    [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: OpenSearch default image not readable" >> "$PREFETCH_LOG"
+# The image OpenSearchVersions maps an engine version to, or empty (and a log line) when it cannot be read.
+opensearch_image() {
+    image="$(grep -F "VERSION_TO_IMAGE.put(\"$1\"," "${OPENSEARCH_VERSIONS:-/dev/null}" | cut -d '"' -f 4)"
+    [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: OpenSearchVersions image of ${1:-the default version} not readable" >> "$PREFETCH_LOG"
     echo "$image"
 }
-OPENSEARCH_IMAGE="$(opensearch_default_image)"
+OPENSEARCH_IMAGE="$(opensearch_image "$(grep -oE 'DEFAULT_VERSION = "[^"]+"' "${OPENSEARCH_VERSIONS:-/dev/null}" | cut -d '"' -f 2)")"
 starts ContainerBindDirectoryDockerIntegrationTest OpenSearchDomainRestartNightlyIntegrationTest \
     ApsScraperDockerNightlyIntegrationTest && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
+if starts OpenSearchDomainRestartNightlyIntegrationTest; then
+    for version in Elasticsearch_7.10 OpenSearch_1.3; do
+        image="$(opensearch_image "$version")"
+        [ -n "$image" ] && pull "$image"
+    done
+fi
 # MwaaEnvironmentRestartDockerNightlyIntegrationTest runs an environment on the default Airflow version, whose image
 # pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and ones on
 # the latest Airflow 2 and on 3.0.6, which one test updates to.

@@ -938,6 +938,119 @@ class OpenSearchDomainManagerTest {
         verify(builder).withBind(hostRoot.resolve("opensearch")
                 .resolve("floci-aws-opensearch-000000000000-us-east-1-my-domain")
                 .toAbsolutePath().normalize().toString(), "/usr/share/opensearch/data");
+        // Only an Elasticsearch domain's directory is prepared in this mode.
+        verify(lifecycleManager, never()).ensureBindDirectory(anyString(), anyString(), anyString());
+    }
+
+    /** A Floci-managed and a configured volume are mounted where the image keeps its data, at each start. */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_2.19, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, /usr/share/elasticsearch/data",
+            "Elasticsearch_7.1, /usr/share/elasticsearch/data"
+    })
+    void aVolumeIsMountedWhereTheEngineKeepsItsData(String engineVersion, String dataPath) {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        Domain managed = domain("000000000000", "us-east-1");
+        managed.setEngineVersion(engineVersion);
+        managed.setDockerVolumeName("floci-aws-opensearch-abc123");
+        Domain configured = domain("000000000000", "us-east-1");
+        configured.setEngineVersion(engineVersion);
+
+        manager.startDomain(managed);
+        when(opensearch.dataVolume()).thenReturn(Optional.of("search-data"));
+        manager.startDomain(configured);
+
+        verify(builder).withNamedVolume("floci-aws-opensearch-abc123", dataPath);
+        verify(builder).withNamedVolume("search-data-000000000000-us-east-1-my-domain", dataPath);
+
+        manager.tryRestartDomain(managed);
+        manager.tryRestartDomain(configured);
+
+        verify(builder, times(2)).withNamedVolume("floci-aws-opensearch-abc123", dataPath);
+        verify(builder, times(2)).withNamedVolume("search-data-000000000000-us-east-1-my-domain", dataPath);
+        verify(builder, times(4)).withNamedVolume(anyString(), anyString());
+    }
+
+    /** A configured directory takes its owner from, and is bound at, the path the engine's image keeps its data in. */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_2.19, opensearchproject/opensearch:2.19.5, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data"
+    })
+    void aConfiguredDirectoryIsBoundWhereTheEngineKeepsItsData(String engineVersion, String image, String dataPath,
+                                                               @TempDir Path dataRoot) {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        when(opensearch.dataVolume()).thenReturn(Optional.of(dataRoot.toString()));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        String directory = domain.getDataDirectory();
+        verify(lifecycleManager).ensureBindDirectory(directory, image, dataPath);
+        verify(builder).withBind(directory, dataPath);
+
+        manager.tryRestartDomain(domain);
+
+        verify(lifecycleManager, times(2)).ensureBindDirectory(directory, image, dataPath);
+        verify(builder, times(2)).withBind(directory, dataPath);
+        verify(builder, times(2)).withBind(anyString(), anyString());
+    }
+
+    /** The Elasticsearch node exits on a host directory its user can't write, so that directory is prepared first. */
+    @Test
+    void anElasticsearchHostPathIsPreparedAndBoundWhereTheEngineKeepsItsData(@TempDir Path hostRoot) {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        when(storage.hostPersistentPath()).thenReturn(hostRoot.toString());
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion("Elasticsearch_7.10");
+
+        manager.startDomain(domain);
+
+        String directory = hostRoot.resolve("opensearch")
+                .resolve("floci-aws-opensearch-000000000000-us-east-1-my-domain")
+                .toAbsolutePath().normalize().toString();
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).ensureBindDirectory(directory,
+                "docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2", "/usr/share/elasticsearch/data");
+        order.verify(lifecycleManager).createAndStart(any());
+        verify(builder).withBind(directory, "/usr/share/elasticsearch/data");
+    }
+
+    /** One configured image runs for every engine version, so the image decides where the data is. */
+    @ParameterizedTest
+    @CsvSource({
+            "Elasticsearch_7.10, opensearchproject/opensearch:2.11.0, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, elasticsearch.example.com:5000/search/opensearch:2.11.0, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, registry.example.com:5000/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data",
+            "OpenSearch_1.3, registry.example.com:5000/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data"
+    })
+    void aConfiguredImageDecidesWhereTheDataIsMounted(String engineVersion, String image, String dataPath) {
+        when(opensearch.defaultImage()).thenReturn(Optional.of(image));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        verify(builder).withNamedVolume(anyString(), eq(dataPath));
+    }
+
+    /** An upgraded domain's next container opens the same volume, where OpenSearch keeps its data. */
+    @Test
+    void anElasticsearchDomainUpgradedToOpenSearchKeepsItsVolume() {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion("Elasticsearch_7.10");
+        domain.setDockerVolumeName("floci-aws-opensearch-abc123");
+        manager.startDomain(domain);
+
+        domain.setEngineVersion("OpenSearch_1.3");
+        manager.tryRestartDomain(domain);
+
+        InOrder order = inOrder(builder);
+        order.verify(builder).withNamedVolume("floci-aws-opensearch-abc123", "/usr/share/elasticsearch/data");
+        order.verify(builder).withNamedVolume("floci-aws-opensearch-abc123", "/usr/share/opensearch/data");
     }
 
     /** A start shutdown overtakes removes the container it started and gives its port back. */

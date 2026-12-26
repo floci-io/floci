@@ -219,7 +219,7 @@ public class OpenSearchDomainManager {
             } else if (ContainerStorageHelper.isNamedVolumeMode(config)) {
                 domain.setVolumeOwnership(VolumeOwnership.FLOCI_MANAGED);
                 ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
-                        resolveVolumeName(domain), CONTAINER_DATA_PATH);
+                        resolveVolumeName(domain), containerDataPath(image));
             } else {
                 // Legacy host-path mode: host-persistent-path is an absolute path
                 Path dataPath = legacyCompatibleHostDataPath(domain);
@@ -227,7 +227,11 @@ public class OpenSearchDomainManager {
                 String dataPathStr = dataPath.toAbsolutePath().normalize().toString();
                 String persistentPathStr = Path.of(config.storage().persistentPath()).toAbsolutePath().normalize().toString();
                 String hostDataPath = dataPathStr.replace(persistentPathStr, config.storage().hostPersistentPath());
-                specBuilder.withBind(hostDataPath, CONTAINER_DATA_PATH);
+                if (isElasticsearch(image)) {
+                    // Its node exits on a directory its user can't write, such as one Docker or a root Floci made.
+                    lifecycleManager.ensureBindDirectory(hostDataPath, image, containerDataPath(image));
+                }
+                specBuilder.withBind(hostDataPath, containerDataPath(image));
             }
 
             ContainerSpec spec = specBuilder.build();
@@ -394,12 +398,12 @@ public class OpenSearchDomainManager {
     private boolean applySavedOperatorStorage(ContainerBuilder.Builder specBuilder, Domain domain, String image) {
         if (domain.getVolumeOwnership() == VolumeOwnership.OPERATOR_NAMED && hasText(domain.getDockerVolumeName())) {
             ContainerStorageHelper.applyOperatorNamedVolume(specBuilder, lifecycleManager, domain.getDockerVolumeName(),
-                    CONTAINER_DATA_PATH);
+                    containerDataPath(image));
             return true;
         }
         if (domain.getVolumeOwnership() == VolumeOwnership.OPERATOR_BIND && hasText(domain.getDataDirectory())) {
-            lifecycleManager.ensureBindDirectory(domain.getDataDirectory(), image, CONTAINER_DATA_PATH);
-            specBuilder.withBind(domain.getDataDirectory(), CONTAINER_DATA_PATH);
+            lifecycleManager.ensureBindDirectory(domain.getDataDirectory(), image, containerDataPath(image));
+            specBuilder.withBind(domain.getDataDirectory(), containerDataPath(image));
             return true;
         }
         return false;
@@ -544,6 +548,18 @@ public class OpenSearchDomainManager {
     }
 
     /**
+     * Where the image's node keeps its data. The image decides, not the engine version: {@code default-image} runs one
+     * image for every version.
+     */
+    private static String containerDataPath(String image) {
+        return isElasticsearch(image) ? "/usr/share/elasticsearch/data" : CONTAINER_DATA_PATH;
+    }
+
+    private static boolean isElasticsearch(String image) {
+        return image.substring(image.lastIndexOf('/') + 1).contains("elasticsearch");
+    }
+
+    /**
      * Mounts the operator-configured {@code floci.services.opensearch.data-volume}. An
      * absolute path is bind-mounted as {@code <path>/<account-id>/<region>/<domain-name>}, nested under a
      * {@code <namespace>} subdirectory when a resource namespace is configured; any
@@ -581,8 +597,8 @@ public class OpenSearchDomainManager {
                 ContainerStorageHelper.ensureHostDir(containerDetector, domainDataPath.toString());
                 hostPath = domainDataPath.toAbsolutePath().normalize().toString();
             }
-            lifecycleManager.ensureBindDirectory(hostPath, image, CONTAINER_DATA_PATH);
-            specBuilder.withBind(hostPath, CONTAINER_DATA_PATH);
+            lifecycleManager.ensureBindDirectory(hostPath, image, containerDataPath(image));
+            specBuilder.withBind(hostPath, containerDataPath(image));
             // Kept, so the domain started again finds its data here whatever the setting says then.
             domain.setDataDirectory(hostPath);
             return;
@@ -591,7 +607,8 @@ public class OpenSearchDomainManager {
                 config, dataVolume, arn.accountId() + "-" + arn.region() + "-" + domain.getDomainName());
         domain.setDockerVolumeName(volumeName);
         domain.setVolumeOwnership(VolumeOwnership.OPERATOR_NAMED);
-        ContainerStorageHelper.applyOperatorNamedVolume(specBuilder, lifecycleManager, volumeName, CONTAINER_DATA_PATH);
+        ContainerStorageHelper.applyOperatorNamedVolume(specBuilder, lifecycleManager, volumeName,
+                containerDataPath(image));
     }
 
     /**

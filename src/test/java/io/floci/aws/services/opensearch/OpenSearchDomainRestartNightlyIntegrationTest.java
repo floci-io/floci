@@ -57,7 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(OpenSearchDomainRestartNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits: the OpenSearch image's pull, then the node starting twice.
+// Bounded waits, for each test: the pulls of its images, two for the upgrade, then the node starting two or three times.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class OpenSearchDomainRestartNightlyIntegrationTest {
 
@@ -157,11 +157,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                         .statusCode());
                 assertEquals(201, send(endpoint, "PUT", ROLE_MAPPING, "{\"users\":[\"reader\"]}", master).statusCode());
 
-                dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
-                        .withForce(true).exec();
-                storageFactory.create("opensearch", "opensearch-domains.json",
-                        new TypeReference<Map<String, Domain>>() {}).load();
-                openSearchService.restorePersistedRuntime().join();
+                restart(name);
 
                 String restored = awaitReady(client, name);
                 assertEquals(401, send(restored, "GET", ROLE, null, null).statusCode());
@@ -212,11 +208,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 assertEquals(403, refused.statusCode(), refused.body());
                 assertTrue(refused.body().contains("security_exception"), refused.body());
 
-                dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
-                        .withForce(true).exec();
-                storageFactory.create("opensearch", "opensearch-domains.json",
-                        new TypeReference<Map<String, Domain>>() {}).load();
-                openSearchService.restorePersistedRuntime().join();
+                restart(name);
 
                 assertEquals(endpoint, awaitReady(client, name), "the front keeps its port");
                 HttpResponse<String> kept = signedSend(endpoint, master, "GET", ROLE, null);
@@ -226,6 +218,46 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 client.deleteDomain(request -> request.domainName(name));
             }
         }
+    }
+
+    /** An Elasticsearch domain keeps its documents too, and an upgrade to OpenSearch opens them. */
+    @Test
+    void anElasticsearchDomainKeepsItsDocumentsAcrossARestartAndAnUpgrade() throws Exception {
+        String name = "es-" + UUID.randomUUID().toString().substring(0, 8);
+        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
+            client.createDomain(request -> request.domainName(name).engineVersion("Elasticsearch_7.10"));
+            try {
+                String endpoint = awaitReady(client, name);
+                assertEquals(201, send(endpoint, "PUT", DOCUMENT + "?refresh=true", "{\"kept\":true}").statusCode());
+
+                restart(name);
+
+                HttpResponse<String> kept = send(awaitReady(client, name), "GET", DOCUMENT, null);
+                assertEquals(200, kept.statusCode(), kept.body());
+                assertTrue(kept.body().contains("\"kept\":true"), kept.body());
+
+                client.upgradeDomain(request -> request.domainName(name).targetVersion("OpenSearch_1.3"));
+                restart(name);
+
+                String upgraded = awaitReady(client, name);
+                HttpResponse<String> node = send(upgraded, "GET", "/", null);
+                assertTrue(node.body().contains("\"opensearch\""), node.body());
+                HttpResponse<String> document = send(upgraded, "GET", DOCUMENT, null);
+                assertEquals(200, document.statusCode(), document.body());
+                assertTrue(document.body().contains("\"kept\":true"), document.body());
+            } finally {
+                client.deleteDomain(request -> request.domainName(name));
+            }
+        }
+    }
+
+    /** Removes the domain's container, reads the records back from disk and runs the restore, as a restart does. */
+    private void restart(String name) {
+        dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
+                .withForce(true).exec();
+        storageFactory.create("opensearch", "opensearch-domains.json",
+                new TypeReference<Map<String, Domain>>() {}).load();
+        openSearchService.restorePersistedRuntime().join();
     }
 
     private HttpResponse<String> signedSend(String endpoint, AwsRequestSigner signer, String method, String path,
