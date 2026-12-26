@@ -23,6 +23,7 @@ public final class FakeSageMakerContainer implements AutoCloseable {
     private final List<Headers> requestHeaders = new ArrayList<>();
     private int status = 200;
     private String responseType;
+    private String customAttributes;
     private UnaryOperator<String> responder = body -> "1";
 
     private FakeSageMakerContainer(HttpServer server) {
@@ -34,6 +35,9 @@ public final class FakeSageMakerContainer implements AutoCloseable {
             byte[] body = responder.apply(request).getBytes(StandardCharsets.UTF_8);
             if (responseType != null) {
                 exchange.getResponseHeaders().add("Content-Type", responseType);
+            }
+            if (customAttributes != null) {
+                exchange.getResponseHeaders().add("X-Amzn-SageMaker-Custom-Attributes", customAttributes);
             }
             exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
             if (body.length > 0) {
@@ -89,6 +93,10 @@ public final class FakeSageMakerContainer implements AutoCloseable {
 
     public void responseType(String responseType) {
         this.responseType = responseType;
+    }
+
+    public void customAttributes(String customAttributes) {
+        this.customAttributes = customAttributes;
     }
 
     public void respond(String body) {
