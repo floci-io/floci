@@ -1125,16 +1125,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * The rules the CloudFormation reference sets for a global table template, weighed before DynamoDB
      * is reached so a template that breaks one deploys nothing: {@code Replicas} names the Region the stack
      * deploys to, a table of more than one replica declares {@code StreamSpecification}, the streams
-     * settings change only while the table has one replica, and one update moves a single replica. Both
-     * stream rules are dropped for a {@code STRONG} table, which needs no stream and may change one at any
-     * time. The two update rules weigh the table the update keeps: an update under another {@code TableName}
-     * creates a new table and moves nothing of the old one, and a strong table lifts the replica limit for
-     * the update that converts it from one Region into a global table, as the reference lets it carry three
-     * replicas away. The limit is lifted as well for the update that sets {@code TableType} to
-     * {@code Regional}, which drops every other replica on purpose, and for no other {@code Regional}
-     * template: naming a second Region there describes a global table, which the reference rejects. Floci
-     * checks {@code MultiRegionConsistency} and {@code TableType} and applies neither, so a template gets
-     * the rules of the mode it names and the warning for the setting it does not.
+     * settings change only while the table the update starts from has one replica, and one update moves a
+     * single replica. Both stream rules are dropped for a {@code STRONG} table, which needs no stream and
+     * may change one at any time. The two update rules weigh the table the update keeps: an update under
+     * another {@code TableName} creates a new table and moves nothing of the old one, and a strong table
+     * lifts the replica limit for either direction of the conversion between one Region and a global table,
+     * which the reference allows in a single update and lets carry three replicas, weighed against the
+     * consistency either template names. The limit is lifted as well for the update that sets
+     * {@code TableType} to {@code Regional}, which drops every other replica on purpose, and for no other
+     * {@code Regional} template: naming a second Region there describes a global table, which the reference
+     * rejects. Floci checks {@code MultiRegionConsistency} and {@code TableType} and applies neither, so a
+     * template gets the rules of the mode it names and the warning for the setting it does not.
      */
     private void validateGlobalTableTemplate(JsonNode props, String tableName, ProvisionContext ctx) {
         String region = ctx.region();
@@ -1144,7 +1145,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     + region, 400);
         }
         // The stream rules are the ones the reference lifts outright for a strong table.
-        boolean strong = "STRONG".equals(ctx.resolveOptional(props, "MultiRegionConsistency"));
+        boolean strong = isMultiRegionStrong(props, ctx.engine());
         JsonNode stream = props != null ? ctx.engine().resolveNode(props.get("StreamSpecification")) : null;
         if (!strong && declared.size() > 1 && (stream == null || stream.isNull())) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " requires StreamSpecification for a table"
@@ -1160,9 +1161,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // replica limit exempts. The stack Region is already known to be in the list, so one entry in it
         // is that Region and nothing else.
         boolean disassociates = "Regional".equals(ctx.resolveOptional(props, "TableType")) && declared.size() == 1;
-        // A single-Region table is what the reference lets a strong update convert from, so a table of
-        // several replicas still moves one.
-        boolean converts = strong && prior.size() <= 1;
+        // The reference lets a strong table convert between one Region and a global table in a single
+        // update, in either direction, so only a strong table that stays multi-Region moves one replica.
+        // A table strong under either template is one here, since the update that ends at a single Region
+        // can stop naming the consistency it was created with.
+        boolean converts = (strong || isMultiRegionStrong(ctx.priorProperties(), ctx.priorEngine()))
+                && (prior.size() <= 1 || declared.size() == 1);
         // A previous template that declared no replicas leaves nothing this update moved, so the
         // limit is weighed only against a list it did declare.
         if (!disassociates && !converts && ctx.previouslyDeclared("Replicas")
@@ -1170,8 +1174,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " can add or remove one replica in each"
                     + " update", 400);
         }
-        // The table the update arrives at is the one that has replicas, so a template adding its first
-        // replica with the stream that replica needs changes the setting while the table still has one.
+        // The rule weighs the table the update starts from, so a template that adds its first replica
+        // together with the stream that replica needs changes the setting while one replica is left,
+        // which is the case the reference means.
         if (!strong && ctx.changes(GLOBAL_TABLE, props).edited("StreamSpecification") && prior.size() > 1) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " can change StreamSpecification only while"
                     + " it has one replica", 400);
@@ -1195,6 +1200,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return regions;
+    }
+
+    /**
+     * Whether a template's {@code MultiRegionConsistency} resolves to {@code STRONG}, which is what lifts the stream
+     * rules and the conversion's replica limit. Read from either template: the update back to a single Region is a
+     * strong table's conversion even where it stops naming the consistency it was created with.
+     */
+    private static boolean isMultiRegionStrong(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode consistency = props != null ? props.get("MultiRegionConsistency") : null;
+        return consistency != null && !consistency.isNull() && "STRONG".equals(engine.resolve(consistency));
     }
 
     /** How many of {@code regions} {@code known} does not list. */
