@@ -6,8 +6,8 @@ import pytest
 
 from regen_dynamodb_condition_keys import (OUTPUT, action_keys, attribute_rules, example_keys,
                                            full_table_scan_rules, leading_key_rules, member_paths, named_paths,
-                                           names_shape, part_of, part_rules, request_values, resource_types,
-                                           select_rules)
+                                           names_shape, part_of, part_rules, partition_key_type, request_values,
+                                           resource_types, select_rules)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -391,8 +391,19 @@ def test_the_vendored_table_addresses_the_partitions_of_each_action_the_referenc
     assert leading["actions"]["dynamodb:ConditionCheckItem"] == {"maps": ["Key"]}
     assert leading["actions"]["dynamodb:BatchWriteItem"] == {
         "maps": ["RequestItems.*.*.DeleteRequest.Key", "RequestItems.*.*.PutRequest.Item"]}
-    assert leading["actions"]["dynamodb:Query"]["keyCondition"]["legacy"] == "KeyConditions"
+    assert leading["actions"]["dynamodb:Query"]["keyCondition"] == {
+        "expression": "KeyConditionExpression", "arguments": ["ExpressionAttributeNames", "ExpressionAttributeValues"],
+        "legacy": "KeyConditions", "index": "IndexName",
+        "comparison": {"operator": "ComparisonOperator", "equal": "EQ", "operands": "AttributeValueList"}}
+    assert document["partitionKeyType"] == "HASH"
     assert leading["actions"]["dynamodb:PartiQLInsert"]["statements"] == {"Insert": {"map": "item"}}
+
+
+def test_the_partition_key_type_is_the_emulators_where_botocore_allows_it():
+    model = {"shapes": {"KeyType": {"type": "string", "enum": ["HASH", "RANGE"]}}}
+    assert partition_key_type(model, {"fullTableScan": {"partition": "HASH"}}) == "HASH"
+    with pytest.raises(ValueError, match="key type PARTITION, which botocore's KeyType does not allow"):
+        partition_key_type(model, {"fullTableScan": {"partition": "PARTITION"}})
 
 
 ATTRIBUTE_MODEL = {"operations": {name: {"input": {"shape": f"{name}Input"}} for name in

@@ -223,7 +223,8 @@ SCANS_ARM_RE = re.compile(r"^(?P<variants>\w+::\w+\((?P<binding>_|\w+)\)(?:\|\w+
                           r"[^{}]+?)\}?$")
 SOURCE_KEY_RE = re.compile(r"^match(?P<index>\w+)\.and_then\(\|(?P<named>\w+)\|\w+\((?P<table>\w+),(?P=named)\)\)\{"
                            r"Some\(\((?P<schema>\w+),_\)\)=>(?P=schema)\.iter\(\)\.find\(\|(?P<element>\w+)\|(?P=element)"
-                           r"\.key_type==\"HASH\"\)\.map\(\|(?P=element)\|(?P=element)\.attribute_name\.clone\(\)\),None=>"
+                           r"\.key_type==\"(?P<partition>\w+)\"\)\.map\(\|(?P=element)\|(?P=element)"
+                           r"\.attribute_name\.clone\(\)\),None=>"
                            r"Some\((?P=table)\.partition_key_name\(\)\.to_string\(\)\),?\}$")
 # The authorization of a call, and how a `Query` passes the partitions its key condition addresses: each value the
 # partition attribute is compared equal to.
@@ -495,7 +496,8 @@ def addressing(source: str, state: str, partiql: str) -> dict:
     values a key or an item is; how each constructor of `AddressedKeys` sets them (`maps`, the partition attribute of
     each map it is passed; `values`, the text of each value it is passed; `none`, none of its own, a walk; `unknown`,
     none it can read; `statement`, by the statement it is passed), with the place of what it is passed; each
-    constructor of `RequestKeys` setting them from one of those; the function each type of value gives its text by,
+    constructor of `RequestKeys` setting them from one of those; the authorization passed the index a call reads
+    through, with its place among the authorization's parameters; the function each type of value gives its text by,
     `clone` for the value itself; and, for each kind of statement, the action it performs and what it addresses: the
     partition attribute of a map of it, or the partition its filter pins, with what a statement pinning none, and one
     with no filter, addresses. Any other form is refused."""
@@ -545,7 +547,14 @@ def addressing(source: str, state: str, partiql: str) -> dict:
     values = read[by_kind["values"]]
     kind(kinds, values.group("unknown"), "unknown", AUTHORIZATION)
     kind(kinds, statement.group("values"), "values", AUTHORIZATION)
+    indexed = [(found.group(1), parameters(found.group(2))) for found in
+               re.finditer(r"\bpub fn (denial\w*)\(([^)]*)\)", code) if "index" in parameters(found.group(2))]
+    if len(indexed) != 1 or "action" not in indexed[0][1] \
+            or indexed[0][1].index("index") > indexed[0][1].index("action"):
+        raise ValueError(f"{AUTHORIZATION}: {len(indexed)} authorizations are passed the index a call reads through "
+                         f"ahead of its action, not one")
     return {"key": names[keyed.group("key")], "item": item.group("value"), "constructors": dict(sorted(kinds.items())),
+            "indexed": {"function": indexed[0][0], "position": indexed[0][1].index("index")},
             "requestKeys": request_keys(code, kinds),
             "texts": texts(source, code, values.group("text")),
             "statements": statements(statement, kinds, partiql)}
@@ -703,7 +712,8 @@ def full_table_scan(source: str, plans: str, statements_: dict) -> dict:
     it never does (`false`) or does unless its filter pins the partition key of its source (`unpinned`), with the
     members of the statement its filter and the index it names are read from; the source's partition key the index's
     own where the statement names one, the table's otherwise; and the pinning the same as the partitions a statement
-    addresses are read by. Any other form is refused."""
+    addresses are read by; and the key type an index's partition key is declared with, as the source's partition key
+    is found by. Any other form is refused."""
     code = masked(source)
     names = constants(source, STRING_CONSTANT_RE)
     start, end = body(code, r"\bfn condition_context\(", AUTHORIZATION)
@@ -733,8 +743,9 @@ def full_table_scan(source: str, plans: str, statements_: dict) -> dict:
     if scans is None or scans.group("pinning") != pinning.pop():
         raise ValueError(f"{PLANS}: {set_by.group('function')} decides it otherwise than this reading reads")
     start, end = body(planned, rf"\bpub fn {scans.group('source')}\(", PLANS)
-    if SOURCE_KEY_RE.match(compact(LITERAL_RE.sub(lambda each: each.group(0) if each.group(0)[0] in "\"'" else " ",
-                                                   plans[start:end]))) is None:
+    source_key = SOURCE_KEY_RE.match(compact(LITERAL_RE.sub(
+        lambda each: each.group(0) if each.group(0)[0] in "\"'" else " ", plans[start:end])))
+    if source_key is None:
         raise ValueError(f"{PLANS}: {scans.group('source')} gives a source's partition key otherwise than this reading "
                          f"reads")
     call = re.compile(rf"^{scans.group('scans')}\((?:(?P<given>\w+)\.(?P<filter>\w+)\.as_ref\(\)|Some\(&(?P<stated>\w+)"
@@ -760,7 +771,8 @@ def full_table_scan(source: str, plans: str, statements_: dict) -> dict:
                          f"addresses")
     return {"key": names[flag.group("key")], "texts": {"true": names[flag.group("true")],
                                                        "false": names[flag.group("false")]},
-            "constructor": constructor.group("constructor"), "statements": dict(sorted(found.items()))}
+            "constructor": constructor.group("constructor"), "partition": source_key.group("partition"),
+            "statements": dict(sorted(found.items()))}
 
 
 def literal_arms(source: str, code: str, start: int, end: int, where: str) -> dict[str, str]:
@@ -842,10 +854,10 @@ def dispatched(source: str, code: str, receiver_method: str, action_method: str,
             for variant, field in sorted(by_variant.items())]
 
 
-def key_condition(code: str, fn_code: str, comparisons: str, where: str) -> dict:
+def key_condition(source: str, code: str, fn_code: str, comparisons: str, where: str) -> dict:
     """The members of the request a `Query`'s key condition is read from, by the function its comparisons are bound
-    from: the expression, the members passed with it in order, and the legacy conditions read where it states
-    none."""
+    from: the expression, the members passed with it in order, and the legacy conditions read where it states none,
+    with how an entry of those is read (`legacy_condition`)."""
     bound = [each for each in CARRYING[0].finditer(fn_code) if each.group("names") == comparisons]
     called = re.match(r"^(?P<function>\w+)\(&input\)", compact(bound[0].group("source"))) if len(bound) == 1 else None
     if called is None:
@@ -857,12 +869,36 @@ def key_condition(code: str, fn_code: str, comparisons: str, where: str) -> dict
     matched = re.search(r"match\(input\.(?P<expression>\w+)\.as_deref\(\),(?P<legacy>\w+)\)\{", text)
     parsed = re.search(r"\(Some\((?P<given>\w+)\),None\)=>(?P<parser>\w+)\((?P=given),(?P<arguments>(?:input\.\w+\.as_ref"
                        r"\(\),)+)", text)
-    if not legacy or not matched or not parsed or matched.group("legacy") != legacy.group("legacy") \
-            or not re.search(rf"\(None,Some\((?P<conditions>\w+)\)\)=>(?P=conditions)\.iter\(\)", text):
+    each = re.search(r"\(None,Some\((?P<conditions>\w+)\)\)=>(?P=conditions)\.iter\(\)\.map\(\|\((?P<attribute>\w+),"
+                     r"(?P<condition>\w+)\)\|(?P<function>\w+)\((?P=attribute),(?P=condition)\)\)", text)
+    if not legacy or not matched or not parsed or matched.group("legacy") != legacy.group("legacy") or not each:
         raise ValueError(f"{where}: {called.group('function')} reads a key condition otherwise than this reading reads")
     return {"expression": matched.group("expression"),
             "arguments": re.findall(r"input\.(\w+)\.as_ref\(\)", parsed.group("arguments")),
-            "legacy": legacy.group("member")}
+            "legacy": legacy.group("member"),
+            "comparison": legacy_condition(source, code, each.group("function"), where)}
+
+
+def legacy_condition(source: str, code: str, function: str, where: str) -> dict:
+    """How `function` reads one entry of a legacy key condition map, passed the attribute it is keyed by and the entry:
+    the entry's type, the field naming its comparison with the text of it comparing equal, and the field listing its
+    operands, the comparison's first operand the list's first."""
+    start, end = body(code, rf"\bfn {function}\(", where)
+    signature = re.search(rf"\bfn {function}\((?P<parameters>[^)]*)\)", code)
+    declared = re.findall(r"(\w+)\s*:\s*&\s*(\w+)", signature.group("parameters")) if signature else []
+    text = compact(LITERAL_RE.sub(lambda found: found.group(0) if found.group(0)[0] in "\"'" else " ",
+                                  source[start:end]))
+    if len(declared) != 2:
+        raise ValueError(f"{where}: {function} is passed {len(declared)} references, not an attribute and an entry")
+    entry, shape = declared[1]
+    operands = re.search(rf"let(?P<operands>\w+)={entry}\.(?P<list>\w+)\.clone\(\)\.unwrap_or_default\(\);", text)
+    operator = re.search(rf"match{entry}\.(?P<operator>\w+)\.as_str\(\)\{{(?P<arms>[^{{}}]*)", text)
+    equal = re.findall(r"\"([^\"]+)\"=>\w+::Equal,", operator.group("arms")) if operator else []
+    if not operands or len(equal) != 1 or not re.search(
+            rf"operands:{operands.group('operands')}\.into_iter\(\)\.map\(\w+::Defined\)\.collect\(\)", text):
+        raise ValueError(f"{where}: {function} reads a legacy condition otherwise than this reading reads")
+    return {"shape": shape, "operator": operator.group("operator"), "equal": equal[0],
+            "operands": operands.group("list")}
 
 
 def handler_addressing(source: str, reading: dict, methods: dict[str, dict], enclosing_: dict,
@@ -870,7 +906,8 @@ def handler_addressing(source: str, reading: dict, methods: dict[str, dict], enc
     """Each place a handler passes the authorization the keys of its call: the action it names, as a literal, or each
     the variants of the value it dispatches on give; the constructor of `AddressedKeys` the keys are built by, the keys
     or what they are carried from naming it; and what it is passed: the fields its maps are read from, or, for a
-    dispatch, each variant's field and the type it holds; the members a `Query`'s key condition is read from; or the
+    dispatch, each variant's field and the type it holds; the members a `Query`'s key condition is read from, with the
+    index it reads through; or the
     members a statement and its parameters are read from. Also the operation the keys say the call is performed inside,
     and what each method of `RequestKeys` taking a parameter of the request is passed (`traced`)."""
     code = masked(source)
@@ -928,8 +965,14 @@ def handler_addressing(source: str, reading: dict, methods: dict[str, dict], enc
             if compared is None:
                 raise ValueError(f"{where}: AddressedKeys::{constructor} is passed {argument}, which this reading "
                                  f"does not read")
+            indexed = reading["indexed"]
+            if denial.group(0) != f"authorization::{indexed['function']}(" \
+                    or not re.match(r"^input\.\w+\.as_deref\(\)$", given[indexed["position"]]):
+                raise ValueError(f"{where}: a key condition is authorized with no member of the request naming the "
+                                 f"index it reads through")
             entry.update({"action": literal.group("action"),
-                          "keyCondition": key_condition(code, fn_code, compared.group("comparisons"), where)})
+                          "keyCondition": {**key_condition(source, code, fn_code, compared.group("comparisons"), where),
+                                           "index": given[indexed["position"]].split(".")[1]}})
         elif spec["addresses"] == "none":
             entry["action"] = literal.group("action")
         else:
@@ -1278,9 +1321,13 @@ def resolve_addressing(model: dict, operation: str, value: str, entry: dict, whe
         variant["maps"] = maps_read(model, variant["shape"], value, [variant["field"]], where)
     if "keyCondition" in entry:
         condition = entry["keyCondition"]
+        legacy = member(model, operation, condition["legacy"])
         entry["keyCondition"] = {"expression": member(model, operation, condition["expression"]),
                                  "arguments": [member(model, operation, rust) for rust in condition["arguments"]],
-                                 "legacy": member(model, operation, condition["legacy"])}
+                                 "legacy": legacy,
+                                 "comparison": comparison_members(model, input_shape, legacy, condition["comparison"],
+                                                                  where),
+                                 "index": member(model, operation, condition["index"])}
     for field in ("statement", "parameters"):
         if field in entry:
             entry[field] = member_within(model, operation, entry[field])
@@ -1295,6 +1342,29 @@ def resolve_addressing(model: dict, operation: str, value: str, entry: dict, whe
             raise ValueError(f"{where}: {value['part']}, which {method} is passed, is no member of each part of "
                              f"{operation}'s request")
         entry["calls"][method] = {"partMember": next(iter(holders.values()))}
+
+
+def comparison_members(model: dict, input_shape: str, legacy: str, comparison: dict, where: str) -> dict:
+    """The members of an entry of the legacy key condition map `legacy` as botocore names them: the one naming its
+    comparison, with the value of it comparing equal, and the one listing its operands. Refused unless the map's
+    values are the shape the emulator reads an entry as, and the value is one its comparison member allows."""
+    held = model["shapes"][model["shapes"][input_shape]["members"][legacy]["shape"]]
+    shape = held.get("value", {}).get("shape")
+    if held.get("type") != "map" or shape != comparison["shape"]:
+        raise ValueError(f"{where}: {legacy} holds {shape}, not the {comparison['shape']} the emulator reads")
+    members = model["shapes"][shape]["members"]
+
+    def named(rust):
+        found = [name for name in members if snake(name) == rust]
+        if len(found) != 1:
+            raise ValueError(f"{where}: {shape} has {len(found)} members named {rust} in Rust, not one")
+        return found[0]
+
+    operator = named(comparison["operator"])
+    allowed = model["shapes"][members[operator]["shape"]].get("enum")
+    if allowed is not None and comparison["equal"] not in allowed:
+        raise ValueError(f"{where}: {shape}.{operator} allows no {comparison['equal']}")
+    return {"operator": operator, "equal": comparison["equal"], "operands": named(comparison["operands"])}
 
 
 def carrying(model: dict, shape: str, rust: str) -> dict[str, str]:

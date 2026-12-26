@@ -457,6 +457,16 @@ def leading_key_rules(model, keys, source):
             "actions": {action: rule for action, rule in sorted(rules.items()) if key in keys.get(action, [])}}
 
 
+def partition_key_type(model, source):
+    """The key type a key schema declares its partition key with, as the vendored emulator reading finds a source's
+    partition key by, refused unless botocore's `KeyType` allows it."""
+    declared = source["fullTableScan"]["partition"]
+    if declared not in model["shapes"]["KeyType"]["enum"]:
+        raise ValueError(f"the emulator finds a partition key by the key type {declared}, which botocore's KeyType "
+                         f"does not allow")
+    return declared
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -485,6 +495,8 @@ def main(argv=None):
             raise ValueError("DynamoDB selections differ from the vendored emulator reading")
         if document["leadingKeys"] != leading_key_rules(model, document["actions"], source):
             raise ValueError("DynamoDB partitions differ from the vendored emulator reading")
+        if document["partitionKeyType"] != partition_key_type(model, source):
+            raise ValueError("DynamoDB's partition key type differs from the vendored emulator reading")
     else:
         if args.source:
             reference = json.loads(args.source.read_text())
@@ -514,6 +526,7 @@ def main(argv=None):
                         "parts": part_rules(model, keys, examples, source),
                         "select": select_rules(model, keys, source),
                         "leadingKeys": leading_key_rules(model, keys, source),
+                        "partitionKeyType": partition_key_type(model, source),
                         "fullTableScan": full_table_scan_rules(keys, examples, source),
                         "attributes": attribute_rules(model, keys, examples, source),
                         "attributesToGetMinimum": model["shapes"]["AttributeNameList"]["min"]}

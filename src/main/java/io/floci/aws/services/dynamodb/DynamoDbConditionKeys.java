@@ -7,7 +7,6 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -149,7 +148,7 @@ public final class DynamoDbConditionKeys {
 
     /** The value a key condition compares its partition key equal to: its expression's, else its legacy map's. */
     private static JsonNode keyConditionPartition(JsonNode condition, JsonNode body, TableDefinition table) {
-        String partition = partitionKeyName(table, textOrNull(body.get("IndexName")));
+        String partition = partitionKeyName(table, textOrNull(body.get(JsonNodes.asText(condition.path("index")))));
         String expression = textOrNull(body.get(JsonNodes.asText(condition.path("expression"))));
         if (expression != null) {
             JsonNode arguments = condition.path("arguments");
@@ -157,7 +156,8 @@ public final class DynamoDbConditionKeys {
                     body.get(JsonNodes.asText(arguments.path(0))), body.get(JsonNodes.asText(arguments.path(1))),
                     partition);
         }
-        return legacyKeyConditionEquality(body.get(JsonNodes.asText(condition.path("legacy"))), partition);
+        return legacyKeyConditionEquality(body.get(JsonNodes.asText(condition.path("legacy"))), partition,
+                condition.path("comparison"));
     }
 
     /**
@@ -262,14 +262,17 @@ public final class DynamoDbConditionKeys {
         return terms;
     }
 
-    /** A statement's value as the attribute value of a request; null for one of no scalar type. */
+    /** A statement's value as the attribute value the PartiQL handler converts it to; null for one it refuses. */
     private static JsonNode attributeValue(DynamoDbPartiQLParser.PVal value) {
-        return switch (value) {
-            case DynamoDbPartiQLParser.PVal.Str text -> JsonNodeFactory.instance.objectNode().put("S", text.v());
-            case DynamoDbPartiQLParser.PVal.Num number -> JsonNodeFactory.instance.objectNode().put("N", number.v());
-            case DynamoDbPartiQLParser.PVal.Av typed -> typed.node();
-            case null, default -> null;
-        };
+        if (value == null) {
+            return null;
+        }
+        try {
+            return DynamoDbPartiQLHandler.toTypedNode(value);
+        } catch (AwsException | IllegalStateException ignored) {
+            // The handler refuses a value it cannot convert, so the partition it would address stays unknown.
+            return null;
+        }
     }
 
     private static String effectiveSelect(String action, JsonNode body) {
@@ -407,7 +410,7 @@ public final class DynamoDbConditionKeys {
             return null;
         }
         return schema.stream()
-                .filter(key -> "HASH".equals(key.getKeyType()))
+                .filter(key -> DynamoDbConditionKeyMembers.partitionKeyType().equals(key.getKeyType()))
                 .map(KeySchemaElement::getAttributeName)
                 .findFirst()
                 .orElse(null);
@@ -562,16 +565,20 @@ public final class DynamoDbConditionKeys {
         }
     }
 
-    /** The EQ value a legacy {@code KeyConditions} map pins the partition key to, or {@code null}. */
-    private static JsonNode legacyKeyConditionEquality(JsonNode keyConditions, String pkName) {
+    /**
+     * The value a legacy key condition map pins the partition key to, read as the generated {@code comparison} reads an
+     * entry: the first of the entry's operands where it names the comparison comparing equal; null otherwise.
+     */
+    private static JsonNode legacyKeyConditionEquality(JsonNode keyConditions, String pkName, JsonNode comparison) {
         if (keyConditions == null || !keyConditions.isObject() || pkName == null) {
             return null;
         }
         JsonNode condition = keyConditions.get(pkName);
-        if (condition == null || !"EQ".equals(textOrNull(condition.get("ComparisonOperator")))) {
+        if (condition == null || !JsonNodes.asText(comparison.path("equal"))
+                .equals(textOrNull(condition.get(JsonNodes.asText(comparison.path("operator")))))) {
             return null;
         }
-        JsonNode list = condition.get("AttributeValueList");
+        JsonNode list = condition.get(JsonNodes.asText(comparison.path("operands")));
         if (list == null || !list.isArray() || list.isEmpty()) {
             return null;
         }
