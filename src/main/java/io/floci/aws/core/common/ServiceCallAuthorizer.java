@@ -16,6 +16,8 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Decides a call one AWS service makes to another's resource on its own behalf, such as SES
@@ -96,7 +98,9 @@ public class ServiceCallAuthorizer {
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         context.putAll(requestKeys);
-        RequestPrincipal principal = RequestPrincipal.service(servicePrincipal);
+        RequestPrincipal principal = RequestPrincipal.service(servicePrincipal, AwsArnUtils.isArn(resourceArn)
+                ? IamAuthorizedActions.optInServicePrincipals(service, AwsArnUtils.parse(resourceArn).service())
+                : Set.of());
         ResourcePolicyDecision onResource = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator,
                 evaluator.evaluateResourcePolicyFor(target.documents(), principal, action, resourceArn, context),
                 principal, action, resourceArn, context, null);
@@ -110,14 +114,23 @@ public class ServiceCallAuthorizer {
     }
 
     /**
-     * The principal {@code service} calls {@code resourceArn} as for {@code sourceArn}: where the two are in different
-     * Regions, the Regional service principal the service's guide gives for the source's Region, as AMP's for its
-     * opt-in Regions ("To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
-     * af-south-1), you need to use the Regional service principal format", {@code af-south-1.aps.amazonaws.com});
-     * {@code ServicePrincipals.of(service)} otherwise, and wherever either ARN names no Region.
+     * The principal {@code service} calls {@code resourceArn} as for {@code sourceArn}: the one its guide gives it for
+     * the source's opt-in Region wherever the resource is, as Redshift's for the bucket a cluster logs to ({@code
+     * redshift.af-south-1.amazonaws.com}); else, where the two are in different Regions, the Regional service principal
+     * the service's guide gives for the source's Region, as AMP's for its opt-in Regions ("To use an SNS topic from a
+     * non-opt-in Region (such as us-east-1) with an opt-in Region (such as af-south-1), you need to use the Regional
+     * service principal format", {@code af-south-1.aps.amazonaws.com}); {@code ServicePrincipals.of(service)}
+     * otherwise, and wherever either ARN names no Region.
      */
     public static String principalOf(String service, String sourceArn, String resourceArn) {
         String sourceRegion = AwsArnUtils.regionOrDefault(sourceArn, null);
+        if (sourceRegion != null && AwsArnUtils.isArn(resourceArn)) {
+            Optional<String> optIn = IamAuthorizedActions.optInServicePrincipal(service,
+                    AwsArnUtils.parse(resourceArn).service(), sourceRegion);
+            if (optIn.isPresent()) {
+                return optIn.get();
+            }
+        }
         String targetRegion = AwsArnUtils.regionOrDefault(resourceArn, null);
         if (sourceRegion == null || targetRegion == null || sourceRegion.equals(targetRegion)) {
             return ServicePrincipals.of(service);

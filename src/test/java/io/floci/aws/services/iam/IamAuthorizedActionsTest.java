@@ -823,6 +823,18 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.empty(), IamAuthorizedActions.regionalServicePrincipal("ses", "af-south-1"));
     }
 
+    @Test
+    void theFileGivesRedshiftsAuditLoggingActionsAndItsPrincipalInAnOptInRegion() {
+        assertEquals(List.of("s3:GetBucketAcl", "s3:PutObject"), IamAuthorizedActions.grantedTo("redshift", "s3"));
+        assertEquals(Optional.of("redshift.af-south-1.amazonaws.com"),
+                IamAuthorizedActions.optInServicePrincipal("redshift", "s3", "af-south-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.optInServicePrincipal("redshift", "s3", "us-east-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.optInServicePrincipal("redshift", "kms", "af-south-1"));
+        assertTrue(IamAuthorizedActions.optInServicePrincipals("redshift", "s3")
+                .contains("redshift.af-south-1.amazonaws.com"));
+        assertEquals(Set.of(), IamAuthorizedActions.optInServicePrincipals("redshift", "kms"));
+    }
+
     /**
      * What a role SES assumes needs on a resource, by what its trust names SES assuming it for and the resource's type,
      * as the SES guide gives the role's policy.
@@ -1842,7 +1854,8 @@ class IamAuthorizedActionsTest {
 
     /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
     private static final String REGIONAL_PRINCIPALS = """
-            "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}}""";
+            "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}},
+            "optInServicePrincipals": {"redshift": {"s3": {"af-south-1": "redshift.af-south-1.amazonaws.com"}}}""";
 
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
@@ -2043,6 +2056,24 @@ class IamAuthorizedActionsTest {
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"regionalServicePrincipals\": {}}")));
         assertEquals(Map.of("aps", Map.of("af-south-1", "af-south-1.aps.amazonaws.com")), IamAuthorizedActions.vendored(
                 json(actions + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES + "}")).regionalServicePrincipals());
+    }
+
+    @Test
+    void theVendoredFileMustGiveTheOptInServicePrincipals() throws IOException {
+        String complete = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER
+                + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES + "}";
+        assertEquals(Map.of("redshift", Map.of("s3", Map.of("af-south-1", "redshift.af-south-1.amazonaws.com"))),
+                IamAuthorizedActions.vendored(json(complete)).optInServicePrincipals());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("optInServicePrincipals", "optInServicePrincipalsGone"))));
     }
 
     @Test

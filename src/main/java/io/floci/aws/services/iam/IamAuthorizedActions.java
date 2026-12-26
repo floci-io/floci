@@ -158,6 +158,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
                  Map<String, Map<String, String>> regionalServicePrincipals,
+                 Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
                  Map<String, Map<String, List<RunCheck>>> callerRunChecks) {
@@ -1259,6 +1260,9 @@ public final class IamAuthorizedActions {
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
+        if (table.optInServicePrincipals().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no optInServicePrincipals");
+        }
         if (table.serviceKeyUses().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
         }
@@ -1598,6 +1602,26 @@ public final class IamAuthorizedActions {
     public static Optional<String> regionalServicePrincipal(String service, String region) {
         return Optional.ofNullable(Holder.TABLE.regionalServicePrincipals().getOrDefault(service, Map.of())
                 .get(region));
+    }
+
+    /**
+     * The principal {@code service} acts on a resource of {@code namespace} as from the opt-in Region {@code region},
+     * in whatever Region the resource is, where its guide gives the principal's form: redshift.af-south-1.amazonaws.com
+     * for a cluster in af-south-1 logging to a bucket ("Regions that aren't enabled by default, also known as "opt-in"
+     * Regions, require a Region-specific service principal name"). Empty where no guide gives the service one.
+     */
+    public static Optional<String> optInServicePrincipal(String service, String namespace, String region) {
+        return Optional.ofNullable(Holder.TABLE.optInServicePrincipals().getOrDefault(service, Map.of())
+                .getOrDefault(namespace, Map.of()).get(region));
+    }
+
+    /**
+     * The principals a guide requires of {@code service} in its opt-in Regions for what it does on a resource of
+     * {@code namespace} ({@link #optInServicePrincipal}); none where no guide requires any.
+     */
+    public static Set<String> optInServicePrincipals(String service, String namespace) {
+        return Set.copyOf(Holder.TABLE.optInServicePrincipals().getOrDefault(service, Map.of())
+                .getOrDefault(namespace, Map.of()).values());
     }
 
     /**
@@ -2297,6 +2321,7 @@ public final class IamAuthorizedActions {
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
+                optInServicePrincipals(document.path("optInServicePrincipals")),
                 serviceKeyUses(document.path("serviceKeyUses")),
                 callerRunRequests(document.path("callerRunRequests")),
                 callerRunChecks(document.path("callerRunChecks")));
@@ -3161,19 +3186,33 @@ public final class IamAuthorizedActions {
      */
     private static Map<String, Map<String, String>> regionalServicePrincipals(JsonNode services) {
         Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> found.put(service.getKey(),
+                principalsByRegion("regionalServicePrincipals." + service.getKey(), service.getValue())));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, Map<String, String>>> optInServicePrincipals(JsonNode services) {
+        Map<String, Map<String, Map<String, String>>> found = new LinkedHashMap<>();
         services.properties().forEach(service -> {
-            Map<String, String> byRegion = new LinkedHashMap<>();
-            service.getValue().properties().forEach(region -> {
-                String principal = region.getValue().isString() ? region.getValue().asString() : "";
-                if (principal.isBlank()) {
-                    throw new IllegalStateException(RESOURCE_NAME + " has regionalServicePrincipals." + service.getKey()
-                            + "." + region.getKey() + " that names no principal");
-                }
-                byRegion.put(region.getKey(), principal);
-            });
-            found.put(service.getKey(), Map.copyOf(byRegion));
+            Map<String, Map<String, String>> byNamespace = new LinkedHashMap<>();
+            service.getValue().properties().forEach(namespace -> byNamespace.put(namespace.getKey(), principalsByRegion(
+                    "optInServicePrincipals." + service.getKey() + "." + namespace.getKey(), namespace.getValue())));
+            found.put(service.getKey(), Map.copyOf(byNamespace));
         });
         return Map.copyOf(found);
+    }
+
+    private static Map<String, String> principalsByRegion(String section, JsonNode regions) {
+        Map<String, String> byRegion = new LinkedHashMap<>();
+        regions.properties().forEach(region -> {
+            String principal = region.getValue().isString() ? region.getValue().asString() : "";
+            if (principal.isBlank()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has " + section + "." + region.getKey()
+                        + " that names no principal");
+            }
+            byRegion.put(region.getKey(), principal);
+        });
+        return Map.copyOf(byRegion);
     }
 
     /**
