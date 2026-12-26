@@ -49,8 +49,7 @@ public abstract class AbstractTagsController {
                                     @PathParam("arn") String arn,
                                     String body) {
         TagHandler handler = dispatcher.resolveHandler(arn, uriInfo, HttpMethod.POST);
-        return dispatcher.tagResourcePost(headers, arn, body,
-                Response.status(handler.tagResourceSuccessStatus()).build());
+        return dispatcher.tagResourcePost(headers, arn, body, success(handler, handler.tagResourceSuccessStatus()));
     }
 
     @PUT
@@ -61,8 +60,7 @@ public abstract class AbstractTagsController {
                                    @PathParam("arn") String arn,
                                    String body) {
         TagHandler handler = dispatcher.resolveHandler(arn, uriInfo, HttpMethod.PUT);
-        return dispatcher.tagResourcePut(headers, arn, body,
-                Response.status(handler.tagResourceSuccessStatus()).build());
+        return dispatcher.tagResourcePut(headers, arn, body, success(handler, handler.tagResourceSuccessStatus()));
     }
 
     @DELETE
@@ -72,6 +70,11 @@ public abstract class AbstractTagsController {
                                   @PathParam("arn") String arn) {
         TagHandler handler = dispatcher.resolveHandler(arn, uriInfo, HttpMethod.DELETE);
         return dispatcher.untagResourceForArn(headers, uriInfo, arn,
-                Response.status(handler.untagResourceSuccessStatus()).build(), handler);
+                success(handler, handler.untagResourceSuccessStatus()), handler);
+    }
+
+    private Response success(TagHandler handler, int status) {
+        Response.ResponseBuilder response = Response.status(status);
+        return (handler.emptyObjectOnSuccess() ? response.entity(dispatcher.emptyObject()) : response).build();
     }
 }

@@ -352,7 +352,9 @@ class SchedulerIntegrationTest {
         .when()
             .post(tagsPath(TAGGED_GROUP_ARN))
         .then()
-            .statusCode(204);
+            .statusCode(200)
+            .header("Content-Type", containsString("application/json"))
+            .body(equalTo("{}"));
 
         given().urlEncodingEnabled(false)
         .when()
@@ -393,7 +395,9 @@ class SchedulerIntegrationTest {
         .when()
             .delete(tagsPath(TAGGED_GROUP_ARN))
         .then()
-            .statusCode(204);
+            .statusCode(200)
+            .header("Content-Type", containsString("application/json"))
+            .body(equalTo("{}"));
 
         given().urlEncodingEnabled(false)
         .when()
