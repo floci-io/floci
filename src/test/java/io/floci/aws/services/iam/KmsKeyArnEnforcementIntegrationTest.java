@@ -336,6 +336,32 @@ class KmsKeyArnEnforcementIntegrationTest {
     }
 
     /**
+     * UpdatePrimaryRegion needs its action on the primary key and on the replica that becomes the primary: a caller
+     * allowed on one of them, or denied on the replica, moves nothing.
+     */
+    @Test
+    void anUpdatePrimaryRegionNeedsItsActionOnTheKeyInBothRegions() {
+        String primaryArn = createKey(", \"MultiRegion\": true");
+        String replicaArn = primaryArn.replace("us-east-1", "us-west-2");
+        accountCall("ReplicateKey", "{\"KeyId\": \"" + primaryArn + "\", \"ReplicaRegion\": \"us-west-2\"}")
+                .then().statusCode(200);
+        String update = "{\"KeyId\": \"" + primaryArn + "\", \"PrimaryRegion\": \"us-west-2\"}";
+        String allow = "{\"Effect\":\"Allow\",\"Action\":\"kms:UpdatePrimaryRegion\",\"Resource\":%s}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[%s]}";
+        Session onThePrimary = assumeRoleWith(policy.formatted(allow.formatted("\"" + primaryArn + "\"")));
+        Session deniedOnTheReplica = assumeRoleWith(policy.formatted(allow.formatted("\"*\"")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"kms:UpdatePrimaryRegion\",\"Resource\":\"" + replicaArn + "\"}"));
+        Session onBoth = assumeRoleWith(policy.formatted(
+                allow.formatted("[\"" + primaryArn + "\",\"" + replicaArn + "\"]")));
+
+        keyCall(onThePrimary, "UpdatePrimaryRegion", update)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        keyCall(deniedOnTheReplica, "UpdatePrimaryRegion", update)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        keyCall(onBoth, "UpdatePrimaryRegion", update).then().statusCode(200);
+    }
+
+    /**
      * A RetireGrant naming its grant by its token alone names no key the table reads, so it is
      * checked on {@code *}: a policy granting retirement on every resource allows it, one scoped
      * to the grant's key does not.

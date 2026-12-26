@@ -305,6 +305,64 @@ class KmsServiceTest {
     }
 
     @Test
+    void updatingThePrimaryRegionSwapsTheKeysAndMovesTheOtherReplicas() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        String keyId = primary.getKeyId();
+        kmsService.replicateKey(keyId, "west", null, Map.of(), "us-west-2", REGION);
+        kmsService.replicateKey(keyId, "ireland", null, Map.of(), "eu-west-1", REGION);
+        kmsService.rotateKeyOnDemand(keyId, REGION);
+        byte[] ciphertext = kmsService.encrypt(keyId, new byte[] {1, 2, 3}, REGION);
+
+        kmsService.updatePrimaryRegion(keyId, "us-west-2", REGION);
+
+        assertMultiRegion("REPLICA", keyId, REGION);
+        assertMultiRegion("PRIMARY", keyId, "us-west-2");
+        assertMultiRegion("REPLICA", keyId, "eu-west-1");
+        KmsKey west = kmsService.describeKey(keyId, "us-west-2");
+        assertEquals("west", west.getDescription());
+        assertEquals(1, west.getOnDemandRotationCount());
+
+        // The new primary is the one that rotates, and its replicas, the former primary included, follow it.
+        kmsService.rotateKeyOnDemand(keyId, "us-west-2");
+        assertEquals(kmsService.describeKey(keyId, "us-west-2").getCurrentBackingKeyId(),
+                kmsService.describeKey(keyId, REGION).getCurrentBackingKeyId());
+        assertArrayEquals(new byte[] {1, 2, 3}, kmsService.decrypt(ciphertext, "us-west-2"));
+        assertEquals("UnsupportedOperationException", assertThrows(AwsException.class,
+                () -> kmsService.updatePrimaryRegion(keyId, "eu-west-1", REGION)).getErrorCode());
+    }
+
+    private void assertMultiRegion(String type, String keyId, String region) {
+        KmsKey key = kmsService.describeKey(keyId, region);
+        assertEquals(type, key.getMultiRegionKeyType());
+        assertEquals("us-west-2", key.getMultiRegionPrimaryRegion());
+    }
+
+    @Test
+    void thePrimaryRegionMovesOnlyBetweenEnabledKeysOfOneSet() {
+        KmsKey regional = kmsService.createKey("regional", REGION);
+        assertUpdateRefused("UnsupportedOperationException", regional.getKeyId(), "us-west-2");
+
+        String keyId = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION).getKeyId();
+        assertUpdateRefused("NotFoundException", keyId, "us-west-2");
+        assertUpdateRefused("UnsupportedOperationException", keyId, REGION);
+
+        kmsService.replicateKey(keyId, null, null, Map.of(), "us-west-2", REGION);
+        kmsService.disableKey(keyId, "us-west-2");
+        assertUpdateRefused("DisabledException", keyId, "us-west-2");
+        kmsService.enableKey(keyId, "us-west-2");
+        kmsService.disableKey(keyId, REGION);
+        assertUpdateRefused("DisabledException", keyId, "us-west-2");
+        assertEquals("PRIMARY", kmsService.describeKey(keyId, REGION).getMultiRegionKeyType());
+    }
+
+    private void assertUpdateRefused(String code, String keyId, String newPrimaryRegion) {
+        assertEquals(code, assertThrows(AwsException.class,
+                () -> kmsService.updatePrimaryRegion(keyId, newPrimaryRegion, REGION)).getErrorCode());
+    }
+
+    @Test
     void missingPrimaryUsesFallbackArnInThePrimaryRegion() {
         KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
                 null, Map.of(), null, true, REGION);
