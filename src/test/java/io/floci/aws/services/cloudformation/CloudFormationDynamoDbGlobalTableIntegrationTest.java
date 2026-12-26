@@ -79,6 +79,7 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
                         "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
                         "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
                         "BillingMode": "PAY_PER_REQUEST",
+                        "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"},
                         "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}]
                       }
                     },

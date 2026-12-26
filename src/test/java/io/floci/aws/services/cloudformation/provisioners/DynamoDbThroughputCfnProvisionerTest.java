@@ -402,12 +402,18 @@ class DynamoDbThroughputCfnProvisionerTest {
                 anyString())).thenReturn(table(5, 5, false));
         when(dynamoDb.describeTable(TABLE_NAME, REGION)).thenReturn(table(5, 5, false));
 
-        provisioner.provision(resource("AWS::DynamoDB::GlobalTable"), props(PROVISIONED), ctx());
-        provisioner.provision(resource("AWS::DynamoDB::GlobalTable"), props(UNDECLARED), ctx());
+        provisioner.provision(resource("AWS::DynamoDB::GlobalTable"), props(asGlobalTable(PROVISIONED)), ctx());
+        provisioner.provision(resource("AWS::DynamoDB::GlobalTable"), props(asGlobalTable(UNDECLARED)), ctx());
 
         verify(tableService, never()).createTable(anyString(), anyList(), anyList(), anyBoolean(), any(),
                 anyList(), anyList(), anyString());
         verify(tableService, never()).updateThroughput(anyString(), any(), anyString());
+    }
+
+    /** The same properties on a global table, which has to name the stack Region among its replicas. */
+    private static String asGlobalTable(String properties) {
+        return properties.substring(0, properties.length() - 1)
+                + ",\"Replicas\":[{\"Region\":\"" + REGION + "\"}]}";
     }
 
     @Test

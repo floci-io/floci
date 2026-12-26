@@ -115,7 +115,8 @@ class DynamoDbFacadeTest {
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""
-                {"TableName": "orders", "Replicas": [{"Region": "us-west-2"}]}
+                {"TableName": "orders", "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"},
+                 "Replicas": [{"Region": "eu-west-1"}, {"Region": "us-west-2"}]}
                 """), stack);
         provisioner.provision(cfnResource("OrdersReplica", "Custom::DynamoDBReplica"), mapper.readTree("""
                 {"TableName": "orders", "Region": "ap-south-1"}
@@ -124,6 +125,7 @@ class DynamoDbFacadeTest {
         assertEquals(List.of(
                 new Invocation("createTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", OWNER_ACCOUNT, OTHER_REGION),
+                new Invocation("enableStream", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("describeTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("ensureGlobalTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION),
