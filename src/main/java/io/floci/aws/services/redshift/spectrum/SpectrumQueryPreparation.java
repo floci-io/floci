@@ -250,7 +250,7 @@ public class SpectrumQueryPreparation {
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
-        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, inMemoryModels(), udfEvaluator,
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator.models(), udfEvaluator,
                 materializer, federatedMaterializer, parser, glue, metadata, catalogLocks, views, mskViews,
                 clusterRegion, (accountId, clusterIdentifier) -> null, integrationDatabases);
     }

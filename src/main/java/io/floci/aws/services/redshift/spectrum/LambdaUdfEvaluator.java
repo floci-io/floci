@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Evaluates scalar Lambda UDF and Redshift ML prediction function calls for a statement by running collect passes
@@ -90,6 +91,11 @@ public class LambdaUdfEvaluator {
         this.models = Objects.requireNonNull(models, "models must not be null");
         this.lambdaInvoker = Objects.requireNonNull(lambdaInvoker, "lambdaInvoker must not be null");
         this.mlInvoker = Objects.requireNonNull(mlInvoker, "mlInvoker must not be null");
+    }
+
+    /** The models whose prediction functions this evaluator recognizes. */
+    ModelRegistry models() {
+        return models;
     }
 
     /**
@@ -191,18 +197,17 @@ public class LambdaUdfEvaluator {
     private record RegisteredFunction(String schemaName, String functionName, int arity) { }
 
     private List<RegisteredFunction> registeredFunctions(SpectrumSession session) {
-        List<RegisteredFunction> registered = new ArrayList<>();
-        for (ExternalFunctionBinding binding : functions.list(
-                session.accountId(), session.clusterKey(), session.databaseName())) {
-            registered.add(new RegisteredFunction(binding.schemaName(), binding.functionName(),
-                    binding.argumentTypes().size()));
-        }
-        for (ModelBinding binding : models.list(
-                session.accountId(), session.clusterKey(), session.databaseName())) {
-            registered.add(new RegisteredFunction(binding.schemaName(), binding.functionName(),
-                    binding.argumentTypes().size()));
-        }
-        return registered;
+        return Stream.concat(
+                functions.list(session.accountId(), session.clusterKey(), session.databaseName()).stream()
+                        .map(binding -> registered(binding.schemaName(), binding.functionName(),
+                                binding.argumentTypes())),
+                models.list(session.accountId(), session.clusterKey(), session.databaseName()).stream()
+                        .map(binding -> registered(binding.schemaName(), binding.functionName(),
+                                binding.argumentTypes()))).toList();
+    }
+
+    private static RegisteredFunction registered(String schemaName, String functionName, List<String> argumentTypes) {
+        return new RegisteredFunction(schemaName, functionName, argumentTypes.size());
     }
 
     private static String qualifiedSchemaBefore(List<SpectrumSqlLexer.Token> tokens, int nameIndex) {
