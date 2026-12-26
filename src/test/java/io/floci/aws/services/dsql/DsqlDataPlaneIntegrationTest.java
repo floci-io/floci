@@ -672,7 +672,8 @@ class DsqlDataPlaneIntegrationTest {
             statement.execute("SELECT set_config(chr(100) || 'sql.internal', 'on', true)");
             for (String sql : List.of(
                     "CREATE TRIGGER mine AFTER INSERT ON guarded FOR EACH STATEMENT EXECUTE FUNCTION sys._count_dml()",
-                    "ALTER TRIGGER dsql_rows_inserted ON guarded RENAME TO mine")) {
+                    "ALTER TRIGGER dsql_rows_inserted ON guarded RENAME TO mine",
+                    "ALTER TRIGGER dsql_rows_truncated ON guarded RENAME TO mine")) {
                 PSQLException reserved = assertThrows(PSQLException.class, () -> statement.execute(sql), sql);
                 assertEquals("0A000", reserved.getSQLState(), sql);
                 connection.rollback();
@@ -687,6 +688,66 @@ class DsqlDataPlaneIntegrationTest {
                     disguised.getServerErrorMessage().getMessage());
             statement.execute("CREATE INDEX ASYNC guarded_async ON guarded (id)");
             statement.execute("DROP FUNCTION create_index_async(text, text, text)");
+        }
+    }
+
+    /** What the checks on DDL read is the catalog, whatever a client's search path puts before it. */
+    @Test
+    void aNameThatShadowsTheCatalogLiftsNoLimit() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE shadowed (id int PRIMARY KEY)");
+            statement.execute("CREATE TABLE pg_trigger (oid oid, tgname name, tgtype smallint, tgfoid oid)");
+            statement.execute("CREATE FUNCTION split_part(a text, b text, c int) RETURNS text LANGUAGE sql"
+                    + " AS $$ SELECT 'none' $$");
+            statement.execute("CREATE FUNCTION _watch_table(relation regclass) RETURNS void LANGUAGE plpgsql AS $$ BEGIN"
+                    + " EXECUTE 'CREATE TABLE unseen_one (id int)'; EXECUTE 'CREATE TABLE unseen_two (id int)'; END $$");
+            statement.execute("SET search_path = public, pg_catalog");
+
+            PSQLException renamed = assertThrows(PSQLException.class, () -> statement.execute(
+                    "ALTER TRIGGER dsql_rows_inserted ON shadowed RENAME TO mine"));
+            assertEquals("0A000", renamed.getSQLState());
+            PSQLException twoDdl = assertThrows(PSQLException.class, () -> statement.execute(
+                    "SELECT _watch_table('shadowed'::regclass)"));
+            assertEquals("multiple ddl statements not supported in a transaction",
+                    twoDdl.getServerErrorMessage().getMessage());
+
+            statement.execute("CREATE TABLE pg_class (oid oid, relkind \"char\", relpersistence \"char\")");
+            statement.execute("CREATE TABLE unwatched (id int PRIMARY KEY)");
+            PSQLException rowLimit = assertThrows(PSQLException.class, () -> statement.execute(
+                    "INSERT INTO unwatched SELECT g FROM generate_series(1, 3001) g"));
+            assertEquals("54000", rowLimit.getSQLState());
+
+            statement.execute("RESET search_path");
+            for (String table : List.of("pg_class", "pg_trigger", "shadowed", "unwatched")) {
+                statement.execute("DROP TABLE public." + table);
+            }
+            statement.execute("DROP FUNCTION public.split_part(text, text, int)");
+            statement.execute("DROP FUNCTION public._watch_table(regclass)");
+        }
+    }
+
+    @Test
+    void aTruncateInAFunctionBodyIsRefused() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE emptied (id int PRIMARY KEY)");
+            statement.execute("INSERT INTO emptied VALUES (1)");
+            statement.execute("ALTER TABLE emptied DISABLE TRIGGER ALL");
+            statement.execute("CREATE TABLE emptying (id int PRIMARY KEY)");
+            statement.execute("CREATE FUNCTION empty_other() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+                    + " TRUNCATE emptied; RETURN NEW; END $$");
+            statement.execute("CREATE TRIGGER empties AFTER INSERT ON emptying FOR EACH ROW EXECUTE FUNCTION empty_other()");
+
+            PSQLException refused = assertThrows(PSQLException.class, () -> statement.execute(
+                    "INSERT INTO emptying VALUES (1)"));
+            assertEquals("0A000", refused.getSQLState());
+            assertEquals("unsupported statement: Truncate", refused.getServerErrorMessage().getMessage());
+            try (ResultSet row = statement.executeQuery("SELECT count(*) FROM emptied")) {
+                assertTrue(row.next());
+                assertEquals(1, row.getInt(1));
+            }
+            statement.execute("DROP TABLE emptying");
+            statement.execute("DROP TABLE emptied");
+            statement.execute("DROP FUNCTION empty_other()");
         }
     }
 

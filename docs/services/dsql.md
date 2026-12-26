@@ -155,9 +155,10 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   database is PostgreSQL, so a write that conflicts waits for the other transaction and fails when
   it commits, with DSQL's error.
 - `sys` also holds the tables behind Floci's jobs, IAM mappings, session identities and
-  transaction counts, and each table has the three `dsql_rows_*` triggers that count its writes.
-  Disabling them changes nothing, and dropping one is refused as for a trigger that does not exist.
-  Creating or renaming a trigger under one of their names is refused with `0A000`.
+  transaction counts, and each table has four `dsql_rows_*` triggers: three count its writes and
+  one refuses a `TRUNCATE` that a function's body runs. Disabling them changes nothing, and dropping one
+  is refused as for a trigger that does not exist. Creating or renaming a trigger under one of their
+  names is refused with `0A000`.
 - DSQL refuses parts of PL/pgSQL that Floci runs: `EXCEPTION` blocks, explicit cursors, `RAISE LOG` and
   `RAISE DEBUG`, and system error codes in `RAISE`. DSQL accepts `DO` blocks, which Floci still refuses.
 - Floci checks the statements a client sends, not what a SQL function's body runs. In one, `SET`,
