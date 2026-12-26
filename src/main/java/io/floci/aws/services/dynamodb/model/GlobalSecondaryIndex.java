@@ -109,15 +109,6 @@ public class GlobalSecondaryIndex {
     public boolean inBackfill() { return creating() && Boolean.TRUE.equals(backfilling); }
 
     @JsonIgnore
-    public String getPartitionKeyName() {
-        return keySchema.stream()
-                .filter(k -> "HASH".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElseThrow();
-    }
-
-    @JsonIgnore
     public String getSortKeyName() {
         return keySchema.stream()
                 .filter(k -> "RANGE".equals(k.getKeyType()))
