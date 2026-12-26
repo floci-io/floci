@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
@@ -22,6 +23,11 @@ import java.util.Map;
  * calling service principal, under the conditions the guides tell owners to write against the
  * confused deputy problem: {@code aws:SourceArn} and {@code aws:SourceAccount}, the resource whose
  * configuration triggered the call.
+ *
+ * <p>The principal is {@code ServicePrincipals.of(service)}, except where the target is in another
+ * Region than the source and the service's guide gives a Regional service principal for the source's
+ * Region ({@link #principalOf}): AMP's alert manager in af-south-1 publishes to a topic in us-east-1
+ * as {@code af-south-1.aps.amazonaws.com}.
  *
  * <p>The policy comes from the same {@link ResourcePolicyProvider}s the filter reads, picked by the
  * target ARN's service. A target no provider knows has no policy, and a policy that says nothing
@@ -52,8 +58,8 @@ public class ServiceCallAuthorizer {
     /**
      * Decides whether {@code service} may perform {@code action} on {@code resourceArn}.
      *
-     * @param service       the calling service, such as {@code ses}; its principal is
-     *                      {@code ServicePrincipals.of(service)}
+     * @param service       the calling service, such as {@code ses}; its principal is the one
+     *                      {@link #principalOf} gives
      * @param action        the IAM action, such as {@code sns:Publish}
      * @param resourceArn   the target resource
      * @param sourceArn     the resource whose configuration triggered the call, or null
@@ -73,7 +79,7 @@ public class ServiceCallAuthorizer {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
-        String servicePrincipal = ServicePrincipals.of(service);
+        String servicePrincipal = principalOf(service, sourceArn, resourceArn);
         TargetPolicies target = targetPolicies(resourceArn);
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
@@ -85,6 +91,23 @@ public class ServiceCallAuthorizer {
                     servicePrincipal, action, resourceArn, sourceArn);
         }
         return decision;
+    }
+
+    /**
+     * The principal {@code service} calls {@code resourceArn} as for {@code sourceArn}: where the two are in different
+     * Regions, the Regional service principal the service's guide gives for the source's Region, as AMP's for its
+     * opt-in Regions ("To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
+     * af-south-1), you need to use the Regional service principal format", {@code af-south-1.aps.amazonaws.com});
+     * {@code ServicePrincipals.of(service)} otherwise, and wherever either ARN names no Region.
+     */
+    public static String principalOf(String service, String sourceArn, String resourceArn) {
+        String sourceRegion = AwsArnUtils.regionOrDefault(sourceArn, null);
+        String targetRegion = AwsArnUtils.regionOrDefault(resourceArn, null);
+        if (sourceRegion == null || targetRegion == null || sourceRegion.equals(targetRegion)) {
+            return ServicePrincipals.of(service);
+        }
+        return IamAuthorizedActions.regionalServicePrincipal(service, sourceRegion)
+                .orElseGet(() -> ServicePrincipals.of(service));
     }
 
     /**

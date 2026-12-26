@@ -98,6 +98,16 @@ scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_1234</code></
 }</code></pre>"""
 
 
+ALERT_MANAGER = AMP_GUIDE + "AMP-alertmanager-receiver-AMPpermission.html"
+REGIONAL = """<table id="d0e1"><caption>Opt-in Regions and their Regional service principals</caption><thead>
+<tr><th>Region name</th><th>Region</th><th>Regional service principal</th></tr></thead>
+<tr><td tabindex="-1">Africa (Cape Town)</td><td tabindex="-1">af-south-1</td>
+<td tabindex="-1">af-south-1.aps.amazonaws.com</td></tr>
+<tr><td tabindex="-1">Europe (Milan)</td><td tabindex="-1">eu-south-1</td>
+<td tabindex="-1">eu-south-1.aps.amazonaws.com</td></tr></table>
+<table><thead><tr><th>Region</th><th>Endpoint</th></tr></thead><tr><td>us-east-1</td><td>x</td></tr></table>"""
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
@@ -106,6 +116,7 @@ def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
                      'configure-sns-notifications.html"/>'})
+    site[ALERT_MANAGER] += REGIONAL
     return site
 
 
@@ -304,6 +315,60 @@ def test_build_reads_the_procedures_of_every_guide_page_and_their_archived_sourc
                                                                  for field in document["accountFields"]}
     assert not f.stale(document, site)
     assert f.stale(document, {**site, ARCHIVED: SOURCE.replace("AWSACCOUNTID", "OTHER")})
+
+
+def test_reads_each_row_of_a_table_of_regional_service_principals_and_no_other_table():
+    assert f.read_regional_principals(ALERT_MANAGER, REGIONAL) == [
+        {"page": ALERT_MANAGER, "region": "af-south-1", "principal": "af-south-1.aps.amazonaws.com"},
+        {"page": ALERT_MANAGER, "region": "eu-south-1", "principal": "eu-south-1.aps.amazonaws.com"}]
+    site = pages()
+    # Listed in PAGES and in the guide's contents both, the page is read once.
+    site[AMP_GUIDE + "toc-contents.json"] = json.dumps({"contents": [
+        {"href": "prom-msk-integration.html"}, {"href": "AMP-alertmanager-receiver-AMPpermission.html"}]})
+    document = f.build(site.__getitem__)
+    assert [(row["region"], row["principal"]) for row in document["regionalPrincipals"]] == [
+        ("af-south-1", "af-south-1.aps.amazonaws.com"), ("eu-south-1", "eu-south-1.aps.amazonaws.com")]
+    assert not f.stale(document, site)
+    site[ALERT_MANAGER] = site[ALERT_MANAGER].replace("<td tabindex=\"-1\">Europe (Milan)", "<td>Europe")
+    assert not f.stale(document, site)
+    site[ALERT_MANAGER] = site[ALERT_MANAGER].replace("eu-south-1</td>", "eu-central-2</td>").replace(
+        "eu-south-1.aps", "eu-central-2.aps")
+    assert f.stale(document, site)
+
+
+def test_refuses_a_row_whose_principal_does_not_name_its_region():
+    with pytest.raises(ValueError, match="af-south-1"):
+        f.read_regional_principals(ALERT_MANAGER, REGIONAL.replace("af-south-1.aps", "us-east-1.aps"))
+    with pytest.raises(ValueError, match="no host name naming its Region"):
+        f.read_regional_principals(ALERT_MANAGER, REGIONAL.replace("af-south-1.aps.amazonaws.com", "af-south-1 aps"))
+
+
+def test_refuses_a_row_without_a_cell_for_each_column():
+    merged = REGIONAL.replace('<td tabindex="-1">Europe (Milan)</td><td tabindex="-1">eu-south-1</td>',
+                              '<td tabindex="-1" colspan="2">Europe (Milan) eu-south-1</td>')
+    with pytest.raises(ValueError, match="a row of 2 cells"):
+        f.read_regional_principals(ALERT_MANAGER, merged)
+
+
+def test_reads_a_row_of_any_partition_leaving_its_suffix_to_the_generator():
+    china = REGIONAL.replace(">af-south-1<", ">cn-north-1<").replace(
+        "af-south-1.aps.amazonaws.com", "cn-north-1.aps.amazonaws.com.cn")
+    assert f.read_regional_principals(ALERT_MANAGER, china)[0] == {
+        "page": ALERT_MANAGER, "region": "cn-north-1", "principal": "cn-north-1.aps.amazonaws.com.cn"}
+
+
+def test_refuses_pages_giving_no_table_of_regional_service_principals():
+    site = pages()
+    site[ALERT_MANAGER] = site[ALERT_MANAGER].replace(REGIONAL, "")
+    with pytest.raises(ValueError, match="no page read gives a table of Regional service principals"):
+        f.build(site.__getitem__)
+
+
+def test_the_vendored_file_gives_amps_regional_service_principals_for_its_opt_in_regions():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    amp = {(row["region"], row["principal"]) for row in vendored["regionalPrincipals"] if row["page"] == ALERT_MANAGER}
+    assert ("af-south-1", "af-south-1.aps.amazonaws.com") in amp
+    assert all(principal == region + ".aps.amazonaws.com" for region, principal in amp)
 
 
 KEY_PAGE = GUIDE + "receiving-email-action-s3.html"

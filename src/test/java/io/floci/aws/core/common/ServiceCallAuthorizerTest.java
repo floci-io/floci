@@ -228,4 +228,52 @@ class ServiceCallAuthorizerTest {
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
     }
+
+    // The AMP user guide's alert manager page: "To use an SNS topic from a non-opt-in Region (such as us-east-1) with
+    // an opt-in Region (such as af-south-1), you need to use the Regional service principal format."
+    private static final String CAPE_TOWN_WORKSPACE = "arn:aws:aps:af-south-1:" + OWNER + ":workspace/ws-cape-town";
+    private static final String VIRGINIA_WORKSPACE = "arn:aws:aps:us-east-1:" + OWNER + ":workspace/ws-virginia";
+    private static final String CAPE_TOWN_TOPIC = "arn:aws:sns:af-south-1:" + OWNER + ":alerts";
+
+    private void alertManagerTopicPolicy(String principal) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                  "Action":["sns:Publish","sns:GetTopicAttributes"],"Resource":"arn:aws:sns:*:%s:*",
+                  "Condition":{"StringEquals":{"AWS:SourceAccount":"%s"}}}]}""".formatted(principal, OWNER, OWNER);
+        providers.add((scope, arn) -> arn.startsWith("arn:aws:sns:")
+                ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
+    }
+
+    private Decision alertManagerPublish(String workspace, String topic) {
+        return authorizer.authorize("aps", "sns:Publish", topic, workspace, OWNER);
+    }
+
+    @Test
+    void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsItsRegionalPrincipal() {
+        alertManagerTopicPolicy("af-south-1.aps.amazonaws.com");
+
+        assertEquals(Decision.ALLOW, alertManagerPublish(CAPE_TOWN_WORKSPACE, TOPIC));
+        assertEquals(Decision.DENY, alertManagerPublish(VIRGINIA_WORKSPACE, TOPIC));
+        assertEquals(Decision.DENY, alertManagerPublish(CAPE_TOWN_WORKSPACE, CAPE_TOWN_TOPIC));
+    }
+
+    @Test
+    void aTopicPolicyAllowingTheGlobalPrincipalAdmitsAWorkspaceInItsOwnRegionOrANonOptInOne() {
+        alertManagerTopicPolicy("aps.amazonaws.com");
+
+        assertEquals(Decision.ALLOW, alertManagerPublish(CAPE_TOWN_WORKSPACE, CAPE_TOWN_TOPIC));
+        assertEquals(Decision.ALLOW, alertManagerPublish(VIRGINIA_WORKSPACE, TOPIC));
+        assertEquals(Decision.ALLOW, alertManagerPublish(VIRGINIA_WORKSPACE, CAPE_TOWN_TOPIC));
+        assertEquals(Decision.DENY, alertManagerPublish(CAPE_TOWN_WORKSPACE, TOPIC));
+    }
+
+    @Test
+    void aServiceTheGuidesGiveNoRegionalPrincipalOrACallNamingNoRegionKeepsTheGlobalPrincipal() {
+        assertEquals("af-south-1.aps.amazonaws.com",
+                ServiceCallAuthorizer.principalOf("aps", CAPE_TOWN_WORKSPACE, TOPIC));
+        assertEquals("ses.amazonaws.com", ServiceCallAuthorizer.principalOf("ses",
+                "arn:aws:ses:af-south-1:" + OWNER + ":configuration-set/my-set", TOPIC));
+        assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", CAPE_TOWN_WORKSPACE, LOG_KEY));
+        assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", null, TOPIC));
+    }
 }

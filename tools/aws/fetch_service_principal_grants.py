@@ -89,6 +89,18 @@ ARN of the default KMS key would be arn:aws:kms:us-east-1:123456789012:alias/aws
 (https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html). Each value a page spells in the account
 field of an ARN that is no account ID is copied, once a page, with the first ARN spelling it (`accountFields`).
 
+A guide gives the principal a service calls as from an opt-in Region in a table of the Regions, as AMP's page on its
+alert manager's SNS topic does:
+
+    The following table lists the opt-in Regions and their corresponding Regional service principals:
+    Region name            Region        Regional service principal
+    Africa (Cape Town)     af-south-1    af-south-1.aps.amazonaws.com
+    ...
+
+    https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html
+
+Each row of every such table on a page read is copied with its Region and principal (`regionalPrincipals`).
+
 Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
@@ -128,7 +140,8 @@ TOPIC_KEYS_SECTION = "compatibility-with-aws-services"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
-FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields")
+FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields",
+          "regionalPrincipals")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
@@ -136,6 +149,14 @@ REPLACEABLE_RE = re.compile(r'<code class="replaceable">[^<]*</code>')
 CANONICAL_RE = re.compile(r'<link rel="canonical" href="(?P<url>[^"]+)"')
 SECTION_RE = re.compile(r'<h(?P<level>[1-6]) id="(?P<id>[^"]+)"')
 ROW_RE = re.compile(r"<tr>(?P<row>.*?)</tr>", re.S)
+TABLE_RE = re.compile(r"<table\b[^>]*>(?P<table>.*?)</table>", re.S)
+HEADER_CELL_RE = re.compile(r"<th[^>]*>(?P<cell>.*?)</th>", re.S)
+REGION_COLUMN = "Region"
+REGIONAL_PRINCIPAL_COLUMN = "Regional service principal"
+REGION_ID_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
+# A Regional service principal of any partition: its DNS suffix is the Region's partition's, which the generator checks
+# against partitions.json.
+REGIONAL_PRINCIPAL_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
 CELL_RE = re.compile(r"<td[^>]*>(?P<cell>.*?)</td>", re.S)
 LINK_RE = re.compile(r'<a href="(?P<url>[^"]+)"')
 TAG_RE = re.compile(r"<[^>]+>")
@@ -393,6 +414,37 @@ def read_account_fields(url: str, page: str) -> list[dict]:
     return [{"page": url, "value": value, "arn": arn} for value, arn in found.items()]
 
 
+def read_regional_principals(url: str, page: str) -> list[dict]:
+    """Each row of each table of the page with a Region column and a Regional service principal column, with the Region
+    and the principal as the row gives them, as AMP's alert manager page lists for its opt-in Regions:
+
+        Region name            Region        Regional service principal
+        Africa (Cape Town)     af-south-1    af-south-1.aps.amazonaws.com
+
+    A row with cells but not one per column, or whose principal is no host name naming its Region, fails the fetch: the
+    table's layout changed. The principal's DNS suffix is left to the generator, which knows each Region's partition."""
+    found = []
+    for table in TABLE_RE.finditer(page):
+        headers = [_text(cell).strip() for cell in HEADER_CELL_RE.findall(table.group("table"))]
+        if REGION_COLUMN not in headers or REGIONAL_PRINCIPAL_COLUMN not in headers:
+            continue
+        region_at, principal_at = headers.index(REGION_COLUMN), headers.index(REGIONAL_PRINCIPAL_COLUMN)
+        for row in ROW_RE.finditer(table.group("table")):
+            cells = [_text(cell).strip() for cell in CELL_RE.findall(row.group("row"))]
+            if not cells:
+                continue
+            if len(cells) != len(headers):
+                raise ValueError(f"{url} gives a row of {len(cells)} cells in a table of Regional service principals "
+                                 f"with {len(headers)} columns: the table's layout changed")
+            region, principal = cells[region_at], cells[principal_at]
+            if not REGION_ID_RE.match(region) or not REGIONAL_PRINCIPAL_RE.match(principal) \
+                    or region not in principal.split("."):
+                raise ValueError(f"{url} gives {principal!r} as the Regional service principal of {region!r}, no "
+                                 f"host name naming its Region: the table's layout changed")
+            found.append({"page": url, "region": region, "principal": principal})
+    return found
+
+
 def guide_urls(fetch) -> list[str]:
     """Every page the table of contents of each guide of `GUIDES` lists."""
     from fetch_sns_source_keys import guide_pages
@@ -424,7 +476,8 @@ def build(fetch) -> dict:
                     "operation and its conditions, one a step announces but no longer shows read from the page's "
                     "archived source; and each value "
                     "a page spells in the account field of an ARN that is no account ID, with the first ARN "
-                    "spelling it.",
+                    "spelling it; and each row of a page's table of Regional service principals, with its Region and "
+                    "principal.",
         },
         "grants": grants,
         "rolePolicies": [policy for url in urls for policy in read_role_policies(url, fetch(url))],
@@ -433,7 +486,18 @@ def build(fetch) -> dict:
         "operationGrants": [grant for url in urls if any(url.startswith(guide) for guide in GUIDES)
                             for grant in read_operation_grants(url, fetch(url), fetch)],
         "accountFields": [field for url in urls for field in read_account_fields(url, fetch(url))],
+        "regionalPrincipals": regional_principals(urls, fetch),
     }
+
+
+def regional_principals(urls: list[str], fetch) -> list[dict]:
+    """The rows of every table of Regional service principals on the pages read, a page both listed and found in a
+    guide's contents read once; none at all fails the fetch, as AMP's alert manager page gives one."""
+    found = [row for url in dict.fromkeys(urls) for row in read_regional_principals(url, fetch(url))]
+    if not found:
+        raise ValueError("no page read gives a table of Regional service principals: AMP's alert manager page's "
+                         "layout changed")
+    return found
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
