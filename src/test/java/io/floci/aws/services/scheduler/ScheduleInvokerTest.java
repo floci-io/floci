@@ -8,7 +8,6 @@ import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.SdkActionCaller;
-import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.batch.BatchTagHandler;
@@ -43,6 +42,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RoleAccessMocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -1415,14 +1415,7 @@ class ScheduleInvokerTest {
                 .map(check -> roleAccess.refusal(call.getArgument(0), check.action(), check.resource(),
                         call.getArgument(4), check.context(), call.<JsonNode>getArgument(2)))
                 .flatMap(Optional::stream).findFirst());
-        when(roleAccess.requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(), anyString(),
-                any())).thenAnswer(call -> {
-                    RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
-                    return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
-                                    call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
-                            .map(check -> decision.refusal(check, check.context()))
-                            .flatMap(Optional::stream).findFirst();
-                });
+        RoleAccessMocks.decideRequestChecks(roleAccess, Map::of);
         return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class));
     }
 

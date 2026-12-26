@@ -1008,6 +1008,60 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(51)
+    void getScheduleFillsTheMembersARequestLeftOut() {
+        String request = """
+                {
+                    "ScheduleExpression": "rate(10 minutes)",
+                    "FlexibleTimeWindow": {"Mode": "OFF"},
+                    "Target": {
+                        "Arn": "arn:aws:sqs:us-east-1:000000000000:defaults-queue",
+                        "RoleArn": "arn:aws:iam::000000000000:role/r"%s
+                    }
+                }
+                """;
+        try {
+            given()
+                .contentType("application/json")
+                .body(request.formatted(", \"RetryPolicy\": {\"MaximumRetryAttempts\": 0}"))
+            .when()
+                .post("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200)
+                .body("ScheduleExpressionTimezone", equalTo("UTC"))
+                .body("ActionAfterCompletion", equalTo("NONE"))
+                .body("Target.RetryPolicy.MaximumEventAgeInSeconds", equalTo(86400))
+                .body("Target.RetryPolicy.MaximumRetryAttempts", equalTo(0));
+
+            given()
+                .contentType("application/json")
+                .body(request.formatted(""))
+            .when()
+                .put("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200)
+                .body("Target.RetryPolicy.MaximumEventAgeInSeconds", equalTo(86400))
+                .body("Target.RetryPolicy.MaximumRetryAttempts", equalTo(185));
+        } finally {
+            given()
+            .when()
+                .delete("/schedules/defaults-schedule");
+        }
+    }
+
+    @Test
     @Order(31)
     void createScheduleWithStartAndEndDate() {
         given()

@@ -43,6 +43,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * AWS EventBridge Scheduler REST endpoints.
@@ -248,9 +249,7 @@ public class SchedulerController {
         r.put("GroupName", s.getGroupName());
         r.put("State", s.getState());
         r.put("ScheduleExpression", s.getScheduleExpression());
-        if (s.getScheduleExpressionTimezone() != null) {
-            r.put("ScheduleExpressionTimezone", s.getScheduleExpressionTimezone());
-        }
+        r.put("ScheduleExpressionTimezone", Objects.requireNonNullElse(s.getScheduleExpressionTimezone(), "UTC"));
         if (s.getFlexibleTimeWindow() != null) {
             Map<String, Object> ftw = new HashMap<>();
             ftw.put("Mode", s.getFlexibleTimeWindow().getMode());
@@ -266,18 +265,10 @@ public class SchedulerController {
             if (s.getTarget().getInput() != null) {
                 t.put("Input", s.getTarget().getInput());
             }
-            if (s.getTarget().getRetryPolicy() != null) {
-                Map<String, Object> rp = new HashMap<>();
-                if (s.getTarget().getRetryPolicy().getMaximumEventAgeInSeconds() != null) {
-                    rp.put("MaximumEventAgeInSeconds", s.getTarget().getRetryPolicy().getMaximumEventAgeInSeconds());
-                }
-                if (s.getTarget().getRetryPolicy().getMaximumRetryAttempts() != null) {
-                    rp.put("MaximumRetryAttempts", s.getTarget().getRetryPolicy().getMaximumRetryAttempts());
-                }
-                if (!rp.isEmpty()) {
-                    t.put("RetryPolicy", rp);
-                }
-            }
+            Map<String, Object> rp = new HashMap<>();
+            rp.put("MaximumEventAgeInSeconds", ScheduleDispatcher.maximumEventAgeSeconds(s));
+            rp.put("MaximumRetryAttempts", ScheduleDispatcher.maximumRetryAttempts(s));
+            t.put("RetryPolicy", rp);
             if (s.getTarget().getDeadLetterConfig() != null) {
                 Map<String, Object> dlc = new HashMap<>();
                 dlc.put("Arn", s.getTarget().getDeadLetterConfig().getArn());
@@ -313,9 +304,7 @@ public class SchedulerController {
         if (s.getDescription() != null) {
             r.put("Description", s.getDescription());
         }
-        if (s.getActionAfterCompletion() != null) {
-            r.put("ActionAfterCompletion", s.getActionAfterCompletion());
-        }
+        r.put("ActionAfterCompletion", Objects.requireNonNullElse(s.getActionAfterCompletion(), "NONE"));
         if (s.getStartDate() != null) {
             r.put("StartDate", toEpochDouble(s.getStartDate()));
         }

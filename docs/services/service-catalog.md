@@ -89,6 +89,7 @@ earlier version, which is still removed so that it cannot block
 | `DescribeProvisionedProductPlan` | Return a provisioned product plan's identity fields; no `Status` or `ResourceChanges` is reported. |
 | `DescribeProvisioningParameters` | Return the provisioning parameters recorded on the product at creation; the response is empty if none were supplied. |
 | `DescribeRecord` | Look up a persisted record by id, including `ProvisionProduct` records; `ExecuteProvisionedProductPlan` returns an ID that is not persisted. |
+| `DescribeServiceAction` | Return a service action's summary and definition. |
 | `DescribeServiceActionExecutionParameters` | Return a service action's execution parameters; always an empty list. |
 | `DisableAWSOrganizationsAccess` | Accept the disable request without persisting any state. |
 | `DisassociateBudgetFromResource` | Remove a budget-name association from a resource. |

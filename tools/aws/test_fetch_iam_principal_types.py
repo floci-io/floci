@@ -24,7 +24,10 @@ USER = ('<pre class="programlisting"><code class="json">"Principal": { "AWS": "a
         '</code></pre>'
         '<p>If your Principal element in a role trust policy contains an ARN that points to a specific IAM user, then '
         'IAM transforms the ARN to the user\'s unique principal ID when you save the policy.</p>')
-PRINCIPAL = ROLE + USER
+GROUP = ('<p>You can specify any of the following principals in a policy:</p><ul><li><p>IAM users</p></li></ul>'
+         '<p>You cannot identify a user group as a principal in a policy (such as a resource-based policy) because '
+         'groups relate to permissions, not authentication, and principals are authenticated IAM entities.</p>')
+PRINCIPAL = GROUP + ROLE + USER
 
 
 def page(served: str = PAGE, principal: str = PRINCIPAL):
@@ -61,10 +64,27 @@ def test_each_principal_iam_resolves_on_save_is_read_with_the_form_given_before_
 
 @pytest.mark.parametrize("principal, message", [
     (PRINCIPAL.replace("when you save the policy", "when you store the policy"), "says of no principal"),
-    (ROLE_NOTE + USER, "with no principal given before it"),
+    (GROUP + ROLE_NOTE + USER, "with no principal given before it"),
     (PRINCIPAL + ROLE, "an entity twice"),
 ])
 def test_a_principal_page_saying_it_otherwise_or_without_a_form_is_refused(principal, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(principal=principal))
+
+
+def test_each_entity_a_policy_cannot_name_as_a_principal_is_read_with_its_sentence():
+    assert f.build(page())["neverPrincipals"] == [
+        {"entity": "group",
+         "sentence": "You cannot identify a user group as a principal in a policy (such as a resource-based policy) "
+                     "because groups relate to permissions, not authentication, and principals are authenticated IAM "
+                     "entities."}]
+
+
+@pytest.mark.parametrize("principal, message", [
+    (ROLE + USER, "says of no entity that a policy cannot name it"),
+    (PRINCIPAL + GROUP, "says twice that a policy cannot name an entity"),
+])
+def test_a_principal_page_saying_of_no_entity_or_twice_that_it_is_never_a_principal_is_refused(principal, message):
     with pytest.raises(ValueError, match=message):
         f.build(page(principal=principal))
 
@@ -74,4 +94,5 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     pages = {f.PAGE: PAGE, f.PRINCIPAL_PAGE: PRINCIPAL}
     assert not f.stale(vendored, pages)
     assert f.stale(vendored, {**pages, f.PAGE: PAGE.replace('"CanonicalUser"', '"CanonicalUser" | "Other"')})
-    assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: ROLE})
+    assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: GROUP + ROLE})
+    assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: GROUP.replace("user group", "user role") + ROLE + USER})

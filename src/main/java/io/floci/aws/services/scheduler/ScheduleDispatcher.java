@@ -373,14 +373,14 @@ public class ScheduleDispatcher implements Resettable {
         return now.isAfter(occurrence.scheduledAt().plusSeconds(maximumEventAgeSeconds(schedule)));
     }
 
-    private static int maximumEventAgeSeconds(Schedule schedule) {
+    static int maximumEventAgeSeconds(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumEventAgeInSeconds() != null
                 ? retryPolicy.getMaximumEventAgeInSeconds()
                 : DEFAULT_MAXIMUM_EVENT_AGE_SECONDS;
     }
 
-    private static int maximumRetryAttempts(Schedule schedule) {
+    static int maximumRetryAttempts(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumRetryAttempts() != null
                 ? retryPolicy.getMaximumRetryAttempts()

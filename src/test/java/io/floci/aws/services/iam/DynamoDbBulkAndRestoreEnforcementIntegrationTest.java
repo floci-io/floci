@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.dynamodb.model.BulkOperationStatus;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.dynamodb.model.SSEType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.Tag;
 
@@ -28,6 +29,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.throughDynamoDb;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -195,6 +197,56 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
                 cleanup.register(() -> deleteTable(target));
                 assertEquals(target, restoring.restoreTableFromBackup(r -> r.backupArn(backup)
                         .targetTableName(target)).tableDescription().tableName());
+            }
+        }
+    }
+
+    @Test
+    void aRestoreFromABackupOntoACustomerManagedKeyNeedsDescribeKeyAndCreateGrantOnTheKeyThroughDynamoDb() {
+        String table = tableName();
+        String target = table + "-restored";
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        try (DynamoDbClient admin = admin(baseUri)) {
+            String backup = createWithBackup(admin, table);
+            String restore = restoreFrom(backup, target) + "," + allow(READ_AND_WRITE, tableArn(target));
+            User describing = userWith(restore + "," + throughDynamoDb(key, "kms:DescribeKey"));
+            try (DynamoDbClient restoring = describing.client()) {
+                assertDenied(describing, "kms:CreateGrant", key, () -> restoring.restoreTableFromBackup(r -> r
+                        .backupArn(backup).targetTableName(target)
+                        .sseSpecificationOverride(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key))));
+            }
+            User user = userWith(restore + "," + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+            try (DynamoDbClient restoring = user.client()) {
+                cleanup.register(() -> deleteTable(target));
+                assertEquals(key, restoring.restoreTableFromBackup(r -> r.backupArn(backup).targetTableName(target)
+                        .sseSpecificationOverride(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key)))
+                        .tableDescription().sseDescription().kmsMasterKeyArn());
+            }
+        }
+    }
+
+    @Test
+    void aPointInTimeRestoreOntoACustomerManagedKeyNeedsDescribeKeyAndCreateGrantOnTheKeyThroughDynamoDb() {
+        String source = tableName();
+        String target = source + "-restored";
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        try (DynamoDbClient admin = admin(baseUri)) {
+            createWithPointInTimeRecovery(admin, source);
+            String restore = allow(List.of("dynamodb:RestoreTableToPointInTime"), tableArn(source)) + ","
+                    + allow(READ_AND_WRITE, tableArn(target));
+            User user = userWith(restore);
+            try (DynamoDbClient restoring = user.client()) {
+                assertDenied(user, "kms:DescribeKey", key, () -> restoring.restoreTableToPointInTime(r -> r
+                        .sourceTableName(source).targetTableName(target).useLatestRestorableTime(true)
+                        .sseSpecificationOverride(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key))));
+            }
+            User allowed = userWith(restore + "," + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+            try (DynamoDbClient restoring = allowed.client()) {
+                cleanup.register(() -> deleteTable(target));
+                assertEquals(key, restoring.restoreTableToPointInTime(r -> r.sourceTableName(source)
+                        .targetTableName(target).useLatestRestorableTime(true)
+                        .sseSpecificationOverride(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key)))
+                        .tableDescription().sseDescription().kmsMasterKeyArn());
             }
         }
     }

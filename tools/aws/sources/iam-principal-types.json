@@ -5,8 +5,8 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
     ],
     "fetcher": "tools/aws/fetch_iam_principal_types.py",
-    "retrieved": "2026-12-25",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map; and each principal whose ARN its page on the Principal element says IAM resolves when the policy is saved, with the form it gives the principal in."
+    "retrieved": "2026-12-26",
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map; and each principal whose ARN its page on the Principal element says IAM resolves when the policy is saved, with the form it gives the principal in; and each entity that page says a policy cannot name as a principal."
   },
   "principalTypes": {
     "types": [
@@ -27,6 +27,12 @@
       "entity": "user",
       "principal": "arn:aws:iam::AWS-account-ID:user/user-name",
       "sentence": "If your Principal element in a role trust policy contains an ARN that points to a specific IAM user, then IAM transforms the ARN to the user's unique principal ID when you save the policy."
+    }
+  ],
+  "neverPrincipals": [
+    {
+      "entity": "group",
+      "sentence": "You cannot identify a user group as a principal in a policy (such as a resource-based policy) because groups relate to permissions, not authentication, and principals are authenticated IAM entities."
     }
   ]
 }

@@ -14,14 +14,17 @@ FORMATS = {"role": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]
            "group": ["arn:${Partition}:iam::${Account}:group/${GroupNameWithPath}"]}
 RESOLVED = [{"entity": "role", "principal": "arn:aws:iam::AWS-account-ID:role/role-name", "sentence": "..."},
             {"entity": "user", "principal": "arn:aws:iam::AWS-account-ID:user/user-name", "sentence": "..."}]
+NEVER = [{"entity": "group", "sentence": "..."}]
 
 
-def source(types: list[str] | None = None, resolved: list[dict] | None = None) -> dict:
+def source(types: list[str] | None = None, resolved: list[dict] | None = None,
+           never: list[dict] | None = None) -> dict:
     return {
         "_source": {"pages": ["https://docs.aws.amazon.com/page.html"]},
         "principalTypes": {"types": ["AWS", "Federated", "Service", "CanonicalUser"] if types is None else types,
                            "rule": "<principal_map_entry> = (...) :"},
         "resolvedOnSave": RESOLVED if resolved is None else resolved,
+        "neverPrincipals": NEVER if never is None else never,
     }
 
 
@@ -39,6 +42,19 @@ def test_a_source_naming_no_type_or_one_twice_is_refused(types, message):
 
 def test_each_principal_resolved_on_save_is_the_iam_type_its_form_fits():
     assert r.build(source(), "generator", FORMATS)["resolvedOnSave"] == ["role", "user"]
+
+
+def test_each_entity_never_a_principal_is_the_iam_type_it_is_named():
+    assert r.build(source(), "generator", FORMATS)["neverPrincipals"] == ["group"]
+
+
+@pytest.mark.parametrize("never, message", [
+    ([{"entity": "gruop", "sentence": "..."}], "IAM gives no ARN format"),
+    ([], "names no entity a policy cannot name"),
+])
+def test_an_entity_never_a_principal_iam_has_no_type_of_or_none_is_refused(never, message):
+    with pytest.raises(ValueError, match=message):
+        r.build(source(never=never), "generator", FORMATS)
 
 
 @pytest.mark.parametrize("resolved, message", [

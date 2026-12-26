@@ -210,6 +210,10 @@ class SchedulerTest {
         assertThat(resp.scheduleExpression()).isEqualTo("rate(1 hour)");
         assertThat(resp.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
         assertThat(resp.target().arn()).contains("function:my-func");
+        assertThat(resp.scheduleExpressionTimezone()).isEqualTo("UTC");
+        assertThat(resp.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.NONE);
+        assertThat(resp.target().retryPolicy().maximumEventAgeInSeconds()).isEqualTo(86400);
+        assertThat(resp.target().retryPolicy().maximumRetryAttempts()).isEqualTo(185);
         assertThat(resp.creationDate()).isNotNull();
         assertThat(resp.lastModificationDate()).isNotNull();
     }

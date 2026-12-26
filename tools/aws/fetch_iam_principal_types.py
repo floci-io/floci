@@ -23,10 +23,19 @@ guide's page on the Principal element says for each, beside the form it gives th
     https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html
 
 Each such sentence is copied with the entity it names and the form the page last gives before it. A page giving none,
-an entity twice or a sentence with no form before it is refused. A principal that does not exist has no unique id to
-be resolved to, which is why S3 refuses a bucket policy naming a role that does not exist ("Invalid principal in
-policy", recorded on AWS). Nothing in the output is written by hand. regen_iam_principal_types.py generates the file
-the policy checks read from it.
+an entity twice or a sentence with no form before it is refused.
+
+It also copies each entity the same page says a policy cannot name as a principal (`neverPrincipals`):
+
+    You cannot identify a user group as a principal in a policy (such as a resource-based policy) because groups relate
+    to permissions, not authentication, and principals are authenticated IAM entities.
+
+with the sentence saying so. A page saying so of none, or of an entity twice, is refused. S3 refuses a bucket policy
+naming a group ("Invalid principal in policy", as AWS's evaluation suite's check
+bucket-policy-group-principal-rejected-while-group-policy-grants-member asserts). A principal that does not exist has
+no unique id to be resolved to, which is why S3 refuses a bucket policy naming a role that does not exist ("Invalid
+principal in policy", recorded on AWS). Nothing in the output is written by hand. regen_iam_principal_types.py
+generates the file the policy checks read from it.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_iam_principal_types.py           # rewrite the vendored file
@@ -48,7 +57,7 @@ PRINCIPAL_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_pol
 PAGES = (PAGE, PRINCIPAL_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-principal-types.json"
-FIELDS = ("principalTypes", "resolvedOnSave")
+FIELDS = ("principalTypes", "resolvedOnSave", "neverPrincipals")
 
 RULE_RE = re.compile(r'<principal_map_entry> = \((?P<types>"\w+"(?: \| "\w+")*)\) :')
 TYPE_RE = re.compile(r'"(\w+)"')
@@ -57,6 +66,9 @@ TYPE_RE = re.compile(r'"(\w+)"')
 RESOLVED_RE = re.compile(r"If your Principal element in a role trust policy contains an ARN that points to a "
                          r"specific IAM (?P<entity>\w+), then (?:that ARN|IAM) transforms (?:the ARN )?to the "
                          r"(?P=entity)'s unique principal ID when you save the policy\.")
+# The user guide's note that a policy cannot name an IAM entity as a principal, for the entity it names.
+NEVER_RE = re.compile(r"You cannot identify a user (?P<entity>\w+) as a principal in a policy \([^)]*\) because "
+                      r"[^.]*\.")
 # A principal the page gives as one ARN of the AWS principal type.
 PRINCIPAL_FORM_RE = re.compile(r'"Principal": \{ "AWS": "(?P<arn>arn:[^"\s]+)" \}')
 
@@ -87,13 +99,27 @@ def resolved_on_save(page: str) -> list[dict]:
     return resolved
 
 
+def never_principals(page: str) -> list[dict]:
+    """Each entity the page says a policy cannot name as a principal, with the sentence it says so in."""
+    never = [{"entity": sentence.group("entity"), "sentence": sentence.group(0)}
+             for sentence in NEVER_RE.finditer(text(page))]
+    if not never:
+        raise ValueError(f"{PRINCIPAL_PAGE} says of no entity that a policy cannot name it as a principal: its wording "
+                         "changed")
+    entities = [entry["entity"] for entry in never]
+    if len(set(entities)) != len(entities):
+        raise ValueError(f"{PRINCIPAL_PAGE} says twice that a policy cannot name an entity: {entities}")
+    return never
+
+
 def build(fetch) -> dict:
     found = list(RULE_RE.finditer(text(fetch(PAGE))))
     if len(found) != 1:
         raise ValueError(f"{PAGE} gives the rule for a principal map entry {len(found)} times, not once: "
                          "its wording changed")
     rule = found[0]
-    resolved = resolved_on_save(fetch(PRINCIPAL_PAGE))
+    principal_page = fetch(PRINCIPAL_PAGE)
+    resolved = resolved_on_save(principal_page)
     return {
         "_source": {
             "pages": list(PAGES),
@@ -102,10 +128,12 @@ def build(fetch) -> dict:
             "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User "
                     "Guide's policy grammar gives them, with its rule for an entry of a principal map; and each "
                     "principal whose ARN its page on the Principal element says IAM resolves when the policy is "
-                    "saved, with the form it gives the principal in.",
+                    "saved, with the form it gives the principal in; and each entity that page says a policy cannot "
+                    "name as a principal.",
         },
         "principalTypes": {"types": TYPE_RE.findall(rule.group("types")), "rule": rule.group(0)},
         "resolvedOnSave": resolved,
+        "neverPrincipals": never_principals(principal_page),
     }
 
 
@@ -130,7 +158,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
                                 "the IAM User Guide's policy grammar and its page on the Principal element",
                                 "iam-principal-types-sync",
                                 lambda built: f"{len(built['principalTypes']['types'])} principal types, "
-                                              f"{len(built['resolvedOnSave'])} resolved when a policy is saved")
+                                              f"{len(built['resolvedOnSave'])} resolved when a policy is saved, "
+                                              f"{len(built['neverPrincipals'])} never a principal")
 
 
 if __name__ == "__main__":

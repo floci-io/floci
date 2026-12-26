@@ -719,6 +719,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resolvedOperation.operation(), credentialScope, actedOn, region, accountId, akid)) {
             return;
         }
+        if (abortIfNamedUseDenied(ctx, caller, principal, callerArns.orElse(null), action,
+                resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
+            return;
+        }
         if (abortIfLaunchDenied(ctx, caller, principal, callerArns.orElse(null), action,
                 resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
             return;
@@ -1386,6 +1390,51 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         credentialScope, region, accountId, akid)) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request naming, in a member of its own ({@link IamAuthorizedActions.Forwarded#named}), a resource its service
+     * then asks another service to act on as the caller also needs that action on that resource: a DynamoDB table
+     * created, updated, restored or imported under a KMS key its {@code SSESpecification} names needs
+     * {@code kms:DescribeKey} and {@code kms:CreateGrant} on the key, through DynamoDB, as the DynamoDB developer guide
+     * says, with the keys the request the table gives carries ({@link IamAuthorizedActions.Forwarded#requestSentBy}):
+     * the grant's principals, operations and constraint type. A key is decided by its own policy as well, so the AWS
+     * managed key, whose policy lets the account's principals make both through DynamoDB, needs nothing of the
+     * caller's own. A name the action's service holds nothing under is the operation's own to refuse, so nothing is
+     * checked; one it holds but no longer acts on (a disabled key) is refused, as that service refuses it. Returns true
+     * when the request was aborted.
+     */
+    private boolean abortIfNamedUseDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                          CallerArns callerArns, String action, String operation,
+                                          String credentialScope, String region, String accountId, String akid) {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded(operation).stream()
+                .filter(use -> use.named() != null).toList();
+        JsonNode body = uses.isEmpty() ? null : PassedRoles.jsonBody(ctx);
+        if (body == null) {
+            return false;
+        }
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            StoredResourceArns service = forwardedService(use);
+            String named = JsonNodes.asText(body.at("/" + use.named().replace('.', '/')), null);
+            if (service == null || named == null || named.isBlank()) {
+                continue;
+            }
+            String account = AwsArnUtils.isArn(named) ? AwsArnUtils.parse(named).accountId() : accountId;
+            Optional<String> target = service.findInAccount(use.type(), List.of(named), account, region);
+            if (target.isEmpty()) {
+                continue;
+            }
+            boolean usable = service.usable(target.get());
+            JsonNode sent = use.requestSentBy(ServicePrincipals.of(use.endpoint() + "." + region), null);
+            Map<String, List<String>> context = !usable ? Map.of() : new HashMap<>(conditionContextResolver
+                    .forwardedConditions(use, target.get(), region, requestPartition(), accountId, sent));
+            if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, new RequestResources.Forwarded(
+                    use.action(), target.get(), use.viaService(), use.endpoint(), usable), context, action,
+                    credentialScope, region, accountId, akid)) {
+                return true;
             }
         }
         return false;

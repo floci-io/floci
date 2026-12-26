@@ -801,6 +801,20 @@ class IamAuthorizedActionsTest {
 
     /** The principal AMP calls another Region as from af-south-1, as its alert manager page's table lists it. */
     @Test
+    void theFileGivesTheRequestsAmpMakesToKmsAsItselfWithTheWorkspacesArnAsItsEncryptionContext() {
+        String workspace = "arn:aws:aps:eu-west-1:111122223333:workspace/ws-1";
+        List<IamAuthorizedActions.ServiceKeyUse> uses = IamAuthorizedActions.serviceKeyUses("aps");
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                uses.stream().map(IamAuthorizedActions.ServiceKeyUse::action).toList());
+        for (IamAuthorizedActions.ServiceKeyUse use : uses) {
+            assertEquals("key", use.type());
+            assertEquals("workspace", use.of());
+            assertEquals(workspace, use.requestFor(workspace).path("EncryptionContext").path("aws:aps:arn").asString());
+        }
+        assertEquals(List.of(), IamAuthorizedActions.serviceKeyUses("ses"));
+    }
+
+    @Test
     void theFileGivesTheRegionalServicePrincipalAGuidesTableListsForAnOptInRegion() {
         assertEquals(Optional.of("af-south-1.aps.amazonaws.com"),
                 IamAuthorizedActions.regionalServicePrincipal("aps", "af-south-1"));
@@ -1313,6 +1327,44 @@ class IamAuthorizedActionsTest {
         assertEquals("airflow.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
     }
 
+    /**
+     * A table selecting a customer managed key has DynamoDB make, as the caller, DescribeKey and then the CreateGrant
+     * the DynamoDB developer guide's event gives, each read from the member of the operation's own request naming the
+     * key: the grant for DynamoDB in the Region, constrained to the table's encryption context, whose pairs the table
+     * writes as the variables of the table's ARN.
+     */
+    @Test
+    void aTableSelectingACustomerManagedKeyHasDynamoDbMakeTheGuidesKmsRequestsAsTheCaller() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("dynamodb:CreateTable");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("SSESpecification.KMSMasterKeyId", use.named());
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals("dynamodb", use.endpoint());
+        }
+        assertEquals("TableCreationParameters.SSESpecification.KMSMasterKeyId",
+                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(0).named());
+        assertEquals("SSESpecificationOverride.KMSMasterKeyId",
+                IamAuthorizedActions.forwarded("dynamodb:RestoreTableFromBackup").get(0).named());
+
+        JsonNode subset = uses.get(1).request().path("Constraints").path("EncryptionContextSubset");
+        assertEquals("${TableName}", subset.path("aws:dynamodb:tableName").asString());
+        assertEquals("${Account}", subset.path("aws:dynamodb:subscriberId").asString());
+
+        JsonNode sent = uses.get(1).requestSentBy("dynamodb.eu-west-1.amazonaws.com", null);
+
+        assertEquals("dynamodb.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
+        assertEquals("dynamodb.eu-west-1.amazonaws.com", sent.path("RetiringPrincipal").asString());
+        assertEquals(List.of("DescribeKey", "GenerateDataKey", "Decrypt", "Encrypt", "ReEncryptFrom", "ReEncryptTo",
+                "RetireGrant"), sent.path("Operations").valueStream().map(JsonNode::asString).toList());
+        // Sent with no request of its own, a variable the principal does not fill is left empty.
+        assertEquals("", sent.path("Constraints").path("EncryptionContextSubset").path("aws:dynamodb:tableName")
+                .asString());
+        assertNull(IamAuthorizedActions.forwarded("aps:CreateWorkspace").get(0).named());
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("dynamodb:DescribeTable"));
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({
@@ -1734,6 +1786,11 @@ class IamAuthorizedActionsTest {
                 {"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka-cluster"}]}""".formatted(
             "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}");
 
+    /** A request a service makes to AWS KMS as itself, for a fixture that has to carry one. */
+    private static final String SERVICE_KEY_USES = """
+            "serviceKeyUses": {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace",
+                "request": {"EncryptionContext": {"aws:aps:arn": "${Arn}"}}}]}""";
+
     /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
     private static final String REGIONAL_PRINCIPALS = """
             "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}}""";
@@ -1745,7 +1802,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
                 + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
                 + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1760,7 +1817,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
                 + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1779,7 +1836,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
@@ -1862,7 +1919,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         for (String incomplete : List.of(DESTINATION_ROLE, DESTINATION_ROLE + ", \"eventSourceMappingRoleActions\": {}",
                 QUEUE_ROLE, QUEUE_ROLE + ", \"onFailureDestinationRoleActions\": {}")) {
             assertThrows(IllegalStateException.class,
@@ -1889,7 +1946,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
-                + STEP_FUNCTIONS_TASKS + "," + REGIONAL_PRINCIPALS;
+                + STEP_FUNCTIONS_TASKS + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         String grants = SCRAPER_EXPORTER.substring(0, SCRAPER_EXPORTER.indexOf(",\n\"clusterPolicyRefusals\""));
         String refusals = SCRAPER_EXPORTER.substring(SCRAPER_EXPORTER.indexOf("\"clusterPolicyRefusals\""));
         for (String incomplete : List.of(grants, refusals, grants + ", \"clusterPolicyRefusals\": {}",
@@ -1917,7 +1974,46 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"regionalServicePrincipals\": {}}")));
         assertEquals(Map.of("aps", Map.of("af-south-1", "af-south-1.aps.amazonaws.com")), IamAuthorizedActions.vendored(
-                json(actions + "," + REGIONAL_PRINCIPALS + "}")).regionalServicePrincipals());
+                json(actions + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES + "}")).regionalServicePrincipals());
+    }
+
+    @Test
+    void theVendoredFileMustGiveTheRequestsAServiceMakesToKmsAsItself() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"serviceKeyUses\": {}}")));
+        for (String malformed : List.of(
+                "{\"action\": \"Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"aws:aps:arn\": \"${Arn}\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"aws:aps:arn\": \"${Arn}\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"\", "
+                        + "\"request\": {\"EncryptionContext\": {\"aws:aps:arn\": \"${Arn}\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionAlgorithm\": \"SYMMETRIC_DEFAULT\"}}",
+                // The ARN's placeholder in a member's name, which is never filled, and beside another placeholder.
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"${Arn}\": \"x\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"k\": \"${Arn}\", \"j\": \"${Region}\"}}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                    json(actions + ", \"serviceKeyUses\": {\"aps\": [" + malformed + "]}}")), malformed);
+        }
+        // A service with no request would leave every one of its resources undecided.
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"serviceKeyUses\": {\"aps\": []}}")));
+        List<IamAuthorizedActions.ServiceKeyUse> uses = IamAuthorizedActions.vendored(
+                json(actions + "," + SERVICE_KEY_USES + "}")).serviceKeyUses().get("aps");
+        assertEquals(List.of("kms:Decrypt"), uses.stream().map(IamAuthorizedActions.ServiceKeyUse::action).toList());
+        assertEquals("arn:aws:aps:us-east-1:111122223333:workspace/ws-1", uses.get(0)
+                .requestFor("arn:aws:aps:us-east-1:111122223333:workspace/ws-1")
+                .path("EncryptionContext").path("aws:aps:arn").asString());
     }
 
     @Test
@@ -1983,7 +2079,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1999,7 +2095,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -2015,7 +2111,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -2037,7 +2133,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
-                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
@@ -2179,7 +2275,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS + ","
-                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS
+                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES
                 + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());

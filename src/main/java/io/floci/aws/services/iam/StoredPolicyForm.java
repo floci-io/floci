@@ -56,6 +56,17 @@ public final class StoredPolicyForm {
                 in -> resolvedTypes(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    /**
+     * The IAM resource types of the entities a policy cannot name as a principal, read once from
+     * {@code aws/iam-principal-types.json} ({@code neverPrincipals}), which the same generator writes from the IAM User
+     * Guide's page on the Principal element ("You cannot identify a user group as a principal in a policy").
+     */
+    private static final class NeverPrincipals {
+        static final Set<String> TYPES = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "entities never a principal",
+                in -> neverTypes(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
     private StoredPolicyForm() {
     }
 
@@ -72,27 +83,49 @@ public final class StoredPolicyForm {
      * {@code cloudfront} in its account's place, is none of them.
      */
     public static boolean resolvedOnSave(String principal) {
+        return namesOneOf(principal, ResolvedOnSave.TYPES);
+    }
+
+    /**
+     * Whether {@code principal}, an identifier of a policy's {@code AWS} principal type, is the ARN of an entity a
+     * policy cannot name as a principal: one of a type {@code neverPrincipals} gives, a group, read the way
+     * {@link #resolvedOnSave} reads its types.
+     */
+    public static boolean neverPrincipal(String principal) {
+        return namesOneOf(principal, NeverPrincipals.TYPES);
+    }
+
+    /** Whether {@code principal} is the ARN of one IAM entity, in an account, of one of {@code types}. */
+    private static boolean namesOneOf(String principal, Set<String> types) {
         if (!AwsArnUtils.isArn(principal) || PublicAccessConditions.hasWildcard(principal)
                 || !AccountResolver.isAccountId(AwsArnUtils.parse(principal).accountId())) {
             return false;
         }
         Map<String, List<String>> formats = IamActionResources.arnFormats();
-        return ResolvedOnSave.TYPES.stream()
+        return types.stream()
                 .flatMap(type -> formats.getOrDefault(type, List.of()).stream())
                 .anyMatch(format -> RequestResources.describes(format, principal));
     }
 
     static Set<String> resolvedTypes(JsonNode file) {
+        return resourceTypes(file, "resolvedOnSave", "resolves", " when a policy is saved");
+    }
+
+    static Set<String> neverTypes(JsonNode file) {
+        return resourceTypes(file, "neverPrincipals", "never takes", " as a principal");
+    }
+
+    private static Set<String> resourceTypes(JsonNode file, String field, String verb, String where) {
         List<String> types = new ArrayList<>();
-        for (JsonNode type : file.path("resolvedOnSave")) {
+        for (JsonNode type : file.path(field)) {
             if (!type.isString() || !IamActionResources.arnFormats().containsKey(type.stringValue())) {
-                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " resolves " + type
-                        + " when a policy is saved, no IAM resource type with an ARN format");
+                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " " + verb + " " + type + where
+                        + ", no IAM resource type with an ARN format");
             }
             types.add(type.stringValue());
         }
         if (types.isEmpty()) {
-            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " resolves no principal when a policy is saved");
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " " + verb + " no principal" + where);
         }
         return Set.copyOf(types);
     }

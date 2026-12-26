@@ -12,6 +12,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -23,11 +24,14 @@ import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsStatus;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.ImportTableDescription;
+import software.amazon.awssdk.services.dynamodb.model.InputFormat;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ProjectionType;
 import software.amazon.awssdk.services.dynamodb.model.SSESpecification;
 import software.amazon.awssdk.services.dynamodb.model.SSEType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.net.URI;
@@ -36,9 +40,11 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.ACCOUNT_ID;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.THROUGH_DYNAMODB;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.startBulkPutItems;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.throughDynamoDb;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,8 +62,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestProfile(IamEnforcementProfile.class)
 class DynamoDbTableKeyUseEnforcementIntegrationTest {
 
-    private static final String THROUGH_DYNAMODB = "dynamodb.us-east-1.amazonaws.com";
     private static final String INDEX = "by-other";
+    private static final String AWS_MANAGED_KEY = "alias/aws/dynamodb";
     private static final List<String> READS = List.of("dynamodb:GetItem", "dynamodb:Query",
             "dynamodb:TransactGetItems");
 
@@ -218,7 +224,7 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "alias/aws/dynamodb"})
+    @ValueSource(strings = {"", AWS_MANAGED_KEY})
     void readingATableUnderTheAwsManagedKeyNeedsNothingOfKms(String named) {
         String table = table(sse -> sse.enabled(true).sseType(SSEType.KMS)
                 .kmsMasterKeyId(named.isEmpty() ? null : named));
@@ -236,6 +242,129 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         try (DynamoDbClient reading = user.client()) {
             assertFalse(getItem(reading, table).hasItem());
             assertEquals(0, queryIndex(reading, table));
+        }
+    }
+
+    @Test
+    void creatingATableUnderACustomerManagedKeyNeedsDescribeKeyOnTheKeyThroughDynamoDb() {
+        String key = key();
+        String table = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)));
+        try (DynamoDbClient creating = user.client()) {
+            DynamoDbEnforcementFixtures.assertDenied(user, "kms:DescribeKey", key,
+                    () -> create(creating, table, underKey(key)));
+        }
+    }
+
+    @Test
+    void creatingATableAllowedToDescribeItsKeyStillNeedsCreateGrantOnTheKeyThroughDynamoDb() {
+        String key = key();
+        String table = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
+                + throughDynamoDb(key, "kms:DescribeKey"));
+        try (DynamoDbClient creating = user.client()) {
+            DynamoDbEnforcementFixtures.assertDenied(user, "kms:CreateGrant", key,
+                    () -> create(creating, table, underKey(key)));
+        }
+    }
+
+    @Test
+    void creatingATableAllowedDescribeKeyAndCreateGrantThroughDynamoDbPutsItUnderTheKey() {
+        String key = key();
+        String table = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
+                + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+        try (DynamoDbClient creating = user.client()) {
+            assertEquals(key, create(creating, table, underKey(key)).sseDescription().kmsMasterKeyArn());
+        }
+    }
+
+    /**
+     * The grant DynamoDB asks for as the caller is for DynamoDB's principal in the Region, retired by it, under an
+     * encryption context subset constraint, for an AWS resource, with the operations the developer guide's event gives
+     * it: a policy allowing just that grant lets the table be created, and one allowing it only for DynamoDB's global
+     * principal, or only under an encryption context equals constraint, refuses it.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "dynamodb.us-east-1.amazonaws.com,EncryptionContextSubset,true",
+            "dynamodb.amazonaws.com,EncryptionContextSubset,false",
+            "dynamodb.us-east-1.amazonaws.com,EncryptionContextEquals,false"
+    })
+    void theGrantDynamoDbAsksForIsForItsRegionalPrincipalUnderAnEncryptionContextSubset(String principal,
+                                                                                         String constraint,
+                                                                                         boolean allowed) {
+        String key = key();
+        String table = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
+                + throughDynamoDb(key, "kms:DescribeKey") + "," + grantFor(key, principal, constraint));
+        try (DynamoDbClient creating = user.client()) {
+            if (allowed) {
+                assertEquals(key, create(creating, table, underKey(key)).sseDescription().kmsMasterKeyArn());
+            } else {
+                DynamoDbEnforcementFixtures.assertDenied(user, "kms:CreateGrant", key,
+                        () -> create(creating, table, underKey(key)));
+            }
+        }
+    }
+
+    /**
+     * A table naming the AWS managed key is decided by that key's policy, which lets the account's principals make
+     * DescribeKey and CreateGrant through DynamoDB: the caller needs no KMS permission of its own, and an explicit deny
+     * of kms:CreateGrant in its policies refuses the table.
+     */
+    @Test
+    void aTableNamingTheAwsManagedKeyIsDecidedByThatKeysPolicy() {
+        String table = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)));
+        try (DynamoDbClient creating = user.client()) {
+            assertEquals(SSEType.KMS, create(creating, table, underKey(AWS_MANAGED_KEY)).sseDescription().sseType());
+        }
+        String other = EnforcementFixtures.uniqueName("key-use");
+        User denied = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(other)) + ","
+                + statement("Deny", "kms:CreateGrant", "*"));
+        try (DynamoDbClient creating = denied.client()) {
+            DynamoDbException refused = assertThrows(DynamoDbException.class,
+                    () -> create(creating, other, underKey(AWS_MANAGED_KEY)));
+            assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void creatingATableUnderTheAwsManagedKeyNeedsNothingOfKms() {
+        String table = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)));
+        try (DynamoDbClient creating = user.client()) {
+            assertEquals(SSEType.KMS, create(creating, table, sse -> sse.enabled(true).sseType(SSEType.KMS))
+                    .sseDescription().sseType());
+        }
+    }
+
+    @Test
+    void updatingATableOntoACustomerManagedKeyNeedsCreateGrantOnTheKeyThroughDynamoDb() {
+        String key = key();
+        String table = table(null);
+        User user = userWith(statement("Allow", "dynamodb:UpdateTable", tableArn(table)) + ","
+                + throughDynamoDb(key, "kms:DescribeKey"));
+        try (DynamoDbClient updating = user.client()) {
+            DynamoDbEnforcementFixtures.assertDenied(user, "kms:CreateGrant", key,
+                    () -> updating.updateTable(r -> r.tableName(table).sseSpecification(underKey(key))));
+        }
+    }
+
+    @Test
+    void importingATableUnderACustomerManagedKeyNeedsDescribeKeyAndCreateGrantOnTheKeyThroughDynamoDb() {
+        String key = key();
+        String table = EnforcementFixtures.uniqueName("key-use");
+        String importing = statement("Allow", "dynamodb:ImportTable", tableArn(table));
+        User user = userWith(importing);
+        try (DynamoDbClient client = user.client()) {
+            DynamoDbEnforcementFixtures.assertDenied(user, "kms:DescribeKey", key,
+                    () -> importTable(client, table, key));
+        }
+        User allowed = userWith(importing + "," + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+        try (DynamoDbClient client = allowed.client()) {
+            assertEquals(tableArn(table), importTable(client, table, key).tableArn());
         }
     }
 
@@ -278,18 +407,31 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
                 + "\"kms:EncryptionContext:aws:dynamodb:subscriberId\":\"" + account + "\"}}}";
     }
 
-    private KmsClient kms() {
-        return AwsTestClients.create(KmsClient.builder(), ACCOUNT_ID, Region.US_EAST_1, baseUri);
+    /** SSE under {@code key}, named as a table's {@code KMSMasterKeyId} names it. */
+    private static Consumer<SSESpecification.Builder> underKey(String key) {
+        return sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key);
     }
 
-    private String key() {
-        return EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ACCOUNT_ID, "kms"),
-                "alias/" + EnforcementFixtures.uniqueName("table-key"));
+    /**
+     * kms:CreateGrant on {@code key}, asked through DynamoDB for a grant to {@code principal}, retired by it, under a
+     * {@code constraint} constraint, for an AWS resource, with the operations DynamoDB's grant gives.
+     */
+    private static String grantFor(String key, String principal, String constraint) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"" + key + "\",\"Condition\":"
+                + "{\"StringEquals\":{\"kms:ViaService\":\"" + THROUGH_DYNAMODB + "\",\"kms:GranteePrincipal\":\""
+                + principal + "\",\"kms:RetiringPrincipal\":\"" + principal + "\","
+                + "\"kms:GrantConstraintType\":\"" + constraint + "\"},"
+                + "\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"},"
+                + "\"ForAllValues:StringEquals\":{\"kms:GrantOperations\":[\"DescribeKey\",\"GenerateDataKey\","
+                + "\"Decrypt\",\"Encrypt\",\"ReEncryptFrom\",\"ReEncryptTo\",\"RetireGrant\"]}}}";
     }
 
-    /** A table with an index on {@code other}, encrypted as {@code sse} says, or as by default where it is null. */
-    private String table(Consumer<SSESpecification.Builder> sse) {
-        String table = EnforcementFixtures.uniqueName("key-use");
+    /**
+     * Creates {@code table} as {@code client}, with an index on {@code other}, encrypted as {@code sse} says, or as by
+     * default where it is null; the table is deleted after the test.
+     */
+    private TableDescription create(DynamoDbClient client, String table, Consumer<SSESpecification.Builder> sse) {
+        cleanup.register(() -> deleteTable(table));
         CreateTableRequest.Builder request = CreateTableRequest.builder().tableName(table)
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S),
@@ -301,14 +443,41 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         if (sse != null) {
             request.sseSpecification(sse);
         }
-        try (DynamoDbClient admin = admin(baseUri)) {
-            admin.createTable(request.build());
+        return client.createTable(request.build()).tableDescription();
+    }
+
+    /** Imports {@code table} as {@code client}, under {@code key}; the table is deleted after the test. */
+    private ImportTableDescription importTable(DynamoDbClient client, String table, String key) {
+        cleanup.register(() -> deleteTable(table));
+        return client.importTable(r -> r.s3BucketSource(source -> source.s3Bucket("key-use-import").s3KeyPrefix("in/"))
+                .inputFormat(InputFormat.DYNAMODB_JSON)
+                .tableCreationParameters(parameters -> parameters.tableName(table)
+                        .billingMode(BillingMode.PAY_PER_REQUEST)
+                        .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S))
+                        .keySchema(k -> k.attributeName("pk").keyType(KeyType.HASH)).sseSpecification(underKey(key))))
+                .importTableDescription();
+    }
+
+    private void deleteTable(String table) {
+        try (DynamoDbClient cleaning = admin(baseUri)) {
+            cleaning.deleteTable(r -> r.tableName(table));
         }
-        cleanup.register(() -> {
-            try (DynamoDbClient cleaning = admin(baseUri)) {
-                cleaning.deleteTable(r -> r.tableName(table));
-            }
-        });
+    }
+
+    private KmsClient kms() {
+        return AwsTestClients.create(KmsClient.builder(), ACCOUNT_ID, Region.US_EAST_1, baseUri);
+    }
+
+    private String key() {
+        return DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+    }
+
+    /** A table with an index on {@code other}, encrypted as {@code sse} says, or as by default where it is null. */
+    private String table(Consumer<SSESpecification.Builder> sse) {
+        String table = EnforcementFixtures.uniqueName("key-use");
+        try (DynamoDbClient admin = admin(baseUri)) {
+            create(admin, table, sse);
+        }
         return table;
     }
 

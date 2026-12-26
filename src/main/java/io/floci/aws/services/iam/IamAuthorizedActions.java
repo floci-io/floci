@@ -154,7 +154,8 @@ public final class IamAuthorizedActions {
                  StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
-                 Map<String, Map<String, String>> regionalServicePrincipals) {
+                 Map<String, Map<String, String>> regionalServicePrincipals,
+                 Map<String, List<ServiceKeyUse>> serviceKeyUses) {
     }
 
     /**
@@ -444,14 +445,23 @@ public final class IamAuthorizedActions {
      * it, {@code request} holds the members the request sends beside the resource it names, the service's principal in
      * the Region written {@code ${ServicePrincipal}} and a member of the operation's own as {@code ${<member>}}: the
      * grant AMP creates on a workspace's customer managed key, its operations and the principal it is for, and those
-     * Amazon MWAA attaches to an environment's, named after it.
+     * Amazon MWAA attaches to an environment's, named after it. Where the file gives it, {@code named} is the path of
+     * members of the operation's request naming the resource: {@code SSESpecification.KMSMasterKeyId}, the key a
+     * DynamoDB table selects.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request,
+                            String named) {
+
+        /** A request whose resource no member of the operation's request names. */
+        public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
+                         ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
+            this(action, type, viaService, endpoint, source, unless, when, context, request, null);
+        }
 
         /** Where {@link #request} writes the service sending it, as a grant names it. */
         private static final String SERVICE_PRINCIPAL = "ServicePrincipal";
-        private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
+        static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
@@ -463,14 +473,14 @@ public final class IamAuthorizedActions {
          * The members {@link #request} gives, the regional principal {@code principal} of the service sending it in
          * each place the file writes {@code ${ServicePrincipal}}, and the member of the operation's own request
          * {@code own} in each it writes
-         * {@code ${<member>}}; null where the file gives none.
+         * {@code ${<member>}}, empty where {@code own} is null or lacks it; null where the file gives none.
          */
         public JsonNode requestSentBy(String principal, JsonNode own) {
             return request == null ? null : filled(request, variable -> SERVICE_PRINCIPAL.equals(variable) ? principal
-                    : JsonNodes.asText(own == null ? null : own.path(variable), ""));
+                    : own == null ? "" : JsonNodes.asText(own.path(variable), ""));
         }
 
-        private static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
+        static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
             if (node.isString()) {
                 return JsonNodeFactory.instance.stringNode(VARIABLE.matcher(node.asString())
                         .replaceAll(variable -> Matcher.quoteReplacement(values.apply(variable.group(1)))));
@@ -486,6 +496,53 @@ public final class IamAuthorizedActions {
                 return copy;
             }
             return node;
+        }
+    }
+
+    /**
+     * A request a service makes to AWS KMS as itself ({@code action}, on a resource of {@code type}, the key), on the
+     * key a resource of its own of type {@code of} is encrypted with: AMP's GenerateDataKey and Decrypt on a
+     * workspace's customer managed key, under the grant AMP created on it. {@code request} holds the members it sends,
+     * the resource's ARN in each place the file writes {@code ${Arn}}: the encryption context AMP's AWS CloudTrail
+     * events give it.
+     */
+    public record ServiceKeyUse(String action, String type, String of, JsonNode request) {
+
+        /** The placeholder {@link #request} writes the ARN of the resource the key encrypts as, in a value. */
+        private static final String ARN_VARIABLE = "Arn";
+
+        /**
+         * Whether {@code request} writes the ARN in at least one of its values, no other placeholder in any, and none
+         * in a member's name, as {@link #requestFor} fills only values.
+         */
+        static boolean carriesArn(JsonNode request) {
+            Set<String> placeholders = new HashSet<>();
+            return valuesOnly(request, placeholders) && Set.of(ARN_VARIABLE).equals(placeholders);
+        }
+
+        /**
+         * Adds the placeholders {@code node}'s values write to {@code found}; false where a member's name writes one.
+         */
+        private static boolean valuesOnly(JsonNode node, Set<String> found) {
+            if (node.isString()) {
+                Forwarded.VARIABLE.matcher(node.asString()).results().forEach(match -> found.add(match.group(1)));
+                return true;
+            }
+            boolean clean = true;
+            for (Map.Entry<String, JsonNode> member : node.properties()) {
+                clean &= !member.getKey().contains("${") & valuesOnly(member.getValue(), found);
+            }
+            if (node.isArray()) {
+                for (JsonNode value : node) {
+                    clean &= valuesOnly(value, found);
+                }
+            }
+            return clean;
+        }
+
+        /** The members {@link #request} gives, with {@code resourceArn} in each place the file writes the ARN. */
+        public JsonNode requestFor(String resourceArn) {
+            return Forwarded.filled(request, variable -> ARN_VARIABLE.equals(variable) ? resourceArn : "");
         }
     }
 
@@ -1114,6 +1171,9 @@ public final class IamAuthorizedActions {
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
+        if (table.serviceKeyUses().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
+        }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
@@ -1450,6 +1510,16 @@ public final class IamAuthorizedActions {
     public static Optional<String> regionalServicePrincipal(String service, String region) {
         return Optional.ofNullable(Holder.TABLE.regionalServicePrincipals().getOrDefault(service, Map.of())
                 .get(region));
+    }
+
+    /**
+     * The requests {@code service} makes to AWS KMS as itself on the key a resource of its own is encrypted with, which
+     * no caller makes, so the key's policy and the grant the service created on it decide them: AMP's GenerateDataKey
+     * and Decrypt, the "internal operations" for which "Amazon Managed Service for Prometheus requires the grants to
+     * use your customer managed key". None where the table gives the service none.
+     */
+    public static List<ServiceKeyUse> serviceKeyUses(String service) {
+        return Holder.TABLE.serviceKeyUses().getOrDefault(service, List.of());
     }
 
     /**
@@ -2116,7 +2186,8 @@ public final class IamAuthorizedActions {
                 stepFunctionsTasks(document.path("stepFunctionsTasks")),
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
-                regionalServicePrincipals(document.path("regionalServicePrincipals")));
+                regionalServicePrincipals(document.path("regionalServicePrincipals")),
+                serviceKeyUses(document.path("serviceKeyUses")));
     }
 
     /**
@@ -2693,17 +2764,18 @@ public final class IamAuthorizedActions {
         String endpoint = JsonNodes.asText(use.path("endpoint"), null);
         int colon = action.indexOf(':');
         JsonNode request = use.path("request");
+        String named = JsonNodes.asText(use.path("named"), null);
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
                 || type == null || endpoint == null
                 || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
                 || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
                     + " a forwarded request " + use + " that is not another service's action on a type, sent from an "
-                    + "endpoint with the members it sends");
+                    + "endpoint with the members it sends and the member naming its resource");
         }
         return new Forwarded(action, type, viaService, endpoint, JsonNodes.asBoolean(use.path("source"), false),
                 forwardedUnless(use.path("unless")), forwardedWhen(use.path("when")),
-                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null);
+                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null, named);
     }
 
     /**
@@ -2873,6 +2945,36 @@ public final class IamAuthorizedActions {
                 byRegion.put(region.getKey(), principal);
             });
             found.put(service.getKey(), Map.copyOf(byRegion));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The requests each service makes to AWS KMS as itself, in the order the table gives them; a service with none, or
+     * one naming no action, no resource type it acts on or whose ARN it carries, or no request carrying that ARN fails
+     * the load.
+     */
+    private static Map<String, List<ServiceKeyUse>> serviceKeyUses(JsonNode services) {
+        Map<String, List<ServiceKeyUse>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<ServiceKeyUse> uses = new ArrayList<>();
+            service.getValue().forEach(use -> {
+                String action = JsonNodes.asText(use.path("action"), "");
+                String type = JsonNodes.asText(use.path("type"), "");
+                String of = JsonNodes.asText(use.path("of"), "");
+                JsonNode request = use.path("request");
+                if (!ACTION.matcher(action).matches() || type.isBlank() || of.isBlank() || !request.isObject()
+                        || !ServiceKeyUse.carriesArn(request)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has serviceKeyUses." + service.getKey()
+                            + " with a request that is no action on a resource carrying a resource's ARN: " + use);
+                }
+                uses.add(new ServiceKeyUse(action, type, of, request));
+            });
+            if (uses.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has serviceKeyUses." + service.getKey()
+                        + " with no request");
+            }
+            found.put(service.getKey(), List.copyOf(uses));
         });
         return Map.copyOf(found);
     }

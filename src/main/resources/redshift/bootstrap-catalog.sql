@@ -898,3 +898,186 @@ JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
 WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
 
 GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;
+
+-- 20. Date and time functions PostgreSQL does not have. Each takes a TIMESTAMP and has a TIMESTAMPTZ form that
+-- reads the value in the session time zone, as Redshift's implicit conversion does. Each has a DATE form too: a
+-- DATE would otherwise resolve to the TIMESTAMPTZ one, and a midnight the session time zone skips would move it.
+-- An untyped literal resolves to the TIMESTAMPTZ form, except in CONVERT_TIMEZONE, as its own comments say.
+
+-- The start of the current statement, not of the transaction as now() is, in whole seconds.
+CREATE OR REPLACE FUNCTION pg_catalog.getdate()
+RETURNS timestamp without time zone LANGUAGE sql STABLE AS $floci$
+    SELECT date_trunc('second', statement_timestamp()::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT (value AT TIME ZONE source) AT TIME ZONE target
+$floci$;
+
+-- A TIMESTAMPTZ converts to a TIMESTAMP in the session time zone first, as Redshift's implicit conversion does, and
+-- that TIMESTAMP is the value in the source time zone.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+-- An untyped literal resolves to the text form and a DATE to its own, not to the TIMESTAMPTZ one, which would
+-- take either through the session time zone: an offset written in the literal would move it, and so would a
+-- local time that zone skips.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+-- Without a source time zone the value is in UTC.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value timestamp without time zone)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT (date_trunc('month', value) + interval '1 month' - interval '1 day')::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value timestamp with time zone)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.last_day(value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value date)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.last_day(value::timestamp without time zone)
+$floci$;
+
+-- The last day of a month stays the last day of the result month, so April 30 plus one month is May 31,
+-- where an interval gives May 30.
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value timestamp without time zone, months integer)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT CASE
+        WHEN value::date = pg_catalog.last_day(value)
+            THEN date_trunc('month', value) + make_interval(months => months + 1) - interval '1 day'
+                 + (value - date_trunc('day', value))
+        ELSE value + make_interval(months => months)
+    END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value timestamp with time zone, months integer)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.add_months(value::timestamp without time zone, months)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value date, months integer)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.add_months(value::timestamp without time zone, months)
+$floci$;
+
+-- Whole months from the year and month, plus the days and time of day over a 31-day month. The same day of
+-- the month, or the last day of both months, is a whole number whatever the time of day.
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later timestamp without time zone, earlier timestamp without time zone)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT extract(year FROM months.whole) * 12 + extract(month FROM months.whole)
+           + CASE
+                 WHEN extract(day FROM later) = extract(day FROM earlier)
+                      OR (later::date = pg_catalog.last_day(later) AND earlier::date = pg_catalog.last_day(earlier))
+                     THEN 0
+                 ELSE (extract(day FROM later) - extract(day FROM earlier)
+                       + extract(epoch FROM (later::time - earlier::time)) / 86400.0) / 31.0
+             END
+    -- age() counts 1 BC to 1 AD as one year, where the difference of the two years, -1 and 1, is two.
+    FROM (SELECT age(date_trunc('month', later), date_trunc('month', earlier)) AS whole) AS months
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later timestamp with time zone, earlier timestamp with time zone)
+RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.months_between(later::timestamp without time zone, earlier::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later date, earlier date)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.months_between(later::timestamp without time zone, earlier::timestamp without time zone)
+$floci$;
+
+-- The first such day of the week after the value, a week later when the value is that day.
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value timestamp without time zone, day text)
+RETURNS date LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    wanted integer;
+BEGIN
+    wanted := CASE
+        WHEN lower(day) IN ('su', 'sun', 'sunday') THEN 0
+        WHEN lower(day) IN ('m', 'mo', 'mon', 'monday') THEN 1
+        WHEN lower(day) IN ('tu', 'tue', 'tues', 'tuesday') THEN 2
+        WHEN lower(day) IN ('w', 'we', 'wed', 'wednesday') THEN 3
+        WHEN lower(day) IN ('th', 'thu', 'thurs', 'thursday') THEN 4
+        WHEN lower(day) IN ('f', 'fr', 'fri', 'friday') THEN 5
+        WHEN lower(day) IN ('sa', 'sat', 'saturday') THEN 6
+    END;
+    IF wanted IS NULL THEN
+        RAISE EXCEPTION 'invalid day "%" for NEXT_DAY', day USING ERRCODE = '22023';
+    END IF;
+    RETURN value::date + ((wanted - extract(dow FROM value)::integer + 6) % 7 + 1);
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value timestamp with time zone, day text)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.next_day(value::timestamp without time zone, day)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value date, day text)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.next_day(value::timestamp without time zone, day)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value timestamp without time zone)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT extract(year FROM value)::integer
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value timestamp with time zone)
+RETURNS integer LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part_year(value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value date)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part_year(value::timestamp without time zone)
+$floci$;
+
+-- Beside PostgreSQL's numeric trunc: the date of a timestamp.
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value timestamp without time zone)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value timestamp with time zone)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT value::timestamp without time zone::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value date)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value
+$floci$;

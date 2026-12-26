@@ -2,7 +2,6 @@ package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -11,6 +10,7 @@ import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.testing.FakeSageMakerContainer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RoleAccessMocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,7 +19,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -72,18 +71,7 @@ class RedshiftMlInvokerTest {
                 .thenReturn(Optional.empty());
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
         when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
-        when(roleAccess.requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(), anyString(),
-                any())).thenAnswer(call -> {
-            RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
-            return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
-                            call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
-                    .map(check -> {
-                        Map<String, List<String>> context = new LinkedHashMap<>(check.context());
-                        context.putAll(resourceContext);
-                        return decision.refusal(check, context);
-                    })
-                    .flatMap(Optional::stream).findFirst();
-        });
+        RoleAccessMocks.decideRequestChecks(roleAccess, () -> resourceContext);
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         RegionResolver regions = mock(RegionResolver.class);
