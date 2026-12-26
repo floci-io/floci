@@ -75,6 +75,7 @@ public abstract class AbstractTagsController {
 
     private Response success(TagHandler handler, int status) {
         Response.ResponseBuilder response = Response.status(status);
-        return (handler.emptyObjectOnSuccess() ? response.entity(dispatcher.emptyObject()) : response).build();
+        boolean body = handler.emptyObjectOnSuccess() && status != 204;
+        return (body ? response.entity(dispatcher.emptyObject()) : response).build();
     }
 }

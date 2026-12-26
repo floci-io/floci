@@ -1,0 +1,73 @@
+# AWS Amplify
+
+**Protocol:** REST JSON
+**Endpoint:** `http://localhost:4566/apps` (SigV4 service `amplify`)
+
+Floci keeps Amplify Hosting's apps and branches, isolated by account and Region.
+
+## Supported Actions
+
+<!-- floci:actions:start -->
+| Action | Description |
+| --- | --- |
+| `CreateApp` | Creates an app and derives its id, ARN and default domain. |
+| `ListApps` | Lists the apps of the account and Region, in pages. |
+| `GetApp` | Returns one app. |
+| `UpdateApp` | Changes the settings the request sends and keeps the others. |
+| `DeleteApp` | Deletes an app and its branches. |
+| `CreateBranch` | Creates a branch of an app. |
+| `ListBranches` | Lists the branches of an app, in pages. |
+| `GetBranch` | Returns one branch. |
+| `UpdateBranch` | Changes the settings the request sends and keeps the others. |
+| `DeleteBranch` | Deletes a branch. |
+| `ListTagsForResource` | Lists the tags of an app or a branch. |
+| `TagResource` | Adds or replaces tags on an app or a branch. |
+| `UntagResource` | Removes tags from an app or a branch. |
+<!-- floci:actions:end -->
+
+## Behavior
+
+- Requests are checked against the constraints of the AWS model, and a request that breaks one is refused with
+  `ValidationException`.
+- A member without a value is answered as `null`, as AWS does. A create reports the tags of the request, and a delete
+  reports none.
+- A branch name can hold only letters, numbers and `/_.-`. Without a `displayName`, the branch gets its name with every
+  character a host label cannot hold replaced by `-`.
+- `basicAuthCredentials` is answered as a digest, never as it was sent. The credentials themselves are not stored.
+- `customHeaders` is answered as the JSON list of its rules, whether it was sent as YAML or JSON.
+- An app's default domain is `<appId>.amplifyapp.com`. It is derived, so a request cannot set it.
+- The reserved tag `floci:override-id` on `CreateApp` pins the app id, which has to match AWS's form
+  (`d[a-z0-9]+`). It is not kept as a tag.
+- `oauthToken` and `accessToken` are accepted and dropped: they are neither stored nor returned.
+- An update changes only what it sends. An empty `environmentVariables` map is no change; send a variable named
+  with a single space (`{" ": ""}`) to remove them all. An empty description, service role or basic auth
+  credentials leaves the stored value as it is.
+- `productionBranch` appears once a branch has the `PRODUCTION` stage. It holds only the branch name, since there
+  are no deployments to report.
+- An account can hold 25 apps in a Region and 50 branches in an app, the default AWS quotas. One more is refused
+  with `LimitExceededException`.
+- A path-style S3 request for a bucket named `apps` still reaches S3, because only requests signed for `amplify`
+  reach Amplify.
+
+## Not Implemented
+
+- Builds, deployments, jobs and artifacts, and serving the deployed site. The default domain does not resolve to
+  content.
+- Webhooks, backend environments, domain associations and access logs.
+- CloudFormation's `AWS::Amplify` resource types.
+
+## Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable or disable the service |
+
+## Examples
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:4566
+
+APP_ID=$(aws amplify create-app --name my-app --query app.appId --output text)
+aws amplify create-branch --app-id "$APP_ID" --branch-name main --stage PRODUCTION
+aws amplify list-branches --app-id "$APP_ID"
+```

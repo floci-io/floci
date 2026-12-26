@@ -1,0 +1,308 @@
+package io.floci.aws.services.amplify;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.amplify.model.App;
+import io.floci.aws.services.amplify.model.Branch;
+import io.quarkus.runtime.annotations.RegisterForReflection;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AmplifyServiceTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private AmplifyService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+    }
+
+    @Test
+    void newAppHasTheDefaultsOfAws() {
+        App app = app("{\"name\":\"site\"}");
+
+        assertTrue(app.getAppId().matches("d[a-z0-9]{13}"));
+        assertEquals("arn:aws:amplify:us-east-1:000000000000:apps/" + app.getAppId(), app.getAppArn());
+        assertEquals(app.getAppId() + ".amplifyapp.com", app.getDefaultDomain());
+        assertEquals("WEB", app.getPlatform());
+        assertEquals("AMPLIFY_MANAGED_NO_COOKIES", app.getCacheConfig().type());
+        assertEquals("STANDARD_8GB", app.getJobConfig().buildComputeType());
+        assertFalse(app.isEnableBranchAutoBuild());
+        assertNull(app.getAutoBranchCreationConfig());
+    }
+
+    @Test
+    void autoBranchCreationWithoutAConfigGetsTheDefaultOne() {
+        App app = app("{\"name\":\"site\",\"enableAutoBranchCreation\":true}");
+
+        assertEquals("NONE", app.getAutoBranchCreationConfig().getStage());
+        assertFalse(app.getAutoBranchCreationConfig().isEnableAutoBuild());
+    }
+
+    @Test
+    void repositoryTokensAreNotKept() {
+        App app = app("{\"name\":\"site\",\"repository\":\"https://github.com/o/r\",\"accessToken\":\"secret-value\"}");
+
+        assertEquals("TOKEN", app.getRepositoryCloneMethod());
+        assertFalse(MAPPER.writeValueAsString(app).contains("secret-value"));
+    }
+
+    @Test
+    void updateKeepsWhatItDoesNotSend() {
+        App app = app("""
+                {"name":"site","description":"first","environmentVariables":{"A":"1"},
+                 "customRules":[{"source":"/a","target":"/b","status":"301"}]}""");
+
+        App same = service.updateApp(app.getAppId(),
+                json("{\"name\":\"renamed\",\"description\":\"\",\"environmentVariables\":{}}"), REGION);
+        assertEquals("renamed", same.getName());
+        assertEquals("first", same.getDescription());
+        assertEquals(Map.of("A", "1"), same.getEnvironmentVariables());
+        assertEquals(1, same.getCustomRules().size());
+
+        App cleared = service.updateApp(app.getAppId(),
+                json("{\"environmentVariables\":{\" \":\"\"},\"customRules\":[]}"), REGION);
+        assertNull(cleared.getEnvironmentVariables());
+        assertTrue(cleared.getCustomRules().isEmpty());
+    }
+
+    @Test
+    void updateReplacesTheEnvironmentVariables() {
+        App app = app("{\"name\":\"site\",\"environmentVariables\":{\"A\":\"1\",\"B\":\"2\"}}");
+
+        App updated = service.updateApp(app.getAppId(), json("{\"environmentVariables\":{\"C\":\"3\"}}"), REGION);
+
+        assertEquals(Map.of("C", "3"), updated.getEnvironmentVariables());
+    }
+
+    @Test
+    void branchDefaultsAndProductionBranch() {
+        App app = app("{\"name\":\"site\"}");
+        Branch branch = branch(app, "{\"branchName\":\"main\"}");
+
+        assertEquals(app.getAppArn() + "/branches/main", branch.getBranchArn());
+        assertEquals("NONE", branch.getStage());
+        assertEquals("5", branch.getTtl());
+        assertEquals("main", branch.getDisplayName());
+        assertTrue(branch.isEnableAutoBuild());
+        assertEquals("feature-a", branch(app, "{\"branchName\":\"feature/a\"}").getDisplayName());
+        assertEquals(Optional.empty(), service.productionBranch(app));
+
+        service.updateBranch(app.getAppId(), "main", json("{\"stage\":\"PRODUCTION\"}"), REGION);
+        assertEquals(Optional.of("main"), service.productionBranch(app));
+    }
+
+    @Test
+    void sameBranchTwiceIsRefused() {
+        App app = app("{\"name\":\"site\"}");
+        branch(app, "{\"branchName\":\"main\"}");
+
+        assertEquals("Failed to create branch. The branch main already exists for the app " + app.getAppId(),
+                assertError("BadRequestException", 400, () -> branch(app, "{\"branchName\":\"main\"}")));
+    }
+
+    @Test
+    void branchNameOutsideTheCharactersOfAwsIsRefused() {
+        App app = app("{\"name\":\"site\"}");
+
+        assertEquals("The requested branch name is not supported. Failed to create branch. The branch name main site "
+                        + "is invalid. The name can only contain letters, numbers, and the symbols /_.-",
+                assertError("BadRequestException", 400, () -> branch(app, "{\"branchName\":\"main site\"}")));
+        assertEquals("rel/v1_0.x-y", branch(app, "{\"branchName\":\"rel/v1_0.x-y\"}").getBranchName());
+    }
+
+    @Test
+    void basicAuthCredentialsAreNotReadable() {
+        String sent = Base64.getEncoder().encodeToString("user:secret-value".getBytes(StandardCharsets.UTF_8));
+        App app = app("{\"name\":\"site\",\"enableBasicAuth\":true,\"basicAuthCredentials\":\"" + sent
+                + "\",\"autoBranchCreationConfig\":{\"basicAuthCredentials\":\"" + sent + "\"}}");
+        Branch branch = branch(app, "{\"branchName\":\"main\",\"basicAuthCredentials\":\"" + sent + "\"}");
+
+        for (String kept : List.of(app.getBasicAuthCredentials(), branch.getBasicAuthCredentials(),
+                app.getAutoBranchCreationConfig().getBasicAuthCredentials())) {
+            assertNotEquals(sent, kept);
+            assertFalse(new String(Base64.getDecoder().decode(kept), StandardCharsets.ISO_8859_1)
+                    .contains("secret-value"));
+        }
+        App renamed = service.updateApp(app.getAppId(), json("{\"name\":\"renamed\"}"), REGION);
+        assertEquals(app.getBasicAuthCredentials(), renamed.getBasicAuthCredentials());
+    }
+
+    @Test
+    void customHeadersAreAnsweredAsJson() {
+        App app = app("""
+                {"name":"site","customHeaders":"customHeaders:\\n  - pattern: '**/*'\\n    headers:\\n      \
+                - key: 'X-Probe'\\n        value: 'on'\\n"}""");
+
+        assertEquals("[{\"pattern\":\"**/*\",\"headers\":[{\"key\":\"X-Probe\",\"value\":\"on\"}]}]",
+                app.getCustomHeaders());
+        App same = service.updateApp(app.getAppId(),
+                MAPPER.createObjectNode().put("customHeaders", app.getCustomHeaders()), REGION);
+        assertEquals(app.getCustomHeaders(), same.getCustomHeaders());
+    }
+
+    @Test
+    void deletingAnAppDeletesItsBranches() {
+        App app = app("{\"name\":\"site\"}");
+        Branch branch = branch(app, "{\"branchName\":\"main\"}");
+
+        service.updateBranch(app.getAppId(), "main", json("{\"stage\":\"PRODUCTION\"}"), REGION);
+        assertEquals(Optional.of("main"), service.deleteApp(app.getAppId(), REGION).productionBranch());
+
+        assertError("NotFoundException", 404, () -> service.getApp(app.getAppId(), REGION));
+        assertError("NotFoundException", 404, () -> service.getBranch(app.getAppId(), "main", REGION));
+        assertError("ResourceNotFoundException", 404, () -> service.listTags(REGION, branch.getBranchArn()));
+    }
+
+    @Test
+    void appsArePagedAndKeptByRegion() {
+        for (int i = 0; i < 3; i++) {
+            app("{\"name\":\"site\"}");
+        }
+        PaginatedResult<App> first = service.listApps(2, null, REGION);
+        assertEquals(2, first.items().size());
+        assertNotNull(first.nextToken());
+        PaginatedResult<App> last = service.listApps(2, first.nextToken(), REGION);
+        assertEquals(1, last.items().size());
+        assertNull(last.nextToken());
+
+        assertTrue(service.listApps(null, null, "eu-west-1").items().isEmpty());
+        assertTrue(service.listApps(0, null, REGION).items().isEmpty());
+        assertEquals("Invalid nextToken",
+                assertError("BadRequestException", 400, () -> service.listApps(null, "made-up", REGION)));
+        assertError("ValidationException", 400, () -> service.listApps(101, null, REGION));
+    }
+
+    @Test
+    void quotasAreEnforced() {
+        App app = app("{\"name\":\"site\"}");
+        for (int i = 0; i < 50; i++) {
+            branch(app, "{\"branchName\":\"b" + i + "\"}");
+        }
+        assertError("LimitExceededException", 429, () -> branch(app, "{\"branchName\":\"one-more\"}"));
+
+        for (int i = 1; i < 25; i++) {
+            app("{\"name\":\"site\"}");
+        }
+        assertError("LimitExceededException", 429, () -> app("{\"name\":\"one-more\"}"));
+    }
+
+    @Test
+    void requestsAreCheckedAgainstTheModel() {
+        String detected = "1 validation error detected: Value ";
+        assertEquals(detected + "null at 'name' failed to satisfy constraint: Member must not be null",
+                assertError("ValidationException", 400, () -> app("{}")));
+        assertEquals(detected + "'web' at 'platform' failed to satisfy constraint: Member must satisfy enum value set: "
+                        + "[WEB_COMPUTE, WEB_DYNAMIC, WEB]",
+                assertError("ValidationException", 400,
+                        () -> app("{\"name\":\"site\",\"platform\":\"web\"}")));
+        assertEquals(detected + "'frontend-app' at 'appId' failed to satisfy constraint: Member must satisfy regular "
+                        + "expression pattern: d[a-z0-9]+",
+                assertError("ValidationException", 400, () -> service.getApp("frontend-app", REGION)));
+        App app = app("{\"name\":\"site\"}");
+        assertEquals(detected + "'production' at 'stage' failed to satisfy constraint: Member must satisfy enum value "
+                        + "set: [EXPERIMENTAL, BETA, PULL_REQUEST, PRODUCTION, DEVELOPMENT]",
+                assertError("ValidationException", 400,
+                        () -> branch(app, "{\"branchName\":\"main\",\"stage\":\"production\"}")));
+    }
+
+    @Test
+    void tagsOfAnAppAndOfABranch() {
+        App app = app("{\"name\":\"site\",\"tags\":{\"team\":\"web\"}}");
+        Branch branch = branch(app, "{\"branchName\":\"feature/a\"}");
+
+        service.tagResource(REGION, app.getAppArn(), Map.of("env", "test"));
+        service.untagResource(REGION, app.getAppArn(), List.of("team"));
+        service.tagResource(REGION, branch.getBranchArn(), Map.of("env", "branch"));
+
+        assertEquals(Map.of("env", "test"), service.listTags(REGION, app.getAppArn()));
+        assertEquals(Map.of("env", "branch"), service.listTags(REGION, branch.getBranchArn()));
+        assertEquals(Map.of("env", "branch"), service.storedTags(branch.getBranchArn()));
+        assertTrue(service.storedTags(app.getAppArn() + "x").isEmpty());
+        assertError("ResourceNotFoundException", 404, () -> service.listTags(REGION, app.getAppArn() + "x"));
+    }
+
+    @Test
+    void tagRequestReachesOnlyItsOwnRegionAndPartition() {
+        App app = app("{\"name\":\"site\"}");
+        String arn = app.getAppArn();
+
+        assertError("ResourceNotFoundException", 404, () -> service.listTags("eu-west-1", arn));
+        assertError("ResourceNotFoundException", 404,
+                () -> service.tagResource("eu-west-1", arn, Map.of("env", "test")));
+        assertError("ResourceNotFoundException", 404, () -> service.untagResource("eu-west-1", arn, List.of("env")));
+        assertError("ResourceNotFoundException", 404,
+                () -> service.listTags(REGION, arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertTrue(service.listTags(REGION, arn).isEmpty());
+    }
+
+    @Test
+    void overrideIdTagPinsTheAppId() {
+        String body = "{\"name\":\"site\",\"tags\":{\"floci:override-id\":\"dpinned1\",\"team\":\"web\"}}";
+        App app = app(body);
+
+        assertEquals("dpinned1", app.getAppId());
+        assertEquals("dpinned1.amplifyapp.com", app.getDefaultDomain());
+        assertEquals(Map.of("team", "web"), app.getTags());
+        assertError("BadRequestException", 400, () -> app(body));
+        assertError("ValidationException", 400, () -> app(body.replace("dpinned1", "Not-An-Id")));
+        assertError("ValidationException", 400, () -> service.tagResource(REGION, app.getAppArn(),
+                Map.of("floci:override-id", "dother")));
+    }
+
+    @Test
+    void unsetNestedVariablesAreAccepted() {
+        App app = app("{\"name\":\"site\",\"autoBranchCreationConfig\":{\"environmentVariables\":null}}");
+
+        assertNull(app.getAutoBranchCreationConfig().getEnvironmentVariables());
+    }
+
+    @Test
+    void storedTypesAreRegisteredForReflection() {
+        for (Class<?> type : List.of(App.class, Branch.class)) {
+            assertNotNull(type.getAnnotation(RegisterForReflection.class), type.getSimpleName());
+        }
+    }
+
+    private App app(String body) {
+        return service.createApp(json(body), REGION);
+    }
+
+    private Branch branch(App app, String body) {
+        return service.createBranch(app.getAppId(), json(body), REGION);
+    }
+
+    private static JsonNode json(String body) {
+        return MAPPER.readTree(body);
+    }
+
+    private static String assertError(String code, int status, Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(status, refused.getHttpStatus());
+        return refused.getMessage();
+    }
+}

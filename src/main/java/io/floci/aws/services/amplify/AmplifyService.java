@@ -1,0 +1,593 @@
+package io.floci.aws.services.amplify;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.amplify.model.App;
+import io.floci.aws.services.amplify.model.AutoBranchCreationConfig;
+import io.floci.aws.services.amplify.model.Branch;
+import io.floci.core.lifecycle.Resettable;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Amplify Hosting's apps and branches, kept per account and Region. */
+@ApplicationScoped
+public class AmplifyService implements Resettable, TagHandler {
+
+    static final String SERVICE = "amplify";
+
+    /** The default domain every app is served under, whatever its Region. */
+    private static final String DEFAULT_DOMAIN = "amplifyapp.com";
+    private static final String PRODUCTION = "PRODUCTION";
+
+    // Amplify Hosting User Guide, "Amplify Hosting service quotas".
+    private static final int MAX_APPS = 25;
+    private static final int MAX_BRANCHES_PER_APP = 50;
+
+    // The most the model lets one page hold, which is the page size of a request that names none.
+    private static final int MAX_APPS_PER_PAGE = 100;
+    private static final int MAX_BRANCHES_PER_PAGE = 50;
+    private static final int MAX_TAGS = 50;
+
+    private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+    private static final int ID_LENGTH = 13;
+    private static final Pattern TAGGABLE = Pattern.compile("apps/([^/]+)(?:/branches/(.+))?");
+
+    /** Members an update leaves as they are when it sends them empty: AWS does not clear them. */
+    private static final List<String> NOT_CLEARED = List.of("description", "iamServiceRoleArn", "basicAuthCredentials");
+
+    /** The characters of a branch's name, which the model leaves open. */
+    private static final Pattern BRANCH_NAME = Pattern.compile("[A-Za-z0-9/_.-]+");
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper YAML = JacksonConfig.yamlMapper();
+
+    private final AccountAwareStorageBackend<App> apps;
+    private final AccountAwareStorageBackend<Branch> branches;
+    private final RegionResolver regionResolver;
+    private final StripedLocks locks = new StripedLocks(64);
+    private final SecureRandom random = new SecureRandom();
+
+    @Inject
+    public AmplifyService(StorageFactory storageFactory, RegionResolver regionResolver) {
+        this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
+                storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
+                regionResolver);
+    }
+
+    AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
+                   RegionResolver regionResolver) {
+        this.apps = apps;
+        this.branches = branches;
+        this.regionResolver = regionResolver;
+    }
+
+    // ------------------------------------------------------------------ apps
+
+    public App createApp(JsonNode body, String region) {
+        AmplifyRequestShapes.check("CreateApp", body);
+        App app = read(members("CreateApp", body), new App());
+        settle(app);
+        String pinnedId = ReservedTags.extractOverrideApiId(app.getTags());
+        if (pinnedId != null) {
+            AmplifyRequestShapes.check("GetApp", MAPPER.createObjectNode().put("appId", pinnedId));
+        }
+        app.setTags(ReservedTags.stripReservedTags(app.getTags()));
+        synchronized (lock(region)) {
+            if (inRegion(apps, region + "/").size() >= MAX_APPS) {
+                throw limitExceeded("You have reached the maximum number of apps in this account: " + MAX_APPS + ".");
+            }
+            if (pinnedId != null && apps.get(appKey(region, pinnedId)).isPresent()) {
+                throw badRequest("App " + pinnedId + " already exists.");
+            }
+            String appId = pinnedId == null ? newAppId(region) : pinnedId;
+            app.setAppId(appId);
+            app.setAppArn(regionResolver.buildArn(SERVICE, region, "apps/" + appId));
+            app.setDefaultDomain(appId + "." + DEFAULT_DOMAIN);
+            app.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
+            app.setUpdateTime(app.getCreateTime());
+            apps.put(appKey(region, appId), app);
+            return app;
+        }
+    }
+
+    public App getApp(String appId, String region) {
+        AmplifyRequestShapes.check("GetApp", MAPPER.createObjectNode().put("appId", appId));
+        return requireApp(appId, region);
+    }
+
+    public PaginatedResult<App> listApps(Integer maxResults, String nextToken, String region) {
+        AmplifyRequestShapes.check("ListApps", page(MAPPER.createObjectNode(), maxResults, nextToken));
+        return paginate(inRegion(apps, region + "/"), App::getAppId, maxResults, MAX_APPS_PER_PAGE, nextToken,
+                "apps/" + region);
+    }
+
+    public App updateApp(String appId, JsonNode body, String region) {
+        AmplifyRequestShapes.check("UpdateApp", identified(body).put("appId", appId));
+        synchronized (lock(region)) {
+            App app = read(changes("UpdateApp", body), copy(requireApp(appId, region), App.class));
+            settle(app);
+            app.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
+            apps.put(appKey(region, appId), app);
+            return app;
+        }
+    }
+
+    /** A deleted app, with the production branch it had. */
+    public record DeletedApp(App app, Optional<String> productionBranch) {
+    }
+
+    public DeletedApp deleteApp(String appId, String region) {
+        AmplifyRequestShapes.check("DeleteApp", MAPPER.createObjectNode().put("appId", appId));
+        synchronized (lock(region)) {
+            App app = requireApp(appId, region);
+            Optional<String> productionBranch = productionBranch(app);
+            for (Branch branch : inRegion(branches, branchPrefix(region, appId))) {
+                branches.delete(branchKey(region, appId, branch.getBranchName()));
+            }
+            apps.delete(appKey(region, appId));
+            return new DeletedApp(app, productionBranch);
+        }
+    }
+
+    /** The name of the app's branch whose stage is {@code PRODUCTION}, which the app reports as its own. */
+    public Optional<String> productionBranch(App app) {
+        String region = AwsArnUtils.parse(app.getAppArn()).region();
+        return inRegion(branches, branchPrefix(region, app.getAppId())).stream()
+                .filter(branch -> PRODUCTION.equals(branch.getStage()))
+                .map(Branch::getBranchName)
+                .sorted()
+                .findFirst();
+    }
+
+    // -------------------------------------------------------------- branches
+
+    public Branch createBranch(String appId, JsonNode body, String region) {
+        AmplifyRequestShapes.check("CreateBranch", identified(body).put("appId", appId));
+        Branch branch = read(members("CreateBranch", body), new Branch());
+        String name = branch.getBranchName();
+        if (!BRANCH_NAME.matcher(name).matches()) {
+            throw badRequest("The requested branch name is not supported. Failed to create branch. The branch name "
+                    + name + " is invalid. The name can only contain letters, numbers, and the symbols /_.-");
+        }
+        if (branch.getDisplayName() == null || branch.getDisplayName().isEmpty()) {
+            branch.setDisplayName(domainPrefix(name));
+        }
+        settle(branch);
+        branch.setTags(ReservedTags.stripReservedTags(branch.getTags()));
+        synchronized (lock(region)) {
+            App app = requireApp(appId, region);
+            if (branches.get(branchKey(region, appId, name)).isPresent()) {
+                throw badRequest("Failed to create branch. The branch " + name + " already exists for the app "
+                        + appId);
+            }
+            if (inRegion(branches, branchPrefix(region, appId)).size() >= MAX_BRANCHES_PER_APP) {
+                throw limitExceeded("You have reached the maximum number of branches in this app: "
+                        + MAX_BRANCHES_PER_APP + ".");
+            }
+            branch.setBranchArn(app.getAppArn() + "/branches/" + name);
+            branch.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
+            branch.setUpdateTime(branch.getCreateTime());
+            branches.put(branchKey(region, appId, name), branch);
+            return branch;
+        }
+    }
+
+    public Branch getBranch(String appId, String branchName, String region) {
+        AmplifyRequestShapes.check("GetBranch", branchRequest(appId, branchName));
+        return requireBranch(appId, branchName, region);
+    }
+
+    public PaginatedResult<Branch> listBranches(String appId, Integer maxResults, String nextToken, String region) {
+        AmplifyRequestShapes.check("ListBranches",
+                page(MAPPER.createObjectNode().put("appId", appId), maxResults, nextToken));
+        requireApp(appId, region);
+        return paginate(inRegion(branches, branchPrefix(region, appId)), Branch::getBranchName, maxResults,
+                MAX_BRANCHES_PER_PAGE, nextToken, "branches/" + region + "/" + appId);
+    }
+
+    public Branch updateBranch(String appId, String branchName, JsonNode body, String region) {
+        AmplifyRequestShapes.check("UpdateBranch",
+                identified(body).put("appId", appId).put("branchName", branchName));
+        synchronized (lock(region)) {
+            ObjectNode changes = changes("UpdateBranch", body);
+            changes.remove("branchName");
+            Branch branch = read(changes, copy(requireBranch(appId, branchName, region), Branch.class));
+            settle(branch);
+            branch.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
+            branches.put(branchKey(region, appId, branchName), branch);
+            return branch;
+        }
+    }
+
+    public Branch deleteBranch(String appId, String branchName, String region) {
+        AmplifyRequestShapes.check("DeleteBranch", branchRequest(appId, branchName));
+        synchronized (lock(region)) {
+            Branch branch = requireBranch(appId, branchName, region);
+            branches.delete(branchKey(region, appId, branchName));
+            return branch;
+        }
+    }
+
+    // ------------------------------------------------------------------ tags
+
+    @Override
+    public String serviceKey() {
+        return SERVICE;
+    }
+
+    @Override
+    public int tagResourceSuccessStatus() {
+        return 200;
+    }
+
+    @Override
+    public int untagResourceSuccessStatus() {
+        return 204;
+    }
+
+    @Override
+    public boolean emptyObjectOnSuccess() {
+        return true;
+    }
+
+    @Override
+    public void checkTagRequest(String arn, JsonNode request) {
+        AmplifyRequestShapes.check("TagResource", identified(request).put("resourceArn", arn));
+    }
+
+    @Override
+    public Map<String, String> listTags(String region, String arn) {
+        return tagsOf(served(region, arn)).orElseThrow(() -> resourceNotFound(arn));
+    }
+
+    /** The tags of the app or branch {@code arn} names, empty when there is none. */
+    Map<String, String> storedTags(String arn) {
+        return tagged(AwsArnUtils.parse(arn)).flatMap(this::tagsOf).orElse(Map.of());
+    }
+
+    @Override
+    public void tagResource(String region, String arn, Map<String, String> tags) {
+        ReservedTags.rejectReservedTagsOnUpdate(tags);
+        retag(region, arn, current -> {
+            Map<String, String> merged = new HashMap<>(current);
+            merged.putAll(tags);
+            if (merged.size() > MAX_TAGS) {
+                throw badRequest("A resource can have at most " + MAX_TAGS + " tags.");
+            }
+            return merged;
+        });
+    }
+
+    @Override
+    public void untagResource(String region, String arn, List<String> tagKeys) {
+        ObjectNode request = MAPPER.createObjectNode().put("resourceArn", arn);
+        ArrayNode keys = request.putArray("tagKeys");
+        tagKeys.forEach(keys::add);
+        AmplifyRequestShapes.check("UntagResource", request);
+        retag(region, arn, current -> {
+            Map<String, String> left = new HashMap<>(current);
+            tagKeys.forEach(left::remove);
+            return left;
+        });
+    }
+
+    @Override
+    public void clear() {
+        apps.clear();
+        branches.clear();
+    }
+
+    /** The app an ARN names, or its branch when {@code branchName} is set. */
+    private record Tagged(String region, String appId, String branchName) {
+    }
+
+    private static Optional<Tagged> tagged(AwsArnUtils.Arn arn) {
+        Matcher resource = TAGGABLE.matcher(arn.resource());
+        return resource.matches()
+                ? Optional.of(new Tagged(arn.region(), resource.group(1), resource.group(2)))
+                : Optional.empty();
+    }
+
+    /** What the ARN of a tag request names, which is of the account, Region and partition the request reaches. */
+    private Tagged served(String region, String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!region.equals(parsed.region()) || !regionResolver.getAccountId().equals(parsed.accountId())
+                || !regionResolver.partitionForRegion(region).equals(parsed.partition())) {
+            throw resourceNotFound(arn);
+        }
+        return tagged(parsed).orElseThrow(() -> resourceNotFound(arn));
+    }
+
+    private Optional<Map<String, String>> tagsOf(Tagged tagged) {
+        return tagged.branchName() == null
+                ? apps.get(appKey(tagged.region(), tagged.appId())).map(App::getTags)
+                : branches.get(branchKey(tagged.region(), tagged.appId(), tagged.branchName())).map(Branch::getTags);
+    }
+
+    private void retag(String region, String arn, Function<Map<String, String>, Map<String, String>> change) {
+        Tagged tagged = served(region, arn);
+        synchronized (lock(region)) {
+            Map<String, String> tags = change.apply(tagsOf(tagged).orElseThrow(() -> resourceNotFound(arn)));
+            if (tagged.branchName() == null) {
+                App app = copy(requireApp(tagged.appId(), region), App.class);
+                app.setTags(tags);
+                apps.put(appKey(region, tagged.appId()), app);
+            } else {
+                Branch branch = copy(requireBranch(tagged.appId(), tagged.branchName(), region), Branch.class);
+                branch.setTags(tags);
+                branches.put(branchKey(region, tagged.appId(), tagged.branchName()), branch);
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    /** Fills in what AWS derives from the members an app was sent with. */
+    private static void settle(App app) {
+        app.setEnvironmentVariables(named(app.getEnvironmentVariables()));
+        app.setDescription(valued(app.getDescription()));
+        app.setRepository(valued(app.getRepository()));
+        List<String> patterns = app.getAutoBranchCreationPatterns();
+        app.setAutoBranchCreationPatterns(patterns == null || patterns.isEmpty() ? null : patterns);
+        app.setRepositoryCloneMethod(cloneMethod(app.getRepository()));
+        if (app.isEnableAutoBranchCreation() && app.getAutoBranchCreationConfig() == null) {
+            app.setAutoBranchCreationConfig(new AutoBranchCreationConfig());
+        }
+        AutoBranchCreationConfig created = app.getAutoBranchCreationConfig();
+        if (created != null) {
+            created.setEnvironmentVariables(named(created.getEnvironmentVariables()));
+        }
+    }
+
+    private static void settle(Branch branch) {
+        branch.setDescription(valued(branch.getDescription()));
+        branch.setFramework(valued(branch.getFramework()));
+        branch.setEnvironmentVariables(named(branch.getEnvironmentVariables()));
+    }
+
+    /** A text AWS answers as null when it is empty. */
+    private static String valued(String text) {
+        return text == null || text.isEmpty() ? null : text;
+    }
+
+    /**
+     * The variables without one whose name is blank, or null when none is left: a variable named with a single space
+     * is how a client removes them all, since AWS takes an empty map as no change.
+     */
+    private static Map<String, String> named(Map<String, String> variables) {
+        if (variables == null) {
+            return null;
+        }
+        Map<String, String> named = new HashMap<>(variables);
+        named.keySet().removeIf(String::isBlank);
+        return named.isEmpty() ? null : named;
+    }
+
+    /** The protocol the model documents for each repository provider. */
+    private static String cloneMethod(String repository) {
+        if (repository == null) {
+            return null;
+        }
+        String host;
+        try {
+            host = URI.create(repository).getHost();
+        } catch (IllegalArgumentException notAUrl) {
+            // A repository is free text to the model, so one that is no URL only has no provider to recognise.
+            host = null;
+        }
+        if (host == null) {
+            return "SSH";
+        }
+        if (host.equals("github.com")) {
+            return "TOKEN";
+        }
+        return host.startsWith("git-codecommit.") ? "SIGV4" : "SSH";
+    }
+
+    /** A branch's name as the first label of its host. */
+    private static String domainPrefix(String branchName) {
+        return branchName.replaceAll("[^A-Za-z0-9-]", "-");
+    }
+
+    private String newAppId(String region) {
+        String id;
+        do {
+            StringBuilder made = new StringBuilder("d");
+            for (int i = 0; i < ID_LENGTH; i++) {
+                made.append(ID_ALPHABET.charAt(random.nextInt(ID_ALPHABET.length())));
+            }
+            id = made.toString();
+        } while (apps.get(appKey(region, id)).isPresent());
+        return id;
+    }
+
+    /** The members a request sends, with the two AWS does not answer as they were sent in the form it keeps. */
+    private static ObjectNode members(String operation, JsonNode body) {
+        ObjectNode members = (ObjectNode) AmplifyRequestShapes.modeled(operation, body);
+        keepCredentialsUnreadable(members);
+        if (members.get("autoBranchCreationConfig") instanceof ObjectNode config) {
+            keepCredentialsUnreadable(config);
+        }
+        if (members.path("customHeaders").isString()) {
+            members.put("customHeaders", headerRules(members.get("customHeaders").stringValue()));
+        }
+        return members;
+    }
+
+    /**
+     * Replaces {@code basicAuthCredentials} with a digest of the {@code user:password} they encode: AWS answers a value
+     * that is neither the one sent nor one the password can be read from.
+     */
+    private static void keepCredentialsUnreadable(ObjectNode members) {
+        String sent = members.path("basicAuthCredentials").stringValue("");
+        if (sent.isEmpty()) {
+            return;
+        }
+        byte[] pair;
+        try {
+            pair = Base64.getDecoder().decode(sent.strip());
+        } catch (IllegalArgumentException notBase64) {
+            // The model takes any text, so one that is not base64 is digested as it is.
+            pair = sent.getBytes(StandardCharsets.UTF_8);
+        }
+        members.put("basicAuthCredentials", Base64.getEncoder().encodeToString(Digests.sha256(pair)));
+    }
+
+    /** The rules of a custom headers document, YAML or JSON, as the JSON list AWS answers. Any other text is kept. */
+    private static String headerRules(String document) {
+        JsonNode parsed;
+        try {
+            parsed = YAML.readTree(document);
+        } catch (JacksonException notYaml) {
+            // The model takes any text, so a document that cannot be read has no rules to answer.
+            return document;
+        }
+        JsonNode rules = parsed.isObject() ? parsed.path("customHeaders") : parsed;
+        return rules.isArray() ? MAPPER.writeValueAsString(rules) : document;
+    }
+
+    /** The members an update changes: those it sends with a value AWS acts on. */
+    private static ObjectNode changes(String operation, JsonNode body) {
+        ObjectNode changes = MAPPER.createObjectNode();
+        for (Map.Entry<String, JsonNode> member : members(operation, body).properties()) {
+            JsonNode value = member.getValue();
+            boolean notCleared = NOT_CLEARED.contains(member.getKey()) && value.stringValue("").isEmpty()
+                    || "environmentVariables".equals(member.getKey()) && value.isEmpty();
+            if (!value.isNull() && !notCleared) {
+                changes.set(member.getKey(), value);
+            }
+        }
+        changes.remove("appId");
+        return changes;
+    }
+
+    private static <T> T read(JsonNode members, T into) {
+        ObjectNode sent = MAPPER.createObjectNode();
+        for (Map.Entry<String, JsonNode> member : members.properties()) {
+            if (!member.getValue().isNull()) {
+                sent.set(member.getKey(), member.getValue());
+            }
+        }
+        return MAPPER.readerForUpdating(into).readValue(sent);
+    }
+
+    /** A copy to change, so a reader of the stored one never sees half an update. */
+    private static <T> T copy(T stored, Class<T> type) {
+        return MAPPER.treeToValue(MAPPER.valueToTree(stored), type);
+    }
+
+    /** A copy of a request's body for the members its path carries. */
+    private static ObjectNode identified(JsonNode body) {
+        if (!(body instanceof ObjectNode object)) {
+            throw badRequest("The request body must be a JSON object.");
+        }
+        return object.deepCopy();
+    }
+
+    private static ObjectNode branchRequest(String appId, String branchName) {
+        return MAPPER.createObjectNode().put("appId", appId).put("branchName", branchName);
+    }
+
+    private static ObjectNode page(ObjectNode request, Integer maxResults, String nextToken) {
+        if (maxResults != null) {
+            request.put("maxResults", maxResults);
+        }
+        if (nextToken != null) {
+            request.put("nextToken", nextToken);
+        }
+        return request;
+    }
+
+    /** One page of {@code all}. A page size of 0 gets an empty page and no token. */
+    private static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf, Integer maxResults,
+                                                   int pageSize, String nextToken, String namespace) {
+        if (maxResults != null && maxResults == 0) {
+            return new PaginatedResult<>(List.of(), null);
+        }
+        int limit = maxResults == null ? pageSize : maxResults;
+        String token = nextToken == null || nextToken.isEmpty() ? null : nextToken;
+        return Pagination.paginate(all, cursorOf, limit, token, namespace,
+                invalid -> badRequest("Invalid nextToken"));
+    }
+
+    private static <T> List<T> inRegion(AccountAwareStorageBackend<T> store, String prefix) {
+        List<T> found = new ArrayList<>();
+        for (String key : store.keys()) {
+            if (key.startsWith(prefix)) {
+                store.get(key).ifPresent(found::add);
+            }
+        }
+        return found;
+    }
+
+    private App requireApp(String appId, String region) {
+        return apps.get(appKey(region, appId))
+                .orElseThrow(() -> new AwsException("NotFoundException", "App " + appId + " not found.", 404));
+    }
+
+    private Branch requireBranch(String appId, String branchName, String region) {
+        requireApp(appId, region);
+        return branches.get(branchKey(region, appId, branchName))
+                .orElseThrow(() -> new AwsException("NotFoundException",
+                        "Branch " + branchName + " not found.", 404));
+    }
+
+    private Object lock(String region) {
+        return locks.lockFor(regionResolver.getAccountId() + "/" + region);
+    }
+
+    private static String appKey(String region, String appId) {
+        return region + "/" + appId;
+    }
+
+    private static String branchPrefix(String region, String appId) {
+        return region + "/" + appId + "/";
+    }
+
+    private static String branchKey(String region, String appId, String branchName) {
+        return branchPrefix(region, appId) + branchName;
+    }
+
+    private static AwsException badRequest(String message) {
+        return new AwsException(AmplifyRequestShapes.BAD_REQUEST, message, 400);
+    }
+
+    private static AwsException limitExceeded(String message) {
+        return new AwsException("LimitExceededException", message, 429);
+    }
+
+    private static AwsException resourceNotFound(String arn) {
+        return new AwsException("ResourceNotFoundException", "Resource " + arn + " not found.", 404);
+    }
+}

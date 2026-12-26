@@ -893,6 +893,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         SignerServiceConfig signer();
         XrayServiceConfig xray();
         RolesAnywhereServiceConfig rolesanywhere();
+        AmplifyServiceConfig amplify();
         CognitoIdentityServiceConfig cognitoidentity();
         GlobalAcceleratorServiceConfig globalaccelerator();
         DataSyncServiceConfig datasync();
@@ -993,6 +994,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface XrayServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface AmplifyServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
