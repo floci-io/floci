@@ -198,9 +198,9 @@ public final class RedshiftRoleAccess {
                     null);
         }
 
-        for (int i = 0; i < chain.size() - 1; i++) {
-            verifyChainHop(chain.roleArns().get(i), chain.roleArns().get(i + 1), iamService);
-        }
+        // The proxy knows no Region the assumptions are called in, so the requests have no aws:RequestedRegion.
+        verifyChainHops(chain, new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR,
+                ROLE_TRUST_POLICY_EVALUATOR), null);
 
         String terminalRoleArn = chain.terminal();
         AwsArnUtils.Arn terminalParsed = AwsArnUtils.parse(terminalRoleArn);
@@ -217,10 +217,19 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * Has IAM decide the source role assuming the target one, as it decides any role a service has assume another. The
-     * proxy knows no Region the assumption is called in, so the request has no {@code aws:RequestedRegion}.
+     * Has IAM decide each role of {@code chain} assuming the next, as it decides any role a service has assume another.
+     *
+     * @param region the Region the assumptions are called in, or null when not known, which leaves the requests without
+     *               {@code aws:RequestedRegion}
      */
-    private static void verifyChainHop(String sourceRoleArn, String targetRoleArn, IamService iamService) {
+    public static void verifyChainHops(RoleChain chain, RoleAssumptionAuthorizer assumptions, String region) {
+        for (int i = 0; i < chain.size() - 1; i++) {
+            verifyChainHop(chain.roleArns().get(i), chain.roleArns().get(i + 1), assumptions, region);
+        }
+    }
+
+    private static void verifyChainHop(String sourceRoleArn, String targetRoleArn,
+                                       RoleAssumptionAuthorizer assumptions, String region) {
         String refused = "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn + "': ";
         if (!AwsArnUtils.parse(sourceRoleArn).partition().equals(AwsArnUtils.parse(targetRoleArn).partition())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
@@ -228,8 +237,7 @@ public final class RedshiftRoleAccess {
         }
         Optional<String> refusal;
         try {
-            refusal = new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR)
-                    .refusal(sourceRoleArn, CHAIN_HOP_ACTION, targetRoleArn, null, Map.of());
+            refusal = assumptions.refusal(sourceRoleArn, CHAIN_HOP_ACTION, targetRoleArn, region, Map.of());
         } catch (AwsException e) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     refused + e.getMessage(), e);

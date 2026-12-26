@@ -8,11 +8,15 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess.RoleChain;
+import io.floci.aws.services.redshift.proxy.S3CopySimulator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -44,8 +48,8 @@ import java.util.regex.Pattern;
  * <p>Rows go in and results come back as the text PostgreSQL holds the values as, one result per row in the
  * order of the rows, so the evaluator can read them straight from and into the backend. A batch holds at most the
  * function's {@code MAX_BATCH_ROWS} rows and about its {@code MAX_BATCH_SIZE} bytes of arguments; a throttled
- * call is retried for the function's {@code RETRY_TIMEOUT}. The function's role must be allowed to invoke the
- * Lambda function when IAM enforcement is on.
+ * call is retried for the function's {@code RETRY_TIMEOUT}. The function's role, or the last role of its chain, must be
+ * allowed to invoke the Lambda function when IAM enforcement is on.
  */
 @ApplicationScoped
 public class LambdaUdfInvoker {
@@ -65,6 +69,7 @@ public class LambdaUdfInvoker {
     private final LambdaService lambda;
     private final ServiceRoleAuthorizer authorizer;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final RoleAssumptionAuthorizer roleAssumption;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -72,17 +77,18 @@ public class LambdaUdfInvoker {
 
     @Inject
     public LambdaUdfInvoker(LambdaService lambda, ServiceRoleAuthorizer authorizer,
-                            RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config,
-                            RegionResolver regionResolver, Clock clock) {
-        this(lambda, authorizer, roleAccess, config, regionResolver, clock, LambdaUdfInvoker::sleep);
+                            RoleResourceAccessAuthorizer roleAccess, RoleAssumptionAuthorizer roleAssumption,
+                            EmulatorConfig config, RegionResolver regionResolver, Clock clock) {
+        this(lambda, authorizer, roleAccess, roleAssumption, config, regionResolver, clock, LambdaUdfInvoker::sleep);
     }
 
     LambdaUdfInvoker(LambdaService lambda, ServiceRoleAuthorizer authorizer,
-                     RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config, RegionResolver regionResolver,
-                     Clock clock, LongConsumer sleeper) {
+                     RoleResourceAccessAuthorizer roleAccess, RoleAssumptionAuthorizer roleAssumption,
+                     EmulatorConfig config, RegionResolver regionResolver, Clock clock, LongConsumer sleeper) {
         this.lambda = lambda;
         this.authorizer = authorizer;
         this.roleAccess = roleAccess;
+        this.roleAssumption = roleAssumption;
         this.config = config;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -103,7 +109,7 @@ public class LambdaUdfInvoker {
                                String user, long queryId, List<List<String>> rows) {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
         String functionArn = functionArn(function, session.accountId(), region);
-        requireAuthorized(function, session.accountId(), functionArn);
+        requireAuthorized(function, session.accountId(), region, functionArn);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
                 session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
@@ -276,10 +282,22 @@ public class LambdaUdfInvoker {
         return new SpectrumSqlException(FUNCTION_ERROR, "\"" + reference + "\" is not a Lambda function ARN");
     }
 
-    private void requireAuthorized(ExternalFunctionBinding function, String accountId, String functionArn) {
-        ExternalInvocationSupport.requireAuthorized(authorizer, config, function.iamRoleArn(), accountId,
-                () -> roleAccess.refusal(function.iamRoleArn(), INVOKE_ACTION, functionArn,
-                        AwsArnUtils.parse(functionArn).region(), Map.of()));
+    /** The cluster assumes the first role of the chain, each role assumes the next, and the last one makes the call. */
+    private void requireAuthorized(ExternalFunctionBinding function, String accountId, String region,
+                                   String functionArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        try {
+            RoleChain chain = RoleChain.parse(function.iamRoleArn());
+            ExternalInvocationSupport.requireAuthorized(authorizer, config, chain.first(), accountId, () -> {
+                RedshiftRoleAccess.verifyChainHops(chain, roleAssumption, region);
+                return roleAccess.refusal(chain.terminal(), INVOKE_ACTION, functionArn,
+                        AwsArnUtils.parse(functionArn).region(), Map.of());
+            });
+        } catch (S3CopySimulator.S3TransferException e) {
+            throw new SpectrumSqlException(e.sqlState(), e.getMessage());
+        }
     }
 
     private static void sleep(long millis) {
