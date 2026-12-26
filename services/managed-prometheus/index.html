@@ -1,0 +1,7310 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local AWS emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci/services/managed-prometheus/">
+      
+      
+        <link rel="prev" href="../xray/">
+      
+      
+        <link rel="next" href="../guardduty/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Managed Prometheus (AMP) - Floci</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#amazon-managed-service-for-prometheus-amp" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Floci" class="md-header__button md-logo" aria-label="Floci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Floci
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Managed Prometheus (AMP)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/shared-core/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../ui/" class="md-tabs__link">
+          
+  
+  
+  Web Console
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../testcontainers/" class="md-tabs__link">
+          
+  
+  
+  Testcontainers
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../contributing/" class="md-tabs__link">
+          
+  
+  
+  Development
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Floci" class="md-nav__button md-logo" aria-label="Floci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    Floci
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/kubernetes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kubernetes (Helm)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/aws-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/terraform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Terraform
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/migrate-from-localstack/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrate from LocalStack
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/shared-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Shared Core Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-images/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Images
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-compose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Compose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/ports/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ports Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control-Plane Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/multi-account/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Multi-Account Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/regions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Regions and Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/partitions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Partitions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS / HTTPS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/initialization-hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initialization Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_14" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_14" id="__nav_3_14_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_14_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_14">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/application-yml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    application.yml Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SSM Parameter Store
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sqs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SES
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../s3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../s3tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S3 Tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../s3vectors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S3 Vectors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../efs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EFS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dynamodb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DynamoDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lambda/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lambda
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lambda-microvms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lambda MicroVMs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lambda-web-functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lambda Web Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api-gateway/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cognito/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cognito
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cognitoidentity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cognito Identity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../globalaccelerator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Global Accelerator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KMS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudhsmv2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudHSM v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinesis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kinesis
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinesisanalytics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Service for Apache Flink
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinesisvideo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kinesis Video Streams
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secrets-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secrets Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudformation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudFormation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudcontrol/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Control API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../step-functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Step Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../swf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SWF
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iam/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    STS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organizations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Organizations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../account/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Account Management
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../access-analyzer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Access Analyzer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssoadmin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Identity Center (SSO Admin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssooidc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Identity Center (OIDC)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssoportal/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Identity Center (Access Portal)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../identitystore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Identity Store
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Budgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../macie2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Macie
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspector2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Inspector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../securityhub/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security Hub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../detective/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Detective
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifiedpermissions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Verified Permissions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../controlcatalog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control Catalog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../marketplace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Marketplace
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../controltower/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control Tower
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../service-catalog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Service Catalog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elasticache/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ElastiCache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../memorydb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MemoryDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dsql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Aurora DSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RDS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rds-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RDS Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../timestream-influxdb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Timestream for InfluxDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../msk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MSK (Kafka)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amazonmq/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon MQ
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Glue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakeformation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lake Formation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neptune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Neptune
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docdb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DocumentDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DMS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../athena/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Athena
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quicksight/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    QuickSight
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redshift/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Redshift
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redshift-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Redshift Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redshift-serverless/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Redshift Serverless
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../firehose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data Firehose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eventbridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eventbridgev2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge V2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge Pipes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge Scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudwatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudwatch-metric-filters-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch Metric Filter Verification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../oam/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch OAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../observabilityadmin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch Observability Admin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rum/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch RUM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../xray/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    X-Ray
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Prometheus (AMP)
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Prometheus (AMP)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#emulation-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulation notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prometheus-compatible-apis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prometheus-compatible APIs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Prometheus-compatible APIs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-cortex-container" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The Cortex container
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#workspace-contents-on-cortex" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workspace contents on Cortex
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#logging-and-resource-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Logging and resource policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloudwatch-metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CloudWatch metrics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#anomaly-detectors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Anomaly detectors
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scrapers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scrapers
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scrapers">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#vpc-source-and-the-managed-kafka-exporter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VPC source and the managed Kafka exporter
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-managed-opensearch-exporter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The managed OpenSearch exporter
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cloudwatch-destination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CloudWatch destination
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#iam" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guardduty/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GuardDuty
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../connect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../appintegrations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AppIntegrations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dlm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Data Lifecycle Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../acm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ACM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../signer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Signer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rolesanywhere/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Roles Anywhere
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../payment-cryptography/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Payment Cryptography
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../payment-cryptography-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Payment Cryptography data plane
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ecs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ECS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ecr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ECR
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-groups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Resource Groups
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-groups-tagging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource Groups Tagging API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-explorer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource Explorer 2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EKS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mwaa/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MWAA
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../opensearch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OpenSearch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ec2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EC2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ec2-instance-connect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EC2 Instance Connect
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lightsail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lightsail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../appconfig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AppConfig
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bedrock/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bedrock
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bedrock-runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bedrock Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bedrock-agentcore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bedrock AgentCore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ELB v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elb-classic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ELB Classic (v1)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../autoscaling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Auto Scaling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../applicationautoscaling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Application Auto Scaling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elastic-beanstalk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Elastic Beanstalk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codebuild/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeBuild
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../batch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Batch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sagemaker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SageMaker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codedeploy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeDeploy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codegurureviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeGuru Reviewer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codeartifact/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeArtifact
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codepipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodePipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../servicequotas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Service Quotas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ram/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS RAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Backup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS FIS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudtrail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudTrail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudfront/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudFront
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudfront-private-origin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudFront Private S3 Origin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../route53/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Route53
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../route53resolver/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Route 53 Resolver
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Cloud Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS IoT Core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../appsync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AppSync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../transfer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Transfer Family
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../datasync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DataSync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Config
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EMR
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emr-containers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EMR on EKS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emr-serverless/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EMR Serverless
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wafv2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WAF v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../network-firewall/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Network Firewall
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../textract/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Textract
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../transcribe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Transcribe
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comprehend/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comprehend
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rekognition/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rekognition
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../translate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Translate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pricing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pricing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ce/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost Explorer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cur/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost and Usage Reports
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bcm-pricing-calculator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BCM Pricing Calculator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bcm-data-exports/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BCM Data Exports
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web Console
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Web Console
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/console-contract/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Console Contract v1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testcontainers
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Testcontainers
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/java/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Java
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/nodejs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Node.js / TypeScript
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/dotnet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    .NET
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Development
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concurrency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Local concurrency primitives
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#emulation-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulation notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prometheus-compatible-apis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prometheus-compatible APIs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Prometheus-compatible APIs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-cortex-container" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The Cortex container
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#workspace-contents-on-cortex" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workspace contents on Cortex
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#logging-and-resource-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Logging and resource policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloudwatch-metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CloudWatch metrics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#anomaly-detectors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Anomaly detectors
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scrapers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scrapers
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scrapers">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#vpc-source-and-the-managed-kafka-exporter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VPC source and the managed Kafka exporter
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-managed-opensearch-exporter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The managed OpenSearch exporter
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cloudwatch-destination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CloudWatch destination
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#iam" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="amazon-managed-service-for-prometheus-amp">Amazon Managed Service for Prometheus (AMP)</h1>
+<p><strong>Protocol:</strong> REST JSON
+<strong>Endpoint:</strong> <code>http://localhost:4566</code></p>
+<p>Floci implements the AMP <strong>workspace</strong>, <strong>rule groups namespace</strong>, <strong>alert manager definition</strong>,
+<strong>workspace configuration</strong>, <strong>logging configuration</strong>, <strong>query logging configuration</strong>,
+<strong>resource policy</strong>, <strong>scraper</strong> and <strong>anomaly detector</strong> operations, the surface Terraform's and Pulumi's
+<code>aws_prometheus_workspace</code> (its <code>logging_configuration</code> block included),
+<code>aws_prometheus_rule_group_namespace</code>, <code>aws_prometheus_alert_manager_definition</code>,
+<code>aws_prometheus_workspace_configuration</code>, <code>aws_prometheus_query_logging_configuration</code>,
+<code>aws_prometheus_resource_policy</code> and <code>aws_prometheus_scraper</code> resources and the
+<code>aws_prometheus_default_scraper_configuration</code> data source use, plus tagging through the shared
+<code>/tags/{resourceArn}</code> dispatcher.</p>
+<p>A workspace's <strong>Prometheus-compatible APIs</strong> (remote write, queries, series, labels, metadata,
+rules, alerts and the Alertmanager v2 API) are served by a real
+<a href="https://cortexmetrics.io/">Cortex</a> container, the open-source project AWS describes AMP as
+powered by, and Cortex also runs what the workspace holds: its rules are evaluated, its alerts are
+published to Floci's SNS, and its configuration and AMP's quotas are its limits. See
+<a href="#prometheus-compatible-apis">Prometheus-compatible APIs</a> and
+<a href="#workspace-contents-on-cortex">Workspace contents on Cortex</a>.</p>
+<p>A <strong>scraper</strong> runs a real collector: a Prometheus agent container inside its EKS cluster's VPC
+that discovers and scrapes the cluster and writes what it collects to the workspace through the
+same remote write endpoint a client uses, or an OpenTelemetry collector that writes it to a
+CloudWatch dataset. See <a href="#scrapers">Scrapers</a>.</p>
+<p>An <strong>anomaly detector</strong> scores a query with the Random Cut Forest algorithm, run by a sidecar
+container on AWS's open-source library, and writes its scores and bands back to the workspace. See
+<a href="#anomaly-detectors">Anomaly detectors</a>.</p>
+<h2 id="emulation-notes">Emulation notes</h2>
+<ul>
+<li>A workspace is <strong>ACTIVE from birth</strong>. Real AMP answers the create <code>202</code> with status
+  <code>CREATING</code>; Floci provisions nothing, so <code>DescribeWorkspace</code> reports <code>ACTIVE</code> immediately and
+  the Terraform provider's create waiter (<code>CREATING</code> → <code>ACTIVE</code>) completes on its first poll.</li>
+<li><code>DeleteWorkspace</code> removes the workspace immediately; a subsequent <code>DescribeWorkspace</code> returns
+  <code>ResourceNotFoundException</code> (404), which the provider's delete waiter treats as gone.</li>
+<li><code>prometheusEndpoint</code> names a host Floci serves, <code>http://aps-workspaces.&lt;region&gt;.localhost.floci.io:4566/workspaces/&lt;id&gt;/</code>
+  by default, so a client that sends a SigV4 request signed for <code>aps</code> to it reaches the
+  workspace's Prometheus-compatible APIs. <code>FLOCI_HOSTNAME</code> replaces <code>localhost.floci.io</code>, and the
+  scheme and port follow <code>FLOCI_BASE_URL</code>. <code>FLOCI_SERVICES_APS_ENDPOINT_STRATEGY=aws</code> reports
+  AWS's form (<code>https://aps-workspaces.&lt;region&gt;.&lt;dns-suffix&gt;/workspaces/&lt;id&gt;/</code>) instead. The value
+  is fixed when the workspace is created.</li>
+<li>The <code>alias</code> parameter of <code>ListWorkspaces</code> is a <strong>prefix</strong> filter, matching the provider's
+  <code>alias_prefix</code> data-source argument.</li>
+<li><code>CreateWorkspace</code> deduplicates requests with the same case-sensitive <code>clientToken</code> in
+  the calling account and region. Tokens accept 1–64 printable ASCII characters excluding
+  spaces. A retry returns the original response; changing the alias, tags or KMS key with
+  the same token returns <code>ConflictException</code> (409). Receipts use the configured storage
+  mode and are committed atomically with the workspace in the same store. They remain
+  until that state is cleared, including after workspace deletion; token
+  expiry is not emulated. Requests without a token create independently.</li>
+<li><code>kmsKeyArn</code> names a customer managed key AWS KMS has to hold as an enabled symmetric encryption
+  key, else <code>CreateWorkspace</code> answers <code>ValidationException</code> with AWS KMS's message. AMP's grant
+  on the key is created, as the <a href="#iam">IAM</a> section describes; the workspace's data is not
+  encrypted with the key. While AWS KMS refuses a data key on the key, as for one disabled or
+  scheduled for deletion, the guide says "the workspace data is no longer accessible. New data
+  being sent to the workspace will not be accessible and may be permanently lost": a remote write
+  is answered <code>200</code> and dropped, and a query, series, labels or metadata read, as an anomaly
+  detector preview, finds no samples. Once the key is usable again the samples stored before are
+  read again, as the guide says restoring AMP's access to the key does. A revoked grant "can't be
+  recreated, and the data in the workspace is lost permanently": once a grant AMP made is no
+  longer on the key, or the key is deleted, the workspace's samples are deleted in Cortex, and it
+  stays as with a key AMP cannot use. A workspace stored before Floci kept its grants goes by the
+  key alone.</li>
+<li>A rule groups namespace is <strong>ACTIVE from birth</strong> for the same reason, so the provider's
+  create (<code>CREATING</code> → <code>ACTIVE</code>) and update (<code>UPDATING</code> → <code>ACTIVE</code>) waiters complete on their
+  first poll.</li>
+<li>The <code>data</code> blob is returned byte for byte as it was sent. Cortex checks the rules it contains
+  before Floci stores it; see <a href="#workspace-contents-on-cortex">Workspace contents on Cortex</a>.</li>
+<li>Rule groups namespaces, the alert manager definition and the workspace configuration live
+  inside their workspace: <code>DeleteWorkspace</code> deletes them, and every operation on them in an
+  unknown workspace returns <code>ResourceNotFoundException</code> (404).</li>
+<li>Creating a namespace whose name already exists in the workspace returns <code>ConflictException</code>
+  (409). <code>PutRuleGroupsNamespace</code> requires an existing namespace and returns
+  <code>ResourceNotFoundException</code> (404) otherwise.</li>
+<li>The <code>name</code> parameter of <code>ListRuleGroupsNamespaces</code> is a <strong>prefix</strong> filter, like <code>alias</code> on
+  <code>ListWorkspaces</code>.</li>
+<li>Namespace names are validated against AMP's documented constraints (1 to 128 characters
+  matching <code>.*[0-9A-Za-z][-.0-9A-Z_a-z]*.*</code>). Floci additionally rejects <code>/</code>, because the
+  namespace is addressed as a single path segment.</li>
+<li>A retry of <code>CreateRuleGroupsNamespace</code>, <code>PutRuleGroupsNamespace</code>, <code>DeleteRuleGroupsNamespace</code>,
+  the alert manager definition's create, put and delete, <code>UpdateWorkspaceAlias</code>,
+  <code>UpdateWorkspaceConfiguration</code> or <code>DeleteWorkspace</code>, with its <code>clientToken</code>, answers what that
+  request answered and changes nothing, however late it comes, so it never undoes a later request.
+  A retry of <code>DeleteWorkspace</code> answers <code>202</code> though the workspace is gone. AMP documents the token
+  as ensuring the request's idempotency, not what the same token with another request answers;
+  Floci answers <code>ConflictException</code> (409), as for its other AMP tokens. The receipts are kept until
+  their workspace is deleted, those of <code>DeleteWorkspace</code> until the state is cleared. A receipt is
+  kept, pending, before its request runs. A namespace, a definition, the alias and the configuration
+  keep the token of the create, put or update that last wrote them, and a write, or a namespace's
+  tag change, first completes the pending receipt of the request whose change it replaces or
+  removes. Under <code>persistent</code> or <code>wal</code> storage, which write each change in turn, a retry after a
+  stop between a change and its receipt answers what its request did if the resource still keeps its
+  token, and runs it again if not, as it never ran; a delete's retry answers once its resource is
+  gone or made again. So a retry neither repeats a change nor undoes a later request.</li>
+<li>The shared tags dispatcher rejects an ARN whose service, region or account does not match the
+  request with <code>ValidationException</code> (400), rather than resolving it against the request's own
+  region.</li>
+<li>Every <code>ValidationException</code> carries the <code>reason</code> the model requires: <code>FIELD_VALIDATION_FAILED</code>
+  for a member that fails a constraint, with that member in <code>fieldList</code>, named by its path from the
+  request's root (<code>scrapeConfiguration.configurationBlob</code>, <code>limitsPerLabelSet.labelSet</code>); <code>OTHER</code>
+  for a rule of the whole request, such as an <code>UpdateWorkspaceConfiguration</code> that sets nothing. The
+  API reference lists the reasons and the field list, not which reason each refusal gets.</li>
+</ul>
+<h2 id="prometheus-compatible-apis">Prometheus-compatible APIs</h2>
+<p>AWS documents these APIs in the AMP user guide rather than in the service's API model. Floci reads
+the list from <code>src/main/resources/aws/aps-prometheus-apis.json</code>, which
+<code>tools/aws/regen_aps_prometheus_apis.py</code> generates from the guide's table of contents: every page
+that gives an API's HTTP verbs, the sixteen the
+<a href="https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html">Prometheus-compatible APIs</a>
+page lists and PreviewAnomalyDetector, which the guide documents with anomaly detection
+(<code>make aps-prometheus-apis-sync</code>).</p>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Method and path</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RemoteWrite</code></td>
+<td><code>POST /workspaces/{workspaceId}/api/v1/remote_write</code></td>
+</tr>
+<tr>
+<td><code>QueryMetrics</code></td>
+<td><code>GET</code>, <code>POST /workspaces/{workspaceId}/api/v1/query</code> and <code>/api/v1/query_range</code></td>
+</tr>
+<tr>
+<td><code>GetSeries</code></td>
+<td><code>GET</code>, <code>POST /workspaces/{workspaceId}/api/v1/series</code></td>
+</tr>
+<tr>
+<td><code>GetLabels</code></td>
+<td><code>GET</code>, <code>POST /workspaces/{workspaceId}/api/v1/labels</code>; <code>GET /workspaces/{workspaceId}/api/v1/label/{label-name}/values</code></td>
+</tr>
+<tr>
+<td><code>GetMetricMetadata</code></td>
+<td><code>GET /workspaces/{workspaceId}/api/v1/metadata</code></td>
+</tr>
+<tr>
+<td><code>ListRules</code></td>
+<td><code>GET /workspaces/{workspaceId}/api/v1/rules</code></td>
+</tr>
+<tr>
+<td><code>ListAlerts</code></td>
+<td><code>GET /workspaces/{workspaceId}/api/v1/alerts</code></td>
+</tr>
+<tr>
+<td><code>CreateAlertManagerAlerts</code></td>
+<td><code>POST /workspaces/{workspaceId}/alertmanager/api/v2/alerts</code></td>
+</tr>
+<tr>
+<td><code>ListAlertManagerAlerts</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/api/v2/alerts</code></td>
+</tr>
+<tr>
+<td><code>ListAlertManagerAlertGroups</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/api/v2/alerts/groups</code></td>
+</tr>
+<tr>
+<td><code>ListAlertManagerReceivers</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/api/v2/receivers</code></td>
+</tr>
+<tr>
+<td><code>GetAlertManagerStatus</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/api/v2/status</code></td>
+</tr>
+<tr>
+<td><code>ListAlertManagerSilences</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/api/v2/silences</code></td>
+</tr>
+<tr>
+<td><code>PutAlertManagerSilences</code></td>
+<td><code>POST /workspaces/{workspaceId}/alertmanager/api/v2/silences</code></td>
+</tr>
+<tr>
+<td><code>GetAlertManagerSilence</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}</code></td>
+</tr>
+<tr>
+<td><code>DeleteAlertManagerSilence</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}</code></td>
+</tr>
+<tr>
+<td><code>PreviewAnomalyDetector</code></td>
+<td><code>GET</code>, <code>POST /workspaces/{workspaceId}/anomalydetectors/preview</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>A request reaches these APIs when it is <strong>signed for <code>aps</code></strong> (the SigV4 credential scope's
+  service). Prometheus's <code>remote_write</code> with <code>sigv4</code>, Grafana's SigV4 data source, <code>awscurl
+  --service aps</code> and the AWS SDKs' signers all do. A request that is not signed for <code>aps</code> is
+  routed as before, to S3 for example.</li>
+<li>The workspace must exist in the caller's account and region, or, with IAM enforcement on, be
+  another account's that its policy can share these APIs of (see <a href="#iam">IAM</a>);
+  <code>PreviewAnomalyDetector</code>, which no policy shares, finds the caller's alone. Otherwise the answer
+  is <code>ResourceNotFoundException</code> (404), as for the control plane. A method the API does not list for
+  the path is answered with <code>405 Method Not Allowed</code> and an <code>Allow</code> header. Only the paths above
+  reach Cortex. Floci answers <code>PreviewAnomalyDetector</code> itself (see <a href="#anomaly-detectors">Anomaly detectors</a>).</li>
+<li>Each workspace is its own Cortex tenant, <code>&lt;accountId&gt;_&lt;workspaceId&gt;</code>, so workspaces never see
+  each other's series. Floci sets the tenant on every request and drops any <code>X-Scope-OrgID</code> the
+  client sent, along with its credentials.</li>
+<li>Cortex's answers, their status codes and bodies included, are passed through unchanged. If
+  Cortex cannot be started or reached, the answer is <code>InternalServerException</code> (500).</li>
+<li><code>ListRules</code> and <code>ListAlerts</code> answer from the workspace's rule groups namespaces as Cortex
+  evaluates them. The Alertmanager APIs answer as Cortex does for a tenant without an alert
+  manager definition, <code>404</code> with <code>the Alertmanager is not configured</code>, until the workspace has
+  one.</li>
+</ul>
+<h3 id="the-cortex-container">The Cortex container</h3>
+<p>The first request to a workspace's Prometheus-compatible APIs, or the first rule groups namespace
+or alert manager definition written, starts one shared
+<code>quay.io/cortexproject/cortex</code> container in single-process mode, which every workspace uses.
+Cortex trusts the tenant header it is sent, so its port is published on the host's loopback
+interface only, and clients reach it through Floci. Containers on Floci's Docker network can still
+reach it directly, as they can Floci's other backends. Floci running natively with its Docker
+daemon reached over SSH cannot reach that remote loopback, so it starts no container there and
+answers <code>InternalServerException</code>: set <code>FLOCI_SERVICES_APS_CORTEX_URL</code> to a Cortex it can reach.
+In the <code>persistent</code>, <code>hybrid</code> and <code>wal</code> storage modes, AMP's own (<code>FLOCI_STORAGE_SERVICES_APS_MODE</code>)
+or the global one, Cortex keeps everything it holds, samples, rule groups and Alertmanager
+configurations and state, on the <code>floci-aws-aps-cortex-data</code> volume, or under <code>aps/cortex</code> in the
+host persistent path when that is an absolute path, so it survives a restart as the workspaces do.
+A reset removes the volume with every workspace; a host directory is left in place. What is
+deleted while Cortex is not running, a workspace deleted after a restart above all, is deleted from
+Cortex, samples included, the next time it is used, as AMP deletes a workspace's data in the
+background. In <code>memory</code> mode the container keeps no volume, so samples, like a managed
+Reposilite's packages for CodeArtifact, last until Floci stops or its state is reset.
+With TLS on, creating a workspace adds its Region's endpoint host to Floci's certificate, so a
+client that verifies TLS accepts the <code>https</code> endpoint it was given.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FLOCI_SERVICES_APS_CORTEX_IMAGE</code></td>
+<td><code>quay.io/cortexproject/cortex:v1.22.0</code></td>
+<td>Cortex image the managed container runs</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_APS_CORTEX_URL</code></td>
+<td><em>(none)</em></td>
+<td>URL of a Cortex to use instead, run with <code>-auth.enabled=true</code>. Floci then manages no container</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_APS_ENDPOINT_STRATEGY</code></td>
+<td><code>floci</code></td>
+<td>Shape of <code>prometheusEndpoint</code>: <code>floci</code> or <code>aws</code> (see above)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="workspace-contents-on-cortex">Workspace contents on Cortex</h2>
+<p>Each workspace's rule groups namespaces, alert manager definition and configuration are handed to
+Cortex for the workspace's tenant, so they run as they do on AMP.</p>
+<ul>
+<li><strong>Rules are checked when they are written.</strong> A namespace's rules file is handed to Cortex's
+  ruler one rule group at a time, before Floci stores it. A file that is not a mapping of <code>groups</code>
+  to a list is refused with <code>ValidationException</code> (400) <code>Malformed rule group namespace.</code>, the
+  message AMP gives it, and a group name given twice with Prometheus's own message. A group Cortex
+  refuses (an invalid rule name, an expression it cannot parse, a group without rules) is refused
+  with <code>ValidationException</code> carrying Cortex's reason, or <code>Malformed rule group namespace.</code> when
+  Cortex gives none, and nothing is stored: the groups Cortex took before the refusal are put back
+  as they were. <code>PutRuleGroupsNamespace</code> also removes from Cortex the groups the new file no
+  longer has. The rules are evaluated on Cortex's own schedule: a group's <code>interval</code>, or a minute
+  by default, looking <code>ruleQueryOffsetInSeconds</code> into the past.</li>
+<li><strong>Alerts are published to Floci's SNS.</strong> AMP's rules for an alert manager definition are
+  checked first: SNS (<code>sns_configs</code>) is the only receiver, a receiver may not set <code>api_url</code> or
+  <code>http_config</code>, and <code>sigv4</code> must give a <code>region</code>; anything else is <code>ValidationException</code>. As AMP
+  sets <code>api_url</code> itself, Floci sets it to Floci's own endpoint, and has every receiver sign with a
+  key standing for AMP acting for the workspace, dropping any <code>role_arn</code> or <code>profile</code>, as AMP
+  publishes as its service principal (see <a href="#iam">IAM</a>). The key is kept in AMP's storage with the
+  workspace, so a Cortex set by its URL, which keeps running while Floci restarts, keeps signing
+  with it. Cortex
+  then checks the definition as Alertmanager does and refuses it with its reason as
+  <code>ValidationException</code>. <code>DescribeAlertManagerDefinition</code> returns the definition as it
+  was sent.
+  Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
+  once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
+  up to a minute later.</li>
+<li><strong>The workspace configuration is the tenant's limits.</strong> <code>DescribeWorkspaceConfiguration</code>
+  reports AMP's defaults until they are set: a retention period of 150 days, an out-of-order time
+  window of 60 seconds, a rule query offset of 60 seconds and no label set limits.
+  <code>UpdateWorkspaceConfiguration</code> sets the members it is given and keeps the others; it needs at
+  least one. A retention period outside 1 to 1095 days, a rule query offset above 86400 seconds or
+  an invalid label set (a label name not matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>, a value that is not
+  ASCII or is only whitespace, a <code>__name__</code> that is not a metric name, a label set given twice) is
+  <code>ValidationException</code>; an out-of-order window above 600 seconds or more than 100 label sets is
+  <code>ServiceQuotaExceededException</code> (402) naming the quota's code. Cortex applies the configuration
+  through its runtime configuration file, which Floci rewrites in the managed container as it
+  changes; a Cortex given by <code>FLOCI_SERVICES_APS_CORTEX_URL</code> keeps its own.</li>
+<li><strong>AMP's quotas are every tenant's limits.</strong> Floci reads AMP's quotas from
+  <code>src/main/resources/aws/aps-quotas.json</code>, which <code>tools/aws/regen_aps_quotas.py</code> generates from
+  the user guide's <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/AMP_quotas.html">service quotas</a>
+  page (<code>make aps-quotas-sync</code>), and starts Cortex with them at their defaults: active series,
+  ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
+  tracker clusters, request size, query samples, series, bytes and time range, and the
+  Alertmanager's definition size, templates, aggregation groups, alerts and silences. The request
+  size, 1 MB "for ingestion or query", holds a remote write, which Cortex refuses with <code>400</code> and
+  <code>received message larger than max</code>, and the form body of a query API's request, which it
+  refuses with <code>413</code> and <code>http: request body too large</code>; AWS documents no answer of its own for
+  either. Samples older than an hour are refused, as the page says. Floci applies the quotas Cortex has no limit
+  for as it takes the request, each a <code>ServiceQuotaExceededException</code> (402) naming its code: an
+  account has at most 25 workspaces in a Region (<code>L-8873DB23</code>; the refusal names no resource, as
+  nothing documents one for a count of workspaces), a workspace holds at most 2000 rules
+  (<code>L-3D15CDB4</code>), a rule group is evaluated at most every 30 seconds (<code>L-8DEDEE8E</code>; an interval of
+  0 is the default one), and a definition holds at most 100 inhibition rules (<code>L-46D5E194</code>) and
+  100 routing tree nodes, the top route among them (<code>L-E3E60B3E</code>). A setting a YAML merge key
+  (<code>&lt;&lt;</code>) gives is counted as Cortex reads it, in a rule group and in a definition alike. A
+  namespace's file is at most
+  1,000,000 bytes. AMP counts its query limits per 24 hours of a range query, Cortex per query, so
+  a range query is held to the limit of one instant query. The API rates and the out-of-order
+  ingestion rate are not applied.</li>
+<li><strong>Without Docker, contents are kept.</strong> If no Cortex can be started, a namespace or definition
+  is stored without being checked, as Floci did before Cortex ran them, and reported <code>ACTIVE</code>.
+  Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and
+  configurations; one Cortex refuses is then reported <code>CREATION_FAILED</code>, or <code>UPDATE_FAILED</code> once
+  it has been replaced, with Cortex's reason as its <code>statusReason</code>, and Cortex runs none of it, not
+  even the version it held before.</li>
+<li><strong>A Cortex failure leaves nothing half done.</strong> When Cortex fails a write part way (an error
+  other than its refusal, or no answer), the answer is <code>InternalServerException</code> and nothing is
+  stored: the rule groups Cortex took of the new file are given back as they were, and a
+  workspace configuration Cortex could not be given is not kept. What Cortex could not be given
+  back is settled the next time Cortex is used, before it serves a request: it is handed what is
+  stored, and what is stored nowhere is deleted from it. A Cortex that replaces one that stopped is
+  handed everything before it serves a request too. A namespace or alert manager definition
+  deleted while the Cortex running it cannot be reached is deleted from it then as well. Until
+  Cortex has settled it all, a request to a workspace's Prometheus-compatible APIs is answered
+  <code>InternalServerException</code>.</li>
+<li><strong>Deleting a workspace deletes its tenant.</strong> <code>DeleteWorkspace</code> has a running Cortex delete the
+  tenant's rule groups, Alertmanager configuration and state, and its samples. AMP deletes a
+  workspace's data in the background, so what Cortex fails to delete is logged, not answered, and
+  its rule groups and alert manager definition are deleted the next time Cortex is used.</li>
+</ul>
+<h2 id="logging-and-resource-policy">Logging and resource policy</h2>
+<p>A workspace's logging configuration sends its rules' and alerts' warnings and errors to a
+CloudWatch Logs log group, its query logging configuration the queries that process more samples
+than a threshold, and its resource policy is kept for the accounts and services it names.</p>
+<ul>
+<li><strong>Requests are checked against the API model.</strong> Floci reads every AMP operation's constraints
+  from <code>src/main/resources/aws/amp-request-shapes.json</code>, which <code>tools/aws/regen_amp_shapes.py</code>
+  generates from botocore's model (<code>make aws-data-sync</code>), and checks these operations' requests
+  against it: a <code>logGroupArn</code> must name the group's streams (<code>arn:aws:logs:&lt;region&gt;:&lt;account&gt;:log-group:&lt;name&gt;:*</code>),
+  a query logging configuration has exactly one destination, and its <code>qspThreshold</code> is at least 0.
+  A request that breaks one is <code>ValidationException</code> (400) with the <code>reason</code>
+  <code>FIELD_VALIDATION_FAILED</code>.</li>
+<li><strong>The log group must exist first</strong>, as AWS requires. A configuration naming a log group the
+  calling account has, in the ARN's Region, is <code>ACTIVE</code>. Otherwise it is stored
+  <code>CREATION_FAILED</code>, or <code>UPDATE_FAILED</code> after an update, with the <code>statusReason</code>
+  <code>Destination log group &lt;name&gt; does not exist.</code>, which the provider's waiters report; a log group
+  of another account counts as missing. A configuration sends events only while it is <code>ACTIVE</code>.</li>
+<li>A workspace has at most one configuration of each kind. AWS documents no answer to a second
+  create, and the model gives <code>CreateLoggingConfiguration</code> no <code>ConflictException</code>, so Floci answers
+  <code>ValidationException</code>; a retry with the <code>clientToken</code> of the request that created the
+  configuration answers its status instead. Describing, updating or deleting a configuration the
+  workspace does not have is <code>ResourceNotFoundException</code> (404). A retry of an update or a delete,
+  with its <code>clientToken</code>, answers what that request did and changes nothing, however late it
+  comes, so it never undoes a later update or deletes a configuration made since; the same token
+  with another request is <code>ConflictException</code> (409). The tokens are kept until the workspace is
+  deleted. <code>DeleteWorkspace</code> deletes both configurations, and the resource policy.</li>
+<li><strong>Events come from Cortex's own log.</strong> Floci runs the managed Cortex with JSON logs and its
+  query statistics on, reads the container's log, and sends each workspace's lines in the shapes
+  the user guide shows:<ul>
+<li>a rule that fails to evaluate is a <code>ruler</code> event, <code>Evaluating rule failed, name=&lt;rule&gt;,
+  group=&lt;group&gt;, namespace=&lt;namespace&gt;, err=&lt;error&gt;</code> at level <code>ERROR</code>, with the rule, group and
+  namespace;</li>
+<li>the warnings and errors of the Alertmanager's dispatcher, such as a failed or retried
+  notification, are <code>alertmanager</code> events, the message followed by Cortex's error, at level
+  <code>WARN</code> or <code>ERROR</code>;</li>
+<li>a query through <code>QueryMetrics</code> that processed more samples than <code>qspThreshold</code> is a
+  <code>query-frontend</code> event with <code>query</code>, <code>queryType</code> (<code>range</code> or <code>instant</code>), a range query's
+  <code>start</code>, <code>end</code> and <code>step</code> in milliseconds, <code>samples</code>, <code>userAgent</code>, and the <code>dashboardUid</code> and
+  <code>panelId</code> Grafana sends in its <code>X-Dashboard-Uid</code> and <code>X-Panel-Id</code> headers. <code>samples</code> is the
+  count Cortex's query frontend scanned, Prometheus's <code>totalQueryableSamples</code>;</li>
+<li>a rule's query over the threshold is a <code>ruler</code> event with <code>query</code>, <code>name</code>, <code>kind</code>, <code>group</code>,
+  <code>namespace</code> and <code>samples</code>, the samples Cortex's ruler fetched, the only count it logs.</li>
+</ul>
+</li>
+</ul>
+<p>AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
+  workspace ID for logging events, and <code>&lt;workspaceId&gt;/queries</code> for queries. A Cortex given by
+  <code>FLOCI_SERVICES_APS_CORTEX_URL</code> is not Floci's to read, so it sends no events.
+- <strong>The resource policy.</strong> <code>PutResourcePolicy</code> stores the document as
+  given under a new <code>revisionId</code> and reports it <code>ACTIVE</code>. A document that is not a JSON object is
+  <code>ValidationException</code>: the model has no failed policy status to settle it to. A <code>revisionId</code>
+  other than the current one, or <code>NO_POLICY</code> when the workspace already has a policy, is
+  <code>ConflictException</code> (409), as is <code>DeleteResourcePolicy</code> with a stale one; without a <code>revisionId</code>
+  the policy is replaced whatever its revision. A retry of a put, with its <code>clientToken</code>, answers
+  the revision that put made, even after a later put, and the token reused with another document
+  is <code>ConflictException</code>; a retried delete answers <code>202</code> again and deletes nothing put since. With
+  IAM enforcement on, the policy gives the Prometheus-compatible APIs it names (see <a href="#iam">IAM</a>).</p>
+<h2 id="cloudwatch-metrics">CloudWatch metrics</h2>
+<p>Once a minute Floci sends to <code>AWS/Prometheus</code> the metrics of the AMP user guide's
+<a href="https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html">CloudWatch metrics page</a>
+that Cortex counts, read from Cortex's own metrics, each in the unit the page gives and with the
+dimensions CloudWatch's
+<a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html">OTel enrichment page</a>
+names. The anomaly detectors' are in <a href="#anomaly-detectors">Anomaly detectors</a>.</p>
+<ul>
+<li><strong>Rule groups.</strong> <code>RuleEvaluations</code>, <code>RuleEvaluationFailures</code>, <code>RuleGroupIterationsMissed</code> and
+  <code>RuleGroupLastEvaluationDuration</code> of each rule group Cortex runs, with <code>RuleGroup</code>, written
+  <code>&lt;namespace&gt;;&lt;group&gt;</code> as the page's note gives it, and <code>Workspace</code>.</li>
+<li><strong>Alert manager.</strong> <code>AlertManagerAlertsReceived</code>, the valid alerts the Alertmanager took,
+  <code>AlertManagerNotificationsFailed</code>, and <code>AlertManagerNotificationsThrottled</code>, the notifications
+  its rate limits held back, each summed over the receivers' integrations, with <code>Workspace</code>.</li>
+<li><strong>Discarded samples.</strong> <code>DiscardedSamples</code>, with <code>Reason</code> and <code>Workspace</code>, and
+  <code>DiscardedSamplesPerLabelSet</code>, with <code>LabelSet</code> too. Cortex names the reasons as the page lists
+  them.</li>
+<li><strong>Label sets.</strong> For each label set of the workspace configuration's <code>limitsPerLabelSet</code>,
+  <code>ActiveSeriesPerLabelSet</code>, <code>ActiveSeriesLimitPerLabelSet</code> and <code>IngestionRatePerLabelSet</code>, the
+  samples received per second over the minute, with <code>LabelSet</code> and <code>Workspace</code>.</li>
+<li><strong>Queries.</strong> <code>QuerySamplesProcessed</code>, the <code>totalQueryableSamples</code> the guide bills queries by
+  (see <a href="#prometheus-compatible-apis">Prometheus-compatible APIs</a>), with <code>Workspace</code>.</li>
+</ul>
+<p>A count is what Cortex counted in the minute, and a duration, a series count or a limit is its
+value when Floci reads it. The page notes that a missing metric is the same as <code>0</code>, so <code>0</code> is not
+sent. A workspace's metrics carry the workspace's tags and a rule group's carry its namespace's,
+for OTel enrichment. Reading the metrics never starts Cortex. A Cortex given by
+<code>FLOCI_SERVICES_APS_CORTEX_URL</code> has what it counted before Floci first read it left out.
+<code>FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED</code> turns these metrics off with the detectors'.</p>
+<ul>
+<li><strong>Not yet.</strong> AWS does not document how the <code>LabelSet</code> dimension writes a label set, so Floci
+  gives it as Cortex does, <code>{name="value", ...}</code>. Cortex counts the series with a discarded sample
+  in 30-second windows it then forgets, which a read once a minute cannot add up to a minute, so
+  <code>DiscardedSeries</code> and <code>DiscardedSeriesPerLabelSet</code> are not sent. Neither page gives
+  dimensions for <code>NativeHistogramIngestedBucketsRate</code>, <code>NativeHistogramReducedResolutionCount</code>,
+  <code>OutOfOrderIngestionRate</code> and <code>OutOfOrderSampleAge</code>, and CloudWatch's
+  <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Usage-Metrics.html">usage metrics page</a>
+  names the <code>AWS/Usage</code> metrics' dimensions without the values AMP gives them, so neither group
+  is sent. The OTel enrichment page also lists <code>AlertManagerNotificationsFailedByIntegration</code>,
+  <code>AlertManagerNotificationsThrottledByIntegration</code> and <code>SecretFetchFailure</code>, which the AMP page
+  does not, with no unit: they are not sent either.</li>
+</ul>
+<h2 id="anomaly-detectors">Anomaly detectors</h2>
+<p>An anomaly detector runs the Random Cut Forest algorithm over a PromQL query on a schedule and
+writes what it finds back to the workspace, where it is queried like any other series. Floci runs
+the forest in a sidecar container, <code>floci/floci-sidecar-rcf</code>, published from
+<a href="https://github.com/floci-io/floci-sidecars">floci-io/floci-sidecars</a> and built on AWS's
+<a href="https://github.com/aws/random-cut-forest-by-aws">Random Cut Forest library</a>. It starts on the
+first evaluation or preview and is reused until Floci stops. The image is pinned to an exact
+version, so a Floci upgrade brings the sidecar it was tested with; pull it ahead of time on an
+air-gapped host with <code>docker pull floci/floci-sidecar-rcf:0.2.0</code>. Its endpoint is documented in
+the sidecar's <a href="https://github.com/floci-io/floci-sidecars/blob/main/rcf/API.md">API reference</a>.
+The sidecar is stateless: each evaluation sends the query's history and the forest is trained on
+it then.</p>
+<ul>
+<li><strong>Statuses settle in the background.</strong> <code>CreateAnomalyDetector</code> and <code>PutAnomalyDetector</code> answer
+  <code>202</code> with <code>CREATING</code> or <code>UPDATING</code>, as AWS does. The first evaluation runs at once: a detector
+  is <code>ACTIVE</code> once it has succeeded, and <code>CREATION_FAILED</code> or <code>UPDATE_FAILED</code> with a
+  <code>statusReason</code> when it fails, a query Cortex refuses failing with Cortex's error. A detector that
+  has not settled yet takes no <code>PutAnomalyDetector</code>: <code>ConflictException</code> (409). An <code>ACTIVE</code>
+  detector whose later evaluation fails stays <code>ACTIVE</code> and evaluates again at the next interval.</li>
+<li><strong>Each evaluation</strong> reads the query's history from Cortex, ten times the sample size in points at
+  the evaluation interval, up to AMP's 95-day query range, and scores every series the query
+  returns. At the evaluation time it writes <code>anomaly_detector:score</code>, <code>anomaly_detector:upper_band</code>,
+  <code>anomaly_detector:lower_band</code> and <code>anomaly_detector:value</code>, the four outputs the user guide
+  lists, each with the series' labels, the detector's <code>labels</code> and an <code>alias</code> label naming the
+  detector. A series without a sample at the evaluation time gets a score of <code>1</code> when
+  <code>missingDataAction</code> is <code>markAsAnomaly</code>, and nothing otherwise; so does a query with no series at
+  all. A series whose forest has not seen enough points yet to score the evaluation time is
+  written nothing. Detectors are evaluated again after a restart.</li>
+<li><strong>The query</strong> must be wrapped by one of the aggregation operators the API model names (<code>avg</code>,
+  <code>count</code>, <code>group</code>, <code>max</code>, <code>min</code>, <code>quantile</code>, <code>stddev</code>, <code>stdvar</code> or <code>sum</code>), checked when the
+  detector is created or put: <code>ValidationException</code> (400) otherwise. A <code>#</code> comment counts as a
+  space there, as PromQL reads it. The other members are checked
+  against the API model, and <code>ignoreNearExpectedFromAbove</code> and <code>ignoreNearExpectedFromBelow</code> take
+  an <code>amount</code> or a <code>ratio</code>.</li>
+<li><strong><code>PutAnomalyDetector</code> replaces</strong> the detector's configuration, interval, missing-data action
+  and labels, a member left out taking its default, and the next evaluation retrains the forest,
+  as its documentation describes. Given an ID no detector has, it creates one, as the
+  documentation says.</li>
+<li><strong>Requests.</strong> <code>DeleteAnomalyDetector</code> removes the detector immediately, so the next
+  <code>DescribeAnomalyDetector</code> answers <code>ResourceNotFoundException</code> (404); a retry with the same
+  <code>clientToken</code> answers <code>202</code> again. A retry of <code>CreateAnomalyDetector</code> or <code>PutAnomalyDetector</code>
+  with its <code>clientToken</code> answers what that request did and changes nothing. <code>alias</code> on
+  <code>ListAnomalyDetectors</code> matches the alias exactly, and the list pages up to 1,000 detectors.
+  Detectors are tagged through the tags dispatcher, and <code>DeleteWorkspace</code> deletes them.</li>
+<li><strong>PreviewAnomalyDetector</strong>, the user guide's <code>GET</code> or <code>POST</code>
+  <code>/workspaces/{workspaceId}/anomalydetectors/preview</code>, is served on the workspace's endpoint with
+  the Prometheus-compatible APIs. It takes <code>query</code> in the guide's
+  <code>RCF(&lt;query&gt;[, shingleSize[, sampleSize[, ignoreNearExpectedFromAbove[, ignoreNearExpectedFromBelow[, ignoreNearExpectedFromAboveByRatio[, ignoreNearExpectedFromBelowByRatio]]]]]])</code>
+  form, an empty position taking its default, with <code>start</code>, <code>end</code> and <code>step</code> as a range query
+  takes them. It answers the range query's matrix with each series followed by its
+  <code>anomaly_detector_preview</code> <code>upper_band</code>, <code>lower_band</code> and <code>score</code> series, from the first point
+  the forest has a forecast for. A query outside that form is <code>bad_data</code> (400), and Cortex's own
+  errors are answered as Cortex gives them. The parameters are read as the Prometheus-compatible
+  APIs read them: from the URL and from a form body, which may be 10 MiB at most. What a preview
+  scores is bounded by the workspace's query quotas, which Cortex applies to its range query
+  (<code>Query samples</code>, <code>Query series fetched</code>, the query bytes and time range), and by Cortex's
+  11,000 points per series; Floci adds no limit of its own, as AWS documents none.</li>
+<li><strong>CloudWatch metrics.</strong> Once a minute Floci sends the detector metrics the AMP user guide's
+  <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html">CloudWatch metrics page</a>
+  lists to <code>AWS/Prometheus</code>: <code>AnomalyDetectors</code> for each workspace that has detectors, and for each
+  detector <code>AnomalyDetectorEvaluations</code>, <code>AnomalyDetectorEvaluationFailures</code>,
+  <code>AnomalyDetectorMissedEvaluations</code> and <code>AnomalyDetectorLastEvaluationDuration</code> (seconds, one
+  sample per evaluation) of the minute's evaluations, in the units the page gives. Its Resource
+  name column gives them <code>WorkspaceId</code> and <code>AnomalyDetectorId</code>; their dimensions are <code>Workspace</code>
+  and <code>AnomalyDetectorId</code>, the names CloudWatch's
+  <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html">OTel enrichment page</a>
+  gives the three of these metrics it lists. An evaluation is missed when a whole interval passes
+  without one starting, such as when an evaluation runs longer than the interval, counting from
+  when a create or put schedules the evaluations. It is counted in the minute that interval ends,
+  even while the long evaluation still runs. The page notes
+  that a missing metric is the same as <code>0</code>, so a minute with nothing to count sends nothing.</li>
+<li><strong>Not yet.</strong> AWS documents no alias for a detector <code>PutAnomalyDetector</code> creates, so Floci gives
+  it the detector's ID. Neither does it say whether an alias must be unique in its workspace, or
+  what a detector without <code>missingDataAction</code> does: Floci lets two detectors share an alias, and
+  one without the action skips missing data.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FLOCI_SERVICES_APS_RCF_IMAGE</code></td>
+<td><code>floci/floci-sidecar-rcf:0.2.0</code></td>
+<td>Random Cut Forest sidecar image the managed container runs</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_APS_RCF_URL</code></td>
+<td><em>(none)</em></td>
+<td>URL of a Random Cut Forest sidecar to use instead. Floci then manages no container</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED</code></td>
+<td><code>true</code></td>
+<td>Publish AMP's <code>AWS/Prometheus</code> metrics once a minute: the anomaly detectors' and those of <a href="#cloudwatch-metrics">CloudWatch metrics</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="scrapers">Scrapers</h2>
+<p>A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster, or a VPC such as an Amazon
+MSK cluster's, from inside the VPC and writes to a workspace or to a CloudWatch dataset. Floci runs
+each scraper's collector as a Prometheus agent container (<code>FLOCI_SERVICES_APS_SCRAPER_IMAGE</code>,
+<code>prom/prometheus:v3.17.0</code> by default), so what a scraper collects can be queried from the workspace
+like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
+AWS's ADOT build (<code>FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE</code>,
+<code>public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0</code> by default); see
+<a href="#cloudwatch-destination">CloudWatch destination</a>. A managed Kafka or OpenSearch exporter runs
+beside the collector; see <a href="#vpc-source-and-the-managed-kafka-exporter">VPC source and the managed Kafka exporter</a>
+and <a href="#the-managed-opensearch-exporter">The managed OpenSearch exporter</a>.</p>
+<ul>
+<li><strong>Statuses settle in the background.</strong> <code>CreateScraper</code>, <code>UpdateScraper</code> and <code>DeleteScraper</code>
+  answer <code>202</code> with <code>CREATING</code>, <code>UPDATING</code> or <code>DELETING</code>, as AWS does. A scraper is <code>ACTIVE</code> once
+  its collector has loaded its configuration, <code>CREATION_FAILED</code> or <code>UPDATE_FAILED</code> with a
+  <code>statusReason</code> when it cannot run, and gone once its collector is, so the provider's
+  <code>ScraperActive</code> and <code>ScraperDeleted</code> waiters behave as on AWS. The reasons follow the user
+  guide's common errors: the cluster, a subnet, a security group, the workspace or the dataset
+  does not exist, or no subnet has a free address. A configuration Prometheus refuses fails with
+  Prometheus's own error. A workspace created with a customer managed key fails a scraper whose
+  role configuration does not name a source and a target role of one account: the guide says such
+  workspaces "cannot use AWS managed collectors for ingestion", and has their scrapers created
+  "with both the source and target set to the same account". AWS does not say how it refuses
+  another, so the scraper fails with the reason, as for a workspace that does not exist. A scraper
+  that has not settled yet takes no update: <code>ConflictException</code> (409).</li>
+<li><strong>The collector runs inside the cluster's VPC.</strong> It joins the VPC's Docker network at an address
+  leased from the first of the scraper's subnets that has one, as AWS places the collector's
+  network interfaces in them, and EC2 refuses to delete that subnet while it runs. It reaches the
+  API server at the cluster's private endpoint, so a cluster without private endpoint access,
+  which the user guide lists as a prerequisite, is scraped by nothing; the scraper is still
+  <code>ACTIVE</code>. A cluster in EKS's metadata-only mode runs no API server: its scrapers are <code>ACTIVE</code>
+  with no collector. A cluster whose node has no address in its VPC (Docker-backed VPC networks
+  are off, or its subnets are not EC2's) fails the scraper with that reason.</li>
+<li><strong>Discovery is in-cluster.</strong> <code>kubernetes.default.svc</code> names the cluster's API server, and the
+  service account folder holds the cluster's CA and an EKS token of the scraper's source role, so
+  the default configuration's <code>kubernetes_sd_configs</code> and its Bearer <code>credentials_file</code>
+  (<code>/var/run/secrets/kubernetes.io/serviceaccount/token</code>) work as written. The token is renewed
+  every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
+  the <a href="../eks/#vpc-pod-network">VPC pod network</a> (<code>FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true</code>).</li>
+<li><strong>The cluster gets the scraper's access entry.</strong> A scraper of a cluster whose authentication mode
+  is one the user guide's access entries setup names, <code>API</code> or <code>API_AND_CONFIG_MAP</code>, gives its
+  service-linked role a <code>STANDARD</code> access entry on the cluster once it is <code>ACTIVE</code>, as AMP does, so
+  <code>ListAccessEntries</code> lists it. The entry has the username EKS gives a role, and no Kubernetes
+  group or access policy: the access entry policy the guide prints is no EKS access policy. That
+  policy's rules go with the entry instead, so where the cluster applies its access entries (see
+  <a href="../eks/#access-entries-in-the-cluster">Access entries in the cluster</a>) the collector reads what
+  they allow, and nothing else. A collector that comes back (see below) gives the entry again
+  first, rules included, and starts only once the entry is made; the next minute's pass tries again
+  when it could not be. A caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
+  deletes the entry, as the role's managed policy lets AMP do. A <code>CONFIG_MAP</code> cluster gets none:
+  the guide has the <code>aws-auth</code> ConfigMap edited by hand there.
+  <code>tools/aws/regen_aps_eks_access_entry.py</code> fetches the modes and the access entry policy into
+  <code>src/main/resources/aws/aps-eks-access-entry.json</code> (<code>make aps-eks-access-entry-sync</code>).</li>
+<li><strong>Writes go to the workspace as the scraper's role.</strong> Floci puts its own <code>remote_write</code> in the
+  configuration, in place of any the configuration has: the workspace's remote write endpoint on
+  Floci, signed SigV4 for <code>aps</code> in the workspace's Region. The collector writes with a session of
+  <code>roleConfiguration.targetRoleArn</code> and discovers with a session of
+  <code>roleConfiguration.sourceRoleArn</code> when the scraper has them; otherwise both are its own
+  service-linked role, <code>AWSServiceRoleForAmazonPrometheusScraper_&lt;first 15 characters of its ID&gt;</code>,
+  which <code>CreateScraper</code> creates and the user guide's examples show, and which goes with the scraper:
+  AMP "deletes the service-linked role for you" once every collector of the role is deleted, as the
+  guide's service-linked role page says, and each scraper has its own. The sessions are renewed before
+  they end and revoked when the collector stops. Each session is one of its role's own account, so a
+  scraper writes to another account's workspace or dataset as the user guide's cross-account setups
+  have it: as a <code>targetRoleArn</code> of that account, while its <code>sourceRoleArn</code> is its own account's, as
+  IAM passes a role only "to a service that shares the same AWS account". A source role of another
+  account, or a workspace or dataset of another account than the role the scraper writes as, fails
+  the scraper with a reason saying so. Under IAM enforcement the roles are taken as
+  AMP takes them, by their trust policies (see <a href="#iam">IAM</a>). An update of the destination without a
+  <code>roleConfiguration</code> removes the one the scraper has, returning it to its service-linked role, as
+  the user guide describes.</li>
+<li><strong>Collectors come back.</strong> Every minute, Floci starts the collector of each <code>ACTIVE</code> scraper that
+  runs none, after a restart or when its container stopped, at the address it had when its subnet
+  still holds it; a scraper whose collector cannot start any more is <code>UPDATE_FAILED</code> with the
+  reason. A scraper still <code>CREATING</code>, <code>UPDATING</code> or <code>DELETING</code> when Floci stopped is settled or
+  deleted then too. A scraper stays <code>DELETING</code> until Docker has removed its collector, and a
+  collector Docker could not remove, even one whose scraper a reset wiped, is removed by a later
+  pass. Collectors
+  stop when Floci does, and the ones a Floci that crashed left running are removed when it starts
+  again; until they are, a deleted scraper whose cluster runs an API server, or of a VPC source while Docker answers, waits for its own. An update Floci cannot run stops the collector the scraper had.</li>
+<li><strong>Logging.</strong> <code>UpdateScraperLoggingConfiguration</code> works like the workspace's logging
+  configuration: <code>ACTIVE</code> when the account has the log group, else <code>CREATION_FAILED</code> or
+  <code>UPDATE_FAILED</code> with the same reason. Without <code>scraperComponents</code>, every component is logged.
+  The collector's warnings and errors, and its failed scrapes, are sent in the structure the user
+  guide's vended logs page gives (<code>component</code>, <code>timestamp</code>, <code>message</code> and <code>scrapeConfigId</code>), the
+  message keeping the fields Prometheus logged, its <code>msg</code> as <code>message</code> and its <code>err</code> as <code>error</code>.
+  Kubernetes discovery lines are <code>SERVICE_DISCOVERY</code>, remote write lines <code>EXPORTER</code> and scrape
+  lines <code>COLLECTOR</code>; a CloudWatch collector's exporter lines are <code>EXPORTER</code>. AWS does not document
+  the log stream, so it is Floci's own: the scraper ID.</li>
+<li><strong>Requests.</strong> Every request is checked against the API model, as above. A union (<code>source</code>,
+  <code>destination</code>, <code>scrapeConfiguration</code>, an exporter) must set exactly one member, and the
+  configuration blob must be base64. <code>ListScrapers</code> takes its filters as query parameters, values
+  of one key ORed and keys ANDed, as the model says. The model names the keys it supports,
+  <code>status</code>, <code>sourceArn</code>, <code>destinationArn</code> and <code>alias</code>, but not what happens to another key, so
+  Floci ignores one. A retry of <code>CreateScraper</code> with its <code>clientToken</code> answers the scraper it made;
+  a retry of an update or a delete answers what that request did and changes nothing. The same
+  token with another request is <code>ConflictException</code> (409). Scrapers are tagged through the tags
+  dispatcher.</li>
+<li><strong>Default configuration.</strong> AWS prints no default, only the user guide's sample configuration
+  file, which <code>GetDefaultScraperConfiguration</code> answers as the page prints it, its test label
+  included. <code>tools/aws/regen_aps_default_scraper_configuration.py</code> fetches it into
+  <code>src/main/resources/aws/aps-default-scraper-configuration.json</code>
+  (<code>make aps-default-scraper-configuration-sync</code>).</li>
+<li><strong>The user guide's scraper limitations apply.</strong> <code>tools/aws/regen_aps_scraper_limitations.py</code>
+  fetches the limitations the managed collector page lists, those of a scraper's configuration and
+  those of the scrapers, into <code>src/main/resources/aws/aps-scraper-limitations.json</code>
+  (<code>make aps-scraper-limitations-sync</code>). <code>CreateScraper</code> and <code>UpdateScraper</code> refuse, as a
+  <code>ValidationException</code> (<code>FIELD_VALIDATION_FAILED</code>), a configuration whose scrape interval, global
+  or a job's, is under 30 seconds; whose <code>static_configs</code> name a target by a host other than an IP
+  address or <code>kubernetes.default.svc</code>; or whose job authorizes other than with Bearer and the
+  service account token file: an <code>authorization</code> other than the one the guide prints (its <code>type</code>
+  may be left out, as Bearer is the default), a <code>bearer_token_file</code> naming another file, or
+  <code>bearer_token</code>, <code>basic_auth</code> or <code>oauth2</code>. A configuration that is no YAML mapping, or a value
+  Prometheus cannot read, is left to the collector, which fails the scraper with Prometheus's
+  reason. A create past an account's 10 scrapers in a Region is a <code>ServiceQuotaExceededException</code>
+  (402) with the guide's sentence, as the guide says the limit can be raised; it names no quota
+  code, as neither the guide nor the service quotas page gives one. A cluster or workspace in
+  another Region than the scraper fails the scraper with the guide's Region limitation. Every
+  collector holds a response to 50 MB: the configuration's global <code>body_size_limit</code> becomes 50MB
+  unless it is smaller, and so does a job's that is larger, 0 or null. Sizes are read as Prometheus
+  reads them (<code>1.5GB</code> and <code>1GB512MB</code> included), and a setting a YAML merge key (<code>&lt;&lt;</code>) gives is
+  checked and limited as Prometheus reads it.</li>
+<li><strong>Not yet.</strong> Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
+  policy applies in the cluster only under IAM enforcement (without it, a session of the cluster's
+  account has <code>system:masters</code>, so the collector reads more than the policy gives; see
+  <a href="../eks/#access-entries-in-the-cluster">Access entries in the cluster</a>), and the 30,000 <code>/metrics</code>
+  endpoints the user guide lets a scraper scrape are not counted, as Prometheus limits the targets
+  of a job, not of a configuration.</li>
+</ul>
+<h3 id="vpc-source-and-the-managed-kafka-exporter">VPC source and the managed Kafka exporter</h3>
+<p>A <code>vpcConfiguration</code> source places the collector in the VPC of its subnets, as AWS does for "VPC-based
+sources that support DNS-based service discovery", at an address leased from the first subnet that
+has one. There is no in-cluster discovery: the collector scrapes the targets its configuration names.</p>
+<p>The collector resolves names through Floci's DNS server, so the guide's Open Monitoring scrape works
+for the node exporter: an MSK cluster whose open monitoring enables it serves each broker at an
+address in its client subnet, under the broker names <code>ListNodes</code> reports, and a <code>dns_sd_configs</code>
+job of type <code>A</code> on port 11002, naming either the brokers or the cluster's own name, scrapes them
+(see the MSK page's <a href="../msk/#open-monitoring">Open monitoring</a>). JMX on port 11001 does not answer.</p>
+<p>A <code>kafkaConfiguration</code> exporter is the user guide's managed Kafka exporter. Floci runs it as
+kafka_exporter (<code>FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE</code>, <code>danielqsj/kafka-exporter:v1.12.0</code> by
+default) in the collector's network namespace, reading the MSK cluster's Redpanda broker, so the
+guide's consumer group metrics (<code>kafka_consumergroup_lag</code>, <code>kafka_consumergroup_current_offset</code>,
+<code>kafka_consumergroup_members</code>) and the exporter's topic metrics (<code>kafka_topic_partitions</code> and the
+rest) reach the destination under the same names and labels.</p>
+<ul>
+<li><strong>The <code>kafka-exporter</code> job.</strong> The configuration must have a job named exactly <code>kafka-exporter</code>,
+  and Floci points it at the exporter: its targets, discovery, scheme, path and <code>tls_config</code> are
+  replaced, and rules that reset where it scrapes go after its own relabel rules, as "you cannot use
+  relabel rules to change how the collector connects to the exporter". Its other relabel rules and
+  its <code>metric_relabel_configs</code> apply as written. The exporter answers this job alone: it listens
+  on the collector's loopback over TLS and asks for a client certificate that Floci mints each
+  time the collector starts and writes into this job's <code>tls_config</code> only. Another job of the
+  configuration that targets the exporter is refused (its <code>up</code> is 0), as kafka_exporter reads
+  more of the broker than the cluster's policy allows and only this job keeps less (see
+  <strong>Cluster policy</strong> below).</li>
+<li><strong>Filters.</strong> <code>topicFilter</code> selects the topics the exporter reads topic metrics for, and
+  <code>consumerGroupFilter</code> the groups; an omitted filter selects all of them. A selected group's
+  metrics include the other topics its members consume, as the guide says they can.</li>
+<li><strong>Cluster policy.</strong> With IAM enforcement on, the exporter reads only what the cluster's policy
+  lets the scraper's service-linked role read. The guide has the policy allow that role
+  <code>kafka-cluster:Connect</code> on the cluster, <code>kafka-cluster:DescribeTopic</code> on its topics and
+  <code>kafka-cluster:DescribeGroup</code> on its consumer groups, "even if the scraper uses roleConfiguration
+  to send metrics to a workspace in another account"; IAM's generated table holds those actions
+  and their ARN formats, from the guide and the Service Authorization Reference. Each is decided
+  as a request of the role is, by its own policies, any SCP and the cluster's policy (see the MSK
+  page's <a href="../msk/#cluster-policy">Cluster policy</a>). Without <code>Connect</code> the collector runs without
+  the exporter: the scraper stays <code>ACTIVE</code>, <code>up{job="kafka-exporter"}</code> is 0 and no <code>kafka_*</code>
+  metric arrives, as the guide describes. Otherwise each topic and group the broker lists is
+  decided on its ARN. The exporter reads with the filters as written, and before the job's own
+  <code>metric_relabel_configs</code> the collector keeps only the metrics whose <code>topic</code> and
+  <code>consumergroup</code>, as the exporter wrote them, are empty or name a topic or group the policy
+  allows, so "the scraper reports fewer topics and offsets" when it allows less, a selected
+  group's offsets for a topic the filter does not select are decided too, and one created since
+  the broker listed is not kept before it is decided. Where the job's relabel rules give its
+  target a label of that name, Prometheus moves the exporter's to <code>exported_topic</code> or
+  <code>exported_consumergroup</code>, and that one is decided; a target label the job's relabel rules name
+  <code>exported_topic</code> or <code>exported_consumergroup</code>, prefixed any number of times, is dropped after
+  them, as it would pass for the exporter's. A metric with no such label of its own is dropped
+  too when the target's names a topic or group the policy does not allow, as nothing in its
+  labels tells it apart. The broker lists with <code>rpk topic list</code>
+  and <code>rpk group list</code> in its container, as JSON, which <code>rpk group list</code> prints from Redpanda
+  v26.2.1 (Floci's default broker image is newer): while the broker cannot list, a scraper
+  starting reads nothing of the cluster yet, one running keeps reading as it did, and Floci logs a
+  warning once until it lists again. Without IAM enforcement the filters apply as written.</li>
+<li><strong>Checked on create and update.</strong> As AWS validates the cluster when a scraper is created or
+  updated, <code>CreateScraper</code> and <code>UpdateScraper</code> answer <code>ValidationException</code> when a filter does not
+  start with <code>^</code> and end with <code>$</code>, has a control character or is no RE2 regular expression, and
+  when the cluster misses a prerequisite in the guide: it does not exist in the scraper's account
+  and Region, is MSK Serverless, is not <code>ACTIVE</code>, has IAM authentication off, has Express brokers or
+  runs Kafka older than 3.6.0. A configuration without the <code>kafka-exporter</code> job "is rejected" the
+  same way. Every update is checked against what the scraper has once it applies: one without
+  <code>exporters</code> keeps the scraper's exporter, so its cluster must still meet them and its
+  configuration keep the job, and <code>exporters</code> <code>[]</code> removes it.</li>
+<li><strong>Restarts.</strong> A cluster created while no Docker daemon was reachable has no broker: its scraper
+  runs the collector alone, and the next minute's pass restarts it with the exporter once the
+  broker runs. A collector whose exporter stopped, or whose cluster's broker stopped or came back at
+  another address, is restarted the same way, and so is one whose cluster's policy now allows other
+  topics or groups than it read, as when the policy changes or a topic or group the filter selects
+  is created. A topic or group the policy stops allowing is read until that pass, and so are the
+  offsets a selected group has in a topic the policy refuses that was created since the broker
+  listed.</li>
+<li><strong>Not yet.</strong> The exporter reads the broker over its plaintext listener, not the IAM listener on
+  9098, whatever the scraper's subnets and security groups, so the broker decides nothing: Floci
+  decides the cluster's policy for it, as above. The guide says the collector sets the job's scrape
+  interval but not to what, so the configured one applies. A group without members reports only
+  <code>kafka_consumergroup_members</code>, not its committed offsets. The exporter's own log lines are not
+  sent to the scraper's log group.</li>
+</ul>
+<h3 id="the-managed-opensearch-exporter">The managed OpenSearch exporter</h3>
+<p>An <code>openSearchConfiguration</code> exporter is the user guide's managed collector for Amazon OpenSearch
+Service. Floci runs it as elasticsearch_exporter (<code>FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE</code>,
+<code>prometheuscommunity/elasticsearch-exporter:v1.11.0</code> by default) in the collector's network
+namespace, reading the domain's OpenSearch node with its cluster health, node, index, index settings,
+shard and cluster settings collectors. The exporter names its metrics <code>elasticsearch_</code>, and Floci
+renames them <code>opensearch_</code>, so the metrics in the guide's tables (<code>opensearch_cluster_health_status</code>,
+<code>opensearch_indices_docs_primary</code>, <code>opensearch_index_stats_</code>, <code>opensearch_indices_shards_</code> and the
+rest) reach the destination under the guide's names; the two device I/O ones,
+<code>opensearch_filesystem_io_stats_device_read_operations_count</code> and <code>_read_size_kilobytes_sum</code>, stay
+absent, as OpenSearch reports no device I/O in a container. The tables are "representative" of the
+"several hundred" metrics the collector emits, so none of the exporter's others is dropped.</p>
+<ul>
+<li><strong>The <code>opensearch-exporter</code> job.</strong> The configuration must have a job named exactly
+  <code>opensearch-exporter</code>; <code>CreateScraper</code> and <code>UpdateScraper</code> answer <code>ValidationException</code> for one
+  without it, which "is rejected". Floci points the job at the exporter as it does the
+  <code>kafka-exporter</code> job, and renames the metrics before the job's own <code>metric_relabel_configs</code>, which
+  see the <code>opensearch_</code> names.</li>
+<li><strong>Resolved on create and update.</strong> "The scraper uses the domain's VPC endpoint as resolved when
+  you create the scraper": the collector resolves the domain as it starts after <code>CreateScraper</code> or
+  <code>UpdateScraper</code>, and collects from that domain until the next update. A domain deleted and created
+  again under the same name keeps its ARN and <code>DomainId</code>, so the scraper keeps the domain's creation
+  time, and collects from the new one once it is updated, as the guide says. The
+  scraper fails with a reason when the domain does not exist or has public access ("Domains with
+  public access are not supported").</li>
+<li><strong>Restarts.</strong> A domain whose node does not run yet leaves the collector running alone, and the
+  next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
+  stopped, or whose domain's node came back at another address, is restarted the same way.</li>
+<li><strong>Unsigned reads.</strong> The exporter signs nothing and sends no credentials, as AWS's collector is
+  given none: the guides ask only for a domain with VPC access and a security group that lets the
+  collector reach it on 443, and the scraper's service-linked role holds no <code>es:</code> action. The
+  OpenSearch Service developer guide's "About access policies on VPC domains" has such a domain
+  accept "unsigned HTTP requests from any traffic that the security group permits" under an open
+  access policy, and with fine-grained access control a request "must be signed with valid
+  credentials". So a domain whose node runs the Security plugin, or will once its image downloads
+  (<code>FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED</code>), answers the exporter <code>401</code>: the
+  scraper stays <code>ACTIVE</code> and the exporter keeps running, but none of the domain's metrics reach the
+  destination, and the exporter's <code>opensearch_clusterinfo_up</code> is <code>0</code>. The guides check the
+  integration by querying the domain's metrics, and don't say what the scraper does when the domain
+  refuses it.</li>
+<li><strong>Not yet.</strong> A domain of another account than the scraper's fails the scraper: the guide's
+  cross-account setup keeps the domain in the scraper's account, with only the workspace in another,
+  which the scraper writes to as its target role (see Collectors). The domain is not placed in its
+  VPC, so the exporter reads its node on Floci's network whatever subnets the scraper names, even a
+  domain in another VPC or Region that AWS's collector could not reach, and the domain's security
+  groups do not filter that traffic. A domain's access policy is not evaluated on its node (see
+  <a href="../opensearch/">OpenSearch</a>), so a policy naming IAM principals, under which AWS's domain wants
+  every request signed, lets the exporter's unsigned requests through. A domain that turns
+  fine-grained access control on with <code>UpdateDomainConfig</code> keeps running without the plugin, so the
+  exporter keeps reading it. The exporter's own log lines are not sent to the scraper's log group.</li>
+</ul>
+<h3 id="cloudwatch-destination">CloudWatch destination</h3>
+<p>A <code>cloudWatchConfiguration</code> destination names a CloudWatch dataset, and CloudWatch has one per
+account and Region, <code>dataset/default</code> ("Only the default dataset is supported", CloudWatch's
+<code>GetDataset</code>); another name fails the scraper with "does not exist". The collector scrapes as the
+Prometheus agent does, with the same in-cluster discovery, and exports OTLP to Floci's CloudWatch
+metrics endpoint (<code>/v1/metrics</code>), signed SigV4 for <code>monitoring</code> in the dataset's Region, so the
+metrics are queried with CloudWatch's PromQL as the CloudWatch user guide's managed collector pages
+show. Each request stays inside the endpoint's limits the guide's collector example names, "1 MB
+uncompressed and 1,000 datapoints": batches of 200 data points, split further when they carry more
+than 1 MB.</p>
+<ul>
+<li><strong>Names stay as scraped.</strong> A counter keeps its <code>_total</code> (<code>node_cpu_seconds_total</code>), and a scraped
+  label is a data point attribute. A job's <code>job</code> and <code>instance</code> become the <code>service.name</code> and
+  <code>service.instance.id</code> resource attributes, queried as <code>@resource.service.name</code> and
+  <code>@resource.service.instance.id</code>. Each metric carries <code>cloud.provider</code>, <code>cloud.account.id</code> and
+  <code>cloud.region</code> resource attributes with the scraper's account and Region.</li>
+<li><strong>The configuration</strong> is the scrape configuration as given, without the <code>remote_write</code> and
+  <code>remote_read</code> that "do not apply" (CloudWatch user guide, Scraper configuration). A
+  configuration Prometheus refuses fails the scraper with Prometheus's own error, and one the
+  collector refuses otherwise (such as <code>rule_files</code> or <code>alerting</code>, which its Prometheus receiver
+  does not support) with the collector's error, as does any other reason it cannot start.</li>
+<li><strong>Credentials.</strong> The collector's image has no shell for a <code>credential_process</code>, so it reads the
+  writer's session from the container credentials endpoint, as a CodeBuild build does
+  (<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code>), on a user-defined Docker network. On Docker's
+  default bridge no container can reach that endpoint, so the session is handed as keys, and the
+  collector restarts with the next session once the current one is rotated. With IAM enforcement on,
+  a write is checked as <code>cloudwatch:PutMetricData</code> on the account's <code>dataset/default</code> in its Region,
+  which the scraper's service-linked role allows through <code>AmazonPrometheusScraperServiceRolePolicy</code>.</li>
+<li><strong>Not yet.</strong> AWS documents that the collector also adds the EKS cluster's name and ARN, its
+  instrumentation scope and a unit it infers from each metric's name, but not under which keys or
+  by which rules, so Floci adds none of them. CloudWatch's <code>GetDataset</code> is not implemented.</li>
+</ul>
+<h3 id="iam">IAM</h3>
+<p>With <code>FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true</code>, each Prometheus-compatible API is checked as
+the action AWS authorizes it as, on the workspace its path names: <code>QueryMetrics</code> on every one of
+its paths as <code>aps:QueryMetrics</code>, <code>RemoteWrite</code> as <code>aps:RemoteWrite</code>, and so on for all seventeen.
+The Service Authorization Reference's
+<a href="https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html">actions table</a>
+links each action to the user guide page documenting its API.
+<code>tools/aws/fetch_aps_prometheus_routes.py</code> vendors those links, with the endpoint the guide's
+<code>awscurl</code> examples sign for <code>aps</code>, and <code>tools/aws/regen_rest_routes.py</code> reads them into
+<code>src/main/resources/aws/rest-routes.json</code>. The reference links <code>aps:DeleteAlertManagerSilence</code> and
+<code>aps:PreviewAnomalyDetector</code> to pages the guide does not have; those two APIs are checked as those
+actions from what the guide documents of them.</p>
+<ul>
+<li>A scraper's collector writes as the scraper's service-linked role, whose AWS managed policy
+  <code>AmazonPrometheusScraperServiceRolePolicy</code> allows <code>aps:RemoteWrite</code> on the workspaces of its own
+  account. A scraper writing to another account's workspace writes as the target role its role
+  configuration names, which needs <code>aps:RemoteWrite</code> on that workspace.</li>
+<li>A scraper's managed Kafka exporter reads the cluster as the scraper's service-linked role,
+  whichever roles its role configuration names, and only what the cluster's policy allows it, as
+  <a href="#vpc-source-and-the-managed-kafka-exporter">VPC source and the managed Kafka exporter</a> describes.
+  The role's AWS managed policy allows no <code>kafka-cluster</code> action, so the cluster's policy is what
+  grants them.</li>
+<li>A scraper's managed OpenSearch exporter reads the domain unsigned, as no role, as
+  <a href="#the-managed-opensearch-exporter">The managed OpenSearch exporter</a> describes: the service-linked
+  role's AWS managed policy allows no <code>es:</code> action, and the guides ask the domain for no grant.</li>
+<li>A scraper takes its roles as AMP does. The role it discovers with, <code>sourceRoleArn</code>, has to trust
+  AMP's scraper principal <code>scraper.aps.amazonaws.com</code> for the scraper, with <code>aws:SourceArn</code> the
+  scraper's ARN and <code>aws:SourceAccount</code> its account, as the trust policies of the guide's
+  <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html">EKS</a>,
+  <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html">MSK</a> and
+  <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/prom-opensearch-integration.html">OpenSearch</a>
+  scraper pages can condition it; the scraper's service-linked role trusts it. The role it writes
+  as, <code>targetRoleArn</code>, is assumed by a session of the source role with <code>sts:ExternalId</code> the
+  scraper's ARN, the request those pages' target role trust conditions, which
+  <code>tools/aws/fetch_service_principal_grants.py</code> vendors from them; the target's trust, and the
+  source role's own policies when that trust names only its account or the target role is another
+  account's, decide it as for any <code>sts:AssumeRole</code>: the trust has to allow it whatever the source
+  role's own policies allow, and it reads the target role's tags as <code>aws:ResourceTag</code>. The guide's
+  cross-account setups give only the target role's trust; as for any role assumed across accounts,
+  the source role's own policies have to allow <code>sts:AssumeRole</code> on the target role too. A scraper
+  that either role refuses fails with the reason, <code>CREATION_FAILED</code> or <code>UPDATE_FAILED</code>.</li>
+<li><code>CreateScraper</code> and <code>UpdateScraper</code> need <code>iam:PassRole</code> on <code>roleConfiguration.sourceRoleArn</code>
+  only: the reference's <code>targetRoleArn</code> is "the role used in the target account", which the
+  scraper's source role assumes, as the guide's cross-account setups have it, and passes to no
+  service.</li>
+<li>A workspace's resource policy gives a caller the Prometheus-compatible APIs it allows, as the
+  <a href="https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html">PutResourcePolicy</a>
+  reference says: "Only Prometheus-compatible APIs can be used for workspace sharing". Those are
+  the sixteen the guide's Prometheus-compatible APIs page lists, so any other action in the policy,
+  a control plane one or <code>aps:PreviewAnomalyDetector</code>, is ignored. A caller of the workspace's
+  account needs no identity policy of its own for what the workspace policy allows.</li>
+<li>A caller of another account reaches your workspace through those APIs, as AMP's
+  <a href="https://aws.amazon.com/about-aws/whats-new/2025/08/amazon-managed-service-prometheus-resource-policies/">launch of resource-based policies</a>
+  describes: "allow-list non-workspace owner to perform any actions using Prometheus-compatible
+  APIs". Their paths name the workspace by its id alone, so a request for an action the
+  workspace policy can give is decided on the workspace of that id in whichever account holds it,
+  when the caller's own account holds none. As with any cross-account request, both the
+  workspace policy and the caller's own policies must allow it, conditions on <code>aws:ResourceTag</code>
+  reading the owner's workspace's tags, and the request reaches the owner's workspace and its
+  metrics. This needs IAM enforcement: without it no policy is decided, so a workspace is reached
+  from its own account only. The control plane, <code>DescribeWorkspace</code> included, still finds a
+  workspace in the caller's account only.</li>
+<li>A workspace's alert manager publishes to SNS as AMP does, as its service principal
+  <code>aps.amazonaws.com</code> acting for the workspace, which the topic's access policy has to allow, as
+  the guide's
+  <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html">SNS permission page</a>
+  has the topic's owner do, with <code>aws:SourceArn</code> the workspace's ARN and <code>aws:SourceAccount</code> its
+  account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
+  no identity policy of the workspace's account speaks for it.</li>
+<li>An <code>aws:ResourceTag</code> condition reads the tags AMP holds on the workspace, rule groups namespace,
+  scraper or anomaly detector a request names, each a resource type the Service Authorization
+  Reference gives the key. An action the reference puts on a detector and on its workspace, such as
+  <code>aps:DescribeAnomalyDetector</code>, is decided on each of the two, so its condition is checked against
+  the detector's own tags and, separately, the workspace's, and must hold for both.</li>
+<li>A <code>CreateWorkspace</code> naming a customer managed key (<code>kmsKeyArn</code>) has AMP make the requests the
+  guide's
+  <a href="https://docs.aws.amazon.com/prometheus/latest/userguide/encryption-at-rest-Amazon-Service-Prometheus.html">encryption at rest page</a>
+  has it make to AWS KMS as the caller: <code>kms:DescribeKey</code>, then the <code>kms:CreateGrant</code> giving AMP's
+  endpoint in the Region (<code>aps.&lt;region&gt;.amazonaws.com</code>) the key's <code>GenerateDataKey</code>, <code>Decrypt</code> and
+  <code>DescribeKey</code>, retirable by AMP. Each is decided on the caller's policies and the key's, with
+  <code>kms:ViaService</code> AMP's endpoint, the grant's members as <code>kms:GranteePrincipal</code>,
+  <code>kms:RetiringPrincipal</code> and <code>kms:GrantOperations</code>, and <code>kms:GrantIsForAWSResource</code> true, which
+  the AWS KMS developer guide says "only applies for Forward access sessions": a caller's own
+  CreateGrant does not carry it. A caller refused either gets <code>AccessDeniedException</code> with AWS KMS's
+  message and no workspace, whether the request is signed in its <code>Authorization</code> header or its
+  query string; once allowed, the grant is created on the key, where <code>ListGrants</code> lists it, and is
+  retired if the workspace then cannot be stored. AMP sends both requests to AWS KMS in the
+  workspace's Region, where the guide says its <code>DescribeKey</code> verifies the key "exists in the account
+  and region", so a key of another Region is a <code>ValidationException</code> with AWS KMS's message and gets
+  no grant. A <code>kmsKeyArn</code> the model's pattern refuses, such as an alias ARN, is a
+  <code>ValidationException</code> before anything is asked of AWS KMS.
+  <code>tools/aws/fetch_aps_kms_permissions.py</code> vendors the requests from the guide's page and
+  <code>tools/aws/fetch_kms_conditions.py</code> the keys that only a service's call holds.</li>
+<li><strong>Not yet.</strong> Of the three grants the guide says AMP creates on the key, only the one its
+  CloudTrail events show is created. The page does not say what becomes of the grants once the
+  workspace is deleted, and Floci leaves the grant on the key.</li>
+<li><strong>Not yet.</strong> A key AMP cannot use stops only the workspace's remote writes and its sample
+  reads: its rules are still evaluated, and its alert manager and anomaly detectors still run, on
+  the samples it holds. What its recording rules write once its data is lost is never read, and
+  is deleted again under the next Cortex Floci starts. A key policy taking AMP's access away,
+  which the guide names with disabling the key, does not stop anything either.</li>
+<li><strong>Not yet.</strong> A collector's roles are decided each time it starts; a trust changed while it runs
+  is read when it next starts, not when its sessions are renewed.</li>
+<li><strong>Not yet.</strong> A publish to a topic encrypted under a KMS key does not check the key's policy, for
+  AMP as for any other caller, so the page's statement giving AMP <code>kms:GenerateDataKey*</code> and
+  <code>kms:Decrypt</code> on the key is not needed.</li>
+<li><strong>Not yet.</strong> The publish is decided as <code>aps.amazonaws.com</code> in every Region; the Regional service
+  principals the guide has a topic's owner name when the workspace and the topic are in Regions on
+  either side of an opt-in Region are not used.</li>
+</ul>
+<h2 id="supported-operations">Supported Operations</h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Method and path</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CreateWorkspace</code></td>
+<td><code>POST /workspaces</code></td>
+<td>Creates a workspace (<code>202</code>); returns <code>workspaceId</code>, <code>arn</code>, <code>status</code>, <code>tags</code></td>
+</tr>
+<tr>
+<td><code>DescribeWorkspace</code></td>
+<td><code>GET /workspaces/{workspaceId}</code></td>
+<td>Returns the workspace description including <code>prometheusEndpoint</code></td>
+</tr>
+<tr>
+<td><code>ListWorkspaces</code></td>
+<td><code>GET /workspaces</code></td>
+<td>Lists workspaces; <code>alias</code> prefix filter, <code>maxResults</code>/<code>nextToken</code> pagination</td>
+</tr>
+<tr>
+<td><code>UpdateWorkspaceAlias</code></td>
+<td><code>POST /workspaces/{workspaceId}/alias</code></td>
+<td>Updates the alias (<code>204</code>)</td>
+</tr>
+<tr>
+<td><code>DeleteWorkspace</code></td>
+<td><code>DELETE /workspaces/{workspaceId}</code></td>
+<td>Deletes the workspace with its namespaces, alert manager definition, configuration, logging configurations, resource policy and anomaly detectors, and its Cortex tenant (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>CreateRuleGroupsNamespace</code></td>
+<td><code>POST /workspaces/{workspaceId}/rulegroupsnamespaces</code></td>
+<td>Creates a namespace (<code>202</code>); returns <code>name</code>, <code>arn</code>, <code>status</code>, <code>tags</code></td>
+</tr>
+<tr>
+<td><code>DescribeRuleGroupsNamespace</code></td>
+<td><code>GET /workspaces/{workspaceId}/rulegroupsnamespaces/{name}</code></td>
+<td>Returns the namespace description including <code>data</code></td>
+</tr>
+<tr>
+<td><code>ListRuleGroupsNamespaces</code></td>
+<td><code>GET /workspaces/{workspaceId}/rulegroupsnamespaces</code></td>
+<td>Lists namespaces; <code>name</code> prefix filter, <code>maxResults</code>/<code>nextToken</code> pagination</td>
+</tr>
+<tr>
+<td><code>PutRuleGroupsNamespace</code></td>
+<td><code>PUT /workspaces/{workspaceId}/rulegroupsnamespaces/{name}</code></td>
+<td>Replaces the namespace <code>data</code> (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>DeleteRuleGroupsNamespace</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/rulegroupsnamespaces/{name}</code></td>
+<td>Deletes the namespace (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>CreateAlertManagerDefinition</code></td>
+<td><code>POST /workspaces/{workspaceId}/alertmanager/definition</code></td>
+<td>Creates the alert manager definition (<code>202</code>); returns <code>status</code></td>
+</tr>
+<tr>
+<td><code>DescribeAlertManagerDefinition</code></td>
+<td><code>GET /workspaces/{workspaceId}/alertmanager/definition</code></td>
+<td>Returns the definition with its <code>data</code>, <code>status</code>, <code>createdAt</code> and <code>modifiedAt</code></td>
+</tr>
+<tr>
+<td><code>PutAlertManagerDefinition</code></td>
+<td><code>PUT /workspaces/{workspaceId}/alertmanager/definition</code></td>
+<td>Replaces the definition (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>DeleteAlertManagerDefinition</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/alertmanager/definition</code></td>
+<td>Deletes the definition (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>DescribeWorkspaceConfiguration</code></td>
+<td><code>GET /workspaces/{workspaceId}/configuration</code></td>
+<td>Returns the retention period, out-of-order window, rule query offset and label set limits</td>
+</tr>
+<tr>
+<td><code>UpdateWorkspaceConfiguration</code></td>
+<td><code>PATCH /workspaces/{workspaceId}/configuration</code></td>
+<td>Sets the members given (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>CreateLoggingConfiguration</code></td>
+<td><code>POST /workspaces/{workspaceId}/logging</code></td>
+<td>Sends the workspace's rule and alert warnings and errors to a log group (<code>202</code>); returns <code>status</code></td>
+</tr>
+<tr>
+<td><code>DescribeLoggingConfiguration</code></td>
+<td><code>GET /workspaces/{workspaceId}/logging</code></td>
+<td>Returns the configuration's <code>logGroupArn</code>, <code>status</code>, <code>workspace</code>, <code>createdAt</code> and <code>modifiedAt</code></td>
+</tr>
+<tr>
+<td><code>UpdateLoggingConfiguration</code></td>
+<td><code>PUT /workspaces/{workspaceId}/logging</code></td>
+<td>Sends them to another log group (<code>202</code>); returns <code>status</code></td>
+</tr>
+<tr>
+<td><code>DeleteLoggingConfiguration</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/logging</code></td>
+<td>Deletes the configuration (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>CreateQueryLoggingConfiguration</code></td>
+<td><code>POST /workspaces/{workspaceId}/logging/query</code></td>
+<td>Sends the workspace's queries over a samples threshold to a log group (<code>202</code>); returns <code>status</code></td>
+</tr>
+<tr>
+<td><code>DescribeQueryLoggingConfiguration</code></td>
+<td><code>GET /workspaces/{workspaceId}/logging/query</code></td>
+<td>Returns the configuration's <code>destinations</code>, <code>status</code>, <code>workspace</code>, <code>createdAt</code> and <code>modifiedAt</code></td>
+</tr>
+<tr>
+<td><code>UpdateQueryLoggingConfiguration</code></td>
+<td><code>PUT /workspaces/{workspaceId}/logging/query</code></td>
+<td>Replaces the destination (<code>202</code>); returns <code>status</code></td>
+</tr>
+<tr>
+<td><code>DeleteQueryLoggingConfiguration</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/logging/query</code></td>
+<td>Deletes the configuration (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>PutResourcePolicy</code></td>
+<td><code>PUT /workspaces/{workspaceId}/policy</code></td>
+<td>Stores the workspace's resource policy under a new revision (<code>202</code>); returns <code>policyStatus</code> and <code>revisionId</code></td>
+</tr>
+<tr>
+<td><code>DescribeResourcePolicy</code></td>
+<td><code>GET /workspaces/{workspaceId}/policy</code></td>
+<td>Returns the <code>policyDocument</code>, <code>policyStatus</code> and <code>revisionId</code></td>
+</tr>
+<tr>
+<td><code>DeleteResourcePolicy</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/policy</code></td>
+<td>Deletes the resource policy (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>CreateScraper</code></td>
+<td><code>POST /scrapers</code></td>
+<td>Creates a scraper and starts its collector (<code>202</code>); returns <code>scraperId</code>, <code>arn</code>, <code>status</code>, <code>tags</code></td>
+</tr>
+<tr>
+<td><code>DescribeScraper</code></td>
+<td><code>GET /scrapers/{scraperId}</code></td>
+<td>Returns the scraper description including its <code>scrapeConfiguration</code>, <code>status</code> and <code>statusReason</code></td>
+</tr>
+<tr>
+<td><code>ListScrapers</code></td>
+<td><code>GET /scrapers</code></td>
+<td>Lists scraper summaries; <code>status</code>, <code>sourceArn</code>, <code>destinationArn</code> and <code>alias</code> filters, <code>maxResults</code>/<code>nextToken</code> pagination</td>
+</tr>
+<tr>
+<td><code>UpdateScraper</code></td>
+<td><code>PUT /scrapers/{scraperId}</code></td>
+<td>Changes the alias, configuration, destination or role configuration and restarts the collector (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>DeleteScraper</code></td>
+<td><code>DELETE /scrapers/{scraperId}</code></td>
+<td>Stops the collector and deletes the scraper with its logging configuration (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>CreateAnomalyDetector</code></td>
+<td><code>POST /workspaces/{workspaceId}/anomalydetectors</code></td>
+<td>Creates a detector and runs its first evaluation (<code>202</code>); returns <code>anomalyDetectorId</code>, <code>arn</code>, <code>status</code>, <code>tags</code></td>
+</tr>
+<tr>
+<td><code>DescribeAnomalyDetector</code></td>
+<td><code>GET /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}</code></td>
+<td>Returns the detector with its <code>configuration</code>, <code>missingDataAction</code>, <code>labels</code> and <code>status</code></td>
+</tr>
+<tr>
+<td><code>ListAnomalyDetectors</code></td>
+<td><code>GET /workspaces/{workspaceId}/anomalydetectors</code></td>
+<td>Lists detector summaries; <code>alias</code> filter, <code>maxResults</code>/<code>nextToken</code> pagination</td>
+</tr>
+<tr>
+<td><code>PutAnomalyDetector</code></td>
+<td><code>PUT /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}</code></td>
+<td>Replaces the detector, or creates it, and retrains the forest (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>DeleteAnomalyDetector</code></td>
+<td><code>DELETE /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}</code></td>
+<td>Deletes the detector (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>GetDefaultScraperConfiguration</code></td>
+<td><code>GET /scraperconfiguration</code></td>
+<td>Returns the user guide's sample configuration, base64</td>
+</tr>
+<tr>
+<td><code>DescribeScraperLoggingConfiguration</code></td>
+<td><code>GET /scrapers/{scraperId}/logging-configuration</code></td>
+<td>Returns the <code>loggingDestination</code>, <code>scraperComponents</code>, <code>status</code> and <code>modifiedAt</code></td>
+</tr>
+<tr>
+<td><code>UpdateScraperLoggingConfiguration</code></td>
+<td><code>PUT /scrapers/{scraperId}/logging-configuration</code></td>
+<td>Sends the collector's events to a log group (<code>202</code>); returns <code>status</code></td>
+</tr>
+<tr>
+<td><code>DeleteScraperLoggingConfiguration</code></td>
+<td><code>DELETE /scrapers/{scraperId}/logging-configuration</code></td>
+<td>Deletes the configuration (<code>202</code>)</td>
+</tr>
+<tr>
+<td><code>ListTagsForResource</code></td>
+<td><code>GET /tags/{resourceArn}</code></td>
+<td>Lists workspace, namespace, scraper or anomaly detector tags (shared tags dispatcher)</td>
+</tr>
+<tr>
+<td><code>TagResource</code></td>
+<td><code>POST /tags/{resourceArn}</code></td>
+<td>Adds or overwrites workspace, namespace, scraper or anomaly detector tags (<code>200</code>)</td>
+</tr>
+<tr>
+<td><code>UntagResource</code></td>
+<td><code>DELETE /tags/{resourceArn}?tagKeys=...</code></td>
+<td>Removes workspace, namespace, scraper or anomaly detector tags (<code>200</code>)</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
