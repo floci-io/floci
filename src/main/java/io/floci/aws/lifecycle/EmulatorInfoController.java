@@ -50,6 +50,7 @@ public class EmulatorInfoController {
     private final FlociCertificateAuthority certificateAuthority;
     private final EmulatorConfig config;
     private final Instance<InfoContributor> infoContributors;
+    private final ResetPreservedPaths resetPreservedPaths;
 
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
@@ -59,7 +60,8 @@ public class EmulatorInfoController {
                                   Instance<ContainerTeardown> containerTeardowns,
                                   FlociCertificateAuthority certificateAuthority,
                                   EmulatorConfig config,
-                                  Instance<InfoContributor> infoContributors) {
+                                  Instance<InfoContributor> infoContributors,
+                                  ResetPreservedPaths resetPreservedPaths) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
         this.storageFactory = storageFactory;
@@ -68,6 +70,7 @@ public class EmulatorInfoController {
         this.certificateAuthority = certificateAuthority;
         this.config = config;
         this.infoContributors = infoContributors;
+        this.resetPreservedPaths = resetPreservedPaths;
         this.version = FlociVersion.current();
     }
 
@@ -266,7 +269,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll();
+            storageFactory.clearAll(resetPreservedPaths.paths());
             for (Resettable service : services) {
                 service.clear();
             }
