@@ -808,11 +808,11 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             EmrInstanceFleet live = emrService.listInstanceFleets(clusterId).stream()
                     .filter(fleet -> id.equals(fleet.getId())).findFirst()
                     .orElseThrow(() -> notFound(INSTANCE_FLEET, id));
-            ArrayNode configs = changed(changes, "InstanceTypeConfigs") && template.has("InstanceTypeConfigs")
+            ArrayNode configs = changes.edited("InstanceTypeConfigs") && template.has("InstanceTypeConfigs")
                     ? apiInstanceTypeConfigs(template.get("InstanceTypeConfigs")) : null;
-            JsonNode resize = changed(changes, "ResizeSpecifications") ? template.get("ResizeSpecifications") : null;
+            JsonNode resize = changes.edited("ResizeSpecifications") ? template.get("ResizeSpecifications") : null;
             for (String name : List.of("InstanceTypeConfigs", "ResizeSpecifications")) {
-                if (changed(changes, name) && !template.has(name)) {
+                if (changes.edited(name) && !template.has(name)) {
                     LOG.warnv("EMR instance fleet {0}: the dropped {1} are kept, as ModifyInstanceFleet cannot take "
                             + "them away", id, name);
                 }
@@ -858,11 +858,6 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         String id = emrService.addInstanceFleet(clusterId, emrHandler.instanceFleetFrom(fleet));
         publishCapacity(r, id, clusterId);
         r.getAttributes().put("InstanceFleetId", id);
-    }
-
-    private static boolean changed(PropertyChanges changes, String name) {
-        PropertyChanges.Kind kind = changes.kindOf(name);
-        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
     /** A template's InstanceTypeConfigs as the API takes them: their ConfigurationProperties as Properties. */
