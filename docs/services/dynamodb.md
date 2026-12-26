@@ -71,7 +71,10 @@ table of that name, the one DynamoDB acts on.
   input object under a KMS key needs `kms:Decrypt` on the key, and writing a report under one (the output's
   `S3SseKmsKeyId`, or the bucket's default) `kms:GenerateDataKey`, each through S3 (`kms:ViaService`) with the
   encryption context S3 sends: the object's ARN, or the bucket's under an S3 Bucket Key. A refusal fails the operation
-  with `S3AccessDenied` the same way.
+  with `KmsAccessDeniedException`, the code the
+  [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
+  gives "an AWS KMS key for the table or the Amazon S3 objects", a report's with a message starting "Manifest is not
+  available."
 - "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
   operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
   on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
@@ -918,10 +921,10 @@ and reported but do not change how fast Floci writes. `BulkOperationUsage` is no
 size and total size quotas are not enforced, and global tables are not refused. Another account's bucket is refused
 even when its bucket policy grants the caller, where AWS reads and writes it when the caller's policies and the
 bucket's both allow it. A table's customer managed key that KMS no longer uses ends the operation with
-`KmsAccessDeniedException` when it is checked again, as the start refuses it with `AccessDenied`, where the guide's
-failure codes also list `KmsDisabledException`, `KmsNotFoundException`, `KmsInvalidKeyUsageException` and
-`KmsInvalidStateException` for a key DynamoDB cannot use. Reports are written once, when the operation ends, instead
-of while it runs.
+`KmsAccessDeniedException` when it is checked again, as the start refuses it with `AccessDenied`, and so does an input
+or output object's, where the guide's failure codes also list `KmsDisabledException`, `KmsNotFoundException`,
+`KmsInvalidKeyUsageException` and `KmsInvalidStateException` for a key DynamoDB cannot use. Reports are written once,
+when the operation ends, instead of while it runs.
 
 ## Replica auto scaling
 

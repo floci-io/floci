@@ -2241,7 +2241,8 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"callerRunChecks\": {}}")));
         assertEquals(Map.of("dynamodb", Map.of("StartBulkPutItems", List.of(
-                        new IamAuthorizedActions.RunCheck(null, List.of(), "kms", "KmsAccessDeniedException")))),
+                        new IamAuthorizedActions.RunCheck(null, List.of(), "kms", "KmsAccessDeniedException",
+                                List.of())))),
                 IamAuthorizedActions.vendored(json(actions + "," + RUN_CHECKS + "}")).callerRunChecks());
     }
 
@@ -2264,7 +2265,12 @@ class IamAuthorizedActionsTest {
                 runChecks("{\"held\": \"dynamodb\", \"failureCode\": \"KmsAccessDeniedException\"}"),
                 runChecks("{\"held\": \"kms\", " + table + ", \"failureCode\": \"KmsAccessDeniedException\"}"),
                 runChecks("{\"held\": \"kms\", \"action\": \"kms:Decrypt\", "
-                        + "\"failureCode\": \"KmsAccessDeniedException\"}"))) {
+                        + "\"failureCode\": \"KmsAccessDeniedException\"}"),
+                runChecks(heldThrough("[]")), runChecks(heldThrough("null")), runChecks(heldThrough("\"s3\"")),
+                runChecks(heldThrough("[\"s3\", \"s3\"]")), runChecks(heldThrough("[\"S3\"]")),
+                runChecks(heldThrough("[\"kms\"]")), runChecks(heldThrough("[\"dynamodb\"]")),
+                runChecks("{\"action\": \"dynamodb:BulkPutItems\", " + table
+                        + ", \"failureCode\": \"DynamoDBAccessDeniedException\", \"through\": [\"s3\"]}"))) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -2272,6 +2278,14 @@ class IamAuthorizedActionsTest {
         assertEquals("S3AccessDenied", IamAuthorizedActions.parse(json(actions.formatted(runChecks(
                 "{\"held\": \"s3\", \"failureCode\": \"S3AccessDenied\"}")))).callerRunChecks()
                 .get("dynamodb").get("StartBulkPutItems").getFirst().failureCode());
+        assertEquals(List.of("s3"), IamAuthorizedActions.parse(json(actions.formatted(runChecks(
+                heldThrough("[\"s3\"]"))))).callerRunChecks().get("dynamodb").get("StartBulkPutItems")
+                .getFirst().through());
+    }
+
+    /** A check of the held requests to AWS KMS, failing through the namespaces {@code through} (JSON). */
+    private static String heldThrough(String through) {
+        return "{\"held\": \"kms\", \"failureCode\": \"KmsAccessDeniedException\", \"through\": " + through + "}";
     }
 
     /**
@@ -2293,6 +2307,26 @@ class IamAuthorizedActionsTest {
         assertTrue(held.stream().anyMatch(checks.getLast()::asksAgain));
         assertTrue(held.stream().noneMatch(checks.getFirst()::asksAgain));
         assertEquals(List.of(), IamAuthorizedActions.callerRunChecks("dynamodb", "ImportTable"));
+    }
+
+    /**
+     * The running page's table of failure codes: "KmsAccessDeniedException, ... | DynamoDB could not use an AWS KMS key
+     * for the table or the Amazon S3 objects during the operation". The code a lost key fails with is also the one of a
+     * refused request S3 makes to AWS KMS as the caller for the operation's reads and writes, and of nothing else.
+     */
+    @Test
+    void theShippedFileFailsAKeyRequestS3MakesForABulkOperationWithTheCodeOfItsTablesKey() {
+        List<IamAuthorizedActions.RunCheck> checks =
+                IamAuthorizedActions.callerRunChecks("dynamodb", "StartBulkPutItems");
+        IamAuthorizedActions.RunCheck key = checks.getLast();
+        assertEquals(List.of("s3"), key.through());
+        assertEquals(List.of(), checks.getFirst().through());
+        IamAuthorizedActions.Forwarded decrypt = IamAuthorizedActions.forwarded("s3:GetObject").getFirst();
+        IamAuthorizedActions.Forwarded generate = IamAuthorizedActions.forwarded("s3:PutObject").getFirst();
+        assertTrue(key.failsThrough("s3:GetObject", decrypt));
+        assertTrue(key.failsThrough("s3:PutObject", generate));
+        assertFalse(checks.getFirst().failsThrough("s3:GetObject", decrypt));
+        assertFalse(key.failsThrough("sqs:SendMessage", decrypt));
     }
 
     /** The section giving StartBulkPutItems the checks {@code entries}. */
