@@ -158,13 +158,11 @@ public class SchedulerService implements StoredResourceArns {
     public ScheduleGroup createScheduleGroup(String name, Map<String, String> tags, String region) {
         validateName(name);
         if (DEFAULT_GROUP.equals(name)) {
-            throw new AwsException("ConflictException",
-                    "ScheduleGroup already exists: " + name, 409);
+            throw defaultGroupIsFixed();
         }
         String key = groupKey(region, name);
         if (groupStore.get(key).isPresent()) {
-            throw new AwsException("ConflictException",
-                    "ScheduleGroup already exists: " + name, 409);
+            throw new AwsException("ConflictException", "Schedule group " + name + " already exists.", 409);
         }
         Instant now = clock.instant();
         ScheduleGroup group = new ScheduleGroup(
@@ -189,21 +187,17 @@ public class SchedulerService implements StoredResourceArns {
         }
         validateName(effectiveName);
         return groupStore.get(groupKey(region, effectiveName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ScheduleGroup not found: " + effectiveName, 404));
+                .orElseThrow(() -> groupNotFound(effectiveName));
     }
 
     /** Synchronized with {@link #recordFire}, so a fire recorded during the cascade cannot restore a schedule. */
     public synchronized void deleteScheduleGroup(String name, String region) {
         validateName(name);
         if (DEFAULT_GROUP.equals(name)) {
-            throw new AwsException("ValidationException",
-                    "Cannot delete the default schedule group.", 400);
+            throw defaultGroupIsFixed();
         }
         String key = groupKey(region, name);
-        groupStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ScheduleGroup not found: " + name, 404));
+        groupStore.get(key).orElseThrow(() -> groupNotFound(name));
 
         // Cascade-delete all schedules in this group (matches AWS behavior)
         String schedulePrefix = "schedule:" + region + ":" + name + ":";
@@ -301,8 +295,7 @@ public class SchedulerService implements StoredResourceArns {
 
         String key = scheduleKey(region, effectiveGroup, req.getName());
         if (scheduleStore.get(key).isPresent()) {
-            throw new AwsException("ConflictException",
-                    "Schedule already exists: " + req.getName(), 409);
+            throw new AwsException("ConflictException", "Schedule " + req.getName() + " already exists.", 409);
         }
 
         Instant now = clock.instant();
@@ -317,8 +310,7 @@ public class SchedulerService implements StoredResourceArns {
         validateName(name);
         String effectiveGroup = resolveAndValidateGroup(groupName);
         return scheduleStore.get(scheduleKey(region, effectiveGroup, name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Schedule not found: " + name, 404));
+                .orElseThrow(() -> scheduleNotFound(name));
     }
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
@@ -327,8 +319,7 @@ public class SchedulerService implements StoredResourceArns {
         validateScheduleRequest(req);
         String key = scheduleKey(region, effectiveGroup, req.getName());
         Schedule existing = scheduleStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Schedule not found: " + req.getName(), 404));
+                .orElseThrow(() -> scheduleNotFound(req.getName()));
 
         Instant now = clock.instant();
         Schedule updated = new Schedule();
@@ -364,9 +355,7 @@ public class SchedulerService implements StoredResourceArns {
         validateName(name);
         String effectiveGroup = resolveAndValidateGroup(groupName);
         String key = scheduleKey(region, effectiveGroup, name);
-        scheduleStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Schedule not found: " + name, 404));
+        scheduleStore.get(key).orElseThrow(() -> scheduleNotFound(name));
         scheduleStore.delete(key);
         LOG.infov("Deleted schedule: {0} in group {1}", name, effectiveGroup);
     }
@@ -465,6 +454,19 @@ public class SchedulerService implements StoredResourceArns {
         }
     }
 
+    private static AwsException scheduleNotFound(String name) {
+        return new AwsException("ResourceNotFoundException", "Schedule " + name + " does not exist.", 404);
+    }
+
+    private static AwsException groupNotFound(String name) {
+        return new AwsException("ResourceNotFoundException", "Schedule group " + name + " does not exist.", 404);
+    }
+
+    private static AwsException defaultGroupIsFixed() {
+        return new AwsException("ValidationException",
+                "This operation cannot be performed on schedule group " + DEFAULT_GROUP + ".", 400);
+    }
+
     private String resolveAndValidateGroup(String groupName) {
         if (groupName == null || groupName.isBlank()) {
             return DEFAULT_GROUP;
@@ -541,10 +543,16 @@ public class SchedulerService implements StoredResourceArns {
             TemplatedTargetInput.requireValid(targetArn, input);
         }
         try {
+            SchedulerExpressionParser.resolveZone(req.getScheduleExpressionTimezone());
+        } catch (DateTimeException e) {
+            throw new AwsException("ValidationException",
+                    "Invalid timezone " + req.getScheduleExpressionTimezone() + ".", 400);
+        }
+        try {
             SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
         } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
             throw new AwsException("ValidationException",
-                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
+                    "Invalid Schedule Expression " + req.getScheduleExpression() + ".", 400);
         }
         if ("FLEXIBLE".equals(flexibleTimeWindowMode)
                 && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {

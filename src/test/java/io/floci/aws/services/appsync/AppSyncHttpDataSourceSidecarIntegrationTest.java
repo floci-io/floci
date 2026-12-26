@@ -118,7 +118,7 @@ class AppSyncHttpDataSourceSidecarIntegrationTest {
                             export function response(ctx) { return ctx.result; }
                             """));
         }
-        assertGraphqlResponse(404, "Schedule not found: missing");
+        assertGraphqlResponse(404, "Schedule missing does not exist.");
         setPolicy("Deny");
         assertGraphqlResponse(403, "is not authorized to perform: scheduler:GetSchedule");
     }

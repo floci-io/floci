@@ -102,7 +102,7 @@ class SchedulerIntegrationTest {
                 .then().statusCode(404)
                 .header("x-amzn-ErrorType",
                         equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
-                .body(equalTo("{\"Message\":\"Schedule not found: no-such-schedule\"}"));
+                .body(equalTo("{\"Message\":\"Schedule no-such-schedule does not exist.\"}"));
 
         given().contentType("application/json").body("""
                         {"ScheduleExpression":"rate(1 hour)",
@@ -125,7 +125,7 @@ class SchedulerIntegrationTest {
                 .then().statusCode(404)
                 .header("x-amzn-ErrorType",
                         equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
-                .body(equalTo("{\"Message\":\"ScheduleGroup not found: no-such-group\"}"));
+                .body(equalTo("{\"Message\":\"Schedule group no-such-group does not exist.\"}"));
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
@@ -181,19 +181,22 @@ class SchedulerIntegrationTest {
         .when()
             .post("/schedule-groups/my-group")
         .then()
-            .statusCode(409);
+            .statusCode(409)
+            .body("Message", equalTo("Schedule group my-group already exists."));
     }
 
     @Test
     @Order(4)
-    void createScheduleGroupReservedDefaultNameReturns409() {
+    void createScheduleGroupReservedDefaultNameReturns400() {
         given()
             .contentType("application/json")
             .body("{}")
         .when()
             .post("/schedule-groups/default")
         .then()
-            .statusCode(409);
+            .statusCode(400)
+            .header("x-amzn-ErrorType", startsWith("ValidationException:"))
+            .body("Message", equalTo("This operation cannot be performed on schedule group default."));
     }
 
     @Test
@@ -286,7 +289,8 @@ class SchedulerIntegrationTest {
         .when()
             .delete("/schedule-groups/default")
         .then()
-            .statusCode(400);
+            .statusCode(400)
+            .body("Message", equalTo("This operation cannot be performed on schedule group default."));
     }
 
     @Test
@@ -864,7 +868,8 @@ class SchedulerIntegrationTest {
         .when()
             .post("/schedules/my-schedule")
         .then()
-            .statusCode(409);
+            .statusCode(409)
+            .body("Message", equalTo("Schedule my-schedule already exists."));
     }
 
     @Test
