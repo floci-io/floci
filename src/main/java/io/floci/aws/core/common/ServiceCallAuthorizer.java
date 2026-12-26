@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.quarkus.runtime.Startup;
@@ -31,7 +33,9 @@ import java.util.Map;
  *
  * <p>The policy comes from the same {@link ResourcePolicyProvider}s the filter reads, picked by the
  * target ARN's service. A target no provider knows has no policy, and a policy that says nothing
- * denies, as on AWS.
+ * denies, as on AWS. The grants on a target whose grants allow their grantees, a KMS key, count as
+ * they do for any caller ({@link ResourcePolicyProviders#withGrants}): a grant naming the service
+ * allows what the policy does not, and an explicit Deny in the policy still refuses it.
  *
  * <p>Only active with IAM enforcement on. With it off, every call is allowed, as every API call is.
  * The decision is returned rather than thrown, because what a refusal means is the caller's to
@@ -71,12 +75,20 @@ public class ServiceCallAuthorizer {
     }
 
     /**
+     * Whether IAM enforcement is on, so a call can be refused at all: a caller with keys of its own to work out for
+     * {@link #authorize} can skip them when it is off.
+     */
+    public boolean enforces() {
+        return config.services().iam().enforcementEnabled();
+    }
+
+    /**
      * As {@link #authorize(String, String, String, String, String)}, with the keys the target
      * service adds for the request, such as {@code s3:versionid} for an object version.
      */
     public Decision authorize(String service, String action, String resourceArn, String sourceArn,
                               String sourceAccount, Map<String, List<String>> requestKeys) {
-        if (!config.services().iam().enforcementEnabled()) {
+        if (!enforces()) {
             return Decision.ALLOW;
         }
         String servicePrincipal = principalOf(service, sourceArn, resourceArn);
@@ -84,8 +96,12 @@ public class ServiceCallAuthorizer {
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         context.putAll(requestKeys);
-        Decision decision = evaluator.evaluateServicePrincipal(
-                target.documents(), servicePrincipal, action, resourceArn, context);
+        RequestPrincipal principal = RequestPrincipal.service(servicePrincipal);
+        ResourcePolicyDecision onResource = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator,
+                evaluator.evaluateResourcePolicyFor(target.documents(), principal, action, resourceArn, context),
+                principal, action, resourceArn, context, null);
+        Decision decision = onResource == ResourcePolicyDecision.ALLOW || onResource == ResourcePolicyDecision.GRANT
+                ? Decision.ALLOW : Decision.DENY;
         if (decision == Decision.DENY) {
             LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
                     servicePrincipal, action, resourceArn, sourceArn);

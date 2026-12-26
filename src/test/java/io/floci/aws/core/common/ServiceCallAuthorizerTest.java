@@ -5,6 +5,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.s3.S3ObjectActions;
+import io.floci.aws.testing.KmsKeyFixtures;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -78,6 +80,7 @@ class ServiceCallAuthorizerTest {
         when(iamConfig.enforcementEnabled()).thenReturn(false);
 
         assertEquals(Decision.ALLOW, sesPublish(CONFIG_SET, OWNER));
+        assertFalse(authorizer.enforces());
     }
 
     @Test
@@ -275,5 +278,32 @@ class ServiceCallAuthorizerTest {
                 "arn:aws:ses:af-south-1:" + OWNER + ":configuration-set/my-set", TOPIC));
         assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", CAPE_TOWN_WORKSPACE, LOG_KEY));
         assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", null, TOPIC));
+    }
+
+    private static final String KEY = "arn:aws:kms:eu-west-1:" + OWNER + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String WORKSPACE = "arn:aws:aps:eu-west-1:" + OWNER + ":workspace/ws-1";
+
+    @Test
+    void aGrantNamingAServicePrincipalAllowsItsOwnCallsOnTheKeyThatThePolicyDoesNot() {
+        providers.add(KmsKeyFixtures.keyWithGrant(KEY, OWNER, KmsKeyFixtures.defaultPolicy(OWNER),
+                "aps.eu-west-1.amazonaws.com", List.of("GenerateDataKey", "Decrypt")));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:GenerateDataKey", KEY, null, null));
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:Decrypt", KEY, null, null));
+        assertEquals(Decision.DENY, authorizer.authorize("aps", "kms:ReEncryptFrom", KEY, null, null));
+        assertEquals(Decision.DENY, authorizer.authorize("ses", "kms:Decrypt", KEY, null, null));
+    }
+
+    @Test
+    void anExplicitDenyInTheKeyPolicyRefusesTheServiceWhatItsGrantAllows() {
+        providers.add(KmsKeyFixtures.keyWithGrant(KEY, OWNER, KmsKeyFixtures.denying(OWNER, "aps.amazonaws.com",
+                "kms:Decrypt", "aws:aps:arn", WORKSPACE), "aps.eu-west-1.amazonaws.com",
+                List.of("GenerateDataKey", "Decrypt")));
+
+        assertEquals(Decision.DENY, authorizer.authorize("aps", "kms:Decrypt", KEY, null, null,
+                Map.of("kms:EncryptionContext:aws:aps:arn", List.of(WORKSPACE))));
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:Decrypt", KEY, null, null, Map.of(
+                "kms:EncryptionContext:aws:aps:arn", List.of("arn:aws:aps:eu-west-1:" + OWNER + ":workspace/ws-2"))));
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:GenerateDataKey", KEY, null, null));
     }
 }

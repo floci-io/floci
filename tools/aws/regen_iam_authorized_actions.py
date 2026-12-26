@@ -4918,6 +4918,85 @@ def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None
     return {"aps": {name: uses for name in operations}}
 
 
+def aps_service_key_uses(documents: list[dict], source: dict, model: dict | None = None,
+                         kms_model: dict | None = None) -> dict[str, list[dict]]:
+    """The requests AMP makes to AWS KMS as itself on a workspace's customer managed key, from the AMP user guide's
+    "Encryption at rest" page (`source`, `load_aps_kms_permissions`): its AWS CloudTrail events made as AMP
+    (`AWSService`), the "internal operations" for which "Amazon Managed Service for Prometheus requires the grants to
+    use your customer managed key". No caller makes them, so the key's policy and the grant AMP creates decide them, as
+    AWS KMS decides any request: the grant "can allow access to a KMS key, but not deny access". Every event has to be
+    invoked by the one service, which `aps_forwarded`, reading the same page in the same build, requires to be AMP.
+
+    Each is the action the Service Reference authorizes the event's operation with in the namespace of the page's key
+    policy statement (`action`), with the one resource type the reference gives that action (`type`), the resource type
+    of AMP's in the Service Reference whose ARN the event's one map parameter holds (`of`), and the event's parameters
+    under the member botocore's AWS KMS model (`kms_model`) gives each (`request`), that ARN written `${Arn}`. Whether
+    the grant AMP creates allows each is the grant's operations' to decide when the request is made.
+
+    Events invoked by more than one service, an operation the reference authorizes with no one action, an action the
+    reference gives no one resource type, no map parameter naming one resource type of AMP's or more than one, a
+    parameter botocore's AWS KMS request has no member for, or no such event, fails rather than dropping a check."""
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "amp"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    by_name = {document.get("Name"): document for document in documents}
+    if endpoint not in by_name:
+        return {}
+    invokers = {event["invokedBy"] for event in source["events"]}
+    if len(invokers) != 1:
+        raise ValueError(f"the AMP user guide gives AWS KMS requests invoked by {sorted(invokers)}, not by the one "
+                         f"service aps_forwarded reads as AMP")
+    namespaces = {action.split(":", 1)[0] for action in source["keyPolicy"]["actions"]}
+    if len(namespaces) != 1:
+        raise ValueError(f"the AMP user guide's key policy statement gives actions of {sorted(namespaces)}, not of the "
+                         f"one namespace of AWS KMS")
+    namespace = namespaces.pop()
+    operations = {operation.get("Name"): operation for operation in by_name.get(namespace, {}).get("Operations") or []}
+    types = {resource.get("Name") for resource in by_name[endpoint].get("Resources") or []}
+    uses = []
+    for event in source["events"]:
+        if event["userIdentity"] != "AWSService":
+            continue
+        name = event["eventName"]
+        authorized = [] if name not in operations else _authorized_actions(namespace, operations[name])
+        if len(authorized) != 1 or authorized[0][0] != namespace:
+            raise ValueError(f"the AMP user guide has AMP make {name} as itself, which the Service Reference "
+                             f"authorizes with no one action of {namespace}")
+        action = f"{namespace}:{authorized[0][1]}"
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or len(kinds) != 1:
+            raise ValueError(f"the AMP user guide has AMP make {action} as itself, an action the Service Reference "
+                             f"gives no one resource type")
+        maps = {member: value for member, value in event["request"].items() if isinstance(value, dict)}
+        named = {value for each in maps.values() for value in each.values()}
+        if len(maps) != 1 or len(named) != 1 or not named <= types:
+            raise ValueError(f"the AMP user guide has AMP send {action} with {maps}, not one map holding the ARN of "
+                             f"one resource type of AMP's {sorted(types)}")
+        [(carrying, context)] = maps.items()
+        request = _aps_kms_request(kms_model, action, {member: value for member, value in event["request"].items()
+                                                       if member != carrying}, None)
+        request[_kms_member(kms_model, action, carrying)] = {key: "${Arn}" for key in sorted(context)}
+        uses.append({"action": action, "type": kinds[0], "of": named.pop(), "request": dict(sorted(request.items()))})
+    if not uses:
+        raise ValueError("the AMP user guide gives no request AMP makes to AWS KMS as itself: its events changed")
+    return {endpoint: uses}
+
+
+def _kms_member(kms_model: dict, action: str, name: str) -> str:
+    """The member botocore's AWS KMS model gives `action`'s request for the parameter a CloudTrail event names
+    `name`."""
+    operation = kms_model["operations"].get(action.split(":", 1)[1])
+    members = kms_model["shapes"].get(((operation or {}).get("input") or {}).get("shape"), {}).get("members") or {}
+    found = [member for member in members if member.lower() == name.lower()]
+    if len(found) != 1:
+        raise ValueError(f"the AMP user guide has AMP send {action} with {name}, which botocore's AWS KMS request has "
+                         f"no member for")
+    return found[0]
+
+
 # The guide's words for the key an environment is created with, and its placeholder in a grant's name.
 MWAA_KEY_MEMBER_RE = re.compile(r"^When you create an Amazon MWAA (?P<resource>[a-z]+) and specify a customer-managed "
                                 r"(?P<member>KMS key), ")
@@ -6934,6 +7013,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(), load_partitions()),
+        "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "roleChains": role_chains(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
@@ -7494,6 +7574,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _regional_service_principals_hold(document.get("regionalServicePrincipals")):
         problems.append("regionalServicePrincipals is not a sorted map from each service to a sorted map from each "
                         "Region to the principal naming it")
+    if not _service_key_uses_hold(document.get("serviceKeyUses")):
+        problems.append("serviceKeyUses is not a map from each service to the requests it makes to AWS KMS as itself, "
+                        "each an action on a resource type with the resource type whose ARN its request carries as "
+                        "${Arn}")
     if not _exporter_grants_hold(document.get("exporterGrants")):
         problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
                         "once on a resource type with its ARN format and the member it is decided for, one on the "
@@ -7662,6 +7746,47 @@ def _regional_service_principals_hold(principals: object) -> bool:
                    for region, principal in by_region.items()):
             return False
     return True
+
+
+def _service_key_uses_hold(uses: object) -> bool:
+    """Whether the section maps each service, none where the Service Reference read has no AMP, to at least one
+    request, each an action, the resource type it acts on, the resource type whose ARN its request carries, and a
+    request carrying that ARN as `${Arn}` in a value, with no other placeholder and none in a member's name. The Java
+    loader refuses a file whose section is empty."""
+    if not isinstance(uses, dict):
+        return False
+    for service, requests in uses.items():
+        if not isinstance(service, str) or not isinstance(requests, list) or not requests:
+            return False
+        for use in requests:
+            if not isinstance(use, dict) or set(use) != {"action", "type", "of", "request"}:
+                return False
+            if not isinstance(use["action"], str) or not ACTION_RE.match(use["action"]) \
+                    or not isinstance(use["type"], str) or not use["type"] or not isinstance(use["of"], str) \
+                    or not use["of"] or not isinstance(use["request"], dict) or not _carries_arn(use["request"]):
+                return False
+    return True
+
+
+def _carries_arn(request: dict) -> bool:
+    """Whether `request` writes `${Arn}` in at least one of its values, no other placeholder in any, and none in a
+    member's name, as `IamAuthorizedActions.ServiceKeyUse.requestFor` fills only values."""
+    names, values = [], []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            names.extend(str(name) for name in node)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str):
+            values.append(node)
+
+    walk(request)
+    placeholders = [found for value in values for found in re.findall(r"\$\{([^}]*)}", value)]
+    return "Arn" in placeholders and set(placeholders) == {"Arn"} and not any("${" in name for name in names)
 
 
 def _exporter_grants_hold(grants: object) -> bool:
@@ -8501,6 +8626,7 @@ def main(argv: list[str] | None = None) -> int:
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(),
                                                                              load_partitions()),
+                    "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "roleChains": role_chains(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(

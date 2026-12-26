@@ -4731,6 +4731,113 @@ def test_an_amp_page_the_generator_cannot_read_fails_rather_than_dropping_a_chec
         aps_forwarded(source=source, kms_model=kms_model, documents=documents)
 
 
+APS_OWN_KMS_MODEL = {
+    "operations": {**APS_KMS_MODEL["operations"],
+                   "GenerateDataKey": {"input": {"shape": "GenerateDataKeyRequest"}},
+                   "Decrypt": {"input": {"shape": "DecryptRequest"}}},
+    "shapes": {**APS_KMS_MODEL["shapes"],
+               "GenerateDataKeyRequest": {"members": {name: {"shape": "S"} for name in (
+                   "KeyId", "KeySpec", "EncryptionContext")}},
+               "DecryptRequest": {"members": {name: {"shape": "S"} for name in (
+                   "KeyId", "EncryptionAlgorithm", "EncryptionContext")}}}}
+APS_OWN = {**APS_KMS, "events": APS_KMS["events"] + [
+    {"eventName": "Decrypt", "userIdentity": "AWSService", "invokedBy": "aps.amazonaws.com",
+     "request": {"encryptionContext": {"aws:aps:arn": "workspace"}, "encryptionAlgorithm": "SYMMETRIC_DEFAULT"}}]}
+APS_OWN_REFERENCE = [{**APS_REFERENCE[0], "Resources": [{"Name": "workspace"}, {"Name": "scraper"}]},
+                     {**APS_REFERENCE[1], "Operations": [
+                         {"Name": name, "AuthorizedActions": [{"Service": "kms", "Name": name}]}
+                         for name in ("CreateGrant", "DescribeKey", "Decrypt", "GenerateDataKey")]}]
+
+
+def aps_service_key_uses(source=APS_OWN, documents=APS_OWN_REFERENCE, kms_model=APS_OWN_KMS_MODEL):
+    return r.aps_service_key_uses(documents, source, APS_MODEL, kms_model)
+
+
+def test_amp_s_own_requests_to_kms_are_the_events_it_makes_as_itself_with_the_workspace_s_arn_as_their_context():
+    found = aps_service_key_uses()
+    # The events' order, AMP's own alone: CreateGrant and DescribeKey are the caller's.
+    assert found == {"aps": [
+        {"action": "kms:GenerateDataKey", "type": "key", "of": "workspace",
+         "request": {"EncryptionContext": {"aws:aps:arn": "${Arn}"}, "KeySpec": "AES_256"}},
+        {"action": "kms:Decrypt", "type": "key", "of": "workspace",
+         "request": {"EncryptionAlgorithm": "SYMMETRIC_DEFAULT", "EncryptionContext": {"aws:aps:arn": "${Arn}"}}}]}
+    document = anchored()
+    document["serviceKeyUses"] = found
+    assert r.validate(document, []) == []
+    assert aps_service_key_uses(documents=APS_OWN_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_amp_page_gives_amp_s_own_requests_on_a_workspace_s_key():
+    found = r.aps_service_key_uses(APS_OWN_REFERENCE, r.load_aps_kms_permissions(), APS_MODEL, APS_OWN_KMS_MODEL)
+    assert [use["action"] for use in found["aps"]] == ["kms:GenerateDataKey", "kms:Decrypt"]
+    assert all(use["of"] == "workspace" and use["request"]["EncryptionContext"] == {"aws:aps:arn": "${Arn}"}
+               for use in found["aps"])
+
+
+def _own_last(request):
+    """APS_OWN with its last event, AMP's own Decrypt, sending `request`."""
+    return {**APS_OWN, "events": APS_OWN["events"][:-1] + [{**APS_OWN["events"][-1], "request": request}]}
+
+
+@pytest.mark.parametrize("source, documents, message", [
+    # An event another service invokes than the rest, which aps_forwarded reads as AMP.
+    ({**APS_OWN, "events": APS_OWN["events"][:-1] + [{**APS_OWN["events"][-1], "invokedBy": "eks.amazonaws.com"}]},
+     APS_OWN_REFERENCE, "invoked by"),
+    # An operation the reference authorizes with no action of the key policy's namespace, or with two.
+    (APS_OWN, [APS_OWN_REFERENCE[0], {**APS_OWN_REFERENCE[1], "Operations": APS_OWN_REFERENCE[1]["Operations"][:2]}],
+     "no one action of kms"),
+    (APS_OWN, [APS_OWN_REFERENCE[0], {**APS_OWN_REFERENCE[1], "Operations": [
+        {"Name": name, "AuthorizedActions": [{"Service": "kms", "Name": name}, {"Service": "kms", "Name": "Encrypt"}]}
+        for name in ("Decrypt", "GenerateDataKey")]}], "no one action of kms"),
+    # A key policy statement giving actions of two namespaces.
+    ({**APS_OWN, "keyPolicy": {**APS_OWN["keyPolicy"], "actions": ["kms:Decrypt", "aps:QueryMetrics"]}},
+     APS_OWN_REFERENCE, "not of the one namespace"),
+    # An action the reference gives no one resource type.
+    (APS_OWN, [APS_OWN_REFERENCE[0], {**APS_OWN_REFERENCE[1], "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}, {"Name": "alias"}]}
+        for name in ("CreateGrant", "DescribeKey", "Decrypt", "GenerateDataKey")]}], "no one resource type"),
+    # A map naming no resource type of AMP's, none, two, or two maps.
+    (_own_last({"encryptionContext": {"aws:aps:arn": "domain"}}), APS_OWN_REFERENCE, "not one map"),
+    (_own_last({}), APS_OWN_REFERENCE, "not one map"),
+    (_own_last({"encryptionContext": {"aws:aps:arn": "workspace", "aws:aps:scraper": "scraper"}}), APS_OWN_REFERENCE,
+     "not one map"),
+    (_own_last({"encryptionContext": {"aws:aps:arn": "workspace"}, "tags": {"k": "workspace"}}), APS_OWN_REFERENCE,
+     "not one map"),
+    # A parameter botocore's request has no member for, the map's or another.
+    (_own_last({"encryptionContext": {"aws:aps:arn": "workspace"}, "grantTokens": ["t"]}), APS_OWN_REFERENCE,
+     "with grantTokens"),
+    (_own_last({"context": {"aws:aps:arn": "workspace"}}), APS_OWN_REFERENCE, "with context"),
+    # No request AMP makes as itself.
+    ({**APS_OWN, "events": [event for event in APS_OWN["events"] if event["userIdentity"] != "AWSService"]},
+     APS_OWN_REFERENCE, "as itself: its events changed"),
+])
+def test_an_amp_page_whose_own_requests_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, documents,
+                                                                                                   message):
+    with pytest.raises(ValueError, match=message):
+        aps_service_key_uses(source=source, documents=documents)
+
+
+@pytest.mark.parametrize("section", [
+    None, [], {"aps": []}, {"aps": [{"action": "kms:Decrypt"}]},
+    {"aps": [{"action": "Decrypt", "type": "key", "of": "workspace", "request": {"C": {"k": "${Arn}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "", "of": "workspace", "request": {"C": {"k": "${Arn}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "", "request": {"C": {"k": "${Arn}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace", "request": {"C": {"k": "arn"}}}]},
+    # The placeholder in a member's name, which is never filled, beside another placeholder, or only in another.
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace", "request": {"C": {"${Arn}": "x"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace",
+              "request": {"C": {"k": "${Arn}", "j": "${Region}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace", "request": {"C": {"k": "${Partition}"}}}]},
+])
+def test_a_document_whose_own_key_uses_are_missing_or_malformed_does_not_validate(section):
+    document = anchored()
+    if section is None:
+        del document["serviceKeyUses"]
+    else:
+        document["serviceKeyUses"] = section
+    assert any(problem.startswith("serviceKeyUses") for problem in r.validate(document, []))
+
+
 @pytest.mark.parametrize("request_members", [{}, [], "GranteePrincipal", {"Granted Principal": "x"},
                                              {"GranteePrincipal": ""}, {"Operations": []}, {"Operations": [1]}])
 def test_a_forwarded_request_whose_members_are_not_names_with_values_is_refused(request_members):

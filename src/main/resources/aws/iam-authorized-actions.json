@@ -6082,6 +6082,32 @@
       "me-central-1": "me-central-1.aps.amazonaws.com"
     }
   },
+  "serviceKeyUses": {
+    "aps": [
+      {
+        "action": "kms:GenerateDataKey",
+        "type": "key",
+        "of": "workspace",
+        "request": {
+          "EncryptionContext": {
+            "aws:aps:arn": "${Arn}"
+          },
+          "KeySpec": "AES_256"
+        }
+      },
+      {
+        "action": "kms:Decrypt",
+        "type": "key",
+        "of": "workspace",
+        "request": {
+          "EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
+          "EncryptionContext": {
+            "aws:aps:arn": "${Arn}"
+          }
+        }
+      }
+    ]
+  },
   "resourceRequests": {
     "aps": {
       "scraper": {

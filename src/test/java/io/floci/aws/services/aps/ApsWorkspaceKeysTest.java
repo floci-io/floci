@@ -1,15 +1,27 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConditionSpelling;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.aps.ApsWorkspaceKeys.Access;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsGrant;
+import io.floci.aws.testing.KmsKeyFixtures;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -17,6 +29,7 @@ import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -50,7 +64,10 @@ class ApsWorkspaceKeysTest {
     private final KmsService kms = mock(KmsService.class);
     private final KmsJsonHandler handler = mock(KmsJsonHandler.class);
     private final CortexAdminClient cortex = mock(CortexAdminClient.class);
-    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms, cortex);
+    private final ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
+    private final IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
+    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms, cortex,
+            serviceCalls, conditions);
 
     @Test
     void aRequestNamingNoKeyAsksNothingOfKms() {
@@ -162,6 +179,80 @@ class ApsWorkspaceKeysTest {
         when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
         assertEquals(Access.USABLE, keys.access(workspace(KEY, List.of("grant-1"))));
         verifyNoInteractions(cortex);
+    }
+
+    // Catches: a key policy denying AMP the data keys it asks for as itself leaving the workspace's data readable.
+    @Test
+    void aKeyPolicyDenyingAmpOneOfItsOwnRequestsLeavesTheWorkspaceUnusableWhileItDoes() {
+        String workspace = "arn:aws:aps:" + REGION + ":111122223333:workspace/ws-1";
+        Map<String, List<String>> context = Map.of("kms:EncryptionContext:aws:aps:arn", List.of(workspace));
+        when(kms.findNamedGrant(null, "grant-1", REGION)).thenReturn(Optional.of(grant("grant-1")));
+        when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
+        when(conditions.jsonRequestConditions(anyString(), any(), eq(REGION), eq("111122223333"))).thenReturn(context);
+        when(serviceCalls.enforces()).thenReturn(true);
+        when(serviceCalls.authorize("aps", "kms:GenerateDataKey", KEY, null, null, context)).thenReturn(Decision.ALLOW);
+        when(serviceCalls.authorize("aps", "kms:Decrypt", KEY, null, null, context)).thenReturn(Decision.DENY);
+
+        assertEquals(Access.UNUSABLE, keys.access(workspace(KEY, List.of("grant-1"))));
+        assertEquals(ApsWorkspaceKeys.UNREADABLE_TENANT,
+                keys.readTenant(workspace(KEY, List.of("grant-1")), "111122223333_ws-1"));
+        ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
+        verify(conditions, times(4)).jsonRequestConditions(anyString(), sent.capture(), eq(REGION),
+                eq("111122223333"));
+        sent.getAllValues().forEach(request ->
+                assertEquals(workspace, request.path("EncryptionContext").path("aws:aps:arn").asString()));
+
+        when(serviceCalls.authorize("aps", "kms:Decrypt", KEY, null, null, context)).thenReturn(Decision.ALLOW);
+        assertEquals(Access.USABLE, keys.access(workspace(KEY, List.of("grant-1"))));
+        verifyNoInteractions(cortex);
+    }
+
+    // Catches: AMP's requests and their condition keys worked out on every data-plane request with nothing to refuse.
+    @Test
+    void withIamEnforcementOffAmpsOwnRequestsAreNotWorkedOut() {
+        when(kms.findNamedGrant(null, "grant-1", REGION)).thenReturn(Optional.of(grant("grant-1")));
+        when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
+
+        assertEquals(Access.USABLE, keys.access(workspace(KEY, List.of("grant-1"))));
+        verify(serviceCalls, never()).authorize(anyString(), anyString(), anyString(), any(), any(), any());
+        verifyNoInteractions(conditions);
+    }
+
+    // Catches: AMP's requests decided without the workspace's ARN as their encryption context, or without its grant.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDenyOnTheWorkspacesEncryptionContextRefusesAmpWhatItsGrantAllowsAndOnlyForThatWorkspace() {
+        ResourcePolicyProvider key = KmsKeyFixtures.keyWithGrant(KEY, "111122223333", KmsKeyFixtures.denying(
+                "111122223333", "aps.amazonaws.com", "kms:Decrypt", "aws:aps:arn",
+                "arn:aws:aps:" + REGION + ":111122223333:workspace/ws-1"), VIA, List.of("GenerateDataKey", "Decrypt"));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(invocation -> List.of(key).iterator());
+        Instance<RequestConditionSpelling> spellings = mock(Instance.class);
+        when(spellings.isUnsatisfied()).thenReturn(true);
+        IamConditionContextResolver resolver = new IamConditionContextResolver(mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class), spellings,
+                mock(Instance.class), new RequestContext(), new RegionResolver(REGION, "111122223333"),
+                mock(EmulatorConfig.class), null, mock(ResolvedServiceCatalog.class));
+        ApsWorkspaceKeys deciding = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms, cortex,
+                new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers),
+                resolver);
+        when(kms.findNamedGrant(null, "grant-1", REGION)).thenReturn(Optional.of(grant("grant-1")));
+        when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
+
+        assertEquals(Access.UNUSABLE, deciding.access(workspace(KEY, List.of("grant-1"))));
+        PrometheusWorkspace other = workspace(KEY, List.of("grant-1"));
+        other.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/ws-2");
+        assertEquals(Access.USABLE, deciding.access(other));
+    }
+
+    @Test
+    void aWorkspaceStoredBeforeFlociKeptItsGrantsIsNotDecidedOnTheKeysPolicy() {
+        when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
+
+        assertEquals(Access.USABLE, keys.access(workspace(KEY, null)));
+        verifyNoInteractions(serviceCalls, conditions);
     }
 
     // Catches: every grant in the key's account and Region read on each request, where the workspace's own are

@@ -56,7 +56,8 @@ container on AWS's open-source library, and writes its scores and bands back to 
   key, else `CreateWorkspace` answers `ValidationException` with AWS KMS's message. AMP's grant
   on the key is created, as the [IAM](#iam) section describes; the workspace's data is not
   encrypted with the key. While AWS KMS refuses a data key on the key, as for one disabled or
-  scheduled for deletion, the guide says "the workspace data is no longer accessible. New data
+  scheduled for deletion, or the key's policy denies AMP the requests it makes as itself, as the
+  [IAM](#iam) section describes, the guide says "the workspace data is no longer accessible. New data
   being sent to the workspace will not be accessible and may be permanently lost": a remote write
   is answered `200` and dropped, and a query, series, labels or metadata read, as an anomaly
   detector preview, finds no samples. Once the key is usable again the samples stored before are
@@ -859,14 +860,25 @@ actions from what the guide documents of them.
   `ValidationException` before anything is asked of AWS KMS.
   `tools/aws/fetch_aps_kms_permissions.py` vendors the requests from the guide's page and
   `tools/aws/fetch_kms_conditions.py` the keys that only a service's call holds.
+- AMP reads and writes a workspace's data with the `kms:GenerateDataKey` and `kms:Decrypt` the
+  same page's CloudTrail events show it making on the key as itself, each with the workspace's ARN
+  as its encryption context under `aws:aps:arn`, as those events and the page's key policy
+  condition write it (the page's prose writes the key `aws:amp:arn`). With IAM enforcement on,
+  each is decided on the workspace's key as AWS KMS decides it: on the key's policy and the grant
+  AMP created, which the AWS KMS developer guide says can "allow access to a KMS key, but not deny
+  access". An explicit `Deny` in the key's policy for either request, such as one naming
+  `aps.amazonaws.com` with `kms:EncryptionContext:aws:aps:arn` the workspace's ARN, leaves the
+  workspace as with a key AMP cannot use until the `Deny` goes. The guide names removing AMP's
+  access in the key policy with disabling the key; removing the statement that allows AMP leaves it
+  its grant, so the workspace stays usable. A workspace stored before Floci kept its grants goes by
+  the key alone. `tools/aws/fetch_aps_kms_permissions.py` vendors these requests too.
 - **Not yet.** Of the three grants the guide says AMP creates on the key, only the one its
   CloudTrail events show is created. The page does not say what becomes of the grants once the
   workspace is deleted, and Floci leaves the grant on the key.
 - **Not yet.** A key AMP cannot use stops only the workspace's remote writes and its sample
   reads: its rules are still evaluated, and its alert manager and anomaly detectors still run, on
   the samples it holds. What its recording rules write once its data is lost is never read, and
-  is deleted again under the next Cortex Floci starts. A key policy taking AMP's access away,
-  which the guide names with disabling the key, does not stop anything either.
+  is deleted again under the next Cortex Floci starts.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
   AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
   `kms:Decrypt` on the key is not needed.
