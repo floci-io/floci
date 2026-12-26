@@ -464,7 +464,8 @@ public class OpenSearchDomainManager {
      * the image's name: {@code default-image} runs one image, under any name, for every version.
      */
     private static String securityConfigDirectory(DockerClient docker, String containerId) {
-        return ContainerFiles.read(docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X + "/config.yml")
+        // None of the file is read: only whether it is there counts.
+        return ContainerFiles.read(docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X + "/config.yml", 0)
                 .map(present -> OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X)
                 .orElse(OpenSearchSecurityPlugin.CONFIG_DIRECTORY);
     }
