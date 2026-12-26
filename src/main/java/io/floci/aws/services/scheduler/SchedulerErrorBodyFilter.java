@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.AwsRestJsonErrorHeaderFilter;
 import io.floci.aws.core.common.RoutedResource;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
@@ -21,7 +22,6 @@ import java.util.Set;
 @Provider
 public class SchedulerErrorBodyFilter implements ContainerResponseFilter {
 
-    private static final String ERROR_TYPE_HEADER = "X-Amzn-Errortype";
     private static final String SCHEDULER_NAMESPACE = ":http://internal.amazon.com/coral/com.amazonaws.chronos/";
     private static final String SHARED_NAMESPACE = ":http://internal.amazon.com/coral/com.amazon.coral.service/";
     /** The errors the Scheduler model defines. */
@@ -48,7 +48,7 @@ public class SchedulerErrorBodyFilter implements ContainerResponseFilter {
             body.put("Context", null);
         }
         body.put("Message", error.message());
-        response.getHeaders().putSingle(ERROR_TYPE_HEADER,
+        response.getHeaders().putSingle(AwsRestJsonErrorHeaderFilter.ERROR_TYPE_HEADER,
                 error.type() + (ofScheduler ? SCHEDULER_NAMESPACE : SHARED_NAMESPACE));
         response.setEntity(body);
     }
