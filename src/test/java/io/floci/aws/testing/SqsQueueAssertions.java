@@ -23,6 +23,19 @@ public final class SqsQueueAssertions {
             .extract().xmlPath().getString("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl");
     }
 
+    /** Asserts that the default account has a queue named {@code queueName} and returns its VisibilityTimeout. */
+    public static String visibilityTimeout(String queueName) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetQueueAttributes")
+            .formParam("QueueUrl", queueUrl(queueName))
+            .formParam("AttributeName.1", "VisibilityTimeout")
+        .when().post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("**.find { it.Name == 'VisibilityTimeout' }.Value");
+    }
+
     /** Asserts that the default account has no queue named {@code queueName}. */
     public static void assertQueueAbsent(String queueName) {
         assertQueueAbsent(queueName, null);

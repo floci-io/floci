@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.RequestContext;
@@ -92,6 +93,7 @@ public class CloudFormationQueryHandler {
             case "UpdateStack" -> updateStack(params, region);
             case "DeleteStack" -> deleteStack(params, region);
             case "ContinueUpdateRollback" -> continueUpdateRollback(params, region);
+            case "RollbackStack" -> rollbackStack(params, region);
             case "UpdateTerminationProtection" -> updateTerminationProtection(params, region);
             case "CreateChangeSet" -> createChangeSet(params, region);
             case "DescribeChangeSet" -> describeChangeSet(params, region);
@@ -171,7 +173,7 @@ public class CloudFormationQueryHandler {
         cfnService.recordOnFailure(initial.getStackId(), region, onFailure);
         try {
             cfnService.executeChangeSetWithToken(initial.getStackId(), initial.getChangeSetId(), region,
-                    params.getFirst("ClientRequestToken"), callerPrincipal());
+                    params.getFirst("ClientRequestToken"), callerPrincipal(), false);
         } catch (AwsException e) {
             if (terminationProtection) {
                 cfnService.clearProtectionAfterRejectedCreate(stackName, initial, region);
@@ -206,6 +208,12 @@ public class CloudFormationQueryHandler {
         return onFailure;
     }
 
+    /** An optional boolean, false when absent; a value that is not a boolean is refused, not read as false. */
+    private static boolean booleanParam(MultivaluedMap<String, String> params, String name) {
+        String value = params.getFirst(name);
+        return value != null && AwsQueryBooleans.parse(value);
+    }
+
     // ── UpdateStack ───────────────────────────────────────────────────────────
 
     private Response updateStack(MultivaluedMap<String, String> params, String region) {
@@ -221,6 +229,9 @@ public class CloudFormationQueryHandler {
         Map<String, String> tags = extractTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack update");
+
+        boolean disableRollback = booleanParam(params, "DisableRollback");
+        cfnService.requireDisableRollbackWhenPaused(stackName, region, disableRollback);
 
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
@@ -238,7 +249,7 @@ public class CloudFormationQueryHandler {
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
         cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
-                params.getFirst("ClientRequestToken"), callerPrincipal());
+                params.getFirst("ClientRequestToken"), callerPrincipal(), disableRollback);
 
         String xml = new XmlBuilder()
                 .start("UpdateStackResponse", CF_NS)
@@ -289,6 +300,27 @@ public class CloudFormationQueryHandler {
                 .raw("<ContinueUpdateRollbackResult/>")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("ContinueUpdateRollbackResponse")
+                .build();
+        return Response.ok(xml).type("text/xml").build();
+    }
+
+    // ── RollbackStack ─────────────────────────────────────────────────────────
+
+    private Response rollbackStack(MultivaluedMap<String, String> params, String region) {
+        String stackId;
+        try {
+            stackId = cfnService.rollbackStack(params.getFirst("StackName"),
+                    booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("ClientRequestToken"));
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+        String xml = new XmlBuilder()
+                .start("RollbackStackResponse", CF_NS)
+                .start("RollbackStackResult")
+                .elem("StackId", stackId)
+                .end("RollbackStackResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("RollbackStackResponse")
                 .build();
         return Response.ok(xml).type("text/xml").build();
     }
@@ -461,7 +493,8 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             cfnService.executeChangeSetForRequest(stackName, changeSetName, region,
-                    params.getFirst("ClientRequestToken"), callerPrincipal());
+                    params.getFirst("ClientRequestToken"), callerPrincipal(),
+                    booleanParam(params, "DisableRollback"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -816,7 +849,8 @@ public class CloudFormationQueryHandler {
                 .elem("StackName", s.getStackName())
                 .elem("StackStatus", status)
                 .elem("EnableTerminationProtection", String.valueOf(s.isEnableTerminationProtection()))
-                .elem("DisableRollback", String.valueOf("DO_NOTHING".equals(s.getOnFailure())))
+                .elem("DisableRollback",
+                        String.valueOf(s.isRollbackDisabled() || "DO_NOTHING".equals(s.getOnFailure())))
                 .elem("CreationTime", ISO.format(s.getCreationTime()));
         if (s.getLastUpdatedTime() != null) {
             xml.elem("LastUpdatedTime", ISO.format(s.getLastUpdatedTime()));

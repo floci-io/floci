@@ -52,6 +52,13 @@ public final class CfnRollback {
     public static final String UPDATE_ROLLBACK_FAILURE_ATTR = "__FlociUpdateRollbackFailure";
 
     /**
+     * Marks a resource that an update paused in UPDATE_FAILED changed and a later update changed again.
+     * Its snapshot holds the state between the two, not the stable one a rollback goes back to, so the
+     * walker reports the resource as not rolled back. Kept until an update commits.
+     */
+    public static final String UPDATED_SINCE_PAUSE_ATTR = "__FlociUpdatedSincePause";
+
+    /**
      * Holds the child stack deployment a nested-stack resource carried before the update in flight
      * re-provisioned it: the tags it ran with, its template body and the parameter values it was
      * given. Descendant tags are captured too, without their deployment state. Written by

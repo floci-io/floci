@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
+import static io.floci.aws.testing.SqsQueueAssertions.visibilityTimeout;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -962,22 +963,6 @@ class CloudFormationResourceConditionIntegrationTest {
         .then()
             .statusCode(400)
             .body("ErrorResponse.Error.Message", containsString("Circular dependency between resources"));
-    }
-
-    private static String visibilityTimeout(String queueName) {
-        String queueUrl = getQueueUrl(queueName).then().statusCode(200).extract().xmlPath()
-                .getString("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl");
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueAttributes")
-            .formParam("QueueUrl", queueUrl)
-            .formParam("AttributeName.1", "VisibilityTimeout")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().xmlPath()
-            .getString("**.find { it.Name == 'VisibilityTimeout' }.Value");
     }
 
     @Test

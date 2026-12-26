@@ -101,9 +101,10 @@ back. A boundary the update set stays while a policy or group the update gave th
 | --- | --- |
 | `DescribeStacks` | Get stack status, parameters, and outputs |
 | `CreateStack` | Deploy a CloudFormation template |
-| `UpdateStack` | Update an existing stack |
+| `UpdateStack` | Update an existing stack; `DisableRollback` keeps a failed update (see [Paused updates](#paused-updates)) |
 | `DeleteStack` | Delete a stack and its resources, keeping those named in `RetainResources` once a delete has failed (see [Deletion Policies](#deletion-policies)) |
 | `ContinueUpdateRollback` | Retry the rollback of a stack in `UPDATE_ROLLBACK_FAILED`, optionally skipping resources or forcing past every failed one (see [Failed update rollbacks](#failed-update-rollbacks)) |
+| `RollbackStack` | Return a stack in `UPDATE_FAILED` to its last stable state, or delete one in `CREATE_FAILED` (see [Paused updates](#paused-updates)) |
 | `UpdateTerminationProtection` | - |
 | `CreateChangeSet` | Create a change set |
 | `DescribeChangeSet` | Get change set details with a computed Add/Modify/Remove resource diff |
@@ -1579,9 +1580,34 @@ the same. It rolls back when it fails.
 A create that fails because another stack already uses an export name is the exception: by default too,
 the stack stays `CREATE_FAILED` with its resources. This was not read against AWS.
 
-Passing both `DisableRollback` and `OnFailure` is a `ValidationError`. `UpdateStack` and
-`ExecuteChangeSet` ignore `DisableRollback`, so they accept a `CREATE_FAILED` stack without it, which AWS
-documents as required. `CreateChangeSet` ignores `OnStackFailure`, and `RollbackStack` is not served.
+Passing both `DisableRollback` and `OnFailure` is a `ValidationError`. `ExecuteChangeSet` with
+`DisableRollback=true` keeps a failed create in the same way, and `RollbackStack` deletes a stack in
+`CREATE_FAILED`, as it has no stable state to return to. That delete takes the resources marked
+`RetainExceptOnCreate`, and with `RetainExceptOnCreate=true` in the request also those marked `Retain`,
+except in a nested stack. An update of a `CREATE_FAILED` stack is accepted without `DisableRollback`, which
+AWS documents as required. `CreateChangeSet` ignores `OnStackFailure`.
+
+## Paused updates
+
+`UpdateStack` and `ExecuteChangeSet` with `DisableRollback=true` leave a failed update in
+`UPDATE_FAILED`: the resources it updated keep their new state, and the one that failed goes back to its
+last stable one. An update that replaced a resource rolls back anyway, as AWS does not support pausing
+those. From `UPDATE_FAILED`:
+
+- Another update with `DisableRollback=true`, also with the same template, updates what the failed one
+  did not get to. Without `DisableRollback` it is refused with `ValidationError`.
+- `RollbackStack` returns the stack to the state from before the failed update and settles it in
+  `UPDATE_ROLLBACK_COMPLETE`. From any other status than `UPDATE_FAILED` and `CREATE_FAILED` it is refused
+  with `ValidationError`.
+- `DeleteStack` deletes the stack.
+
+When a second update fails too, `RollbackStack` goes back to the state from before the first one. A
+resource that both changed, and that the second did not return to its stable properties, cannot follow
+when its rollback needs the state Floci saved as it changed it: it is left `UPDATE_FAILED` and the stack
+settles in `UPDATE_ROLLBACK_FAILED`, where `ContinueUpdateRollback` can skip it. A change set created in
+`UPDATE_FAILED` lists what the new template changes, without the resources it will retry. Rolling back an
+update deletes what it created whatever its `DeletionPolicy`, and the response of `RollbackStack` carries
+no `OperationId`.
 
 ## Failed update rollbacks
 
