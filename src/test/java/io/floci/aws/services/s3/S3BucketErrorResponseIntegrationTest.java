@@ -214,6 +214,32 @@ class S3BucketErrorResponseIntegrationTest {
         given().when().delete("/" + bucket).then().statusCode(204);
     }
 
+    /**
+     * A policy refused for its action or its principal names the value refused in its Detail, as AWS's evaluation suite
+     * recorded S3 sending it ("s3:GetObjects", {@code "AWS" : "<principal>"}), and a group is refused as no principal a
+     * policy can name (the IAM User Guide: "You cannot identify a user group as a principal in a policy").
+     */
+    @Test
+    void aPolicyRefusedForItsActionOrItsPrincipalIsLocatedInTheRefusal() {
+        String bucket = "error-response-policy-value-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"%s\"},\"Action\":\"%s\",\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+
+        given().body(policy.formatted("arn:aws:iam::000000000000:root", "s3:GetObjects"))
+                .when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedPolicy"))
+                .body("Error.Message", equalTo("Policy has invalid action"))
+                .body("Error.Detail", equalTo("s3:GetObjects"));
+        given().body(policy.formatted("arn:aws:iam::000000000000:group/readers", "s3:GetObject"))
+                .when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedPolicy"))
+                .body("Error.Message", equalTo("Invalid principal in policy"))
+                .body("Error.Detail", equalTo("\"AWS\" : \"arn:aws:iam::000000000000:group/readers\""));
+
+        given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
     @Test
     void malformedBucketPolicyKeepsThePreviousPolicy() {
         String bucket = "error-response-policy-keep-bucket";

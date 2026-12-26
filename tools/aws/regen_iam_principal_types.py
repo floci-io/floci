@@ -13,6 +13,10 @@ resource type of each (`resolvedOnSave`): the one whose ARN format, as the Servi
 policy naming such a principal can be saved only if it exists, as S3 refuses a bucket policy naming a role that does
 not ("Invalid principal in policy", recorded on AWS).
 
+It gives too the IAM resource type of each entity that page says a policy cannot name as a principal
+(`neverPrincipals`): the type of IAM's ARN formats the entity is named, refused when IAM has no such type. S3 refuses a
+bucket policy naming a group ("Invalid principal in policy", recorded on AWS).
+
 `--check` is offline: the file is what the vendored source and the IAM ARN formats give.
 
 Run from anywhere in the repo:
@@ -65,6 +69,20 @@ def resolved_on_save(source: dict, formats: dict[str, list[str]]) -> list[str]:
     return sorted(types)
 
 
+def never_principals(source: dict, formats: dict[str, list[str]]) -> list[str]:
+    """The IAM resource type of each entity the source says a policy cannot name as a principal: the type of
+    `formats`, IAM's ARN formats by type, the entity is."""
+    types = []
+    for entry in source["neverPrincipals"]:
+        if not formats.get(entry["entity"]):
+            raise ValueError(f"{SOURCE.name} says a policy cannot name an IAM {entry['entity']}, which IAM gives no "
+                             "ARN format")
+        types.append(entry["entity"])
+    if not types:
+        raise ValueError(f"{SOURCE.name} names no entity a policy cannot name as a principal")
+    return sorted(types)
+
+
 def build(source: dict, generator: str, formats: dict[str, list[str]]) -> dict:
     return {
         "_source": {
@@ -74,10 +92,12 @@ def build(source: dict, generator: str, formats: dict[str, list[str]]) -> dict:
             "generator": generator,
             "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User "
                     "Guide's policy grammar gives them, and the IAM resource type of each principal its page on the "
-                    "Principal element says IAM resolves the ARN of when the policy is saved.",
+                    "Principal element says IAM resolves the ARN of when the policy is saved, and of each entity it "
+                    "says a policy cannot name as a principal.",
         },
         "principalTypes": principal_types(source),
         "resolvedOnSave": resolved_on_save(source, formats),
+        "neverPrincipals": never_principals(source, formats),
     }
 
 
@@ -108,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     shown = args.output.relative_to(REPO_ROOT) if args.output.is_relative_to(REPO_ROOT) else args.output
     built = json.loads(fresh)
     print(f"wrote {shown} ({len(built['principalTypes'])} principal types, {len(built['resolvedOnSave'])} resolved "
-          f"when a policy is saved)")
+          f"when a policy is saved, {len(built['neverPrincipals'])} never a principal)")
     return 0
 
 

@@ -22,6 +22,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -283,6 +284,29 @@ class S3AccessPointServiceTest {
             service.putPolicy("named-ap", ACCOUNT, REGION, accepted);
             assertEquals(accepted, service.getPolicy("named-ap", ACCOUNT, REGION));
         }
+    }
+
+    /**
+     * An access point policy refused for its principal names an {@code AWS} principal in the detail, as S3 Control was
+     * recorded naming one; a principal of another type is refused without the detail, the case S3 Control writes its
+     * type in being recorded for no other type.
+     */
+    @Test
+    void putPolicyLocatesARefusedPrincipalOnlyWhereItsTypeIsRecorded() {
+        service.create("principal-ap", "my-bucket", ACCOUNT, null, null, null);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"%s":"%s"},"Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/principal-ap/object/*"}]}""";
+
+        AwsException role = assertThrows(AwsException.class, () -> service.putPolicy("principal-ap", ACCOUNT, REGION,
+                policy.formatted("AWS", "arn:aws:iam::000000000000:role/missing")));
+        AwsException blank = assertThrows(AwsException.class,
+                () -> service.putPolicy("principal-ap", ACCOUNT, REGION, policy.formatted("Service", "")));
+
+        assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::000000000000:role/missing\""),
+                role.getExtendedData());
+        assertEquals("Invalid principal in policy", blank.getMessage());
+        assertNull(blank.getExtendedData());
     }
 
     @Test

@@ -9,11 +9,130 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3/check_bucket_policy_size_limit_ignores_whitespace_and_rejects_an_oversized_document.py"
     ],
     "record": "https://raw.githubusercontent.com/aws/aws-emulator/main/issues/things-that-now-work/20261102T111455Z-s3-bucket-policy-plane-accepts-malformed-policies-and.md",
-    "wire": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-policy-rejection-collapses-eight-causes-into-one-code.json",
+    "manifest": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/manifest.jsonl",
+    "recordings": [
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/accessanalyzer/resource-scan-and-lookup.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/acm-pca/audit-report-delivered-to-own-bucket.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/amplify/afs-traj-s3-source-deploy-mistakes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/amplify/s3-prefix-deployment-job-succeeds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appflow/cancel-flow-executions-input-bounds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appflow/cancel-flow-executions-refusals.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appflow/create-flow-nonexistent-connector-profile-rejected.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appflow/describe-flow-reports-task-and-source-config-fidelity.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appflow/list-flows-reflects-flow-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appflow/s3-to-s3-flow-run-transfers-records.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appstream/application-update-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/appstream/theme-for-stack-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/backup/report-jobs-listing.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/bcm-data-exports/create-export-duplicate-name-rejected-until-deleted.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/bcm-data-exports/delete-export-removes-from-list.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/bcm-data-exports/execution-not-found-for-valid-export.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/bcm-data-exports/list-executions-after-export-deleted.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/bcm-data-exports/tag-resource-and-list-tags-round-trip.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudfront/cfoac-tenant-only-distribution-reference-diagnosis.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudfront/distribution-with-an-oai-s3-origin-round-trips-its-origin-identity.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/add-list-remove-tags-trail.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/add-tags-tags-list-entry-count-bounds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/advanced-field-selector-equals-needs-one-value.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-multi-region-trail-echoes-response.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-defaults-and-arn-format.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-malformed-kms-key-id.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-multi-region-needs-global-service-events.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-s3-key-prefix-length-bound.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-tag-key-length-bounds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-tag-value-length-bounds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/create-trail-tags-list-count-edge.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/default-event-selectors-on-new-trail.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/describe-trails-unknown-name-returns-empty.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/insights-data-and-selectors-on-never-enabled-trail.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/list-insights-data-dimension-value-length-bound.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/list-insights-data-max-results-range.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/list-insights-data-time-range-rejected-on-live-trail.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/list-trails-finds-own-trails-among-results.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/put-event-configuration-aggregation-templates-count-bounds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/put-event-configuration-context-key-equals-count-on-trail.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/put-event-selectors-equals-value-length-bounds.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/put-event-selectors-trail-identifier-refusals.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/put-insight-selectors-trail-with-event-data-store-refused.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/remove-tags-list-count-edge.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/trail-basic-event-selectors-replaced-by-advanced.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/trail-event-aggregation-configuration-round-trip.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/trail-insight-selectors-enable-read-and-clear.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/trail-logging-start-stop-with-data-selectors.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/trail-status-across-logging-transitions.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/update-trail-absent-bucket-refused.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/update-trail-invalid-s3-bucket-name.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/update-trail-malformed-kms-key-id.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/update-trail-partial-update-persists.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/update-trail-s3-key-prefix-length-bound.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cloudtrail/update-trail-without-trail-name.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/connect/prompt-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cur/report-definition-additional-artifacts-schema-versioning-and-name-pattern-errors.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cur/report-definition-create-describe-modify-roundtrip.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cur/report-definition-delete-idempotency-and-post-delete-error-propagation.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cur/report-definition-idempotent-put-vs-duplicate-name-conflict.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/cur/report-definition-tag-untag-list-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/customer-profiles/delete-integration-removes-an-s3-flow-integration.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/customer-profiles/put-integration-with-a-flow-definition-is-read-listed-and-deleted.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/elasticache/serverless-snapshot-describe-export-delete.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/resource-policy-and-tag-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/resource-policy-and-tags-isolated-across-functions.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/web-function-timestamps-are-rfc3339-strings.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/logs/delivery-configuration-update-round-trip.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/logs/export-task-cancelled-while-pending.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/dataset-export-job-of-imported-users.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/filter-lifecycle-on-imported-items.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/interactions-csv-import-job.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/list-campaigns-empty-for-untrained-solution.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/solution-algorithm-and-batch-inference-listing.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/solution-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/personalize/solution-version-stop-and-delete.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bap-reference-policy-and-identity-walk.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-access-policy-and-public-access-controls.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-all-false-public-access-block-own-account-policy-objects-and-removal.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-and-ownership.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-document-syntax-refusals-keep-stored-policy.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-duplicate-statement-id.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-missing-resource-element.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-refusals-and-explicit-deny-on-a-prefix.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-policy-version-element-validation.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-settings-2.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/bucket-settings.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/cfoac-oac-grant-policy-document-mistakes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/cfoac-public-shortcut-blocked-then-service-principal-grants.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/cfoac-tenant-bucket-deny-only-policy-alternate-reads.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/cfode-tenant-directory-key-is-not-an-index.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes-2.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes-3.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes-4.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/csvcols-reference-hardened-download.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/inventory-destination-format-outside-its-enum-rejected.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/logging-and-location-2.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/logging-and-location.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/pab-block-public-policy-classifies-the-document.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/policies-1.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/policies-2.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/policies-3.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/policies-4.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/s3-bucket-logging-partition-date-source-vocabulary.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/s3w-bucket-metadata-agent-shapes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/s3w-bucket-policy-deny-and-owner-guard.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-grants-instance-resource-policy-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-lifecycle-and-policy.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-policy-rejection-collapses-eight-causes-into-one-code.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-policy-status-envelopes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/get-access-point-policy-account-id-pattern-edge.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/get-access-point-policy-name-length-edge.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/multi-region-access-point-absent-envelopes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/outposts-bucket-mutations-reject-a-plain-bucket-name.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3tables/table-bucket-access-logging-configuration.json"
+    ],
     "fetcher": "tools/aws/fetch_s3_policy_refusals.py",
     "botocore": "botocore 1.45.5 (installed package)",
     "retrieved": "2026-12-26",
-    "note": "Each kind of policy a page the S3 user guide's table of contents lists says is limited to a size (`limits`): the kind as the sentence names it, its first letter lower-cased, the size in KB, the sentences and the pages. Each refusal AWS's evaluation suite asserts of a bucket policy past a size the check defines, verified against real AWS (`refusals`): the operation as botocore's S3 model names it, the code, the message with that size written {limit}, the size and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, from the wire traffic of real AWS, and each detail S3 Control sent beside a refusal of an access point policy AWS's evaluation suite recorded (`details`): the operation, the status, the code, the message and the detail, each value it names from the submitted document written {name}. Each policy put on an access point that recording holds (`answers`): the operation, the access point's name, the policy, the account and the Region written {{account}} and {{region}}, the status and, for a refusal, the code, the message and the detail."
+    "note": "Each kind of policy a page the S3 user guide's table of contents lists says is limited to a size (`limits`): the kind as the sentence names it, its first letter lower-cased, the size in KB, the sentences and the pages. Each refusal AWS's evaluation suite asserts of a bucket policy past a size the check defines, verified against real AWS (`refusals`): the operation as botocore's S3 model names it, the code, the message with that size written {limit}, the size and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, from the wire traffic of real AWS, and each detail S3 and S3 Control sent beside a refusal of a policy AWS's evaluation suite recorded (`details`): the service and the operation, the status, the code, the message and the detail, each value it names from the submitted document written {name}, or {NAME} where the detail holds it in capitals, and the values whose case no answer tells (`uncased`, a value capitals would not change in each). Each policy put the suite's recordings hold (`answers`): the recording's test, phase and step, the service and the operation, the bucket or access point, the policy, the values the recording leaves unbound written {{name}}, the status and, for a refusal, the code, the message and the detail."
   },
   "limits": [
     {
@@ -68,6 +187,7 @@
   ],
   "details": [
     {
+      "service": "s3",
       "operation": "PutBucketPolicy",
       "status": 400,
       "code": "MalformedPolicy",
@@ -75,6 +195,31 @@
       "detail": "Action \"{action}\" in Statement \"{sid}\""
     },
     {
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "{action}"
+    },
+    {
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "{resource}"
+    },
+    {
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid principal in policy",
+      "detail": "\"{PRINCIPAL_TYPE}\" : \"{principal}\""
+    },
+    {
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "status": 400,
       "code": "MalformedPolicy",
@@ -82,6 +227,7 @@
       "detail": "{action}"
     },
     {
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "status": 400,
       "code": "MalformedPolicy",
@@ -89,15 +235,1384 @@
       "detail": "{resource}"
     },
     {
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "status": 400,
       "code": "MalformedPolicy",
       "message": "Invalid principal in policy",
-      "detail": "\"{principal_type}\" : \"{principal}\""
+      "detail": "\"{principal_type}\" : \"{principal}\"",
+      "uncased": [
+        "principal_type"
+      ]
     }
   ],
   "answers": [
     {
+      "id": "accessanalyzer-resource-scan-and-lookup#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name_4}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PublicReadForAccessAnalyzerScan\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{resource_name_4}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "acm-pca-audit-report-delivered-to-own-bucket#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PrivateCaAuditReportWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"acm-pca.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:PutObjectAcl\", \"s3:GetBucketAcl\", \"s3:GetBucketLocation\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}/*\", \"arn:aws:s3:::{{bucket}}\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": \"{{ca_arn}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "amplify-afs-traj-s3-source-deploy-mistakes#task#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-afs-src-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AmplifyRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"amplify.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::sim2real-probe-afs-src-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-afs-src-{{name_token}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "amplify-s3-prefix-deployment-job-succeeds#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AmplifyList\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"amplify.amazonaws.com\"}, \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:s3:::{{bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"AmplifyRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"amplify.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/site/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-cancel-flow-executions-input-bounds#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{src_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AppFlowSourceRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{src_bucket}}\", \"arn:aws:s3:::{{src_bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-cancel-flow-executions-input-bounds#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{dst_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AppFlowDestinationWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:AbortMultipartUpload\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\", \"s3:GetBucketAcl\", \"s3:PutObjectAcl\"], \"Resource\": [\"arn:aws:s3:::{{dst_bucket}}\", \"arn:aws:s3:::{{dst_bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-cancel-flow-executions-refusals#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{in_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"FlowReadsCsvInput\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{in_bucket}}\", \"arn:aws:s3:::{{in_bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-cancel-flow-executions-refusals#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{out_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"FlowWritesJsonOutput\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:GetBucketAcl\", \"s3:PutObjectAcl\", \"s3:AbortMultipartUpload\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\"], \"Resource\": [\"arn:aws:s3:::{{out_bucket}}\", \"arn:aws:s3:::{{out_bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-create-flow-nonexistent-connector-profile-rejected#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{src_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowSourceActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"], \"Resource\": [\"arn:aws:s3:::{{src_bucket}}\", \"arn:aws:s3:::{{src_bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-create-flow-nonexistent-connector-profile-rejected#setup#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{dst_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowDestinationActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:AbortMultipartUpload\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\", \"s3:GetBucketAcl\", \"s3:PutObjectAcl\"], \"Resource\": [\"arn:aws:s3:::{{dst_bucket}}\", \"arn:aws:s3:::{{dst_bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-describe-flow-reports-task-and-source-config-fidelity#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{src_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowSourceActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"], \"Resource\": [\"arn:aws:s3:::{{src_bucket}}\", \"arn:aws:s3:::{{src_bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-describe-flow-reports-task-and-source-config-fidelity#setup#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{dst_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowDestinationActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:AbortMultipartUpload\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\", \"s3:GetBucketAcl\", \"s3:PutObjectAcl\"], \"Resource\": [\"arn:aws:s3:::{{dst_bucket}}\", \"arn:aws:s3:::{{dst_bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-list-flows-reflects-flow-lifecycle#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{src_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowSourceActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"], \"Resource\": [\"arn:aws:s3:::{{src_bucket}}\", \"arn:aws:s3:::{{src_bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-list-flows-reflects-flow-lifecycle#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{dst_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowDestinationActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:AbortMultipartUpload\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\", \"s3:GetBucketAcl\", \"s3:PutObjectAcl\"], \"Resource\": [\"arn:aws:s3:::{{dst_bucket}}\", \"arn:aws:s3:::{{dst_bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-s3-to-s3-flow-run-transfers-records#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{src_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowSourceActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"], \"Resource\": [\"arn:aws:s3:::{{src_bucket}}\", \"arn:aws:s3:::{{src_bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appflow-s3-to-s3-flow-run-transfers-records#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{dst_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppFlowDestinationActions\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:AbortMultipartUpload\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\", \"s3:GetBucketAcl\", \"s3:PutObjectAcl\"], \"Resource\": [\"arn:aws:s3:::{{dst_bucket}}\", \"arn:aws:s3:::{{dst_bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "appstream-application-update-lifecycle#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppStream2Access\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appstream.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\", \"s3:PutObject\", \"s3:GetBucketOwnershipControls\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "appstream-theme-for-stack-lifecycle#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowAppStream2Access\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appstream.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\", \"s3:PutObject\", \"s3:GetBucketOwnershipControls\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "backup-report-jobs-listing#setup#6",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name_2}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSBackupAuditManagerReportDelivery\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:role/aws-service-role/reports.backup.amazonaws.com/AWSServiceRoleForBackupReports\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{resource_name_2}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "create-export-duplicate-name-rejected-until-deleted#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"bcm-data-exports.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "bcm-data-exports-delete-export-removes-from-list#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"EnableAWSDataExportsToWriteToS3\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": [\"bcm-data-exports.amazonaws.com\"]}, \"Action\": [\"s3:PutObject\"], \"Resource\": \"arn:aws:s3:::{{resource_name}}/*\", \"Condition\": {\"ArnLike\": {\"aws:SourceArn\": \"arn:aws:bcm-data-exports:us-east-1:{{account}}:export/*\"}, \"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "bcm-data-exports-execution-not-found-for-valid-export#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"EnableAWSDataExportsToWriteToS3\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": [\"bcm-data-exports.amazonaws.com\"]}, \"Action\": [\"s3:PutObject\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"ArnLike\": {\"aws:SourceArn\": \"arn:aws:bcm-data-exports:us-east-1:{{account}}:export/*\"}, \"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "bcm-data-exports-list-executions-after-export-deleted#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DataExportsDelivery\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": [\"bcm-data-exports.amazonaws.com\"]}, \"Action\": [\"s3:PutObject\"], \"Resource\": \"arn:aws:s3:::{{bucket}}/*\", \"Condition\": {\"ArnLike\": {\"aws:SourceArn\": \"arn:aws:bcm-data-exports:us-east-1:{{account}}:export/*\"}, \"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "bcm-data-exports-tag-resource-and-list-tags-round-trip#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"EnableAWSDataExportsToWriteToS3\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": [\"bcm-data-exports.amazonaws.com\"]}, \"Action\": [\"s3:PutObject\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"ArnLike\": {\"aws:SourceArn\": \"arn:aws:bcm-data-exports:us-east-1:{{account}}:export/*\"}, \"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudfront-cfoac-tenant-only-distribution-reference-diagnosis#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-ref-{{name_token_4}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-ref-{{name_token_4}}\", \"arn:aws:s3:::sim2real-probe-cfoac-ref-{{name_token_4}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudfront-distribution-with-an-oai-s3-origin-round-trips-its-origin-identity#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cf-site-{{name_token_2}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OriginIdentityRead\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity {{oai_id}}\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cf-site-{{name_token_2}}/*\"}, {\"Sid\": \"EnforceSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cf-site-{{name_token_2}}\", \"arn:aws:s3:::sim2real-probe-cf-site-{{name_token_2}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-add-list-remove-tags-trail#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name_1}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{resource_name_1}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{resource_name_1}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{resource_name_1}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "add-tags-tags-list-entry-count-bounds#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"CloudTrailChecksBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"CloudTrailWritesLogFiles\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-advanced-field-selector-equals-needs-one-value#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{fs_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailReadsBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{fs_bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{fs_trail}}\"}}}, {\"Sid\": \"TrailWritesLogObjects\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{fs_bucket}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{fs_trail}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-multi-region-trail-echoes-response#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-defaults-and-arn-format#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name_1}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{resource_name_1}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{resource_name_1}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{resource_name_1}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-malformed-kms-key-id#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{refused_trail}}\"]}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{refused_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-multi-region-needs-global-service-events#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{refused_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{kept_trail}}\"]}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{refused_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{kept_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-s3-key-prefix-length-bound#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{refused_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{kept_trail}}\"]}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceAccount\": \"{{account}}\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{refused_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{kept_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-tag-key-length-bounds#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{log_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LetTrailsReadBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{log_bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{long_key_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{empty_key_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{edge_key_trail}}\"]}}}, {\"Sid\": \"LetTrailsDeliverLogs\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{log_bucket}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{long_key_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{empty_key_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{edge_key_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-tag-value-length-bounds#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{value_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LetTrailsReadBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{value_bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{long_value_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{edge_value_trail}}\"]}}}, {\"Sid\": \"LetTrailsDeliverLogs\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{value_bucket}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{long_value_trail}}\", \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{edge_value_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-create-trail-tags-list-count-edge#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"TrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-default-event-selectors-on-new-trail#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name_1}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{resource_name_1}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{resource_name_1}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{resource_name_1}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-describe-trails-unknown-name-returns-empty#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket_name}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-insights-data-and-selectors-on-never-enabled-trail#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "list-insights-data-dimension-value-length-bound#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"CloudTrailChecksBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"CloudTrailWritesLogFiles\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-list-insights-data-max-results-range#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{insight_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LetTrailsReadBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{insight_bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{insight_trail}}\"]}}}, {\"Sid\": \"LetTrailsDeliverLogs\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{insight_bucket}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{insight_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-list-insights-data-time-range-rejected-on-live-trail#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name_1}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{resource_name_1}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{resource_name_1}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-list-trails-finds-own-trails-among-results#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket_name}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "put-event-configuration-aggregation-templates-count-bounds#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"CloudTrailChecksBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"CloudTrailWritesLogFiles\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-put-event-configuration-context-key-equals-count-on-trail#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{evcfg_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LetTrailsReadBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{evcfg_bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{evcfg_trail}}\"]}}}, {\"Sid\": \"LetTrailsDeliverLogs\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{evcfg_bucket}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": [\"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{evcfg_trail}}\"]}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-put-event-selectors-equals-value-length-bounds#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"CloudTrailReadsBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail}}\"}}}, {\"Sid\": \"CloudTrailWritesLogFiles\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-put-event-selectors-trail-identifier-refusals#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AclReadForTrail\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"LogDeliveryForTrail\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-put-insight-selectors-trail-with-event-data-store-refused#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"AllowTrailDelivery\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-remove-tags-list-count-edge#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"TrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-trail-basic-event-selectors-replaced-by-advanced#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-trail-event-aggregation-configuration-round-trip#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-trail-insight-selectors-enable-read-and-clear#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-trail-logging-start-stop-with-data-selectors#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-trail-status-across-logging-transitions#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"TrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-update-trail-absent-bucket-refused#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailReadsBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"TrailWritesLogObjects\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket_name}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-update-trail-invalid-s3-bucket-name#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket}}/accepted/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-update-trail-malformed-kms-key-id#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailAclRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}, {\"Sid\": \"TrailLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket}}/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-update-trail-partial-update-persists#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AWSCloudTrailAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\"}, {\"Sid\": \"AWSCloudTrailWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket_name}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-update-trail-s3-key-prefix-length-bound#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailReadsBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"TrailWritesLogObjects\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket_name}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cloudtrail-update-trail-without-trail-name#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TrailReadsBucketAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\"}}}, {\"Sid\": \"TrailWritesLogObjects\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudtrail.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket_name}}/AWSLogs/{{account}}/*\", \"arn:aws:s3:::{{bucket_name}}/*/AWSLogs/{{account}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceArn\": \"arn:aws:cloudtrail:{{region}}:{{account}}:trail/{{trail_name}}\", \"aws:SourceAccount\": \"{{account}}\", \"s3:x-amz-acl\": \"bucket-owner-full-control\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "connect-prompt-lifecycle#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PromptRead\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"connect.amazonaws.com\"},\"Action\":[\"s3:ListBucket\",\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::{{bucket}}\",\"arn:aws:s3:::{{bucket}}/*\"],\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"{{account}}\",\"aws:SourceArn\":\"{{instance_arn}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cur-additional-artifacts-schema-versioning-and-name-pattern-errors#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2008-10-17\", \"Statement\": [{\"Sid\": \"AllowBillingReportsAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": [\"s3:GetBucketAcl\", \"s3:GetBucketPolicy\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}, {\"Sid\": \"AllowBillingReportsPut\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cur-create-describe-modify-roundtrip#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2008-10-17\", \"Statement\": [{\"Sid\": \"AllowBillingReportsAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": [\"s3:GetBucketAcl\", \"s3:GetBucketPolicy\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}, {\"Sid\": \"AllowBillingReportsPut\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cur-delete-idempotency-and-post-delete-error-propagation#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2008-10-17\", \"Statement\": [{\"Sid\": \"AllowBillingReportsAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": [\"s3:GetBucketAcl\", \"s3:GetBucketPolicy\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}, {\"Sid\": \"AllowBillingReportsPut\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cur-idempotent-put-vs-duplicate-name-conflict#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2008-10-17\", \"Statement\": [{\"Sid\": \"AllowBillingReportsAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": [\"s3:GetBucketAcl\", \"s3:GetBucketPolicy\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}, {\"Sid\": \"AllowBillingReportsPut\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cur-tag-untag-list-lifecycle#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2008-10-17\", \"Statement\": [{\"Sid\": \"AllowBillingReportsAcl\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": [\"s3:GetBucketAcl\", \"s3:GetBucketPolicy\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}, {\"Sid\": \"AllowBillingReportsPut\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"billingreports.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"StringLike\": {\"aws:SourceArn\": \"arn:aws:cur:us-east-1:{{account}}:definition/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "customer-profiles-delete-integration-removes-an-s3-flow-integration#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "cp-put-integration-s3-flow#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"FlowSourceRead\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"appflow.amazonaws.com\"}, \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"], \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "elasticache-serverless-snapshot-describe-export-delete#setup#6",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"SnapshotExportWrites\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"{{region}}.elasticache-snapshot.amazonaws.com\"}, \"Action\": [\"s3:PutObject\", \"s3:GetObject\", \"s3:ListBucket\", \"s3:GetBucketAcl\", \"s3:ListMultipartUploadParts\", \"s3:ListBucketMultipartUploads\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-resource-policy-and-tag-lifecycle#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowLambdaServiceGetObject\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-resource-policy-and-tags-isolated-across-functions#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowLambdaServiceGetObject\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-web-function-timestamps-are-rfc3339-strings#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "logs-delivery-configuration-update-round-trip#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"VendedLogWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"delivery.logs.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceAccount\": \"{{account}}\"}, \"ArnLike\": {\"aws:SourceArn\": \"arn:aws:logs:{{region}}:{{account}}:delivery-source:*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "logs-export-task-cancelled-while-pending#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"ExportAclCheck\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logs.{{region}}.amazonaws.com\"}, \"Action\": \"s3:GetBucketAcl\", \"Resource\": \"arn:aws:s3:::{{bucket}}\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}, \"ArnLike\": {\"aws:SourceArn\": \"arn:aws:logs:{{region}}:{{account}}:log-group:*\"}}}, {\"Sid\": \"ExportWrite\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logs.{{region}}.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/*\", \"Condition\": {\"StringEquals\": {\"s3:x-amz-acl\": \"bucket-owner-full-control\", \"aws:SourceAccount\": \"{{account}}\"}, \"ArnLike\": {\"aws:SourceArn\": \"arn:aws:logs:{{region}}:{{account}}:log-group:*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-dataset-export-job-of-imported-users#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PersonalizeReadsAndWritesThisBucket\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:PutObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-filter-lifecycle-on-imported-items#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"ServiceReadWriteOwnBucket\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\", \"s3:PutObject\"], \"Resource\": [\"arn:aws:s3:::{{bucket_name}}\", \"arn:aws:s3:::{{bucket_name}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-interactions-csv-import-job#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"ServiceReadsImportData\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{bucket_name}}\", \"arn:aws:s3:::{{bucket_name}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-list-campaigns-empty-for-untrained-solution#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{bucket_name}}\", \"arn:aws:s3:::{{bucket_name}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-solution-algorithm-and-batch-inference-listing#setup#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{bucket_name}}\", \"arn:aws:s3:::{{bucket_name}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-solution-lifecycle#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PersonalizeReadsImportData\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "personalize-solution-version-stop-and-delete#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"ServiceReadsTrainingData\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"personalize.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bap-reference-policy-and-identity-walk#setup#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-bap-ref-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-bap-ref-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-bap-ref-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowDevProfileRead\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"{{dev_arn}}\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::sim2real-probe-bap-ref-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-bap-ref-{{name_token}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-access-policy-and-public-access-controls#task#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowLogDeliveryGet\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logging.s3.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{resource_name}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-all-false-public-access-block-own-account-policy-objects-and-removal#task#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Statement\":[{\"Action\":\"s3:*\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Resource\":[\"arn:aws:s3:::{{bucket}}/*\",\"arn:aws:s3:::{{bucket}}\"]}],\"Version\":\"2012-10-17\"}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-policy-and-ownership#task#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:role/{{role_name}}\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{resource_name}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OwnAccountRead\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "Version=2012-10-17;Statement=none",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policies must be valid JSON and the first byte must be '{'"
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "This policy contains invalid Json"
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#6",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Permit\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid effect: Permit"
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statements\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Unknown field Statements"
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Could not parse the policy: Statement is empty!"
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Missing required field Principal"
+    },
+    {
+      "id": "bucket-policy-document-syntax-refusals-keep-stored-policy#task#10",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":[],\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Missing required field Action cannot be empty!"
+    },
+    {
+      "id": "s3-bucket-policy-duplicate-statement-id#task#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"Same\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{resource_name}}/*\"}, {\"Sid\": \"Same\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{resource_name}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-policy-lifecycle#task#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::{{resource_name}}\", \"arn:aws:s3:::{{resource_name}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-policy-missing-resource-element#task#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Statement is missing required element",
+      "detail": "Statement \"NO_ID-0\" is missing \"Resource\" element"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Anyone\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 403,
+      "code": "AccessDenied",
+      "message": "User: {{caller_arn}} is not authorized to perform: s3:PutBucketPolicy on resource: \"arn:aws:s3:::{{bucket}}\" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access."
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AnyAws\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"},\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::{{bucket}}\"}]}",
+      "status": 403,
+      "code": "AccessDenied",
+      "message": "User: {{caller_arn}} is not authorized to perform: s3:PutBucketPolicy on resource: \"arn:aws:s3:::{{bucket}}\" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access."
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#12",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "This policy contains invalid Json"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#13",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Statement is missing required element",
+      "detail": "Statement \"NO_ID-0\" is missing \"Resource\" element"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#14",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObjects\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:GetObjects"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#15",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}-elsewhere/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "arn:aws:s3:::{{bucket}}-elsewhere/*"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#16",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:role/sim2real-probe-no-such-role\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid principal in policy",
+      "detail": "\"AWS\" : \"arn:aws:iam::{{account}}:role/sim2real-probe-no-such-role\""
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#17",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Maybe\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid effect: Maybe"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#18",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2013-01-01\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "The policy must contain a valid version string"
+    },
+    {
+      "id": "s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#20",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"NoPrivateReads\",\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/private/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-policy-version-element-validation#task#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{resource_name}}",
+      "policy": "{\"Version\": \"2020-01-01\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{resource_name}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "The policy must contain a valid version string"
+    },
+    {
+      "id": "s3-bucket-settings-2#setup#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{logs}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"S3ServerAccessLogs\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logging.s3.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{logs}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-bucket-settings#setup#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{logs}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"S3ServerAccessLogsPolicy\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logging.s3.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{logs}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfoac-oac-grant-policy-document-mistakes#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-doc-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfoac-oac-grant-policy-document-mistakes#task#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-doc-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"Condition\": {\"StringEquals\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::{{account}}:distribution/EDFDVBD6EXAMPLE\"}}}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Action does not apply to any resource(s) in statement",
+      "detail": "Action \"s3:GetObject\" in Statement \"AllowCloudFrontServicePrincipal\""
+    },
+    {
+      "id": "s3-cfoac-oac-grant-policy-document-mistakes#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-doc-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\", \"Condition\": {\"StringEquals\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::{{account}}:distribution/EDFDVBD6EXAMPLE\"}}}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid principal in policy",
+      "detail": "\"SERVICE\" : \"cloudfront\""
+    },
+    {
+      "id": "s3-cfoac-oac-grant-policy-document-mistakes#task#6",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-doc-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\", \"Condition\": {\"StringEqual\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::{{account}}:distribution/EDFDVBD6EXAMPLE\"}}}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid Condition type : StringEqual"
+    },
+    {
+      "id": "s3-cfoac-oac-grant-policy-document-mistakes#task#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-doc-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"}, \"Action\": \"s3:GetObjects\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\", \"Condition\": {\"StringEquals\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::{{account}}:distribution/EDFDVBD6EXAMPLE\"}}}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:GetObjects"
+    },
+    {
+      "id": "s3-cfoac-oac-grant-policy-document-mistakes#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-doc-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-doc-{{name_token}}/*\", \"Condition\": {\"StringEquals\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::{{account}}:distribution/EDFDVBD6EXAMPLE\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfoac-public-shortcut-blocked-then-service-principal-grants#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-pub-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfoac-public-shortcut-blocked-then-service-principal-grants#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-pub-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AnonymousRead\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\"}]}",
+      "status": 403,
+      "code": "AccessDenied",
+      "message": "User: {{caller_arn}} is not authorized to perform: s3:PutBucketPolicy on resource: \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}\" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access."
+    },
+    {
+      "id": "s3-cfoac-public-shortcut-blocked-then-service-principal-grants#task#6",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-pub-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfoac-public-shortcut-blocked-then-service-principal-grants#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-pub-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"AllowCloudFrontServicePrincipal\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-cfoac-pub-{{name_token}}/*\", \"Condition\": {\"StringLike\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::{{account}}:distribution/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfoac-tenant-bucket-deny-only-policy-alternate-reads#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfoac-alt-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyNonSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-cfoac-alt-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-cfoac-alt-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-cfode-tenant-directory-key-is-not-an-index#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-cfode-s3-{{name_token}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowCloudFrontServicePrincipal\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"cloudfront.amazonaws.com\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::sim2real-probe-cfode-s3-{{name_token}}/*\",\"Condition\":{\"StringLike\":{\"AWS:SourceArn\":\"arn:aws:cloudfront::{{account}}:distribution/*\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-configuration-deletes-2#setup#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OwnRoot\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-configuration-deletes-3#setup#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRootRead\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-configuration-deletes-4#setup#12",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OwnRoot\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-configuration-deletes#setup#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OwnRoot\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-csvcols-reference-hardened-download#setup#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-csvcols-reference-hardened-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"EnforceSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-csvcols-reference-hardened-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-csvcols-reference-hardened-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-inventory-destination-format-outside-its-enum-rejected#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"s3.amazonaws.com\"},\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/inv/*\",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"{{account}}\"},\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:s3:::{{bucket}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-logging-and-location-2#setup#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{target}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"S3ServerAccessLogs\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logging.s3.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{target}}/*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-logging-and-location#setup#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{target}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S3ServerAccessLogsPolicy\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"logging.s3.amazonaws.com\"},\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::{{target}}/*\",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-pab-block-public-policy-classifies-the-document#task#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-pab-pol-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AwsStar\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}/*\"}]}",
+      "status": 403,
+      "code": "AccessDenied",
+      "message": "User: {{caller_arn}} is not authorized to perform: s3:PutBucketPolicy on resource: \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}\" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access."
+    },
+    {
+      "id": "s3-pab-block-public-policy-classifies-the-document#task#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-pab-pol-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AnyIp\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}/*\", \"Condition\": {\"IpAddress\": {\"aws:SourceIp\": \"0.0.0.0/0\"}}}]}",
+      "status": 403,
+      "code": "AccessDenied",
+      "message": "User: {{caller_arn}} is not authorized to perform: s3:PutBucketPolicy on resource: \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}\" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access."
+    },
+    {
+      "id": "s3-pab-block-public-policy-classifies-the-document#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-pab-pol-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PublicList\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}\"}]}",
+      "status": 403,
+      "code": "AccessDenied",
+      "message": "User: {{caller_arn}} is not authorized to perform: s3:PutBucketPolicy on resource: \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}\" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access."
+    },
+    {
+      "id": "s3-pab-block-public-policy-classifies-the-document#task#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-pab-pol-{{name_token}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"SameAccount\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::sim2real-probe-pab-pol-{{name_token}}/*\", \"Condition\": {\"StringEquals\": {\"aws:PrincipalAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-policies-1#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRead\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-policies-1#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "This policy contains invalid Json"
+    },
+    {
+      "id": "s3-policies-1#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRead\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:FooBar\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:FooBar"
+    },
+    {
+      "id": "s3-policies-1#task#10",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRead\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::sim2real-probe-s3fix-pol-otherbucket/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "arn:aws:s3:::sim2real-probe-s3fix-pol-otherbucket/*"
+    },
+    {
+      "id": "s3-policies-1#task#11",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRead\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:FooBar\",\"Resource\":\"arn:aws:s3:::sim2real-probe-s3fix-pol-otherbucket/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:FooBar"
+    },
+    {
+      "id": "s3-policies-2#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-policies-2#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "This policy contains invalid Json"
+    },
+    {
+      "id": "s3-policies-2#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:BogusAction\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:BogusAction"
+    },
+    {
+      "id": "s3-policies-2#task#10",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::some-other-bucket-name/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "arn:aws:s3:::some-other-bucket-name/*"
+    },
+    {
+      "id": "s3-policies-2#task#11",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"S1\",\"Effect\":\"Maybe\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:BogusAction\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Invalid effect: Maybe"
+    },
+    {
+      "id": "s3-policies-3#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"own\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-policies-3#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "This policy contains invalid Json"
+    },
+    {
+      "id": "s3-policies-3#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"own\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}-other/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "arn:aws:s3:::{{bucket}}-other/*"
+    },
+    {
+      "id": "s3-policies-3#task#10",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"own\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:NoSuchAction\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:NoSuchAction"
+    },
+    {
+      "id": "s3-policies-4#task#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRoot\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-policies-4#task#8",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "This policy contains invalid Json"
+    },
+    {
+      "id": "s3-policies-4#task#9",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRoot\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:FlyAway\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid action",
+      "detail": "s3:FlyAway"
+    },
+    {
+      "id": "s3-policies-4#task#10",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRoot\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{other}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Policy has invalid resource",
+      "detail": "arn:aws:s3:::{{other}}/*"
+    },
+    {
+      "id": "s3-policies-4#task#11",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"OwnRoot\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::{{bucket}}/*\"}]}",
+      "status": 400,
+      "code": "MalformedPolicy",
+      "message": "Missing required field Effect"
+    },
+    {
+      "id": "s3-bucket-logging-partition-date-source-vocabulary#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{sink}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"ServerAccessLogDelivery\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logging.s3.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{sink}}/access/*\", \"Condition\": {\"ArnLike\": {\"aws:SourceArn\": \"arn:aws:s3:::{{logged}}\"}, \"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3w-bucket-metadata-agent-shapes#setup#3",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowOwnAccountGetUnderAllowedPrefix\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::{{bucket_name}}/allowed/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3w-bucket-policy-deny-and-owner-guard#task#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyListBucketToEveryone\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:s3:::{{bucket}}\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3control-access-grants-instance-resource-policy-lifecycle#task#3",
+      "service": "s3control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "name": null,
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":[\"s3:ListAccessGrants\"],\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:access-grants/default\"}]}",
+      "status": 200
+    },
+    {
+      "id": "s3control-access-point-lifecycle-and-policy#task#7",
+      "service": "s3control",
+      "operation": "PutAccessPointPolicy",
+      "name": "{{ap}}",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/{{ap}}/object/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#4",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "this is not json",
@@ -106,6 +1621,8 @@
       "message": "Policies must be valid JSON and the first byte must be '{'"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#5",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "",
@@ -114,6 +1631,8 @@
       "message": "Policies must be valid JSON and the first byte must be '{'"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#6",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"hello\":\"world\"}",
@@ -122,6 +1641,8 @@
       "message": "Unknown field hello"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#7",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"2012-10-17\"}",
@@ -130,6 +1651,8 @@
       "message": "Missing required field Statement"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#8",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"1999-01-01\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
@@ -138,6 +1661,8 @@
       "message": "The policy must contain a valid version string"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#9",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:NotARealAction\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
@@ -147,6 +1672,8 @@
       "detail": "s3:NotARealAction"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#10",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-absent-a7f3c1/object/*\"}]}",
@@ -156,6 +1683,8 @@
       "detail": "arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-absent-a7f3c1/object/*"
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#11",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:role/sim2real-probe-s3c-pol-norole-a7f3c1\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
@@ -165,6 +1694,8 @@
       "detail": "\"AWS\" : \"arn:aws:iam::{{account}}:role/sim2real-probe-s3c-pol-norole-a7f3c1\""
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#12",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":null,\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\",\"NotAction\":\"s3:PutObject\"}]}",
@@ -173,15 +1704,79 @@
       "message": "Invalid policy syntax."
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#13",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2real\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"}]}",
       "status": 204
     },
     {
+      "id": "s3c-access-point-policy-rejection-collapses-eight-causes-into-one-code#task#15",
+      "service": "s3control",
       "operation": "PutAccessPointPolicy",
       "name": "sim2real-probe-s3c-pol-a7f3c1",
       "policy": "{\n    \"Version\": \"2012-10-17\",\n    \"Statement\": [\n        {\n            \"Sid\": \"sim2real\",\n            \"Effect\": \"Allow\",\n            \"Principal\": {\n                \"AWS\": \"arn:aws:iam::{{account}}:root\"\n            },\n            \"Action\": \"s3:GetObject\",\n            \"Resource\": \"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-pol-a7f3c1/object/*\"\n        }\n    ]\n}",
+      "status": 204
+    },
+    {
+      "id": "s3control-access-point-policy-status-envelopes#task#5",
+      "service": "s3control",
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-aps-4d2c9a",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2realpublic\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-aps-4d2c9a/object/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3control-access-point-policy-status-envelopes#task#7",
+      "service": "s3control",
+      "operation": "PutAccessPointPolicy",
+      "name": "sim2real-probe-s3c-aps-4d2c9a",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"sim2realscoped\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::{{account}}:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:{{region}}:{{account}}:accesspoint/sim2real-probe-s3c-aps-4d2c9a/object/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3control-get-access-point-policy-account-id-pattern-edge#setup#3",
+      "service": "s3control",
+      "operation": "PutAccessPointPolicy",
+      "name": "{{ap}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OwnAccountRead\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:{{region}}:{{account}}:accesspoint/{{ap}}/object/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3control-get-access-point-policy-name-length-edge#setup#3",
+      "service": "s3control",
+      "operation": "PutAccessPointPolicy",
+      "name": "{{ap}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"OwnAccountRead\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::{{account}}:root\"}, \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:{{region}}:{{account}}:accesspoint/{{ap}}/object/*\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3control-multi-region-access-point-absent-envelopes#task#8",
+      "service": "s3control",
+      "operation": "PutMultiRegionAccessPointPolicy",
+      "name": null,
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
+      "status": 404,
+      "code": "NoSuchMultiRegionAccessPoint",
+      "message": "The specified Multi-Region Access Point does not exist."
+    },
+    {
+      "id": "s3control-outposts-bucket-mutations-reject-a-plain-bucket-name#task#4",
+      "service": "s3control",
+      "operation": "PutBucketPolicy",
+      "name": "sim2real-probe-s3c-absent-4d2c9a",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
+      "status": 400,
+      "code": "InvalidURI",
+      "message": "Couldn't parse the specified URI."
+    },
+    {
+      "id": "s3tables-table-bucket-access-logging-configuration#setup#2",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{log_bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"TableBucketAccessLogDelivery\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"logging.s3.amazonaws.com\"}, \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:s3:::{{log_bucket}}/*\", \"Condition\": {\"ArnLike\": {\"aws:SourceArn\": \"arn:aws:s3tables:{{region}}:{{account}}:bucket/{{table_bucket}}\"}, \"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
       "status": 204
     }
   ]

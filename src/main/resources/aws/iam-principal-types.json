@@ -7,7 +7,7 @@
     ],
     "formats": "src/main/resources/aws/iam-action-resources.json",
     "generator": "tools/aws/regen_iam_principal_types.py",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved."
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved, and of each entity it says a policy cannot name as a principal."
   },
   "principalTypes": [
     "AWS",
@@ -18,5 +18,8 @@
   "resolvedOnSave": [
     "role",
     "user"
+  ],
+  "neverPrincipals": [
+    "group"
   ]
 }

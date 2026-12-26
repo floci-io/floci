@@ -12,9 +12,11 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -88,14 +90,15 @@ class S3PolicyRefusalsTest {
 
     /**
      * S3 locates a statement refused for an action acting on none of its resources by the action and the statement's
-     * Sid, as AWS's emulator records AWS sending it, a statement naming no Sid quoted empty.
+     * Sid, as AWS's emulator records AWS sending it; a statement naming no Sid is refused without the detail, S3 naming
+     * it by a stand-in the recordings give for one statement only.
      */
     @Test
     void aStatementRefusedForAnActionIsLocatedByTheActionAndItsSid() {
-        assertEquals("Action \"{action}\" in Statement \"{sid}\"", S3PolicyRefusals.detail("PutBucketPolicy",
-                "MalformedPolicy", "Action does not apply to any resource(s) in statement").orElseThrow());
-        assertTrue(S3PolicyRefusals.detail("PutBucketPolicy", "MalformedPolicy", "Policy has invalid resource")
-                .isEmpty());
+        assertEquals("Action \"{action}\" in Statement \"{sid}\"", S3PolicyRefusals.detail("s3", "PutBucketPolicy",
+                "MalformedPolicy", "Action does not apply to any resource(s) in statement").orElseThrow().template());
+        assertTrue(S3PolicyRefusals.detail("s3", "PutBucketPolicy", "MalformedPolicy",
+                "Statement is missing required element").isEmpty());
         S3Service s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("s3"),
                 false);
         s3Service.createBucket(BUCKET, "us-east-1");
@@ -112,31 +115,69 @@ class S3PolicyRefusalsTest {
         assertEquals("Action does not apply to any resource(s) in statement", named.getMessage());
         assertEquals(Map.of("Detail", "Action \"s3:GetObject\" in Statement \"AllowTheRead\""),
                 named.getExtendedData());
-        assertEquals(Map.of("Detail", "Action \"s3:GetObject\" in Statement \"\""), unnamed.getExtendedData());
+        assertEquals("Action does not apply to any resource(s) in statement", unnamed.getMessage());
+        assertNull(unnamed.getExtendedData());
     }
 
     /**
      * S3 Control locates an access point policy refused for its action, its resource or its principal by the value it
-     * refused, as AWS's evaluation suite recorded it answering; S3 sends no such detail for a bucket policy any record
-     * gives.
+     * refused, as AWS's evaluation suite recorded it answering; the principal's type is recorded for {@code AWS}
+     * principals only, so its case is not told.
      */
     @Test
     void anAccessPointPolicyRefusalIsLocatedByTheValueRefused() {
-        assertEquals("{action}", S3PolicyRefusals.detail("PutAccessPointPolicy", "MalformedPolicy",
-                "Policy has invalid action").orElseThrow());
-        assertEquals("{resource}", S3PolicyRefusals.detail("PutAccessPointPolicy", "MalformedPolicy",
-                "Policy has invalid resource").orElseThrow());
-        assertEquals("\"{principal_type}\" : \"{principal}\"", S3PolicyRefusals.detail("PutAccessPointPolicy",
-                "MalformedPolicy", "Invalid principal in policy").orElseThrow());
-        assertTrue(S3PolicyRefusals.detail("PutBucketPolicy", "MalformedPolicy", "Invalid principal in policy")
-                .isEmpty());
+        assertEquals("{action}", S3PolicyRefusals.detail("s3control", "PutAccessPointPolicy", "MalformedPolicy",
+                "Policy has invalid action").orElseThrow().template());
+        assertEquals("{resource}", S3PolicyRefusals.detail("s3control", "PutAccessPointPolicy", "MalformedPolicy",
+                "Policy has invalid resource").orElseThrow().template());
+        assertEquals("\"{principal_type}\" : \"{principal}\"", S3PolicyRefusals.detail("s3control",
+                "PutAccessPointPolicy", "MalformedPolicy", "Invalid principal in policy").orElseThrow().template());
+        assertEquals(Set.of("principal_type"), S3PolicyRefusals.detail("s3control", "PutAccessPointPolicy",
+                "MalformedPolicy", "Invalid principal in policy").orElseThrow().uncased());
+        assertEquals(Set.of(), S3PolicyRefusals.detail("s3", "PutBucketPolicy", "MalformedPolicy",
+                "Invalid principal in policy").orElseThrow().uncased());
+        assertTrue(S3PolicyRefusals.detail("s3", "PutAccessPointPolicy", "MalformedPolicy",
+                "Policy has invalid action").isEmpty());
+    }
+
+    /**
+     * S3 locates a bucket policy refused for its action, its resource or its principal by the value it refused, as
+     * AWS's evaluation suite recorded it answering, the principal's type in capitals
+     * ({@code "SERVICE" : "cloudfront"}); a group is refused as no principal a policy can name.
+     */
+    @Test
+    void aBucketPolicyRefusalIsLocatedByTheValueRefusedThePrincipalTypeInCapitals() {
+        assertEquals("{action}", S3PolicyRefusals.detail("s3", "PutBucketPolicy", "MalformedPolicy",
+                "Policy has invalid action").orElseThrow().template());
+        assertEquals("{resource}", S3PolicyRefusals.detail("s3", "PutBucketPolicy", "MalformedPolicy",
+                "Policy has invalid resource").orElseThrow().template());
+        assertEquals("\"{PRINCIPAL_TYPE}\" : \"{principal}\"", S3PolicyRefusals.detail("s3", "PutBucketPolicy",
+                "MalformedPolicy", "Invalid principal in policy").orElseThrow().template());
+        S3Service s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("s3"),
+                false);
+        s3Service.createBucket(BUCKET, "us-east-1");
+        String statement = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},\
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""";
+
+        AwsException role = assertThrows(AwsException.class, () -> s3Service.putBucketPolicy(BUCKET,
+                statement.formatted("arn:aws:iam::111122223333:role/missing", BUCKET)));
+        AwsException group = assertThrows(AwsException.class, () -> s3Service.putBucketPolicy(BUCKET,
+                statement.formatted("arn:aws:iam::111122223333:group/readers", BUCKET)));
+
+        assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::111122223333:role/missing\""),
+                role.getExtendedData());
+        assertEquals("Invalid principal in policy", group.getMessage());
+        assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::111122223333:group/readers\""),
+                group.getExtendedData());
     }
 
     @Test
     void aTableGivingADetailTwiceOrWithoutItsMessageIsABuildDefect() {
-        String detail = "{\"operation\":\"PutBucketPolicy\",\"code\":\"MalformedPolicy\",\"message\":%s,"
-                + "\"detail\":\"d {action}\"}";
-        assertEquals(Map.of(List.of("PutBucketPolicy", "MalformedPolicy", "m"), "d {action}"),
+        String detail = "{\"service\":\"s3\",\"operation\":\"PutBucketPolicy\",\"code\":\"MalformedPolicy\","
+                + "\"message\":%s,\"detail\":\"d {action}\"}";
+        assertEquals(Map.of(List.of("s3", "PutBucketPolicy", "MalformedPolicy", "m"),
+                        new S3PolicyRefusals.Detail("d {action}", Set.of())),
                 S3PolicyRefusals.details(JacksonConfig.jsonMapper().readTree(
                         "{\"details\":[" + detail.formatted("\"m\"") + "]}")));
         assertThrows(IllegalStateException.class,
@@ -144,9 +185,17 @@ class S3PolicyRefusalsTest {
         assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
                 .readTree("{\"details\":[{\"code\":\"MalformedPolicy\",\"message\":\"m\",\"detail\":\"d\"}]}")));
         assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
+                .readTree("{\"details\":[" + detail.replace("\"service\":\"s3\",", "").formatted("\"m\"") + "]}")));
+        assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
                 .readTree("{\"details\":[" + detail.formatted("1") + "]}")));
         assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
                 .readTree("{\"details\":[" + detail.formatted("\"m\"") + "," + detail.formatted("\"m\"") + "]}")));
+        String uncased = detail.formatted("\"m\"").replace("}\"}", "}\",\"uncased\":[%s]}");
+        assertEquals(Set.of("action"), S3PolicyRefusals.details(JacksonConfig.jsonMapper()
+                .readTree("{\"details\":[" + uncased.formatted("\"action\"") + "]}")).values().iterator().next()
+                .uncased());
+        assertThrows(IllegalStateException.class, () -> S3PolicyRefusals.details(JacksonConfig.jsonMapper()
+                .readTree("{\"details\":[" + uncased.formatted("\"sid\"") + "]}")));
     }
 
     @Test

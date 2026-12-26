@@ -179,6 +179,26 @@ class StoredPolicyFormTest {
                 mapper.readTree("{\"resolvedOnSave\":[\"rolle\"]}")));
     }
 
+    @Test
+    void aGroupArnIsNeverAPrincipal() {
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:group/readers"), equalTo(true));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:group/team/readers"), equalTo(true));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:user/alice"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:role/app"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:root"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("111122223333"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("*"), equalTo(false));
+    }
+
+    @Test
+    void neverTypesAreIamResourceTypes() {
+        assertThat(StoredPolicyForm.neverTypes(mapper.readTree("{\"neverPrincipals\":[\"group\"]}")),
+                containsInAnyOrder("group"));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.neverTypes(mapper.readTree("{}")));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.neverTypes(
+                mapper.readTree("{\"neverPrincipals\":[\"gruop\"]}")));
+    }
+
     private static List<String> names(ObjectNode node) {
         List<String> names = new ArrayList<>();
         node.propertyNames().forEach(names::add);
