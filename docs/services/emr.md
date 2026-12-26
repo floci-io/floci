@@ -1377,18 +1377,18 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`. Its file browser
   and job browser show the cluster's HDFS and YARN, its Spark notebook runs its sessions on the cluster's Livy, its
   Oozie editor shows the cluster's Oozie and its Hive editor runs its queries on the cluster's HiveServer2. Its S3
-  browser shows Floci's S3 but for a folder holding objects (see **Known limitations**), as on EMR "superusers in Hue
-  can access all files that Amazon EMR IAM roles are allowed to access": Hue signs with a session of the role of the
-  cluster's EC2 instance profile, as the metastore service does, or with the account's credentials where IAM holds no
-  such role, held until its container goes. Floci's settings
+  browser shows Floci's S3, as on EMR "superusers in Hue can access all files that Amazon EMR IAM roles are allowed to
+  access": Hue signs with a session of the role of the cluster's EC2 instance profile, as the metastore service does,
+  or with the account's credentials where IAM holds no such role, held until its container goes. Floci's settings
   name the S3 host of the cluster's Region in Hue's `[aws]` `[[aws_accounts]]` `[[[default]]]`, as Hue signs for the
   Region its host names, and Floci as Hue's HTTP proxy there, at the address the primary node reaches Floci at, so
   each of its requests reaches Floci's S3 and none reaches AWS. As on EMR, a user Hue makes after its superuser reaches
   the S3 browser only with the `filebrowser.s3_access` permission for their group. A nightly check signs in to an
   `emr-7.5.0` cluster's Hue through the cluster's host, at the port the cluster's `hue-ini` sets, finds a step's Spark
-  application in Hue's job browser, reads a file a step put in the cluster's HDFS and an object in Floci's S3 through
-  Hue's file browser with a token from Hue's API, runs a PySpark statement in Hue's Spark notebook on the cluster's
-  Livy, and runs a query in Hue's Hive editor, which the cluster's HiveServer2 runs with Tez on its YARN.
+  application in Hue's job browser, reads a file a step put in the cluster's HDFS and lists and reads an object in
+  Floci's S3 through Hue's file browser with a token from Hue's API, runs a PySpark statement in Hue's Spark notebook
+  on the cluster's Livy, and runs a query in Hue's Hive editor, which the cluster's HiveServer2 runs with Tez on its
+  YARN.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1708,13 +1708,10 @@ holding the driver and its executors, or a command or a script. The cluster itse
   SQLite in its container, where EMR's is MySQL on the primary node, so its users and saved documents go with the
   container, at its cluster's end or Floci's. Its S3 browser signs with the credentials Floci writes into Hue's
   settings as Hue starts, a session of the instance profile's role or else the account's credentials, and reaches
-  Floci's S3 through Floci as its HTTP proxy. Floci's S3 lists objects with a `LastModified` that has no
-  milliseconds, where S3's has them (`2009-10-12T17:50:30.000Z`), and Hue's file browser cannot read it, so a folder
-  or bucket that holds objects does not list there; an object opens by its path. Hue reads no
-  `hive-site.xml`, where EMR's reads the primary node's, so a cluster's `hive-site` that changes HiveServer2's
-  authentication or transport leaves Hue's Hive editor on Hive's defaults. The image is built for amd64 alone, so an
-  arm64 Docker host runs it emulated. It serves plain HTTP, and a browser reaches it over HTTPS only through Floci
-  with its TLS on.
+  Floci's S3 through Floci as its HTTP proxy. Hue reads no `hive-site.xml`, where EMR's reads the primary node's, so a
+  cluster's `hive-site` that changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's
+  defaults. The image is built for amd64 alone, so an arm64 Docker host runs it emulated. It serves plain HTTP, and a
+  browser reaches it over HTTPS only through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one

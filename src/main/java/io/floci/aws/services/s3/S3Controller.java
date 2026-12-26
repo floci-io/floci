@@ -171,7 +171,22 @@ public class S3Controller {
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
     private static final Logger LOG = Logger.getLogger(S3Controller.class);
+    /** The end of S3's XML timestamps, after the seconds: {@link #ISO_FORMAT}'s and {@link #isoSeconds}'s. */
+    private static final String ISO_MILLIS_SUFFIX = ".000Z";
+    /**
+     * S3's timestamps in its XML responses, to the second with {@code .000} milliseconds, as the API Reference's
+     * examples of ListObjects, ListObjectVersions, ListParts, ListMultipartUploads, CopyObject and UploadPartCopy
+     * show them ({@code 2009-10-12T17:50:30.000Z}), and botocore's recorded ListBuckets, ListObjects and
+     * ListObjectVersions responses carry them.
+     */
     static final DateTimeFormatter ISO_FORMAT = DateTimeFormatter
+            .ofPattern("yyyy-MM-dd'T'HH:mm:ss'" + ISO_MILLIS_SUFFIX + "'")
+            .withZone(ZoneId.of("UTC"));
+    /**
+     * The timestamps of XML responses no AWS example or recorded response shows, an object's RetainUntilDate and an
+     * annotation's LastModified, kept to the second without milliseconds.
+     */
+    static final DateTimeFormatter ISO_SECONDS_FORMAT = DateTimeFormatter
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
             .withZone(ZoneId.of("UTC"));
     static final DateTimeFormatter RFC_822 = DateTimeFormatter
@@ -3415,7 +3430,7 @@ public class S3Controller {
                    .elem("AnnotationName", annotation.getAnnotationName())
                    .elem("ChecksumAlgorithm", annotation.getChecksumAlgorithm())
                    .elem("ETag", annotation.getETag())
-                   .elem("LastModified", ISO_FORMAT.format(annotation.getLastModified()))
+                   .elem("LastModified", ISO_SECONDS_FORMAT.format(annotation.getLastModified()))
                    .elem("Size", annotation.getSize())
                    .end("AnnotationEntry");
             }
@@ -3563,7 +3578,7 @@ public class S3Controller {
                 .start("Retention", AwsNamespaces.S3)
                 .elem("Mode", obj.getObjectLockMode());
         if (obj.getRetainUntilDate() != null) {
-            xml.elem("RetainUntilDate", ISO_FORMAT.format(obj.getRetainUntilDate()));
+            xml.elem("RetainUntilDate", ISO_SECONDS_FORMAT.format(obj.getRetainUntilDate()));
         }
         xml.end("Retention");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
@@ -4207,7 +4222,7 @@ public class S3Controller {
         if (year < 1000 || year > 9999) {
             return ISO_FORMAT.format(instant);
         }
-        StringBuilder sb = new StringBuilder(20);
+        StringBuilder sb = new StringBuilder(24);
         appendTwoDigits(sb, year / 100);
         appendTwoDigits(sb, year % 100);
         sb.append('-');
@@ -4220,7 +4235,7 @@ public class S3Controller {
         appendTwoDigits(sb, time.getMinute());
         sb.append(':');
         appendTwoDigits(sb, time.getSecond());
-        return sb.append('Z').toString();
+        return sb.append(ISO_MILLIS_SUFFIX).toString();
     }
 
     private static void appendTwoDigits(StringBuilder sb, int value) {

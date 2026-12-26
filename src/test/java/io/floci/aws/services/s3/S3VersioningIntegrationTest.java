@@ -10,6 +10,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.s3.S3XmlTimestamps.assertS3Timestamps;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -185,12 +186,15 @@ class S3VersioningIntegrationTest {
     @Test
     @Order(14)
     void listVersionsShowsDeleteMarker() {
-        given()
+        String xml = given()
         .when()
             .get("/" + BUCKET + "?versions")
         .then()
             .statusCode(200)
-            .body(containsString("<DeleteMarker>"));
+            .body(containsString("<DeleteMarker>"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListVersionsResult.Version.LastModified");
+        assertS3Timestamps(xml, "ListVersionsResult.DeleteMarker.LastModified");
     }
 
     @Test

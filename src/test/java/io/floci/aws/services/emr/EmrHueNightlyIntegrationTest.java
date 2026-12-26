@@ -158,10 +158,11 @@ class EmrHueNightlyIntegrationTest {
                 .getString("access");
         assertListed(view(host, access, FOLDER), "hello.txt");
         assertContents(view(host, access, FILE), "floci=ok\n");
-        // Its file browser on S3, Floci's, which its superuser reaches as on EMR: the buckets, the bucket's folder and
-        // the object in it.
+        // Its file browser on S3, Floci's, which its superuser reaches as on EMR: the buckets, the bucket's folder, the
+        // object in it, whose time Hue reads from the listing, and the object's contents.
         assertListed(view(host, access, "s3a://"), bucket);
         assertListed(view(host, access, "s3a://" + bucket + "/"), "hue");
+        assertListed(view(host, access, "s3a://" + bucket + "/hue/"), "hello.txt");
         assertContents(view(host, access, "s3a://" + bucket + "/" + KEY), "floci=s3\n");
 
         // Hue's Spark notebook: a PySpark session on the cluster's Livy, once its server answers, which Hue waits for,
