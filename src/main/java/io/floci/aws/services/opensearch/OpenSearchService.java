@@ -25,13 +25,13 @@ import io.floci.aws.services.opensearch.model.SoftwareUpdateOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.services.opensearch.model.VpcOptions;
 import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,6 +60,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(OpenSearchService.class);
 
     private static final String DEFAULT_ENGINE_VERSION = OpenSearchVersions.DEFAULT_VERSION;
+
+    /** How long shutdown waits for a start it interrupted to write what became of its domain, then moves on. */
+    private static final Duration INTERRUPTED_START_DRAIN = Duration.ofSeconds(5);
+    private static final long INTERRUPTED_START_DRAIN_POLL_MILLIS = 20;
 
     private final AccountAwareStorageBackend<Domain> domainStore;
     private final EmulatorConfig config;
@@ -109,7 +113,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    @PreDestroy
+    /**
+     * Stops OpenSearch's background work, its domains' SigV4 fronts and their containers.
+     * {@link OpenSearchShutdownHook} runs it among the emulator's shutdown steps rather than from a {@code PreDestroy}:
+     * a container destroy and the cleanup below it write domain records, and the lifecycle's storage step closes the
+     * store those writes need before bean destruction runs.
+     */
     public void shutdown() {
         poller.shutdownNow();
         if (config.services().opensearch().mock()) {
@@ -117,10 +126,32 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         // First, so a restore still starting containers stops, and a start it overtakes removes its own.
         domainManager.markShuttingDown();
+        awaitInterruptedStarts();
         domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
             for (Domain domain : allDomains()) {
                 domainManager.stopDomain(domain);
+            }
+        }
+    }
+
+    /**
+     * Waits, bounded, for the starts shutdown overtook to end theirs, which is when each has written what became of its
+     * domain: a create refused by shutdown clears its record, and a start whose container Docker keeps leaves one
+     * marked deleted. Both are writes, so they belong before the storage shutdown. A start still held by Docker once
+     * the wait is through keeps its record for the next start, as a container Docker would not give up does.
+     */
+    private void awaitInterruptedStarts() {
+        long deadline = System.nanoTime() + INTERRUPTED_START_DRAIN.toNanos();
+        while (!restoringDomains.isEmpty() && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(INTERRUPTED_START_DRAIN_POLL_MILLIS);
+            } catch (InterruptedException e) {
+                // EmulatorLifecycle keeps its shutdown steps on an un-interrupted thread on purpose, so the writes
+                // still to come are not refused for it; the wait ends and the remaining steps run.
+                LOG.debugv("Shutdown stopped waiting for {0} OpenSearch domain start(s) to finish their cleanup",
+                        restoringDomains.size());
+                return;
             }
         }
     }

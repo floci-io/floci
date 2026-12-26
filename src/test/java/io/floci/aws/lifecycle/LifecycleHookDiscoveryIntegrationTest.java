@@ -111,6 +111,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "MemoryDB proxy",
                 "Neptune container",
                 "Neptune proxy",
+                "OpenSearch runtime",
                 "PostgreSQL load sampling",
                 "RDS container",
                 "RDS instance starts",

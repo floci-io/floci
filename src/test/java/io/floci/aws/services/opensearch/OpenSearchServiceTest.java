@@ -5,16 +5,22 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,6 +32,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,13 +65,18 @@ class OpenSearchServiceTest {
     private OpenSearchService service;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
+    private EmulatorConfig config;
+    private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
     private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
+
+    @TempDir
+    Path tempDir;
 
     @BeforeEach
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
@@ -73,7 +85,7 @@ class OpenSearchServiceTest {
         fineGrainedAccessControl = mock(EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig.class);
         when(osConfig.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
-        RegionResolver regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
+        regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
     }
@@ -310,6 +322,69 @@ class OpenSearchServiceTest {
 
         verify(domainManager, Mockito.never()).removeDomainContainers(any());
         verify(domainManager).stopDomain(any());
+    }
+
+    /**
+     * The cleanup of a create shutdown interrupted is written while its store still takes writes.
+     * {@link OpenSearchShutdownHook} runs the shutdown as a step ahead of the lifecycle's storage shutdown and waits
+     * for the start it refused to end, so the record is gone before the WAL writer closes. Bean destruction, which is
+     * where this cleanup used to run, comes after that step: there the write is refused, the caller reads a storage
+     * failure instead of the shutdown refusal it was refused for, and the domain it was refused comes back as one at
+     * the next start.
+     */
+    @Test
+    void shutdownWritesTheCleanupOfAnInterruptedCreateBeforeTheStoreCloses() throws Exception {
+        when(osConfig.enabled()).thenReturn(true);
+        WalStorage<String, Domain> raw = openWalStore();
+        AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
+        OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager);
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch refusing = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            refusing.countDown();
+            return null;
+        }).when(domainManager).markShuttingDown();
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            // As in startDomain, which takes the lock markShuttingDown holds once its container is up: the create is
+            // inside its start, with its record stored, while shutdown runs its steps.
+            starting.countDown();
+            assertTrue(refusing.await(10, TimeUnit.SECONDS), "shutdown never reached the domain manager");
+            throw new OpenSearchDomainManager.ShuttingDownException("wal-domain");
+        });
+        AtomicReference<Throwable> refusedWith = new AtomicReference<>();
+        Thread create = Thread.ofVirtual().start(() -> {
+            try {
+                walService.createDomain("wal-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+            } catch (Throwable failure) {
+                refusedWith.set(failure);
+            }
+        });
+        assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+        OpenSearchShutdownHook hook = new OpenSearchShutdownHook(config, walService);
+        assertTrue(hook.shutdownOrder() < ShutdownOrder.STORAGE_SHUTDOWN, "the step runs once storage is closed");
+
+        hook.onShutdown();
+        // No join here: the store closes with whatever cleanup the step left outstanding.
+        raw.shutdown();
+        create.join(TimeUnit.SECONDS.toMillis(10));
+        assertTrue(refusedWith.get() instanceof OpenSearchDomainManager.ShuttingDownException,
+                "the caller read " + refusedWith.get() + " instead of the shutdown refusal");
+
+        raw = openWalStore();
+        try {
+            assertTrue(new AccountAwareStorageBackend<Domain>(raw, null, ACCOUNT)
+                    .getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
+                    "the create the caller was refused from came back as a domain");
+        } finally {
+            raw.shutdown();
+        }
+    }
+
+    private WalStorage<String, Domain> openWalStore() {
+        WalStorage<String, Domain> raw = new WalStorage<>(tempDir.resolve("opensearch-domains.json"),
+                tempDir.resolve("opensearch-domains.wal"), new TypeReference<>() {}, 600_000, WalDialect.AWS_CBOR);
+        raw.load();
+        return raw;
     }
 
     @Test
