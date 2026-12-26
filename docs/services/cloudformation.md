@@ -265,12 +265,17 @@ retry. Deleting the current server keeps this snapshot if deletion fails.
 Like AWS's resource handler, `AWS::SSM::Parameter` is created with one `PutParameter` that carries
 the template's tags and does not overwrite. A name that already exists outside the stack fails the
 resource with `ParameterAlreadyExists`; the stack never overwrites, adopts or deletes that
-parameter. Floci applies the `Name`, `Type`, `Value` and `Tags` properties.
+parameter. Floci applies every property of the resource type: a value that does not match
+`AllowedPattern`, or that is longer than its `Tier` allows, fails the resource. An update sends the
+same settings, and what it leaves out follows `PutParameter`: a dropped `Description` or
+`AllowedPattern` is removed, and a dropped `Tier`, `DataType` or `Policies` keeps the stored one.
 
 An update that keeps `Name` overwrites the parameter. When a later resource fails the update, the
 rollback writes the prior value and settings back, as a new SSM version when they changed (the
 version history is not rewound, as on AWS), and returns the tags the previous or the failed
-template set to their prior values; other tags are left alone. As on AWS, the update first checks
+template set to their prior values; other tags are left alone. As on AWS, a parameter the update
+moved to the advanced tier stays there, and a `DataType` or `Policies` the previous template did
+not declare stays as the update left it. Like the handler, the update first checks
 that the parameter exists: one deleted outside the stack fails it with `ParameterNotFound` before
 anything is written. A rollback that finds the parameter gone fails the same way, leaving the stack
 in `UPDATE_ROLLBACK_FAILED`.
