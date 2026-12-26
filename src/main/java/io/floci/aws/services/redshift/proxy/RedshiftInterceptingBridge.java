@@ -105,7 +105,9 @@ public class RedshiftInterceptingBridge {
     private boolean extendedSpectrumError;
     private boolean rolledBackInCycle;
     private boolean auditCycleFailed;
-    private boolean udfStateDirty;
+    private volatile boolean udfStateDirty;
+    /** Whether the last reset of external function state is in a transaction that can still roll it back. */
+    private volatile boolean udfResetRevertible;
 
     public RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService) {
         this(client, backend, s3Service, iamService, null);
@@ -288,6 +290,23 @@ public class RedshiftInterceptingBridge {
         }
     }
 
+    /**
+     * Clears external function state while the backend is owned, so the pump cannot see the outcome of a later
+     * statement before the reset is recorded as one that statement's transaction may still roll back.
+     */
+    private void resetUdfState(BackendSql backendSql) {
+        spectrumInterceptor.preparation().resetUdfState(backendSql);
+        udfResetRevertible = true;
+        udfStateDirty = false;
+    }
+
+    /** A rollback also undoes a reset made in the same transaction, so the state has to be reset again. */
+    private void onUdfResetRolledBack() {
+        if (udfResetRevertible) {
+            udfStateDirty = true;
+        }
+    }
+
     private void handleSimpleQuery(PostgresWireDecoder.FrontendMessage message, OutputStream backendOut)
             throws IOException {
         if (copyBackend.requiresCompletion()) {
@@ -305,11 +324,11 @@ public class RedshiftInterceptingBridge {
                     && coordinator.lastReadyStatus() != 'E') {
                 try {
                     boolean cleared = runWithBackendOwned(() -> {
-                        spectrumInterceptor.preparation().resetUdfState(new PostgresBackendSession(backend));
+                        resetUdfState(new PostgresBackendSession(backend));
                         return true;
                     });
-                    if (cleared) {
-                        udfStateDirty = false;
+                    if (!cleared) {
+                        LOG.debug("Backend stayed busy; external function state is reset before a later query");
                     }
                 } catch (RuntimeException exception) {
                     LOG.debugv(exception, "Could not reset external function state before Simple Query");
@@ -665,6 +684,7 @@ public class RedshiftInterceptingBridge {
                 boundPortal.prepared = true;
                 udfStateDirty = true;
             } catch (RuntimeException exception) {
+                udfStateDirty = true;
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
                 writeParseSpectrumError(exception);
                 return;
@@ -675,11 +695,11 @@ public class RedshiftInterceptingBridge {
             try {
                 write(backendOut, new byte[]{'H', 0, 0, 0, 4});
                 boolean cleared = runWithBackendOwned(() -> {
-                    spectrumInterceptor.preparation().resetUdfState(relationalBackend);
+                    resetUdfState(relationalBackend);
                     return true;
                 });
-                if (cleared) {
-                    udfStateDirty = false;
+                if (!cleared) {
+                    LOG.debug("Backend stayed busy; external function state is reset before a later Execute");
                 }
             } catch (RuntimeException exception) {
                 LOG.debugv(exception, "Could not reset external function state before Execute");
@@ -1146,6 +1166,7 @@ public class RedshiftInterceptingBridge {
     }
 
     private void writeSimpleSpectrumError(RuntimeException exception) throws IOException {
+        onUdfResetRolledBack();
         coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null);
         write(client.getOutputStream(), errorResponse(spectrumSqlState(exception), exception.getMessage()));
         reportLocalReady();
@@ -1159,6 +1180,7 @@ public class RedshiftInterceptingBridge {
     }
 
     private void writeParseSpectrumError(RuntimeException exception) throws IOException {
+        onUdfResetRolledBack();
         session.clear();
         relationalPortals.clear();
         extendedSpectrumError = true;
@@ -1274,15 +1296,18 @@ public class RedshiftInterceptingBridge {
             // so the next preparation already sees a schema bound by a committed CREATE EXTERNAL SCHEMA.
             if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null) {
                 if (type == 'E') {
+                    onUdfResetRolledBack();
                     spectrumInterceptor.preparation().finishCycle(relationalBackend);
                 }
                 if (type == 'C' && "ROLLBACK\0".equals(new String(body, StandardCharsets.UTF_8))) {
                     // Loads are dropped on every rollback; bindings and Glue tables only once ReadyForQuery
                     // reports the transaction closed, because ROLLBACK TO SAVEPOINT keeps it open.
+                    onUdfResetRolledBack();
                     rolledBackInCycle = true;
                     spectrumInterceptor.preparation().discardPendingLoads(relationalBackend);
                 }
                 if (type == 'Z' && body.length > 0 && body[0] == 'I') {
+                    udfResetRevertible = false;
                     if (rolledBackInCycle) {
                         spectrumInterceptor.preparation().finishCycle(relationalBackend);
                     } else {

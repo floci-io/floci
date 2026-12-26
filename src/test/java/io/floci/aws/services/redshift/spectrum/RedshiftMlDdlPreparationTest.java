@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -49,8 +50,8 @@ class RedshiftMlDdlPreparationTest {
         defaultRole = DEFAULT_ROLE;
         ExternalStatementParser parser = new ExternalStatementParser();
         metadata = new ExternalMetadataWriter(null, new ObjectMapper());
-        LambdaUdfEvaluator evaluator = new LambdaUdfEvaluator(functions,
-                new LambdaUdfInvoker(null, null, null, null, null, null));
+        LambdaUdfEvaluator evaluator = new LambdaUdfEvaluator(functions, models,
+                new LambdaUdfInvoker(null, null, null, null, null, null), mock(RedshiftMlInvoker.class));
         preparation = new SpectrumQueryPreparation(
                 new ExternalCatalogRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
@@ -111,6 +112,20 @@ class RedshiftMlDdlPreparationTest {
                 return Optional.empty();
             }
         };
+    }
+
+    @Test
+    void queriesReferenceThePredictionFunctionFromCreateModelUntilDropModel() {
+        String query = "SELECT predict_churn(age) FROM users";
+        assertFalse(preparation.referencesExternal(query, session));
+
+        preparation.prepare("CREATE MODEL churn FUNCTION predict_churn (int) RETURNS int SAGEMAKER 'churn-ep' "
+                + "IAM_ROLE default", session, backend);
+        assertTrue(preparation.referencesExternalFunction(query, session));
+        assertTrue(preparation.referencesExternal(query, session));
+
+        preparation.prepare("DROP MODEL churn", session, backend);
+        assertFalse(preparation.referencesExternal(query, session));
     }
 
     @Test

@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,9 +27,10 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
- * Evaluates scalar Lambda UDF calls for a statement by running collect passes against plpgsql stubs in PostgreSQL,
- * batch-invoking Lambda through {@link LambdaUdfInvoker}, caching results in a per-session temp table, and then
- * switching the stubs into execute mode for the real statement.
+ * Evaluates scalar Lambda UDF and Redshift ML prediction function calls for a statement by running collect passes
+ * against plpgsql stubs in PostgreSQL, batch-invoking Lambda through {@link LambdaUdfInvoker} or the model's SageMaker
+ * endpoint through {@link RedshiftMlInvoker}, caching results in a per-session temp table, and then switching the
+ * stubs into execute mode for the real statement.
  */
 @ApplicationScoped
 public class LambdaUdfEvaluator {
@@ -76,13 +78,18 @@ public class LambdaUdfEvaluator {
             + "ORDER BY fn_key, args_json";
 
     private final ExternalFunctionRegistry functions;
-    private final LambdaUdfInvoker invoker;
+    private final ModelRegistry models;
+    private final LambdaUdfInvoker lambdaInvoker;
+    private final RedshiftMlInvoker mlInvoker;
     private final AtomicLong nextQueryId = new AtomicLong();
 
     @Inject
-    public LambdaUdfEvaluator(ExternalFunctionRegistry functions, LambdaUdfInvoker invoker) {
+    public LambdaUdfEvaluator(ExternalFunctionRegistry functions, ModelRegistry models,
+                              LambdaUdfInvoker lambdaInvoker, RedshiftMlInvoker mlInvoker) {
         this.functions = Objects.requireNonNull(functions, "functions must not be null");
-        this.invoker = Objects.requireNonNull(invoker, "invoker must not be null");
+        this.models = Objects.requireNonNull(models, "models must not be null");
+        this.lambdaInvoker = Objects.requireNonNull(lambdaInvoker, "lambdaInvoker must not be null");
+        this.mlInvoker = Objects.requireNonNull(mlInvoker, "mlInvoker must not be null");
     }
 
     /**
@@ -154,15 +161,14 @@ public class LambdaUdfEvaluator {
     }
 
     /**
-     * Whether {@code sql} contains a function call matching any registered external function in the session's DB,
-     * respecting explicit schema qualification and argument arity.
+     * Whether {@code sql} contains a function call matching any registered external function or model prediction
+     * function in the session's DB, respecting explicit schema qualification and argument arity.
      */
     public boolean referencesExternalFunction(String sql, SpectrumSession session) {
         if (sql == null || sql.isBlank()) {
             return false;
         }
-        List<ExternalFunctionBinding> registered = functions.list(
-                session.accountId(), session.clusterKey(), session.databaseName());
+        List<RegisteredFunction> registered = registeredFunctions(session);
         if (registered.isEmpty()) {
             return false;
         }
@@ -179,6 +185,24 @@ public class LambdaUdfEvaluator {
             }
         }
         return false;
+    }
+
+    /** What a call in a statement is matched against, whichever service answers it. */
+    private record RegisteredFunction(String schemaName, String functionName, int arity) { }
+
+    private List<RegisteredFunction> registeredFunctions(SpectrumSession session) {
+        List<RegisteredFunction> registered = new ArrayList<>();
+        for (ExternalFunctionBinding binding : functions.list(
+                session.accountId(), session.clusterKey(), session.databaseName())) {
+            registered.add(new RegisteredFunction(binding.schemaName(), binding.functionName(),
+                    binding.argumentTypes().size()));
+        }
+        for (ModelBinding binding : models.list(
+                session.accountId(), session.clusterKey(), session.databaseName())) {
+            registered.add(new RegisteredFunction(binding.schemaName(), binding.functionName(),
+                    binding.argumentTypes().size()));
+        }
+        return registered;
     }
 
     private static String qualifiedSchemaBefore(List<SpectrumSqlLexer.Token> tokens, int nameIndex) {
@@ -225,16 +249,16 @@ public class LambdaUdfEvaluator {
         return -1;
     }
 
-    private static boolean matchesRegistered(List<ExternalFunctionBinding> registered, String qualifiedSchema,
+    private static boolean matchesRegistered(List<RegisteredFunction> registered, String qualifiedSchema,
                                              String functionName, int arity) {
-        for (ExternalFunctionBinding binding : registered) {
-            if (!binding.functionName().equals(functionName)) {
+        for (RegisteredFunction function : registered) {
+            if (!function.functionName().equals(functionName)) {
                 continue;
             }
-            if (qualifiedSchema != null && !binding.schemaName().equals(qualifiedSchema)) {
+            if (qualifiedSchema != null && !function.schemaName().equals(qualifiedSchema)) {
                 continue;
             }
-            if (arity >= 0 && binding.argumentTypes().size() != arity) {
+            if (arity >= 0 && function.arity() != arity) {
                 continue;
             }
             return true;
@@ -243,8 +267,8 @@ public class LambdaUdfEvaluator {
     }
 
     /**
-     * Collects every external function call triggered by {@code sql}, invokes Lambda in batches, populates the
-     * session cache table, and enables execute mode. Returns {@code false} without doing work when
+     * Collects every external function call triggered by {@code sql}, invokes Lambda or SageMaker in batches, populates
+     * the session cache table, and enables execute mode. Returns {@code false} without doing work when
      * {@code parameters} is null (Extended Query {@code Parse} phase) or when {@code sql} references no registered
      * external function.
      */
@@ -334,17 +358,26 @@ public class LambdaUdfEvaluator {
         for (Map.Entry<String, List<String>> entry : byFunction.entrySet()) {
             String fnKey = entry.getKey();
             List<String> argsJsonList = entry.getValue();
-            ExternalFunctionBinding binding = functions.find(
-                            session.accountId(), session.clusterKey(), session.databaseName(), fnKey)
-                    .orElseThrow(() -> new SpectrumSqlException("42883",
-                            "External function binding \"" + fnKey + "\" does not exist"));
             List<List<String>> rows = new ArrayList<>(argsJsonList.size());
             for (String argsJson : argsJsonList) {
                 rows.add(decodeArgs(argsJson));
             }
-            List<String> results = invoker.invoke(binding, session, clusterRegion, user, queryId, rows);
+            List<String> results = invoke(fnKey, session, clusterRegion, user, queryId, rows);
             storeResults(backend, fnKey, argsJsonList, results);
         }
+    }
+
+    private List<String> invoke(String fnKey, SpectrumSession session, String clusterRegion, String user,
+                                long queryId, List<List<String>> rows) {
+        Optional<ExternalFunctionBinding> function = functions.find(
+                session.accountId(), session.clusterKey(), session.databaseName(), fnKey);
+        if (function.isPresent()) {
+            return lambdaInvoker.invoke(function.get(), session, clusterRegion, user, queryId, rows);
+        }
+        ModelBinding model = models.findByFunctionSignature(session, fnKey)
+                .orElseThrow(() -> new SpectrumSqlException("42883",
+                        "External function binding \"" + fnKey + "\" does not exist"));
+        return mlInvoker.invoke(model, session, clusterRegion, rows);
     }
 
     private static void validateCollectableSql(String sql) {

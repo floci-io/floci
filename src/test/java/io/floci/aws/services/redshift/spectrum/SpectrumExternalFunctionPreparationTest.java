@@ -45,7 +45,9 @@ class SpectrumExternalFunctionPreparationTest {
         MskStreamingViews mskViews = new MskStreamingViews(
                 new MskViewRegistry(AccountAwareStorageBackend.<MskViewBinding>inMemory(ACCOUNT)),
                 null, null, null, null, Clock.systemUTC());
-        LambdaUdfEvaluator udfEvaluator = new LambdaUdfEvaluator(functions, mock(LambdaUdfInvoker.class));
+        LambdaUdfEvaluator udfEvaluator = new LambdaUdfEvaluator(functions,
+                new ModelRegistry(AccountAwareStorageBackend.<ModelBinding>inMemory(ACCOUNT)),
+                mock(LambdaUdfInvoker.class), mock(RedshiftMlInvoker.class));
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory(ACCOUNT)), functions,

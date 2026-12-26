@@ -1440,8 +1440,15 @@ DROP MODEL [IF EXISTS] [schema.]churn_model;
   explicit transaction block.
 - `DROP FUNCTION` refuses to drop a function owned by a model with SQLSTATE `0A000`; use `DROP MODEL` instead.
   `DROP SCHEMA ... CASCADE` cleans up model metadata and bindings after the schema drop succeeds.
-- Only the DDL of BYOM remote inference is supported here: calling the prediction function does not invoke the
-  SageMaker endpoint yet. AutoML or local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`,
+- Calling the prediction function invokes the model's SageMaker endpoint, over the PostgreSQL wire protocol (Simple and
+  Extended Query) and the Redshift Data API. It is evaluated like a [scalar Lambda UDF](#scalar-lambda-udfs), with the
+  same supported statements and limits, and one statement can nest and mix prediction functions and Lambda UDFs.
+- Rows are sent in batches of at most `MAX_BATCH_ROWS` rows and 6 MB, as `text/csv` for scalar types. `SUPER` is sent
+  as `application/json` when `MAX_BATCH_ROWS` is 1 and as `application/jsonlines` otherwise.
+- The endpoint must be `InService` in the cluster's account and Region. When IAM enforcement is enabled, the model's
+  role must trust `redshift.amazonaws.com` and allow `sagemaker:InvokeEndpoint` on the endpoint; refusals fail with
+  SQLSTATE `42501`. Endpoint errors fail the statement with `XX000`.
+- AutoML or local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`,
   `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`, `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
 
 ### COPY from S3

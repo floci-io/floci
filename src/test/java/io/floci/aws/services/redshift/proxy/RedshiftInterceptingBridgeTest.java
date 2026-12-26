@@ -1045,6 +1045,60 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('Z', clientIn.nextMessage().type());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @Timeout(20)
+    void repeatsAnExternalFunctionStateResetThatItsTransactionRolledBack(boolean byError) throws Exception {
+        String call = "SELECT predict(1)";
+        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        when(preparation.referencesExternal(eq(call), any())).thenReturn(true);
+        when(preparation.referencesExternalFunction(eq(call), any())).thenReturn(true);
+        startBridge(interceptor);
+        testClientEnd.setSoTimeout(5000);
+        testBackendEnd.setSoTimeout(5000);
+
+        runExtendedCycle(call, 'C', "SELECT 1", 'I');
+        verify(preparation, never()).resetUdfState(any());
+
+        if (byError) {
+            runExtendedCycle("SELECT val FROM v", 'E', "", 'I');
+        } else {
+            runExtendedCycle("ROLLBACK TO SAVEPOINT s", 'C', "ROLLBACK", 'T');
+        }
+        verify(preparation, times(1)).resetUdfState(any());
+
+        runExtendedCycle("SELECT 2", 'C', "SELECT 1", 'I');
+        verify(preparation, times(2)).resetUdfState(any());
+
+        runExtendedCycle("SELECT 3", 'C', "SELECT 1", 'I');
+        verify(preparation, times(2)).resetUdfState(any());
+    }
+
+    /** Sends one unnamed Extended Query and answers its Execute with {@code outcome}, until ReadyForQuery. */
+    private void runExtendedCycle(String sql, char outcome, String body, char status) throws Exception {
+        sendUnnamedExtendedQuery(sql);
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        char forwarded;
+        do {
+            forwarded = backendIn.nextMessage().type();
+            switch (forwarded) {
+                case 'P' -> writeBackendFrame('1', new byte[0]);
+                case 'B' -> writeBackendFrame('2', new byte[0]);
+                case 'D' -> writeBackendFrame('n', new byte[0]);
+                case 'E' -> writeBackendFrame(outcome, cString(body));
+                case 'S' -> writeBackendFrame('Z', new byte[]{(byte) status});
+                default -> assertEquals('H', forwarded);
+            }
+        } while (forwarded != 'S');
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        char received;
+        do {
+            received = clientIn.nextMessage().type();
+        } while (received != 'Z');
+    }
+
     @Test
     @Timeout(10)
     void extendedShowModelErrorDoesNotStallSubsequentStatements() throws Exception {
