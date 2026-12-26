@@ -87,6 +87,8 @@ public final class IamAuthorizedActions {
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     /** An action as the generator writes one: {@code <namespace>:<Action>}. */
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
+    /** A code a failed operation reports, as the guide's table of them sets it: one word, S3AccessDenied. */
+    private static final Pattern FAILURE_CODE = Pattern.compile("[A-Z][A-Za-z0-9]+");
     /**
      * An ARN format in the Service Reference's form, its partition, Region and account placed as the reference places
      * them and the rest words and variables: the namespace is group 1.
@@ -157,7 +159,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
-                 Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests) {
+                 Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
+                 Map<String, Map<String, List<RunCheck>>> callerRunChecks) {
     }
 
     /**
@@ -238,6 +241,26 @@ public final class IamAuthorizedActions {
         /** Whether {@code arn} is one of a resource this request is on ({@link RequestResources#describesOwn}). */
         public boolean describes(String arn) {
             return RequestResources.describesOwn(action.substring(0, action.indexOf(':')), arnFormats, arn);
+        }
+    }
+
+    /**
+     * What an operation's service checks again of the caller that started it while the operation runs, and the code
+     * the operation fails with once the caller has lost it: an {@code action} of its own, on the resources the
+     * reference puts it on ({@code arnFormats}), or the requests to the namespace {@code held} the operation makes on
+     * what its resource holds ({@link #heldUses}); each null where the other is given.
+     */
+    public record RunCheck(String action, List<String> arnFormats, String held, String failureCode) {
+
+        /** Whether {@code arn} is a resource this check's action is on ({@link RequestResources#describesOwn}). */
+        public boolean describes(String arn) {
+            return action != null
+                    && RequestResources.describesOwn(action.substring(0, action.indexOf(':')), arnFormats, arn);
+        }
+
+        /** Whether {@code use} is one of the requests this check asks again ({@code held}). */
+        public boolean asksAgain(HeldUse use) {
+            return held != null && use.use().action().startsWith(held + ":");
         }
     }
 
@@ -1227,6 +1250,9 @@ public final class IamAuthorizedActions {
         if (table.callerRunRequests().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no callerRunRequests");
         }
+        if (table.callerRunChecks().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no callerRunChecks");
+        }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
         }
@@ -1996,6 +2022,17 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What {@code operation} of {@code namespace} has its service check again of its caller while it runs, in the
+     * order its guide gives the codes the operation fails with: for StartBulkPutItems, the DynamoDB developer guide's
+     * "DynamoDB checks the caller's permissions again while the operation runs", {@code dynamodb:BulkPutItems} on the
+     * table failing with {@code DynamoDBAccessDeniedException} and AWS KMS access to the table's customer managed key
+     * with {@code KmsAccessDeniedException}. None where the file gives none.
+     */
+    public static List<RunCheck> callerRunChecks(String namespace, String operation) {
+        return Holder.TABLE.callerRunChecks().getOrDefault(namespace, Map.of()).getOrDefault(operation, List.of());
+    }
+
+    /**
      * What the managed exporter a scraper's request names in {@code member} ({@code kafkaConfiguration}) needs the
      * policy of what it reads to allow the scraper's service-linked role, in the order the AMP user guide lists it.
      * None where the file gives none.
@@ -2261,7 +2298,60 @@ public final class IamAuthorizedActions {
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 serviceKeyUses(document.path("serviceKeyUses")),
-                callerRunRequests(document.path("callerRunRequests")));
+                callerRunRequests(document.path("callerRunRequests")),
+                callerRunChecks(document.path("callerRunChecks")));
+    }
+
+    /**
+     * What each operation has its service check again of its caller while it runs, by its namespace and the operation:
+     * each an action of its own with the ARN formats of what it is on, or another namespace whose requests on what its
+     * resource holds are, each with a failure code of its own.
+     */
+    private static Map<String, Map<String, List<RunCheck>>> callerRunChecks(JsonNode section) {
+        String name = "callerRunChecks";
+        if (section.isMissingNode()) {
+            return Map.of();
+        }
+        if (!section.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + name + " as something other than a map");
+        }
+        Map<String, Map<String, List<RunCheck>>> found = new LinkedHashMap<>();
+        section.properties().forEach(namespace -> {
+            Map<String, List<RunCheck>> operations = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(operation -> {
+                String where = name + "." + namespace.getKey() + "." + operation.getKey();
+                List<RunCheck> checks = new ArrayList<>();
+                operation.getValue().forEach(entry -> checks.add(runCheck(where, namespace.getKey(), entry, checks)));
+                if (!operation.getValue().isArray() || checks.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no checks");
+                }
+                operations.put(operation.getKey(), List.copyOf(checks));
+            });
+            if (!namespace.getValue().isObject() || operations.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey()
+                        + " no operations");
+            }
+            found.put(namespace.getKey(), Map.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static RunCheck runCheck(String where, String namespace, JsonNode entry, List<RunCheck> earlier) {
+        String action = entry.has("action") ? JsonNodes.asText(entry.path("action"), "") : null;
+        String held = entry.has("held") ? JsonNodes.asText(entry.path("held"), "") : null;
+        List<String> formats = texts(entry.path("arnFormats"));
+        String failureCode = JsonNodes.asText(entry.path("failureCode"), "");
+        boolean ownAction = action != null && held == null && action.startsWith(namespace + ":")
+                && action.length() > namespace.length() + 1 && !formats.isEmpty();
+        boolean otherHeld = held != null && action == null && !held.isEmpty() && !held.equals(namespace)
+                && formats.isEmpty();
+        if (!(ownAction || otherHeld) || !FAILURE_CODE.matcher(failureCode).matches()
+                || earlier.stream().anyMatch(check -> check.failureCode().equals(failureCode))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
+                    + ", which is neither an action of its own with ARN formats nor another namespace's held requests,"
+                    + " with a failure code of its own");
+        }
+        return new RunCheck(action, ownAction ? formats : List.of(), held, failureCode);
     }
 
     /**

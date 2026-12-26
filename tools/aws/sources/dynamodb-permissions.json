@@ -5,11 +5,12 @@
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
     "retrieved": "2026-12-26",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, and the Contributor Insights page's example policies with the sentence leading each, copied as they stand."
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, the Contributor Insights page's example policies with the sentence leading each, and the bulk put items running page's table of failure codes, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -1027,6 +1028,180 @@
             "condition": {}
           }
         ]
+      }
+    ]
+  },
+  "bulkFailureCodes": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html",
+    "lead": "The following table lists the failure codes that a FAILED operation can report.",
+    "rows": [
+      {
+        "codes": [
+          "Timeout"
+        ],
+        "cause": {
+          "text": "The operation exceeded the maximum processing time",
+          "code": []
+        },
+        "remedy": {
+          "text": "Resubmit the remainder from the completion manifest",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "ValidationException"
+        ],
+        "cause": {
+          "text": "An error stopped DynamoDB reading an input object, and DynamoDB could not confirm that it read all stored input bytes",
+          "code": []
+        },
+        "remedy": {
+          "text": "Fix the record, then resubmit it with the records outside processedRanges",
+          "code": [
+            "processedRanges"
+          ]
+        }
+      },
+      {
+        "codes": [
+          "InputObjectTooLarge"
+        ],
+        "cause": {
+          "text": "An input object exceeds 5 GB",
+          "code": []
+        },
+        "remedy": {
+          "text": "Split the object",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "S3ObjectsCountLimitExceeded"
+        ],
+        "cause": {
+          "text": "More than 50,000 input objects",
+          "code": []
+        },
+        "remedy": {
+          "text": "Reduce the object count or request a quota increase",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "SizeLimitExceeded"
+        ],
+        "cause": {
+          "text": "Total input above the per-request limit (100 GB for Standard, 1 TB for Accelerated)",
+          "code": []
+        },
+        "remedy": {
+          "text": "Split the input, or use Accelerated",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "ObjectModifiedInS3DuringImport"
+        ],
+        "cause": {
+          "text": "An input object changed during the run",
+          "code": []
+        },
+        "remedy": {
+          "text": "Keep input objects unchanged while the operation runs",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "KmsAccessDeniedException",
+          "KmsDisabledException",
+          "KmsNotFoundException",
+          "KmsInvalidKeyUsageException",
+          "KmsInvalidStateException"
+        ],
+        "cause": {
+          "text": "DynamoDB could not use an AWS KMS key for the table or the Amazon S3 objects during the operation",
+          "code": []
+        },
+        "remedy": {
+          "text": "Check the key state and the caller's key permissions",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "S3AccessDenied"
+        ],
+        "cause": {
+          "text": "DynamoDB was denied access to the input or output location in Amazon S3. This code also occurs when S3BucketOwner does not match the bucket owner.",
+          "code": [
+            "S3BucketOwner"
+          ]
+        },
+        "remedy": {
+          "text": "Check the caller's Amazon S3 permissions, the bucket policy, and S3BucketOwner.",
+          "code": [
+            "S3BucketOwner"
+          ]
+        }
+      },
+      {
+        "codes": [
+          "ResourceInUseException"
+        ],
+        "cause": {
+          "text": "Another operation on the same table already started",
+          "code": []
+        },
+        "remedy": {
+          "text": "Wait for that operation to finish, then start again",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "DynamoDBResourceNotFoundException"
+        ],
+        "cause": {
+          "text": "The table was not found or was not accessible",
+          "code": []
+        },
+        "remedy": {
+          "text": "Verify the table name and state",
+          "code": []
+        }
+      },
+      {
+        "codes": [
+          "DynamoDBAccessDeniedException"
+        ],
+        "cause": {
+          "text": "The caller no longer has permission to write to the table",
+          "code": []
+        },
+        "remedy": {
+          "text": "Restore dynamodb:BulkPutItems on the table, then resubmit the remainder",
+          "code": [
+            "dynamodb:BulkPutItems"
+          ]
+        }
+      },
+      {
+        "codes": [
+          "DynamoDBItemCollectionSizeLimitExceededException"
+        ],
+        "cause": {
+          "text": "An item collection on a table with a local secondary index exceeded the size limit",
+          "code": []
+        },
+        "remedy": {
+          "text": "Reduce the data for that partition key value",
+          "code": []
+        }
       }
     ]
   }

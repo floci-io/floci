@@ -1,24 +1,38 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.model.BulkOperationDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DynamoDbBulkOperationServiceTest {
@@ -64,6 +78,120 @@ class DynamoDbBulkOperationServiceTest {
                 MAPPER.readTree("{\"NextToken\": \"" + first.nextToken() + "\"}"), REGION);
         assertEquals(List.of(started.get(0)), arns(rest.operations()));
         assertNull(rest.nextToken());
+    }
+
+    /**
+     * "DynamoDB checks the caller's permissions again while the operation runs": a caller that has lost
+     * dynamodb:BulkPutItems after the first of two input objects has the operation fail before the second is read,
+     * the first object's item staying in the table.
+     */
+    @Test
+    void aCallerLosingBulkPutItemsBetweenTwoObjectsFailsTheOperationBeforeTheSecond() {
+        LoadingTable loading = new LoadingTable(losingAt(2, () -> { }));
+        String arn = loading.service.start(startRequest("Loading"), REGION, record -> { }).getBulkOperationArn();
+        loading.runWorkers();
+
+        BulkOperationDescription done = describe(loading.service, arn);
+        assertEquals("FAILED", done.getBulkOperationStatus());
+        assertEquals("DynamoDBAccessDeniedException", done.getFailureCode());
+        assertEquals("no dynamodb:BulkPutItems", done.getFailureMessage());
+        assertEquals(1, done.getProcessedItemCount());
+        verify(loading.tables, times(1)).putItem(eq("Loading"), any(), isNull(), isNull(), isNull(), eq(REGION),
+                eq("ALL_OLD"));
+        verify(loading.s3, never()).openObject("in", "part-b.json", null);
+    }
+
+    /** A cancel accepted while the caller is checked again ends the operation CANCELLED, not FAILED. */
+    @Test
+    void aCancelAcceptedWhileTheCallerIsCheckedAgainEndsTheOperationCancelled() {
+        AtomicReference<String> started = new AtomicReference<>();
+        AtomicReference<LoadingTable> table = new AtomicReference<>();
+        table.set(new LoadingTable(losingAt(1, () -> table.get().service.cancel(
+                MAPPER.readTree("{\"BulkOperationArn\": \"" + started.get() + "\"}"), REGION))));
+        started.set(table.get().service.start(startRequest("Loading"), REGION, record -> { }).getBulkOperationArn());
+        table.get().runWorkers();
+
+        BulkOperationDescription done = describe(table.get().service, started.get());
+        assertEquals("CANCELLED", done.getBulkOperationStatus());
+        assertEquals("RequestCancelled", done.getFailureCode());
+        verify(table.get().tables, never()).putItem(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /**
+     * A re-check that allows the caller until the {@code call}-th time it is asked for dynamodb:BulkPutItems, which
+     * runs {@code meanwhile} and refuses it; the key the table holds is allowed each time.
+     */
+    private static IamEnforcementFilter.OperationRecheck losingAt(int call, Runnable meanwhile) {
+        AtomicInteger asked = new AtomicInteger();
+        return new IamEnforcementFilter.OperationRecheck() {
+            @Override
+            public Optional<String> action(String action, String resource) {
+                if (asked.incrementAndGet() < call) {
+                    return Optional.empty();
+                }
+                meanwhile.run();
+                return Optional.of("no " + action);
+            }
+
+            @Override
+            public Optional<String> held(IamAuthorizedActions.HeldUse held, String resource) {
+                return Optional.empty();
+            }
+        };
+    }
+
+    private static BulkOperationDescription describe(DynamoDbBulkOperationService service, String arn) {
+        return service.describe(MAPPER.readTree("{\"BulkOperationArn\": \"" + arn + "\"}"), REGION);
+    }
+
+    /**
+     * A bulk operation service whose workers wait until {@link #runWorkers}, writing to a table and reading its input
+     * from a bucket holding two objects of one record each, its caller allowed everything but what {@code recheck}
+     * refuses.
+     */
+    private final class LoadingTable {
+
+        private final DynamoDbService tables = mock(DynamoDbService.class);
+        private final S3Service s3 = mock(S3Service.class);
+        private final List<Runnable> held = new ArrayList<>();
+        private final DynamoDbBulkOperationService service;
+
+        LoadingTable(IamEnforcementFilter.OperationRecheck recheck) {
+            TableDefinition table = new TableDefinition();
+            table.setTableName("Loading");
+            table.setTableId("id-Loading");
+            table.setTableArn("arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/Loading");
+            table.setTableStatus("ACTIVE");
+            when(tables.describeTable("Loading", REGION)).thenReturn(table);
+            when(tables.tableControlLock("Loading", REGION)).thenReturn(new Object());
+            when(tables.findTableForItemCall("Loading", REGION)).thenReturn(Optional.of(table));
+            when(s3.getBucketOwnerAccountId(anyString())).thenReturn(ACCOUNT);
+            List<S3Object> objects = new ArrayList<>();
+            for (String pk : List.of("a", "b")) {
+                String body = "{\"Item\":{\"pk\":{\"S\":\"" + pk + "\"}}}\n";
+                S3Object object = new S3Object();
+                object.setKey("part-" + pk + ".json");
+                object.setETag("\"etag-" + pk + "\"");
+                object.setSize(body.length());
+                objects.add(object);
+                when(s3.openObject("in", object.getKey(), null)).thenAnswer(call -> new S3Service.ObjectRead(object,
+                        new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))));
+            }
+            when(s3.listObjects("in", "", null, Integer.MAX_VALUE)).thenReturn(List.copyOf(objects));
+            DynamoDbBulkCallerAccess callerAccess = mock(DynamoDbBulkCallerAccess.class);
+            when(callerAccess.currentCaller()).thenReturn(new DynamoDbBulkCallerAccess.Caller(
+                    (action, resource) -> Optional.empty(), IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED,
+                    (context, key) -> null, recheck));
+            service = new DynamoDbBulkOperationService(tables, s3, callerAccess, new RegionResolver(REGION, ACCOUNT),
+                    MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);
+            service.useWorkers(held::add);
+        }
+
+        void runWorkers() {
+            List<Runnable> waiting = List.copyOf(held);
+            held.clear();
+            waiting.forEach(Runnable::run);
+        }
     }
 
     private static List<String> arns(List<BulkOperationDescription> operations) {

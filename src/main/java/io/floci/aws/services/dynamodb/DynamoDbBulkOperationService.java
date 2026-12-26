@@ -228,8 +228,8 @@ public class DynamoDbBulkOperationService implements Resettable {
             BulkOperation worker = objectMapper.convertValue(operation, BulkOperation.class);
             // Taken on the request's thread, which knows its caller; no worker outlives the emulator, so the caller is
             // held in the job alone and never stored.
-            Job job = new Job(worker, region, accountId, table.getTableId(), recordValidator, startedIn,
-                    callerAccess.currentCaller());
+            Job job = new Job(worker, region, accountId, table.getTableId(), table.getTableArn(), recordValidator,
+                    startedIn, callerAccess.currentCaller());
             workers.execute(() -> RequestScopes.runAs(accountId, () -> resetFence.run(() -> run(job))));
             return desc;
         }
@@ -572,7 +572,7 @@ public class DynamoDbBulkOperationService implements Resettable {
      * One operation's run: the worker's copy of it, what its records are checked and written against, and the caller
      * it reads and writes Amazon S3 as.
      */
-    private record Job(BulkOperation operation, String region, String accountId, String tableId,
+    private record Job(BulkOperation operation, String region, String accountId, String tableId, String tableArn,
                        Consumer<JsonNode> recordValidator, int startedIn, DynamoDbBulkCallerAccess.Caller caller) {
         String tableName() {
             return operation.getTableName();
@@ -665,9 +665,22 @@ public class DynamoDbBulkOperationService implements Resettable {
             if (stale(job)) {
                 return;
             }
+            boolean cancelled = cancelRequested.contains(desc.getBulkOperationArn());
+            Optional<AwsException> lost = cancelled ? Optional.empty() : lostPermission(job);
+            if (lost.isPresent()) {
+                // Decided under the lock cancel takes, so a cancel accepted while the caller was checked again ends
+                // the operation CANCELLED, as one accepted while the reports are written does.
+                synchronized (lock) {
+                    cancelled = cancelRequested.contains(desc.getBulkOperationArn());
+                    if (!cancelled) {
+                        fail(desc, lost.get().getErrorCode(), lost.get().getMessage());
+                        return;
+                    }
+                }
+            }
             String sourceArn = AwsArnUtils.Arn.global(partition, "s3", "", bucket + "/" + object.getKey()).toString();
             ObjectNode manifestLine = objectMapper.createObjectNode().put("inputSourceArn", sourceArn);
-            ObjectResult result = cancelRequested.contains(desc.getBulkOperationArn())
+            ObjectResult result = cancelled
                     ? new ObjectResult("NOT_PROCESSED", 0, 0, object.getETag())
                     : readObject(job, bucket, object, sourceArn, outputTypes, report);
             manifestLine.put("fileProcessingStatus", result.status());
@@ -679,6 +692,21 @@ public class DynamoDbBulkOperationService implements Resettable {
             report.manifest.add(manifestLine.toString());
             desc.setProcessedInputBytes(desc.getProcessedInputBytes() + result.bytes());
             persist(job);
+        }
+    }
+
+    /**
+     * What the caller has lost of what DynamoDB checks again before each input object is read, with the code the table
+     * gives it, which fails the operation, the items already written staying in the table; nothing while it holds all.
+     */
+    private Optional<AwsException> lostPermission(Job job) {
+        try {
+            job.caller().requireStillAllowed(job.tableArn());
+            return Optional.empty();
+        } catch (AwsException e) {
+            LOG.infov("Bulk operation {0}: its caller no longer holds what it started with: {1}",
+                    job.operation().getDescription().getBulkOperationArn(), e.getMessage());
+            return Optional.of(e);
         }
     }
 

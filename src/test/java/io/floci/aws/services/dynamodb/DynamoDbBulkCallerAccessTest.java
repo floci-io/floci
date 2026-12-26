@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -27,6 +28,7 @@ class DynamoDbBulkCallerAccessTest {
 
     private static final String BUCKET = "arn:aws:s3:::input";
     private static final String OBJECT = "arn:aws:s3:::input/in/part-1.json";
+    private static final String TABLE = "arn:aws:dynamodb:us-east-1:111122223333:table/MyTable";
     private static final S3Service.NamedKmsKey KEY = new S3Service.NamedKmsKey("alias/data", "111122223333",
             "us-east-1", "input", "in/part-1.json", false, Map.of());
     private static final JsonNode KEY_REQUEST = JsonNodeFactory.instance.objectNode().put("KeyId", "alias/data");
@@ -79,7 +81,8 @@ class DynamoDbBulkCallerAccessTest {
         DynamoDbBulkCallerAccess.Caller refusing = new DynamoDbBulkCallerAccess.Caller((action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.of("User: arn:aws:iam::000000000000:user/u is not authorized to perform: " + action);
-        }, IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null);
+        }, IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
+                IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> refusing.requireAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT));
@@ -98,7 +101,7 @@ class DynamoDbBulkCallerAccessTest {
             asked.add(action + " on " + resource);
             return Optional.empty();
         }, (use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
-                (context, key) -> KEY_REQUEST);
+                (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> refusing.requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT, looking(KEY)));
@@ -106,6 +109,42 @@ class DynamoDbBulkCallerAccessTest {
         assertEquals("AccessDenied", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
         assertEquals("not authorized to perform: kms:GenerateDataKey", refused.getMessage());
+    }
+
+    /**
+     * "DynamoDB checks the caller's permissions again while the operation runs": dynamodb:BulkPutItems on the table,
+     * then the requests on what the table holds, its customer managed key's kms:Decrypt.
+     */
+    @Test
+    void aCallerStillAllowedIsAskedBulkPutItemsOnTheTableAndTheTablesKeyAgain() {
+        rechecked(Optional.empty(), Optional.empty()).requireStillAllowed(TABLE);
+
+        assertEquals(List.of("again dynamodb:BulkPutItems on " + TABLE, "again kms:Decrypt on what " + TABLE
+                + " holds"), asked);
+    }
+
+    @Test
+    void aLostBulkPutItemsFailsWithDynamoDbAccessDeniedBeforeTheKeyIsAsked() {
+        AwsException lost = assertThrows(AwsException.class, () -> rechecked(Optional.of("no BulkPutItems"),
+                Optional.empty()).requireStillAllowed(TABLE));
+
+        assertEquals("DynamoDBAccessDeniedException", lost.getErrorCode());
+        assertEquals("no BulkPutItems", lost.getMessage());
+        assertEquals(List.of("again dynamodb:BulkPutItems on " + TABLE), asked);
+    }
+
+    @Test
+    void aLostKeyFailsWithKmsAccessDenied() {
+        AwsException lost = assertThrows(AwsException.class, () -> rechecked(Optional.empty(),
+                Optional.of("no kms:Decrypt")).requireStillAllowed(TABLE));
+
+        assertEquals("KmsAccessDeniedException", lost.getErrorCode());
+        assertEquals("no kms:Decrypt", lost.getMessage());
+    }
+
+    @Test
+    void anUncheckedCallerIsStillAllowed() {
+        DynamoDbBulkCallerAccess.Caller.UNCHECKED.requireStillAllowed(TABLE);
     }
 
     /** With nothing to decide, as with IAM enforcement off, no key is looked up for a read or a write. */
@@ -127,7 +166,30 @@ class DynamoDbBulkCallerAccessTest {
         }, (use, name, account, region, request) -> {
             asked.add(use.action() + " on " + name + " in " + account + " " + region + " sending " + request);
             return Optional.empty();
-        }, (context, key) -> KEY_REQUEST);
+        }, (context, key) -> KEY_REQUEST, rechecking(Optional.empty(), Optional.empty()));
+    }
+
+    /** A re-check recording what it is asked, answering {@code action} for an action and {@code held} for the rest. */
+    private IamEnforcementFilter.OperationRecheck rechecking(Optional<String> action, Optional<String> held) {
+        return new IamEnforcementFilter.OperationRecheck() {
+            @Override
+            public Optional<String> action(String checked, String resource) {
+                asked.add("again " + checked + " on " + resource);
+                return action;
+            }
+
+            @Override
+            public Optional<String> held(IamAuthorizedActions.HeldUse use, String resource) {
+                asked.add("again " + use.use().action() + " on what " + resource + " holds");
+                return held;
+            }
+        };
+    }
+
+    private DynamoDbBulkCallerAccess.Caller rechecked(Optional<String> action, Optional<String> held) {
+        return new DynamoDbBulkCallerAccess.Caller((checked, resource) -> Optional.empty(),
+                IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
+                rechecking(action, held));
     }
 
     /** {@code key}, counting each time it is looked up. */

@@ -2068,6 +2068,13 @@ def load_dynamodb_bulk_access(source: Path = DYNAMODB_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))["bulkAccess"]
 
 
+def load_dynamodb_bulk_failure_codes(source: Path = DYNAMODB_PERMISSIONS) -> dict:
+    """The vendored DynamoDB developer guide's table of the codes a failed bulk put items operation reports, each row's
+    codes, cause and what to do (`bulkFailureCodes`). The file is required: without it a permission the operation
+    checks again would fail it with no code of its own."""
+    return json.loads(source.read_text(encoding="utf-8"))["bulkFailureCodes"]
+
+
 def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> dict:
     """The vendored DynamoDB developer guide's sentence on selecting a key, its key policies, the encryption context,
     the requests and AWS CloudTrail events of what DynamoDB sends AWS KMS, and the AWS CLI examples naming a key. The
@@ -2553,14 +2560,7 @@ def caller_run_requests(documents: list[dict], source: dict, models=None) -> dic
                   for example in section.get("examples") or [] for statement in example["statements"]
                   if "sid" in statement}
     by_namespace = {reference.get("Name"): reference for reference in documents}
-    # The services the page can mean are those whose actions it names, in its sentences, its lists or its policies.
-    named = {code.split(":", 1)[0] for section in sections for block in section["blocks"]
-             for each in [*(block.get("sentences") or []), *(block.get("lead") or []),
-                          *(sentence for step in block.get("steps") or [] for sentence in step)]
-             for code in each["code"] if ACTION_CODE_RE.match(code)}
-    named |= {action.split(":", 1)[0] for section in sections for example in section.get("examples") or []
-              for statement in example["statements"] for action in statement["actions"]}
-    candidates = sorted(named)
+    candidates = _page_namespaces(sections)
     found = {}
     for section in sections:
         sentences = [each["text"] for block in section["blocks"] for each in block.get("sentences") or []]
@@ -2614,6 +2614,158 @@ def caller_run_requests(documents: list[dict], source: dict, models=None) -> dic
                 raise ValueError(f"the bulk put items page lists the requests on {member} of {operation} twice")
             requests[member] = [{"action": action, "arnFormats": formats[action]} for action in actions]
     return found
+
+
+RECHECK_RE = re.compile(r"^(?P<service>.+?) checks the caller's permissions again while the operation runs\.$")
+RECHECK_LOSS_RE = re.compile(r"^If the caller loses .+, the operation ends FAILED with .+\.$")
+
+
+def caller_run_checks(documents: list[dict], source: dict, held: dict, failures: dict, models=None) -> dict:
+    """The permissions an operation's service checks again, while the operation runs, of the caller that started it,
+    and the code the operation fails with when one is lost, by the service's namespace and the operation, from the
+    DynamoDB developer guide's bulk put items page (`source`, `load_dynamodb_bulk_access`): "DynamoDB checks the
+    caller's permissions again while the operation runs.", then, in its paragraph, "If the caller loses
+    dynamodb:BulkPutItems on the table, or AWS KMS access to the table's customer managed key, the operation ends FAILED
+    with DynamoDBAccessDeniedException or KmsAccessDeniedException." The operation is the one operation of botocore's
+    model of the service the first sentence names that its section names as code ("the IAM principal that calls
+    StartBulkPutItems"). The second names each service it checks again, by an action (`dynamodb:BulkPutItems`) or by
+    botocore's name of the service as a word ("AWS KMS"), among the services whose actions the page names, and as code
+    the failure codes the page on running the operation lists (`failures`, `load_dynamodb_bulk_failure_codes`). Each
+    code is the one service's that the code's row of that table names, by the action as code or by the name as a
+    word: "DynamoDBAccessDeniedException | The caller no longer has permission to write to the table | Restore
+    dynamodb:BulkPutItems on the table", "KmsAccessDeniedException, ... | DynamoDB could not use an AWS KMS key for the
+    table or the Amazon S3 objects during the operation"; never by its place in the sentence or its name. A service
+    named by an action is that action again, with the ARN formats of the resources the reference puts it on; one named
+    in words is the operation's requests to it on what the resource it acts on holds (`held`, the generated
+    `heldForwarded`: DynamoDB's kms:Decrypt on the table's customer managed key), which must hold some. `models` reads
+    botocore's model of a service by its name, `_botocore_model` unless given. Nothing where the source says no such
+    thing, or of a service the reference does not hold; a sentence giving no second one, an operation not named once,
+    a code the table lists in more than one row, a code whose row names no service checked again or two, a service
+    checked with two codes or none, or a service the held requests give nothing of fails the generation: the sources
+    no longer say one thing."""
+    models = models or _botocore_model
+    sections = source.get("sections") or []
+    by_namespace = {reference.get("Name"): reference for reference in documents}
+    candidates = _page_namespaces(sections)
+    found = {}
+    for section in sections:
+        for block in section["blocks"]:
+            sentences = block.get("sentences") or []
+            for index, sentence in enumerate(sentences):
+                match = RECHECK_RE.match(sentence["text"])
+                if not match:
+                    continue
+                loss = sentences[index + 1] if index + 1 < len(sentences) else None
+                if loss is None or not RECHECK_LOSS_RE.match(loss["text"]):
+                    raise ValueError(f"the bulk put items page says its service checks the caller again in "
+                                     f"{section['heading']!r}, but not what the operation fails with")
+                owner, model = _named_service(models, match.group("service"), candidates)
+                operations = list(dict.fromkeys(code for each in _section_said(section) for code in each["code"]
+                                                if code in (model.get("operations") or {})))
+                if len(operations) != 1:
+                    raise ValueError(f"the bulk put items page names {operations} of {owner}'s operations in "
+                                     f"{section['heading']!r}, where its service checks the caller again, not one")
+                operation = operations[0]
+                checks = _run_checks(loss, candidates, models, failures.get("rows") or [])
+                if not _reference_holds(by_namespace, owner, checks):
+                    continue
+                for check in checks:
+                    if "held" in check:
+                        if not any(use["action"].split(":", 1)[0] == check["held"]
+                                   for use in (held.get(owner) or {}).get(operation) or []):
+                            raise ValueError(f"the bulk put items page checks {check['held']} access again, which "
+                                             f"{operation}'s requests on what its resource holds give nothing of")
+                        continue
+                    formats = _action_arn_formats(by_namespace[check["service"]])
+                    if not formats.get(check["action"]):
+                        raise ValueError(f"the bulk put items page checks {check['action']} again, which the "
+                                         f"reference puts on no resource")
+                    check["arnFormats"] = formats[check["action"]]
+                if operation in found.get(owner, {}):
+                    raise ValueError(f"the bulk put items page checks the caller of {operation} again twice")
+                found.setdefault(owner, {})[operation] = [
+                    {key: check[key] for key in ("action", "arnFormats", "held", "failureCode") if key in check}
+                    for check in checks]
+    return found
+
+
+def _run_checks(loss: dict, candidates: list[str], models, rows: list[dict]) -> list[dict]:
+    """What the sentence `loss` checks again of an operation's caller (`caller_run_checks`), in the order of its
+    failure codes, those `rows` of the table of failure codes list: each the `service` its row names, with its
+    `action` or, named in words, the namespace whose requests are `held`, and its `failureCode`."""
+    actions = [code for code in loss["code"] if ACTION_CODE_RE.match(code)]
+    failures = [code for code in loss["code"] if any(code in row["codes"] for row in rows)]
+    named = {}
+    for action in actions:
+        if action.split(":", 1)[0] in named:
+            raise ValueError(f"the bulk put items page checks {actions} again, two of one service")
+        named[action.split(":", 1)[0]] = action
+    for namespace in candidates:
+        names = _model_names(models, namespace)
+        if namespace not in named and any(re.search(rf"\b{re.escape(name)}\b", loss["text"]) for name in names):
+            named[namespace] = None
+    checks = []
+    for code in failures:
+        listing = [row for row in rows if code in row["codes"]]
+        if len(listing) != 1:
+            raise ValueError(f"the bulk put items running page lists {code} in {len(listing)} rows of its failure "
+                             f"codes, not one")
+        said = [listing[0]["cause"], listing[0]["remedy"]]
+        services = [namespace for namespace in named
+                    if (named[namespace] in {set_as for each in said for set_as in each["code"]}
+                        if named[namespace] is not None
+                        else any(re.search(rf"\b{re.escape(name)}\b", each["text"])
+                                 for name in _model_names(models, namespace) for each in said))]
+        if len(services) != 1:
+            raise ValueError(f"the bulk put items page fails a lost permission with {code}, whose row of the running "
+                             f"page's failure codes names {services} of the services it checks again, not one")
+        namespace = services[0]
+        if any(check["service"] == namespace for check in checks):
+            raise ValueError(f"the bulk put items page fails a lost permission of {namespace} with two codes")
+        if named[namespace] is not None:
+            checks.append({"service": namespace, "action": named[namespace], "failureCode": code})
+        else:
+            checks.append({"service": namespace, "held": namespace, "failureCode": code})
+    unfailed = sorted(set(named) - {check["service"] for check in checks})
+    if unfailed:
+        raise ValueError(f"the bulk put items page checks {unfailed} again with no code the operation fails with")
+    return checks
+
+
+def _reference_holds(by_namespace: dict, owner: str, checks: list[dict]) -> bool:
+    """Whether the reference holds the service of an operation and each service `checks` names, and each action they
+    check again, as the generated requests on what a resource holds are given only where it holds both services."""
+    if owner not in by_namespace or any(check["service"] not in by_namespace for check in checks):
+        return False
+    return all(check["action"].split(":", 1)[1] in {action.get("Name") for action
+                                                    in by_namespace[check["service"]].get("Actions") or []}
+               for check in checks if "action" in check)
+
+
+def _model_names(models, namespace: str) -> set[str]:
+    """What botocore's model of `namespace` calls its service; nothing for a namespace botocore has no model of."""
+    try:
+        return _service_names(models(namespace))
+    except (OSError, ValueError, KeyError):
+        # A namespace botocore has no model of names no service here.
+        return set()
+
+
+def _page_namespaces(sections: list[dict]) -> list[str]:
+    """The services a vendored page can mean: those whose actions it names, in its sentences, its lists or its
+    policies."""
+    named = {code.split(":", 1)[0] for section in sections for each in _section_said(section)
+             for code in each["code"] if ACTION_CODE_RE.match(code)}
+    named |= {action.split(":", 1)[0] for section in sections for example in section.get("examples") or []
+              for statement in example["statements"] for action in statement["actions"]}
+    return sorted(named)
+
+
+def _section_said(section: dict) -> list[dict]:
+    """Each sentence of a vendored section: its paragraphs', its lists' leads' and their steps'."""
+    return [each for block in section["blocks"]
+            for each in [*(block.get("sentences") or []), *(block.get("lead") or []),
+                         *(sentence for step in block.get("steps") or [] for sentence in step)]]
 
 
 def text_of(sentences: list[dict]) -> str:
@@ -7499,6 +7651,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_field = post_object_tagging_field(post_object_permissions)
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
+    held = dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies())
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -7531,7 +7684,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **aps_forwarded(documents, load_aps_kms_permissions()),
                       **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
                       **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
-        "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies()),
+        "heldForwarded": held,
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -7566,6 +7719,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "onFailureDestinationRoleActions": on_failure_destination_role_actions(
             documents, load_sqs_mapping_permissions()),
         "callerRunRequests": caller_run_requests(documents, load_dynamodb_bulk_access()),
+        "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
+                                             load_dynamodb_bulk_failure_codes()),
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
@@ -8131,6 +8286,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("callerRunRequests is not a map from each namespace to its operations, each to the members of "
                         "its request, each to the actions of one other namespace the caller needs, each once with its "
                         "ARN formats")
+    if not _caller_run_checks_hold(document.get("callerRunChecks")):
+        problems.append("callerRunChecks is not a map from each namespace to its operations, each to what its caller "
+                        "is checked for again while it runs, each an action of its own with its ARN formats or the "
+                        "requests to another namespace on what its resource holds, each failing with its own code")
     if not _regional_service_principals_hold(document.get("regionalServicePrincipals")):
         problems.append("regionalServicePrincipals is not a sorted map from each service to a sorted map from each "
                         "Region to the principal naming it")
@@ -8312,6 +8471,30 @@ def _caller_run_requests_hold(requests: object) -> bool:
                 for member, entries in members.items())
             for operation, members in operations.items())
         for namespace, operations in requests.items())
+
+
+def _caller_run_checks_hold(checks: object) -> bool:
+    """Whether the section gives each namespace's operations, each what its service checks again of the caller while
+    it runs: an action of its own with the ARN formats of the resources it is on, or another namespace whose requests
+    on what its resource holds are, each with a failure code of its own."""
+    def check_holds(namespace: str, check: object) -> bool:
+        if not isinstance(check, dict) or not re.match(r"^[A-Z][A-Za-z0-9]+$", str(check.get("failureCode", ""))):
+            return False
+        if set(check) == {"action", "arnFormats", "failureCode"}:
+            formats = check["arnFormats"]
+            return (ACTION_CODE_RE.match(str(check["action"])) is not None
+                    and str(check["action"]).split(":", 1)[0] == namespace and isinstance(formats, list)
+                    and bool(formats) and all(isinstance(each, str) and each.startswith("arn:") for each in formats))
+        return (set(check) == {"held", "failureCode"} and isinstance(check["held"], str)
+                and re.match(r"^[a-z0-9-]+$", check["held"]) is not None and check["held"] != namespace)
+
+    return isinstance(checks, dict) and all(
+        isinstance(operations, dict) and operations and all(
+            isinstance(operation, str) and re.match(r"^[A-Z][A-Za-z0-9]+$", operation)
+            and isinstance(entries, list) and entries and all(check_holds(namespace, entry) for entry in entries)
+            and len({entry["failureCode"] for entry in entries}) == len(entries)
+            for operation, entries in operations.items())
+        for namespace, operations in checks.items())
 
 
 def _regional_service_principals_hold(principals: object) -> bool:
@@ -9171,6 +9354,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {e}", file=sys.stderr)
             return 1
         grants = acl_grants(documents, post_object_permissions)
+        held = dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies())
         sections = {**named,
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
@@ -9194,8 +9378,7 @@ def main(argv: list[str] | None = None) -> int:
                                   **aps_forwarded(documents, aps_permissions),
                                   **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
                                   **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
-                    "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(),
-                                                             led=load_dynamodb_led_policies()),
+                    "heldForwarded": held,
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
@@ -9232,6 +9415,8 @@ def main(argv: list[str] | None = None) -> int:
                     "onFailureDestinationRoleActions": on_failure_destination_role_actions(
                         documents, sqs_mapping_permissions),
                     "callerRunRequests": caller_run_requests(documents, load_dynamodb_bulk_access()),
+                    "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
+                                                         load_dynamodb_bulk_failure_codes()),
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),

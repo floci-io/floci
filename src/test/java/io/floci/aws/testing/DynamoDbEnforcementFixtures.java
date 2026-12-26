@@ -51,6 +51,12 @@ public final class DynamoDbEnforcementFixtures {
                 user.secretAccessKey(), Region.US_EAST_1, baseUri));
     }
 
+    /** Gives {@code user} a further policy, named {@code name}, holding {@code statements}. */
+    public static void addPolicy(URI baseUri, User user, String name, String statements) {
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), user.name(), name,
+                policyOf(statements));
+    }
+
     /** The ARN of {@code table} in {@code region}. */
     public static String tableArn(String region, String table) {
         return "arn:aws:dynamodb:" + region + ":" + ACCOUNT_ID + ":table/" + table;

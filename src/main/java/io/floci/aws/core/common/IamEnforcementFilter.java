@@ -1335,14 +1335,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             resources.forEach(resource -> RequestResources.within(resource, held.of()).ifPresent(holders::add));
             for (RequestResources.Within holder : holders) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
-                StoredResourceArns stored = arnBuilder.storedResourceArns(arn.service());
-                List<String> named = stored == null ? List.of() : stored
-                        .recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of());
-                Optional<String> target = named.stream().findFirst()
-                        .flatMap(value -> service.findInAccount(use.type(), List.of(value), arn.accountId(),
-                                arn.region()))
-                        .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
-                                .isPresent());
+                Optional<String> target = heldTarget(held, service, holder);
                 if (target.isEmpty()) {
                     continue;
                 }
@@ -1358,6 +1351,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return false;
+    }
+
+    /**
+     * The resource {@code held}'s request is made on for {@code holder}: what the action's {@code service} holds under
+     * the value the record of {@code holder} holds in the held member, read in its account and Region, where its own
+     * record holds the manager {@code held} is made on (a customer managed key); empty where the record holds nothing
+     * there, the value names nothing the service holds, or it holds another manager.
+     */
+    private Optional<String> heldTarget(IamAuthorizedActions.HeldUse held, StoredResourceArns service,
+                                        RequestResources.Within holder) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = arnBuilder.storedResourceArns(arn.service());
+        List<String> named = stored == null ? List.of() : stored
+                .recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of());
+        return named.stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                        arn.region()))
+                .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
+                        .isPresent());
     }
 
     /**
@@ -2816,7 +2828,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         DeferredCaller caller = deferredCaller();
         return (action, resource) -> caller.call(() -> serviceRequestRefusal(
                 List.of(new RequestResources.StatementRequest(action, resource)), caller.connection(), Map.of(),
-                caller.callerArn()));
+                caller.callerArn(), true));
     }
 
     /**
@@ -2837,6 +2849,90 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         DeferredCaller caller = deferredCaller();
         return (use, name, account, region, request) -> caller.call(
                 () -> deferredForwardedRefusal(caller, use, name, account, region, request));
+    }
+
+    /**
+     * What the service of the current request's operation checks again of its caller while the operation runs, asked
+     * as {@link #serviceRequestCheck} asks its checks: on any thread, after the request was answered, against the
+     * policies IAM holds when asked, a caller IAM no longer holds refused. Each is the decision the request had at its
+     * start, made again: an action of the operation's on a resource, decided as the caller's own request on the
+     * connection the request arrived on, and a request the operation makes to another service on what a resource
+     * holds, decided as {@link #abortIfHeldUseDenied} decides it (a table's customer managed key). The DynamoDB
+     * developer guide: "DynamoDB checks the caller's permissions again while the operation runs." Unchecked with IAM
+     * enforcement off.
+     */
+    public OperationRecheck operationRecheck() {
+        return enforces() ? new DeferredRecheck(deferredCaller()) : OperationRecheck.UNCHECKED;
+    }
+
+    /** What {@link #operationRecheck} asks again; each empty when allowed, else the refusal's message. */
+    public interface OperationRecheck {
+
+        OperationRecheck UNCHECKED = new OperationRecheck() {
+            @Override
+            public Optional<String> action(String action, String resource) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> held(IamAuthorizedActions.HeldUse held, String resource) {
+                return Optional.empty();
+            }
+        };
+
+        /** The operation's {@code action} on {@code resource}. */
+        Optional<String> action(String action, String resource);
+
+        /** The request {@code held} gives the operation on what {@code resource} holds. */
+        Optional<String> held(IamAuthorizedActions.HeldUse held, String resource);
+    }
+
+    private final class DeferredRecheck implements OperationRecheck {
+
+        private final DeferredCaller caller;
+
+        private DeferredRecheck(DeferredCaller caller) {
+            this.caller = caller;
+        }
+
+        @Override
+        public Optional<String> action(String action, String resource) {
+            return caller.call(() -> serviceRequestRefusal(
+                    List.of(new RequestResources.StatementRequest(action, resource)), caller.connection(), Map.of(),
+                    caller.callerArn(), false));
+        }
+
+        @Override
+        public Optional<String> held(IamAuthorizedActions.HeldUse held, String resource) {
+            return caller.call(() -> deferredHeldRefusal(caller, held, resource));
+        }
+    }
+
+    /**
+     * {@link #abortIfHeldUseDenied} for one resource, returning the refusal: nothing checked where its service holds no
+     * target there, a target it no longer acts on refused in the words the request was, the rest decided as the
+     * caller on the connection its request arrived on, as at the start.
+     */
+    private Optional<String> deferredHeldRefusal(DeferredCaller caller, IamAuthorizedActions.HeldUse held,
+                                                 String resource) {
+        IamAuthorizedActions.Forwarded use = held.use();
+        StoredResourceArns service = forwardedService(use);
+        Optional<RequestResources.Within> holder = RequestResources.within(resource, held.of());
+        Optional<String> target = service == null || holder.isEmpty() ? Optional.empty()
+                : heldTarget(held, service, holder.get());
+        if (target.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!service.usable(target.get())) {
+            LOG.infov("IAM enforcement DENY: action={0} resource={1}, which its service does not act on",
+                    use.action(), loggable(target.get()));
+            return Optional.of(accessDeniedMessage(use.action()));
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.get().arn());
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(use.action(), target.get())),
+                caller.connection(), conditionContextResolver.forwardedConditions(use, target.get(), arn.region(),
+                        caller.partition(), arn.accountId(), held.request(holder.get().variables())),
+                caller.callerArn(), true);
     }
 
     /** A check of a request a service makes to another as a caller taken earlier ({@link #forwardedRequestCheck}). */
@@ -2891,7 +2987,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(use.action(), target.get())),
                 null, conditionContextResolver.forwardedConditions(use, target.get(), region,
-                        caller.partition(), caller.accountId(), request), caller.callerArn());
+                        caller.partition(), caller.accountId(), request), caller.callerArn(), true);
     }
 
     private String requestRegion() {
@@ -2910,18 +3006,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
                                                    RequestConnection connection,
                                                    Map<String, List<String>> requestKeys) {
-        return serviceRequestRefusal(requests, connection, requestKeys, null);
+        return serviceRequestRefusal(requests, connection, requestKeys, null, true);
     }
 
     /**
      * {@link #serviceRequestRefusal(List, RequestConnection, Map)}, refusing a caller IAM no longer holds, or whose
      * access key is no longer active, as {@code unheldCallerArn} where it is given, for a check asked after the request
      * was answered ({@link #serviceRequestCheck}); null lets one act unchecked, as on the request's own thread, where
-     * {@link #filter} has already refused an inactive key.
+     * {@link #filter} has already refused an inactive key. A request not {@code forwarded} is the caller's own, asked
+     * again ({@link #operationRecheck}), and carries none of the keys a call a service makes for its caller holds.
      */
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
                                                    RequestConnection connection,
-                                                   Map<String, List<String>> requestKeys, String unheldCallerArn) {
+                                                   Map<String, List<String>> requestKeys, String unheldCallerArn,
+                                                   boolean forwarded) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
@@ -2955,7 +3053,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (RequestResources.StatementRequest request : requests) {
             Map<String, List<String>> callContext = new HashMap<>(requestKeys);
             caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
-            IamConditionContextResolver.putForwardedCallValues(callContext);
+            if (forwarded) {
+                IamConditionContextResolver.putForwardedCallValues(callContext);
+            }
             Map<String, List<String>> context = conditionContextResolver.withResourceContext(callContext,
                     request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
@@ -2964,9 +3064,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             String user = callerArn(caller.arns().orElse(null), accountId, akid);
-            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, which its service makes as "
-                    + "the caller", loggable(akid), loggable(user), loggable(request.action()),
-                    loggable(request.resource()));
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, which its service {4} the "
+                    + "caller", loggable(akid), loggable(user), loggable(request.action()),
+                    loggable(request.resource()), forwarded ? "makes as" : "checks again for");
             String reason = AccessDeniedMessages.reason(decided.explained().refusal(), caller.context(),
                     iamService.heldPolicies(akid).orElse(null), request.action());
             return Optional.of(AccessDeniedMessages.notAuthorized(user, request.action(), request.resource(), reason));

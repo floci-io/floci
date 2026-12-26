@@ -82,6 +82,20 @@ BULK = ('<html><body>' + CROSS_ACCOUNT + KMS + '<h2 id="BulkPutItems.Considerati
         + IAM_EXAMPLES + '</body></html>')
 
 
+REQUESTING = ('<html><body><p>Raising <code class="code">MaxWriteRequestUnits</code> reduces the chance of a '
+              'timeout.</p> <p>The following table lists the failure codes that a <code class="code">FAILED</code> '
+              'operation can report.</p> <div class="table-container"><div class="table-contents"><table '
+              'id="d0e1"><thead> <tr> <th>Failure code</th> <th>Cause</th> <th>What to do</th> </tr> </thead> <tr> '
+              '<td tabindex="-1"><p><code class="code">KmsAccessDeniedException</code>, <code '
+              'class="code">KmsDisabledException</code></p></td> <td tabindex="-1"><p>DynamoDB could not use an AWS '
+              'KMS key for the table or the Amazon S3 objects during the operation</p></td> <td '
+              'tabindex="-1"><p>Check the key state and the caller\'s key permissions</p></td> </tr> <tr> <td '
+              'tabindex="-1"><p><code class="code">DynamoDBAccessDeniedException</code></p></td> <td '
+              'tabindex="-1"><p>The caller no longer has permission to write to the table</p></td> <td '
+              'tabindex="-1"><p>Restore <code class="code">dynamodb:BulkPutItems</code> on the table, then resubmit '
+              'the remainder</p></td> </tr> </table></div></div></body></html>')
+
+
 def example(number: int, lead: str, policy: str, note: str = "") -> str:
     return (f'<h2 id="access-policy-example{number}">Example {number}: {lead}</h2> <p>The following IAM policy allows '
             f'the <code class="code">{lead}</code> action:</p> <pre class="programlisting"><code class="json ">'
@@ -335,6 +349,34 @@ def test_the_vendored_file_gives_the_decrypt_an_update_of_contributor_insights_n
         "dynamodb:UpdateContributorInsights", "kms:Decrypt"}
 
 
+def test_the_running_page_gives_each_failure_code_with_its_cause_and_what_to_do():
+    assert f.read_failure_codes(REQUESTING) == {
+        "page": f.REQUESTING_PAGE, "lead": "The following table lists the failure codes that a FAILED operation can "
+                                           "report.",
+        "rows": [{"codes": ["KmsAccessDeniedException", "KmsDisabledException"],
+                  "cause": {"text": "DynamoDB could not use an AWS KMS key for the table or the Amazon S3 objects "
+                                    "during the operation", "code": []},
+                  "remedy": {"text": "Check the key state and the caller's key permissions", "code": []}},
+                 {"codes": ["DynamoDBAccessDeniedException"],
+                  "cause": {"text": "The caller no longer has permission to write to the table", "code": []},
+                  "remedy": {"text": "Restore dynamodb:BulkPutItems on the table, then resubmit the remainder",
+                             "code": ["dynamodb:BulkPutItems"]}}]}
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (REQUESTING.replace("<th>Cause</th>", "<th>Reason</th>"), "the codes, a cause and what to do"),
+    (REQUESTING.replace('<code class="code">DynamoDBAccessDeniedException</code>', "DynamoDBAccessDeniedException"),
+     "the codes, a cause and what to do"),
+    (REQUESTING.replace('<code class="code">KmsDisabledException</code>',
+                        '<code class="code">KmsDisabledException</code> (rare)'), "the codes, a cause and what to do"),
+    (REQUESTING.replace("<table", "<p>A table follows.</p><table"), "no table after"),
+    (REQUESTING.replace("lists the failure codes", "lists the codes"), "no table after"),
+])
+def test_a_running_page_whose_table_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_failure_codes(page)
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -345,19 +387,21 @@ def test_a_page_whose_layout_changed_is_refused():
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS)
+    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING)
     vendored = f.build(*pages)
     assert not f.stale(vendored, *pages)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS,
                    BULK.replace("s3:GetObject</code> on", "s3:GetObjectVersion</code> on"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
-                   CONTRIBUTOR_INSIGHTS)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING)
     assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"))
+                   CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"), REQUESTING)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS,
+                   REQUESTING.replace("dynamodb:BulkPutItems</code> on", "dynamodb:PutItem</code> on"))

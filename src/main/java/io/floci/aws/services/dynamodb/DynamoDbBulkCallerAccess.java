@@ -22,7 +22,9 @@ import java.util.function.Supplier;
  * fails with S3AccessDenied". Each such request is S3's own, so the requests S3 makes to AWS KMS as its caller for it
  * are the caller's to make too ({@link IamAuthorizedActions#forwarded}): a read of an object under a KMS key needs
  * {@code kms:Decrypt} on the key, a write under one {@code kms:GenerateDataKey}, as the page's {@code AllowKMSAccess}
- * statement grants "If you use AWS KMS encryption on the Amazon S3 objects".
+ * statement grants "If you use AWS KMS encryption on the Amazon S3 objects". The page also says "DynamoDB checks the
+ * caller's permissions again while the operation runs", which the generated table gives StartBulkPutItems
+ * ({@link IamAuthorizedActions#callerRunChecks}) with the code a lost one fails the operation with.
  */
 @ApplicationScoped
 public class DynamoDbBulkCallerAccess {
@@ -44,26 +46,55 @@ public class DynamoDbBulkCallerAccess {
     /**
      * The caller of the current request, as an operation it starts reads and writes as it: decided on the worker's
      * thread after the request was answered, against the policies IAM holds when asked
-     * ({@link IamEnforcementFilter#serviceRequestCheck}, {@link IamEnforcementFilter#forwardedRequestCheck}).
-     * Unchecked with IAM enforcement off.
+     * ({@link IamEnforcementFilter#serviceRequestCheck}, {@link IamEnforcementFilter#forwardedRequestCheck}), and
+     * checked again for what it started ({@link IamEnforcementFilter#operationRecheck}). Unchecked with IAM enforcement
+     * off.
      */
     Caller currentCaller() {
         return iamEnforcement.enforces()
                 ? new Caller(iamEnforcement.serviceRequestCheck(), iamEnforcement.forwardedRequestCheck(),
-                        s3Service::forwardedKmsRequest)
+                        s3Service::forwardedKmsRequest, iamEnforcement.operationRecheck())
                 : Caller.UNCHECKED;
     }
 
     /**
      * A caller an operation reads and writes Amazon S3 as: {@code check} deciding each request it makes, and
-     * {@code forwarded} each S3 makes to AWS KMS for one, with the body {@code keyRequest} writes for a key.
+     * {@code forwarded} each S3 makes to AWS KMS for one, with the body {@code keyRequest} writes for a key;
+     * {@code recheck} asking again what the operation's start decided.
      */
     record Caller(BiFunction<String, String, Optional<String>> check,
                   IamEnforcementFilter.ForwardedRequestCheck forwarded,
-                  BiFunction<IamAuthorizedActions.ForwardedContext, S3Service.NamedKmsKey, JsonNode> keyRequest) {
+                  BiFunction<IamAuthorizedActions.ForwardedContext, S3Service.NamedKmsKey, JsonNode> keyRequest,
+                  IamEnforcementFilter.OperationRecheck recheck) {
 
         static final Caller UNCHECKED = new Caller((action, resource) -> Optional.empty(),
-                IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null);
+                IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
+                IamEnforcementFilter.OperationRecheck.UNCHECKED);
+
+        /**
+         * Throws, with the code the table gives it as its error code and the refusal as its message, for the first of
+         * what the service checks again of the caller while the operation runs that it no longer allows, in the
+         * table's order: each action on {@code table}, the table the operation writes to, and the requests the
+         * operation makes to another service on what the table holds (its customer managed key's).
+         */
+        void requireStillAllowed(String table) {
+            for (IamAuthorizedActions.RunCheck check : IamAuthorizedActions.callerRunChecks(NAMESPACE, OPERATION)) {
+                if (check.describes(table)) {
+                    lost(check, recheck.action(check.action(), table));
+                }
+                for (IamAuthorizedActions.HeldUse held : IamAuthorizedActions.heldUses(NAMESPACE + ":" + OPERATION)) {
+                    if (check.asksAgain(held)) {
+                        lost(check, recheck.held(held, table));
+                    }
+                }
+            }
+        }
+
+        private static void lost(IamAuthorizedActions.RunCheck check, Optional<String> refusal) {
+            if (refusal.isPresent()) {
+                throw new AwsException(check.failureCode(), refusal.get(), 403);
+            }
+        }
 
         /**
          * Throws S3's {@code AccessDenied}, the refusal its message, for the first request made on {@code arn} for what

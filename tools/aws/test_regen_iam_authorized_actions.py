@@ -2477,6 +2477,191 @@ def test_well_formed_caller_run_requests_validate():
 
 
 # --------------------------------------------------------------------------- #
+# caller_run_checks: what an operation's service checks again of its caller while it runs
+# --------------------------------------------------------------------------- #
+TABLE_FORMAT = "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"
+CHECKED_SERVICES = [with_resource(service("dynamodb", {}, ["BulkPutItems"]), "BulkPutItems", "table", TABLE_FORMAT),
+                    service("kms", {}, ["Decrypt"])]
+RECHECK = "DynamoDB checks the caller's permissions again while the operation runs."
+LOSS = said("If the caller loses dynamodb:BulkPutItems on the table, or AWS KMS access to the table's customer managed "
+            "key, the operation ends FAILED with DynamoDBAccessDeniedException or KmsAccessDeniedException.",
+            "dynamodb:BulkPutItems", "FAILED", "DynamoDBAccessDeniedException", "KmsAccessDeniedException")
+CALLING = said("In addition to the DynamoDB actions, the IAM principal that calls StartBulkPutItems needs the Amazon "
+               "S3 permissions in the example policy.", "StartBulkPutItems")
+KMS_STATEMENT = {"sid": "AllowKMSAccess", "effect": "Allow", "actions": ["kms:Decrypt", "kms:GenerateDataKey"],
+                 "resources": ["arn:aws:kms:us-east-1:111122223333:key/key-id"]}
+STARTED_HELD_USES = {"dynamodb": {"StartBulkPutItems": [{"action": "kms:Decrypt", "type": "key", "of": "table",
+                                                    "held": "SSEDescription.KMSMasterKeyArn"}]}}
+RUN_CHECKS = [{"action": "dynamodb:BulkPutItems", "arnFormats": [TABLE_FORMAT],
+               "failureCode": "DynamoDBAccessDeniedException"},
+              {"held": "kms", "failureCode": "KmsAccessDeniedException"}]
+
+
+def failure_row(codes: list[str], cause: dict, remedy: dict) -> dict:
+    """A row of the running page's table of failure codes, as the fetcher vendors it."""
+    return {"codes": codes, "cause": cause, "remedy": remedy}
+
+
+KMS_ROW = failure_row(["KmsAccessDeniedException", "KmsDisabledException"],
+                      said("DynamoDB could not use an AWS KMS key for the table or the Amazon S3 objects during the "
+                           "operation"), said("Check the key state and the caller's key permissions"))
+TABLE_ROW = failure_row(["DynamoDBAccessDeniedException"],
+                        said("The caller no longer has permission to write to the table"),
+                        said("Restore dynamodb:BulkPutItems on the table, then resubmit the remainder",
+                             "dynamodb:BulkPutItems"))
+TIMEOUT_ROW = failure_row(["Timeout"], said("The operation exceeded the maximum processing time"),
+                          said("Resubmit the remainder from the completion manifest"))
+
+
+def failure_codes(*rows: dict) -> dict:
+    """The running page's table of failure codes, as the fetcher vendors it, with `rows`."""
+    return {"page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html",
+            "lead": "The following table lists the failure codes that a FAILED operation can report.",
+            "rows": list(rows)}
+
+
+FAILURE_CODES = failure_codes(TIMEOUT_ROW, KMS_ROW, TABLE_ROW)
+
+
+def rechecking(*blocks: dict, statements: tuple = (BULK_PUT_STATEMENT, KMS_STATEMENT)) -> dict:
+    """The bulk put items page's IAM permissions section, as the fetcher vendors it, with `blocks` after its first."""
+    return {"page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+            "sections": [{"heading": "IAM permissions",
+                          "blocks": [{"sentences": [said("Bulk put items requires the following IAM actions.")]},
+                                     *blocks],
+                          "examples": [{"lead": [said("The following IAM policy grants the minimum permissions.")],
+                                        "statements": list(statements)}]}]}
+
+
+def paragraph(*sentences: dict) -> dict:
+    return {"sentences": list(sentences)}
+
+
+def loss_with(*code: str) -> dict:
+    """The sentence on what the operation fails with, setting `code` as code."""
+    return said(LOSS["text"], *code)
+
+
+RECHECKED = rechecking(paragraph(CALLING), paragraph(said(RECHECK), LOSS))
+
+
+def test_an_operation_its_service_checks_again_fails_each_lost_permission_with_its_services_code():
+    assert r.caller_run_checks(CHECKED_SERVICES, RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {
+        "dynamodb": {"StartBulkPutItems": RUN_CHECKS}}
+
+
+def test_each_code_is_paired_with_the_check_its_row_names_not_its_place():
+    swapped = said(LOSS["text"].replace("DynamoDBAccessDeniedException or KmsAccessDeniedException",
+                                        "KmsAccessDeniedException or DynamoDBAccessDeniedException"),
+                   "dynamodb:BulkPutItems", "FAILED", "KmsAccessDeniedException", "DynamoDBAccessDeniedException")
+    source = rechecking(paragraph(CALLING), paragraph(said(RECHECK), swapped))
+    assert r.caller_run_checks(CHECKED_SERVICES, source, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {
+        "dynamodb": {"StartBulkPutItems": [RUN_CHECKS[1], RUN_CHECKS[0]]}}
+
+
+def test_each_code_is_paired_with_the_check_its_row_names_not_its_name():
+    crossed = failure_codes(failure_row(["KmsAccessDeniedException"], TABLE_ROW["cause"], TABLE_ROW["remedy"]),
+                            failure_row(["DynamoDBAccessDeniedException"], KMS_ROW["cause"], KMS_ROW["remedy"]))
+    assert r.caller_run_checks(CHECKED_SERVICES, RECHECKED, STARTED_HELD_USES, crossed, caller_models) == {
+        "dynamodb": {"StartBulkPutItems": [{"held": "kms", "failureCode": "DynamoDBAccessDeniedException"},
+                                           {**RUN_CHECKS[0], "failureCode": "KmsAccessDeniedException"}]}}
+
+
+def test_a_page_not_saying_its_service_checks_the_caller_again_gives_no_checks():
+    source = rechecking(paragraph(CALLING), paragraph(said("Keep the caller's permissions in place.")))
+    assert r.caller_run_checks(CHECKED_SERVICES, source, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {}
+
+
+def test_an_operations_service_the_reference_does_not_hold_is_left_out():
+    assert r.caller_run_checks(CHECKED_SERVICES[1:], RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {}
+
+
+@pytest.mark.parametrize(("source", "held", "failures", "message"), [
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK))), STARTED_HELD_USES, FAILURE_CODES,
+     "but not what the operation fails with"),
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK), said("Items already written stay in the table."))),
+     STARTED_HELD_USES, FAILURE_CODES, "but not what the operation fails with"),
+    (rechecking(paragraph(said(RECHECK), LOSS)), STARTED_HELD_USES, FAILURE_CODES,
+     r"names \[\] of dynamodb's operations"),
+    (rechecking(paragraph(CALLING, said("Or ExportTableToPointInTime.", "ExportTableToPointInTime")),
+                paragraph(said(RECHECK), LOSS)), STARTED_HELD_USES, FAILURE_CODES,
+     r"names \['StartBulkPutItems', 'ExportTableToPointInTime'\] of dynamodb's operations"),
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK), loss_with(*LOSS["code"][:3]))), STARTED_HELD_USES,
+     FAILURE_CODES, r"checks \['kms'\] again with no code"),
+    (RECHECKED, STARTED_HELD_USES, failure_codes(TIMEOUT_ROW), r"checks \['dynamodb', 'kms'\] again with no code"),
+    (RECHECKED, STARTED_HELD_USES, failure_codes(TIMEOUT_ROW, KMS_ROW, TABLE_ROW,
+                                                 failure_row(["KmsAccessDeniedException"], KMS_ROW["cause"],
+                                                             KMS_ROW["remedy"])),
+     "lists KmsAccessDeniedException in 2 rows of its failure codes, not one"),
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK), loss_with(*LOSS["code"], "Timeout"))),
+     STARTED_HELD_USES, FAILURE_CODES, r"with Timeout, whose row of the running page's failure codes names \[\]"),
+    (RECHECKED, STARTED_HELD_USES, failure_codes(KMS_ROW, failure_row(["DynamoDBAccessDeniedException"],
+                                                                      KMS_ROW["cause"], TABLE_ROW["remedy"])),
+     r"with DynamoDBAccessDeniedException, whose row of the running page's failure codes names "
+     r"\['dynamodb', 'kms'\]"),
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK), loss_with(*LOSS["code"], "KmsDisabledException"))),
+     STARTED_HELD_USES, FAILURE_CODES, "fails a lost permission of kms with two codes"),
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK), loss_with("dynamodb:BulkPutItems", "dynamodb:PutItem",
+                                                                         *LOSS["code"][1:]))),
+     STARTED_HELD_USES, FAILURE_CODES, "two of one service"),
+    (RECHECKED, {"dynamodb": {}}, FAILURE_CODES,
+     r"checks kms access again, which StartBulkPutItems's requests on what its resource holds give nothing of"),
+    (rechecking(paragraph(CALLING), paragraph(said(RECHECK.replace("DynamoDB checks", "Dynamo checks")), LOSS)),
+     STARTED_HELD_USES, FAILURE_CODES, r"botocore names \[\] Dynamo, not one service"),
+])
+def test_caller_run_check_sources_that_no_longer_say_one_thing_fail_the_generation(source, held, failures, message):
+    with pytest.raises(ValueError, match=message):
+        r.caller_run_checks(CHECKED_SERVICES, source, held, failures, caller_models)
+
+
+def test_an_action_checked_again_that_the_reference_puts_on_no_resource_fails_the_generation():
+    with pytest.raises(ValueError, match="checks dynamodb:BulkPutItems again, which the reference puts on no resource"):
+        r.caller_run_checks([service("dynamodb", {}, ["BulkPutItems"]), CHECKED_SERVICES[1]], RECHECKED,
+                            STARTED_HELD_USES, FAILURE_CODES, caller_models)
+
+
+def test_a_reference_lacking_a_service_or_an_action_checked_again_gives_no_checks():
+    assert r.caller_run_checks(CHECKED_SERVICES[:1], RECHECKED, {}, FAILURE_CODES, caller_models) == {}
+    assert r.caller_run_checks([service("dynamodb", {}, ["GetItem"]), CHECKED_SERVICES[1]], RECHECKED, {},
+                               FAILURE_CODES, caller_models) == {}
+
+
+def test_the_vendored_bulk_pages_give_what_a_bulk_operation_checks_again_of_its_caller():
+    # botocore's own models, as the generation reads them.
+    assert r.caller_run_checks(CHECKED_SERVICES, r.load_dynamodb_bulk_access(), STARTED_HELD_USES,
+                               r.load_dynamodb_bulk_failure_codes()) == {"dynamodb": {"StartBulkPutItems": RUN_CHECKS}}
+
+
+@pytest.mark.parametrize("checks", [
+    None,
+    [],
+    {"dynamodb": {}},
+    {"dynamodb": {"StartBulkPutItems": []}},
+    {"dynamodb": {"startBulkPutItems": RUN_CHECKS}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], RUN_CHECKS[0]]}},
+    {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[0], "failureCode": ""}]}},
+    {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[0], "failureCode": "access denied"}]}},
+    {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[0], "action": "s3:GetObject"}]}},
+    {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[0], "arnFormats": []}]}},
+    {"dynamodb": {"StartBulkPutItems": [{"action": "dynamodb:BulkPutItems",
+                                         "failureCode": "DynamoDBAccessDeniedException"}]}},
+    {"dynamodb": {"StartBulkPutItems": [{"held": "dynamodb", "failureCode": "KmsAccessDeniedException"}]}},
+    {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[1], "action": "kms:Decrypt"}]}},
+])
+def test_malformed_caller_run_checks_are_rejected(checks):
+    document = anchored()
+    document["callerRunChecks"] = checks
+    assert any(problem.startswith("callerRunChecks") for problem in r.validate(document, []))
+
+
+def test_well_formed_caller_run_checks_validate():
+    document = anchored()
+    document["callerRunChecks"] = {"dynamodb": {"StartBulkPutItems": [
+        RUN_CHECKS[0], {"held": "kms", "failureCode": "S3AccessDenied"}]}}
+    assert r.validate(document, []) == []
+
+
+# --------------------------------------------------------------------------- #
 # exporter_grants, cluster_policy_refusals: what a scraper's Kafka exporter needs from the cluster's policy
 # --------------------------------------------------------------------------- #
 KAFKA_CLUSTER_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"

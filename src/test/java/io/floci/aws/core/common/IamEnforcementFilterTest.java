@@ -104,6 +104,9 @@ import static org.mockito.Mockito.when;
 class IamEnforcementFilterTest {
 
     private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String TABLE_ARN = "arn:aws:dynamodb:us-east-1:111122223333:table/MyTable";
+    private static final IamAuthorizedActions.HeldUse STARTED_HELD_USE =
+            IamAuthorizedActions.heldUses("dynamodb:StartBulkPutItems").getFirst();
     private static final IamAuthorizedActions.Forwarded DECRYPT_THROUGH_S3 = new IamAuthorizedActions.Forwarded(
             "kms:Decrypt", "key", "kms:ViaService", "s3", false, null, null, null, null);
 
@@ -3804,12 +3807,7 @@ class IamEnforcementFilterTest {
         heldKey(true);
         when(conditionContextResolver.forwardedConditions(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new HashMap<>(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
-        HttpServerRequest request = mock(HttpServerRequest.class);
-        when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(4000, "203.0.113.9"));
-        RoutingContext routing = mock(RoutingContext.class);
-        when(routing.request()).thenReturn(request);
-        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
-        when(current.getCurrent()).thenReturn(routing);
+        CurrentVertxRequest current = arrivingFrom("203.0.113.9");
         IamEnforcementFilter filter = newFilter(current);
 
         IamEnforcementFilter.ForwardedRequestCheck check = filter.forwardedRequestCheck();
@@ -3844,6 +3842,127 @@ class IamEnforcementFilterTest {
 
         assertEquals(Optional.empty(), filter.forwardedRequestCheck()
                 .refusal(DECRYPT_THROUGH_S3, "alias/missing", null, "us-east-1", null));
+    }
+
+    /**
+     * What an operation's service checks again while the operation runs is the start's decision made again: the
+     * operation's action is the caller's own request, on the connection it arrived on, made through no service.
+     */
+    @Test
+    void aRecheckDecidesTheOperationsActionAgainAsTheCallersOwnRequestOnItsConnection() {
+        String sessionArn = callingAfterTheRequest();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("dynamodb:BulkPutItems"), eq(TABLE_ARN),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+        CurrentVertxRequest current = arrivingFrom("203.0.113.9");
+        IamEnforcementFilter filter = newFilter(current);
+
+        IamEnforcementFilter.OperationRecheck recheck = filter.operationRecheck();
+        when(current.getCurrent()).thenReturn(null);
+        Optional<String> refusal = recheck.action("dynamodb:BulkPutItems", TABLE_ARN);
+
+        assertTrue(refusal.orElseThrow().startsWith("User: " + sessionArn + " is not authorized to perform: "
+                + "dynamodb:BulkPutItems on resource: " + TABLE_ARN), refusal.toString());
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                eq("dynamodb:BulkPutItems"), eq(TABLE_ARN), context.capture());
+        assertEquals(List.of("203.0.113.9"), context.getValue().get("aws:SourceIp"));
+        assertEquals(List.of("false"), context.getValue().get("aws:ViaAWSService"));
+    }
+
+    /**
+     * A request the operation makes to another service on what its resource holds is checked again as the start
+     * checked it: on the customer managed key the table's record holds, with the keys the request carries.
+     */
+    @Test
+    void aRecheckDecidesTheRequestOnWhatTheResourceHoldsAgain() {
+        String sessionArn = callingAfterTheRequest();
+        StoredResourceArns kms = tableUnderKey(true);
+        when(conditionContextResolver.forwardedConditions(any(), eq(KEY_ARN), eq("us-east-1"), any(),
+                eq("111122223333"), any()))
+                .thenReturn(new HashMap<>(Map.of("kms:ViaService", List.of("dynamodb.us-east-1.amazonaws.com"))));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), eq(KEY_ARN), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        IamEnforcementFilter filter = newFilter();
+
+        Optional<String> refusal = filter.operationRecheck().held(STARTED_HELD_USE, TABLE_ARN);
+
+        assertTrue(refusal.orElseThrow().startsWith("User: " + sessionArn + " is not authorized to perform: "
+                + "kms:Decrypt on resource: " + KEY_ARN), refusal.toString());
+        verify(kms).findInAccount("key", List.of(KEY_ARN), "111122223333", "us-east-1");
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"),
+                eq(KEY_ARN), context.capture());
+        assertEquals(List.of("dynamodb.us-east-1.amazonaws.com"), context.getValue().get("kms:ViaService"));
+    }
+
+    /** A key KMS no longer acts on is refused in the words the request's own check refuses it with. */
+    @Test
+    void aRecheckRefusesAKeyItsServiceNoLongerActsOn() {
+        callingAfterTheRequest();
+        tableUnderKey(false);
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(Optional.of("User is not authorized to perform: kms:Decrypt"),
+                filter.operationRecheck().held(STARTED_HELD_USE, TABLE_ARN));
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), any(), any());
+    }
+
+    /** A table whose key is one of another manager than its customer has nothing checked again on a key. */
+    @Test
+    void aRecheckChecksNothingOnATableUnderAKeyOfAnotherManager() {
+        callingAfterTheRequest();
+        StoredResourceArns kms = tableUnderKey(true);
+        when(kms.recorded(KEY_ARN, "KeyManager")).thenReturn(Optional.of("AWS"));
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(Optional.empty(), filter.operationRecheck().held(STARTED_HELD_USE, TABLE_ARN));
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), any(), any());
+    }
+
+    /** A table whose record holds no key has nothing checked again on one, and KMS is not asked for any. */
+    @Test
+    void aRecheckChecksNothingOnATableHoldingNoKey() {
+        callingAfterTheRequest();
+        StoredResourceArns kms = tableUnderKey(true);
+        when(arnBuilder.storedResourceArns("dynamodb").recordedValues(TABLE_ARN,
+                List.of("SSEDescription.KMSMasterKeyArn"))).thenReturn(Map.of());
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(Optional.empty(), filter.operationRecheck().held(STARTED_HELD_USE, TABLE_ARN));
+        verify(kms, never()).findInAccount(any(), any(), any(), any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), any(), any());
+    }
+
+    @Test
+    void aRecheckChecksNothingWithEnforcementOff() {
+        when(iamConfig.enforcementEnabled()).thenReturn(false);
+
+        assertSame(IamEnforcementFilter.OperationRecheck.UNCHECKED, newFilter().operationRecheck());
+    }
+
+    /** DynamoDB holding {@link #TABLE_ARN} under the customer managed key {@link #KEY_ARN}, KMS acting on it or not. */
+    private StoredResourceArns tableUnderKey(boolean usable) {
+        StoredResourceArns dynamodb = mock(StoredResourceArns.class);
+        when(dynamodb.recordedValues(TABLE_ARN, List.of("SSEDescription.KMSMasterKeyArn")))
+                .thenReturn(Map.of("SSEDescription.KMSMasterKeyArn", List.of(KEY_ARN)));
+        when(arnBuilder.storedResourceArns("dynamodb")).thenReturn(dynamodb);
+        StoredResourceArns kms = mock(StoredResourceArns.class);
+        when(kms.findInAccount("key", List.of(KEY_ARN), "111122223333", "us-east-1")).thenReturn(Optional.of(KEY_ARN));
+        when(kms.recorded(KEY_ARN, "KeyManager")).thenReturn(Optional.of("CUSTOMER"));
+        when(kms.usable(KEY_ARN)).thenReturn(usable);
+        when(arnBuilder.storedResourceArns("kms")).thenReturn(kms);
+        return kms;
+    }
+
+    /** The current request, arriving from {@code address}. */
+    private static CurrentVertxRequest arrivingFrom(String address) {
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(4000, address));
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(request);
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        when(current.getCurrent()).thenReturn(routing);
+        return current;
     }
 
     /** The caller a check asked after the request acts as, by the session ARN IAM gives its key. */

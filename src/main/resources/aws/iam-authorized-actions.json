@@ -7679,6 +7679,23 @@
       }
     }
   },
+  "callerRunChecks": {
+    "dynamodb": {
+      "StartBulkPutItems": [
+        {
+          "action": "dynamodb:BulkPutItems",
+          "arnFormats": [
+            "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"
+          ],
+          "failureCode": "DynamoDBAccessDeniedException"
+        },
+        {
+          "held": "kms",
+          "failureCode": "KmsAccessDeniedException"
+        }
+      ]
+    }
+  },
   "exporterGrants": {
     "kafkaConfiguration": [
       {

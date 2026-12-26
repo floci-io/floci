@@ -72,6 +72,13 @@ table of that name, the one DynamoDB acts on.
   `S3SseKmsKeyId`, or the bucket's default) `kms:GenerateDataKey`, each through S3 (`kms:ViaService`) with the
   encryption context S3 sends: the object's ARN, or the bucket's under an S3 Bucket Key. A refusal fails the operation
   with `S3AccessDenied` the same way.
+- "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
+  operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
+  on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
+  that has lost one has the operation end `FAILED` with the code the
+  [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
+  gives it, `DynamoDBAccessDeniedException` or `KmsAccessDeniedException`, the items already written staying in the
+  table.
 - A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
   that key, as
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
@@ -910,8 +917,11 @@ Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionTy
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
 size and total size quotas are not enforced, and global tables are not refused. Another account's bucket is refused
 even when its bucket policy grants the caller, where AWS reads and writes it when the caller's policies and the
-bucket's both allow it. With IAM enforcement on, the caller's permissions on the table and its key are not checked
-again while the operation runs. Reports are written once, when the operation ends, instead of while it runs.
+bucket's both allow it. A table's customer managed key that KMS no longer uses ends the operation with
+`KmsAccessDeniedException` when it is checked again, as the start refuses it with `AccessDenied`, where the guide's
+failure codes also list `KmsDisabledException`, `KmsNotFoundException`, `KmsInvalidKeyUsageException` and
+`KmsInvalidStateException` for a key DynamoDB cannot use. Reports are written once, when the operation ends, instead
+of while it runs.
 
 ## Replica auto scaling
 

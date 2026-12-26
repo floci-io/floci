@@ -31,6 +31,21 @@ page's example policies the actions a restore needs on its target table:
 
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html
 
+The same page says the operation checks its caller again while it runs, and the page on running one gives each code a
+failed operation reports with its cause:
+
+    DynamoDB checks the caller's permissions again while the operation runs. If the caller loses
+    dynamodb:BulkPutItems on the table, or AWS KMS access to the table's customer managed key, the operation ends
+    FAILED with DynamoDBAccessDeniedException or KmsAccessDeniedException.
+
+    The following table lists the failure codes that a FAILED operation can report.
+      KmsAccessDeniedException, ...   DynamoDB could not use an AWS KMS key for the table or the Amazon S3 objects
+                                      during the operation
+      DynamoDBAccessDeniedException   The caller no longer has permission to write to the table
+                                      Restore dynamodb:BulkPutItems on the table, then resubmit the remainder
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html
+
     Example 1: Allow the CreateBackup and RestoreTableFromBackup actions
       (a policy allowing those two, dynamodb:PutItem, UpdateItem, DeleteItem, GetItem, Query, Scan and BatchWriteItem)
       DynamoDB RestoreTableFromBackup permissions are necessary on the source backup, and DynamoDB read and write
@@ -61,8 +76,9 @@ This script copies the PartiQL page's list of required permissions, the transact
 permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items
 page's table of IAM actions, each example policy of the backup page with an important note under it, its lead and
 the note sentence by sentence, and each example policy of the PartiQL and transactions pages, its heading and each
-statement's effect, actions, resources and condition, and each example policy of the Contributor Insights page with
-the heading of its section and the sentence leading it, its statements read alike, as they stand.
+statement's effect, actions, resources and condition, each example policy of the Contributor Insights page with the
+heading of its section and the sentence leading it, its statements read alike, and each row of the running page's
+table of failure codes, its codes, its cause and what to do, with the names they set as code, as they stand.
 Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
@@ -86,7 +102,8 @@ BULK_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Bu
 BACKUP_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html"
 CONTRIBUTOR_INSIGHTS_PAGE = ("https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/"
                              "Contributor_Insights_IAM.html")
-PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE)
+REQUESTING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html"
+PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE, REQUESTING_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 
@@ -99,6 +116,9 @@ CODE_RE = re.compile(r'<code class="code">(.*?)</code>', re.S)
 ACTION_TABLE_LEAD = "requires the following IAM actions."
 ACTION_TABLE_COLUMNS = ["Action", "Scope", "Description"]
 ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
+# The running page's sentence opening its table of failure codes, by the words it ends with, and that table's columns.
+FAILURE_TABLE_LEAD = "lists the failure codes that a FAILED operation can report."
+FAILURE_TABLE_COLUMNS = ["Failure code", "Cause", "What to do"]
 NOTE_RE = re.compile(r'<div class="awsdocs-note awsdocs-important">.*?<div class="awsdocs-note-text">(.*?)</div>', re.S)
 # The bulk put items page's sections on who reaches Amazon S3 and AWS KMS for an operation and what the caller needs,
 # by the end of their headings' ids.
@@ -160,6 +180,33 @@ def read_action_table(page: str) -> dict:
                 "rows": [{"action": action, "scope": scope, "description": description}
                          for action, scope, description in rows]}
     raise ValueError(f"{BULK_PAGE} gives no table after a sentence ending '{ACTION_TABLE_LEAD}': its layout changed")
+
+
+def read_failure_codes(page: str) -> dict:
+    """The running page's table of the codes a failed bulk put items operation reports, each row's codes, its cause
+    and what to do, each with the names it sets as code, with the sentence of the paragraph before it that opens it."""
+    for paragraph in re.finditer(r"<p>(.*?)</p>", page, re.S):
+        lead = next((part for part in re.split(r"(?<=\.)\s+", text(paragraph.group(1)))
+                     if part.endswith(FAILURE_TABLE_LEAD)), None)
+        if lead is None:
+            continue
+        table = re.match(r"\s*(?:<div[^>]*>\s*)*<table[^>]*>(.*?)</table>", page[paragraph.end():], re.S)
+        if table is None:
+            break
+        columns = [text(cell) for cell in re.findall(r"<th[^>]*>(.*?)</th>", table.group(1), re.S)]
+        rows = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
+                for row in re.findall(r"<tr>(.*?)</tr>", table.group(1), re.S) if "<td" in row]
+        # A row's first cell is its codes and nothing else: "KmsAccessDeniedException, KmsDisabledException".
+        if columns != FAILURE_TABLE_COLUMNS or not rows or any(
+                len(row) != 3 or not CODE_RE.search(row[0]) or text(CODE_RE.sub(" ", row[0])).strip(", ")
+                for row in rows):
+            raise ValueError(f"{REQUESTING_PAGE}'s table of failure codes is not the codes, a cause and what to do a "
+                             f"row: its layout changed")
+        return {"page": REQUESTING_PAGE, "lead": lead,
+                "rows": [{"codes": [text(code) for code in CODE_RE.findall(codes)], "cause": sentence(cause),
+                          "remedy": sentence(remedy)} for codes, cause, remedy in rows]}
+    raise ValueError(f"{REQUESTING_PAGE} gives no table after a sentence ending '{FAILURE_TABLE_LEAD}': its layout "
+                     f"changed")
 
 
 def sentences_of(fragment: str) -> list[dict]:
@@ -338,7 +385,7 @@ def read_examples(page: str, url: str) -> dict:
 
 
 def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str,
-          contributor_insights_page: str) -> dict:
+          contributor_insights_page: str, requesting_page: str) -> dict:
     return {
         "_source": {
             "pages": list(PAGES),
@@ -349,8 +396,9 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
                     "code, the bulk put items page's table of IAM actions and its sections on access with their "
                     "lists and example policies, the backup page's example policies with an "
                     "important note under them, the PartiQL and transactions pages' example policies with each "
-                    "statement's condition, and the Contributor Insights page's example policies with the sentence "
-                    "leading each, copied as they stand.",
+                    "statement's condition, the Contributor Insights page's example policies with the sentence "
+                    "leading each, and the bulk put items running page's table of failure codes, copied as they "
+                    "stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
@@ -360,6 +408,7 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
         "examplePolicies": [read_examples(partiql_page, PARTIQL_PAGE),
                             read_examples(transactions_page, TRANSACTIONS_PAGE)],
         "ledPolicies": read_led_examples(contributor_insights_page, CONTRIBUTOR_INSIGHTS_PAGE),
+        "bulkFailureCodes": read_failure_codes(requesting_page),
     }
 
 
@@ -370,8 +419,8 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
-    """The PartiQL page, the transactions page, the bulk put items page, the backup page and the Contributor Insights
-    page."""
+    """The PartiQL page, the transactions page, the bulk put items page, the backup page, the Contributor Insights page
+    and the bulk put items running page."""
     return tuple(fetch(page) for page in PAGES)
 
 
@@ -405,7 +454,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
           f"put items actions, {len(built['bulkAccess']['sections'])} bulk put items sections on access, "
           f"{len(built['policyNotes']['examples'])} noted example policies, "
           f"{sum(len(page['examples']) for page in built['examplePolicies'])} PartiQL and transaction example "
-          f"policies, {len(built['ledPolicies']['examples'])} Contributor Insights example policies)")
+          f"policies, {len(built['ledPolicies']['examples'])} Contributor Insights example policies, "
+          f"{len(built['bulkFailureCodes']['rows'])} bulk put items failure codes)")
     return 0
 
 

@@ -1,5 +1,7 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.services.dynamodb.DynamoDbBulkOperationService;
+import io.floci.aws.services.dynamodb.DynamoDbBulkWorkersTestAccess;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.DynamoDbEnforcementFixtures.User;
@@ -9,6 +11,8 @@ import io.floci.aws.testing.S3TestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +36,7 @@ import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +59,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * write permissions on the target table are necessary for restore functionality"). The operation then reads its input
  * and writes its output as its caller ("DynamoDB uses the caller's credentials to access Amazon S3"), each request
  * needing what the bulk put items page lists for it, and fails with S3AccessDenied for one the caller may not make.
+ * "DynamoDB checks the caller's permissions again while the operation runs": a caller that has lost what it started
+ * with has the operation fail with the code the page gives.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -71,6 +78,17 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    DynamoDbBulkOperationService bulkOperations;
+
+    /** Workers a test holds back, so an operation it starts runs only once it has changed the caller's policies. */
+    private final List<Runnable> heldWorkers = new ArrayList<>();
+
+    @AfterEach
+    void releaseWorkers() {
+        DynamoDbBulkWorkersTestAccess.release(bulkOperations, heldWorkers);
+    }
 
     @Test
     void startingABulkPutItemsNeedsStartBulkOperationOnAnyBulkOperation() {
@@ -463,6 +481,68 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
         return runBulkPutItemsOnBuckets(user, table);
     }
 
+    /**
+     * "If the caller loses dynamodb:BulkPutItems on the table ... the operation ends FAILED with
+     * DynamoDBAccessDeniedException": denied it after the start, before the operation reads its input, the caller has
+     * the operation fail with that code, writing nothing.
+     */
+    @Test
+    void aCallerLosingBulkPutItemsOnTheTableWhileTheOperationRunsHasItFailWithDynamoDbAccessDenied() {
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+
+        BulkOperationDescription done = runBulkPutItemsLosing(user, table, null,
+                statement("Deny", "dynamodb:BulkPutItems", tableArn(table)));
+
+        assertEquals(BulkOperationStatus.FAILED, done.bulkOperationStatus());
+        assertEquals("DynamoDBAccessDeniedException", done.failureCode());
+        assertTrue(done.failureMessage().startsWith("User: arn:aws:iam::000000000000:user/" + user.name()
+                + " is not authorized to perform: dynamodb:BulkPutItems on resource: " + tableArn(table)),
+                done.failureMessage());
+        assertEquals(0L, done.processedItemCount());
+    }
+
+    /**
+     * "... or AWS KMS access to the table's customer managed key, the operation ends FAILED with ...
+     * KmsAccessDeniedException": a caller that started with kms:Decrypt on the table's key through DynamoDB, as the
+     * start needs, and is denied it before the operation reads its input, has the operation fail with that code.
+     */
+    @Test
+    void aCallerLosingTheTablesKeyWhileTheOperationRunsHasItFailWithKmsAccessDenied() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES) + "," + throughDynamoDb(key, "kms:Decrypt"));
+
+        BulkOperationDescription done = runBulkPutItemsLosing(user, table, key, statement("Deny", "kms:Decrypt", key));
+
+        assertEquals(BulkOperationStatus.FAILED, done.bulkOperationStatus());
+        assertEquals("KmsAccessDeniedException", done.failureCode());
+        assertTrue(done.failureMessage().startsWith("User: arn:aws:iam::000000000000:user/" + user.name()
+                + " is not authorized to perform: kms:Decrypt on resource: " + key), done.failureMessage());
+        assertEquals(0L, done.processedItemCount());
+    }
+
+    /**
+     * Starts a bulk put items operation as {@code user} on a new table, under the customer managed key
+     * {@code tableKey} where it is given, and its buckets; gives {@code user} a policy holding {@code denied} before
+     * the operation's worker runs, then runs it and gives the operation as it ended.
+     */
+    private BulkOperationDescription runBulkPutItemsLosing(User user, String table, String tableKey, String denied) {
+        try (S3Client s3 = adminS3()) {
+            createBuckets(s3, table);
+        }
+        try (DynamoDbClient admin = admin(baseUri)) {
+            createUnderKey(admin, table, tableKey);
+            DynamoDbBulkWorkersTestAccess.hold(bulkOperations, heldWorkers);
+            String arn = DynamoDbEnforcementFixtures.startBulkPutItems(user.client(), table, table).bulkOperationArn();
+            DynamoDbEnforcementFixtures.addPolicy(baseUri, user, "lost", denied);
+            DynamoDbBulkWorkersTestAccess.release(bulkOperations, heldWorkers);
+            return admin.describeBulkOperation(r -> r.bulkOperationArn(arn)).bulkOperationDescription();
+        }
+    }
+
     /** Starts a bulk put items operation as {@code user} on a new table and its buckets, and waits for it to end. */
     private BulkOperationDescription runBulkPutItems(User user, String table) {
         return runBulkPutItems(user, table, null, null);
@@ -594,6 +674,19 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
                 r.tags(tags);
             }
         });
+        cleanup.register(() -> deleteTable(table));
+    }
+
+    /** {@code table}, encrypted under the customer managed key {@code key} where it is given. */
+    private void createUnderKey(DynamoDbClient admin, String table, String key) {
+        if (key == null) {
+            create(admin, table);
+            return;
+        }
+        admin.createTable(r -> r.tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S))
+                .keySchema(k -> k.attributeName("pk").keyType(KeyType.HASH))
+                .sseSpecification(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key)));
         cleanup.register(() -> deleteTable(table));
     }
 
