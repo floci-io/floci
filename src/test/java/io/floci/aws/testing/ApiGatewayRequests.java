@@ -15,12 +15,7 @@ public final class ApiGatewayRequests {
 
     /** Creates a REST API named {@code name} and returns its id. */
     public static String createRestApi(String name) {
-        return given()
-                .contentType("application/json")
-                .body("{\"name\":\"" + name + "\"}")
-                .when().post("/restapis")
-                .then().statusCode(201)
-                .extract().path("id");
+        return createRestApi(Map.of("name", name));
     }
 
     /** Creates a REST API from the CreateRestApi request {@code body} and returns its id. */
