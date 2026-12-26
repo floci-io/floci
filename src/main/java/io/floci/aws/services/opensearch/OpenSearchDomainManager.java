@@ -24,7 +24,10 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -175,7 +178,6 @@ public class OpenSearchDomainManager {
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withEnv("discovery.type", "single-node")
                 .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 // The OpenSearch image's entrypoint is a bash script that runs the server as its
@@ -184,7 +186,6 @@ public class OpenSearchDomainManager {
                 .withInit()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "opensearch", domain.getDomainName(), arn.accountId(), arn.region()));
-        DISK_WATERMARKS.forEach(watermark -> specBuilder.withEnv(watermark, "100%"));
 
         // Container-name DNS only resolves on a user-defined Docker network, and
         // nothing guarantees the spawned OpenSearch container and floci itself land
@@ -209,6 +210,7 @@ public class OpenSearchDomainManager {
         boolean securityPlugin = OpenSearchSecurityPlugin.appliesTo(domain);
         ContainerInfo info;
         try {
+            applyNodeSettings(specBuilder, image, securityPlugin);
             applyEngineEnv(specBuilder, domain.getEngineVersion(), image, securityPlugin);
 
             Optional<String> configuredDataVolume = config.services().opensearch().dataVolume()
@@ -573,12 +575,10 @@ public class OpenSearchDomainManager {
     }
 
     /**
-     * Whether the image is an OpenSearch 1.0 one, whose entrypoint does not know {@code DISABLE_SECURITY_PLUGIN} and
-     * whose node then serves TLS and asks for credentials. It takes {@code plugins.security.disabled} instead. No
-     * other image may get that setting: with the variable too, the 1.3.20 image refuses to start on a setting given
-     * twice, and without the variable, one from 2.12 on exits for want of an admin password.
+     * Whether the image is an OpenSearch 1.0 one, which starts and disables the Security plugin in its own way
+     * ({@link #applyNodeSettings}).
      */
-    private static boolean ignoresDisableSecurityPlugin(String image) {
+    private static boolean isOpenSearch10(String image) {
         return imageName(image).startsWith("opensearch:1.0.");
     }
 
@@ -640,6 +640,43 @@ public class OpenSearchDomainManager {
     }
 
     /**
+     * The node's own settings, which an image's entrypoint reads from the environment and hands the node as options.
+     *
+     * <p>An OpenSearch 1.0 image's node runs without that entrypoint, with the settings as options of its command. That
+     * entrypoint stops the node when any child process of its own ends: the performance analyzer's agent, or the
+     * command that listed the environment, if it ends only once the node runs. The container then exits with code 0 and
+     * the domain never gets ready. No variable turns that, or the agent, off.
+     *
+     * <p>1.0 does not know {@code DISABLE_SECURITY_PLUGIN} either, and takes {@code plugins.security.disabled}. No other
+     * image may get that setting: with the variable too, the 1.3.20 image refuses to start on a setting given twice,
+     * and without the variable, one from 2.12 on exits for want of an admin password.
+     */
+    private static void applyNodeSettings(ContainerBuilder.Builder specBuilder, String image, boolean securityPlugin) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("discovery.type", "single-node");
+        DISK_WATERMARKS.forEach(watermark -> settings.put(watermark, "100%"));
+        if (securityPlugin) {
+            // Fine-grained access control: the plugin runs from the configuration placed before the first start, and
+            // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
+            // this overrides the setting the installer writes to opensearch.yml.
+            settings.put("plugins.security.ssl.http.enabled", "false");
+        }
+        if (!isOpenSearch10(image)) {
+            settings.forEach(specBuilder::withEnv);
+            return;
+        }
+        if (!securityPlugin) {
+            settings.put("plugins.security.disabled", "true");
+        }
+        List<String> command = new ArrayList<>();
+        command.add("./bin/opensearch");
+        settings.forEach((name, value) -> command.add("-E" + name + "=" + value));
+        specBuilder.withCmd(command);
+        // As the entrypoint sets it, so the node finds the statistics of its container's cgroup.
+        specBuilder.withEnv("OPENSEARCH_JAVA_OPTS", "-Dopensearch.cgroups.hierarchy.override=/");
+    }
+
+    /**
      * Engine env that differs between OpenSearch lines and Elasticsearch. Both
      * the security-plugin setting and the v2.12+ initial admin password
      * are baked here rather than the call site so the {@link #startDomain}
@@ -654,14 +691,7 @@ public class OpenSearchDomainManager {
             // add nothing here and let the image use its bare defaults.
             return;
         }
-        if (securityPlugin) {
-            // Fine-grained access control: the plugin runs from the configuration placed before the first start, and
-            // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
-            // an environment setting overrides the one the installer writes to opensearch.yml.
-            specBuilder.withEnv("plugins.security.ssl.http.enabled", "false");
-        } else if (ignoresDisableSecurityPlugin(image)) {
-            specBuilder.withEnv("plugins.security.disabled", "true");
-        } else {
+        if (!securityPlugin && !isOpenSearch10(image)) {
             specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
         }
         // OpenSearch 2.12+ refuses to start without an initial admin password
