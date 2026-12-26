@@ -1732,13 +1732,7 @@ class EmrServiceContainerStepsTest {
     @Test
     void aFlinkClustersStepsWithoutARuntimeRoleGiveItsYarnApplicationsOneSessionOfItsInstanceProfilesRole() {
         // A session's JobManager and TaskManagers outlive the step that started them, whose credentials end with it.
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         withIam.clusterStorage.ownNetwork = true;
         EmrService withFlink = withIam.withFlink();
@@ -1772,13 +1766,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aClusterWithoutFlocisFlinkAsksForNoSessionOfItsInstanceProfilesRole() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         withIam.clusterStorage.ownNetwork = true;
         EmrStep step = sparkStep("report", "CONTINUE");
@@ -2174,13 +2162,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aClusterWithHbaseOnS3RunsItThereAndItsStepsReachFlocisS3WhereTheirEnvironmentSays() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         withIam.clusterStorage.ownNetwork = true;
         EmrService withHbase = withIam.withHbase();
@@ -2744,10 +2726,26 @@ class EmrServiceContainerStepsTest {
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0), yarn.hue());
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, null), yarn.hue());
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersHueBrowsesS3AsItsInstanceProfilesRole() {
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, instanceProfileIam());
+        withIam.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications(HUE);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        withIam.withHue(false).runJobFlow(requested, REGION);
+
+        while (withIam.stepThreadsWaiting() > 0) {
+            withIam.runStepThread();
+        }
+
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", withIam.clusterStorage.yarns.get(0).hue().role());
     }
 
     @Test
@@ -3451,13 +3449,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aStepRunsAsItsRuntimeRoleOrElseAsTheClustersInstanceProfileRole() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         EmrStep runtime = sparkStep("runtime", "CONTINUE");
         runtime.setExecutionRoleArn("arn:aws:iam::" + ACCOUNT + ":role/step");
@@ -3533,13 +3525,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aClustersBootstrapActionsRunWhileItIsBootstrappingThenItsStepsRunInTheImageTheyLeft() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, iam);
         EmrCluster requested = bootstrapped(cluster("bootstrapped", true, sparkStep("report", "CONTINUE")));
         requested.setJobFlowRole("EMR_EC2_DefaultRole");
@@ -4444,6 +4430,18 @@ class EmrServiceContainerStepsTest {
         command.addAll(List.of(args));
         step.setArgs(command);
         return step;
+    }
+
+    // IAM holding the account's instance profile EMR_EC2_DefaultRole, whose role is emr-ec2.
+    private static IamService instanceProfileIam() {
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        return iam;
     }
 
     private static EmrStep sparkStep(String name, String actionOnFailure) {
