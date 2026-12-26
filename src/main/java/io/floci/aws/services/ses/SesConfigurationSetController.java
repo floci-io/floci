@@ -224,11 +224,11 @@ public class SesConfigurationSetController {
             // AWS always returns ReputationOptions (true by default), like SendingOptions.
             ObjectNode reputationNode = result.putObject("ReputationOptions");
             reputationNode.put("ReputationMetricsEnabled", cs.isReputationMetricsEnabledEffective());
-            // The option models carry @JsonProperty/@JsonInclude(NON_NULL), so let
-            // Jackson shape the response and omit unset members.
             if (cs.getTrackingOptions() != null) {
                 result.set("TrackingOptions", trackingOptionsNode(cs.getTrackingOptions()));
             }
+            // The option models carry @JsonProperty/@JsonInclude(NON_NULL), so let
+            // Jackson shape the response and omit unset members.
             if (cs.getDeliveryOptions() != null) {
                 result.set("DeliveryOptions", objectMapper.valueToTree(cs.getDeliveryOptions()));
             }

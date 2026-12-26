@@ -220,6 +220,17 @@ class SesMessageThreadingV2IntegrationTest {
                 .body("TrackingOptions.MessageThreading.ReplyToDisplayName", equalTo("Other"));
     }
 
+    @Test
+    void updateConfigurationSet_changesTheRedirectDomainAndKeepsMessageThreading() {
+        SesDomainIdentityTestHelper.createVerified(DOMAIN, SesV2Requests.AUTH);
+        create(threading(FULL)).statusCode(200);
+
+        update("{\"CustomRedirectDomain\":\"" + DOMAIN + "\"}").statusCode(200);
+
+        getSet().body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
+                .body("TrackingOptions.MessageThreading", equalTo(STORED));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"MessageThreading\":null}", "{\"HttpsPolicy\":\"REQUIRE\"}"})
     void updateConfigurationSet_withNeitherADomainNorMessageThreading_isRefused(String trackingOptions) {
