@@ -177,7 +177,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw CfnExceptions.customNamedReplacement(tableName);
         }
         if (GLOBAL_TABLE.equals(r.getResourceType())) {
-            validateGlobalTableTemplate(props, ctx);
+            validateGlobalTableTemplate(props, tableName, ctx);
         }
         JsonNode ttlSpec = props != null ? engine.resolveNode(props.get("TimeToLiveSpecification")) : null;
         boolean ttlDeclared = ttlSpec != null && !ttlSpec.isNull();
@@ -359,7 +359,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // block resolves to another document than the one attached last (a reference to a replaced resource).
             // A policy changed outside the stack survives an update that leaves the document as it was.
             boolean policyApplies = policyManaged
-                    && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
+                    && (created || !ctx.isUpdate() || ctx.changes(TABLE, props).edited(RESOURCE_POLICY)
                     || desiredPolicy != null
                     && !desiredPolicy.equals(r.getAttributes().get(APPLIED_POLICY_ATTR)));
             if (inPlaceUpdate) {
@@ -713,11 +713,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(APPLIED_POLICY_ATTR, policy);
         }
-    }
-
-    private static boolean policyEdited(PropertyChanges changes) {
-        PropertyChanges.Kind kind = changes.kindOf(RESOURCE_POLICY);
-        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
     /** Attaches {@code desired}, or detaches the table's policy when it is null; a table without one is left alone. */
@@ -1130,41 +1125,46 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * The rules the CloudFormation reference sets for a global table template, weighed before DynamoDB
      * is reached so a template that breaks one deploys nothing: {@code Replicas} names the Region the stack
      * deploys to, a table of more than one replica declares {@code StreamSpecification}, the streams
-     * settings change only while the table has one replica, and one update moves a single replica. The
-     * reference gives the stream rules and the replica limit for a table of eventual consistency, so a
-     * template that asks for {@code STRONG} is weighed for its Regions alone; the provisioner reads no
-     * other part of that setting.
+     * settings change only while the table has one replica, and one update moves a single replica. The two
+     * update rules weigh the table the update keeps: an update under another {@code TableName} creates a new
+     * table and moves nothing of the old one, and the reference lifts the replica limit for the update that
+     * sets {@code TableType} to {@code Regional}, which drops every other replica on purpose. The reference gives
+     * the stream rules for a table of eventual consistency, and Floci accepts {@code MultiRegionConsistency}
+     * without applying it, so a template asking for {@code STRONG} is weighed by the same rules and warned
+     * for the setting it does not get.
      */
-    private void validateGlobalTableTemplate(JsonNode props, ProvisionContext ctx) {
+    private void validateGlobalTableTemplate(JsonNode props, String tableName, ProvisionContext ctx) {
         String region = ctx.region();
         List<String> declared = declaredReplicaRegions(props, ctx.engine());
         if (!declared.contains(region)) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " Replicas must include the stack Region "
                     + region, 400);
         }
-        if ("STRONG".equals(ctx.resolveOptional(props, "MultiRegionConsistency"))) {
-            return;
-        }
         JsonNode stream = props != null ? ctx.engine().resolveNode(props.get("StreamSpecification")) : null;
         if (declared.size() > 1 && (stream == null || stream.isNull())) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " requires StreamSpecification for a table"
                     + " of more than one replica", 400);
         }
-        if (!ctx.isUpdate() || ctx.priorProperties() == null) {
+        // Under another name the arm creates that table instead of keeping this one, so the update
+        // moved no replica of it and its streams settings are its own.
+        if (!ctx.reusesPriorEntity(tableName) || ctx.priorProperties() == null) {
             return;
         }
         List<String> prior = declaredReplicaRegions(ctx.priorProperties(), ctx.priorEngine());
+        // Disassociation keeps the table by removing every other replica, which is the one update the
+        // replica limit exempts.
+        boolean disassociates = "Regional".equals(ctx.resolveOptional(props, "TableType"));
         // A previous template that declared no replicas leaves nothing this update moved, so the
         // limit is weighed only against a list it did declare.
-        if (ctx.previouslyDeclared("Replicas")
+        if (!disassociates && ctx.previouslyDeclared("Replicas")
                 && countMissing(prior, declared) + countMissing(declared, prior) > 1) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " can add or remove one replica in each"
                     + " update", 400);
         }
         // The table the update arrives at keeps the replicas of either template, so dropping to a
         // single replica does not free the stream setting to change in the same operation.
-        boolean streamsEdited = streamsEdited(ctx.changes(GLOBAL_TABLE, props));
-        if (streamsEdited && (declared.size() > 1 || prior.size() > 1)) {
+        if (ctx.changes(GLOBAL_TABLE, props).edited("StreamSpecification")
+                && (declared.size() > 1 || prior.size() > 1)) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " can change StreamSpecification only while"
                     + " it has one replica", 400);
         }
@@ -1198,11 +1198,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return missing;
-    }
-
-    private static boolean streamsEdited(PropertyChanges changes) {
-        PropertyChanges.Kind kind = changes.kindOf("StreamSpecification");
-        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
     /**

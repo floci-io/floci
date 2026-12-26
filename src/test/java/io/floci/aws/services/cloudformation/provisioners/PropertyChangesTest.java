@@ -400,4 +400,17 @@ class PropertyChangesTest {
         assertEquals(Set.of("C"), changes.dropped());
         assertEquals(Set.of("B"), changes.unchanged());
     }
+
+    /** Whether the update touched a name is the question a provisioner asks, and only UNCHANGED answers no. */
+    @Test
+    void editedHoldsForEveryKindButUnchanged() {
+        PropertyChanges changes = PropertyChanges.between(null, true,
+                json("{\"A\": 1, \"B\": 1, \"C\": 1}"), json("{\"A\": 2, \"B\": 1, \"D\": 1}"));
+
+        assertTrue(changes.edited("A"));
+        assertFalse(changes.edited("B"));
+        assertTrue(changes.edited("C"));
+        assertTrue(changes.edited("D"));
+        assertFalse(changes.edited("Never declared"));
+    }
 }
