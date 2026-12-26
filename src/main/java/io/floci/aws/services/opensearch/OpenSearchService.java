@@ -236,13 +236,52 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * Stores the domain as processing, then starts its container while the caller waits, so a read or a retry meanwhile
      * finds the domain, as it does on AWS. It ends as a start after an image download does: a delete meanwhile finishes
      * once the start is through, and a container that does not start leaves no domain, the failure reaching the caller.
+     * Shutdown differs: the caller is refused the create with no domain of its own to retry on, so
+     * {@link #forgetInterruptedCreate} frees the name it was refused under.
      */
     private void startWhileCallerWaits(Domain domain, String accountId, String key, String region) {
         RestoringDomain starting = storeStarting(domain, accountId, key, region);
         try {
             restoreDomain(starting);
+        } catch (OpenSearchDomainManager.ShuttingDownException e) {
+            forgetInterruptedCreate(starting);
+            throw e;
         } finally {
             endRestore(starting);
+        }
+    }
+
+    /**
+     * Clears what a create that shutdown overtook leaves behind. The caller is refused the create, so a record kept
+     * under its name would read as a domain coming up for a client that has none, and come back as one when Floci
+     * starts again. The record is marked deleted before its container goes, as a container Docker would not start is,
+     * so a process that exits mid-removal leaves a {@code Deleted} record, naming the container and its data for the
+     * next start to finish off. A create whose record went, or whose name was taken again meanwhile, has no name of
+     * its own to clear.
+     */
+    private void forgetInterruptedCreate(RestoringDomain starting) {
+        Domain domain = starting.domain();
+        boolean ours;
+        synchronized (storedDomainLock(starting.accountId(), starting.key())) {
+            ours = storedDeleted(starting) != null;
+            if (ours) {
+                domain.setDeleted(true);
+                domainStore.putForAccount(starting.accountId(), starting.key(), domain);
+            }
+        }
+        if (!ours) {
+            // Its record went, or another domain took its name: only the container this create can prove is its own
+            // goes, by its ID, leaving the name and what answers to it to whoever has them now.
+            domainManager.stopDomain(domain);
+            return;
+        }
+        try {
+            finishDelete(starting);
+        } catch (RuntimeException e) {
+            // The record stays Deleted, naming whatever is outstanding for the next start to finish off, and the
+            // caller learns the create was refused by shutdown rather than by a cleanup that could not finish.
+            LOG.warnv(e, "Could not finish the create of OpenSearch domain {0} that shutdown interrupted",
+                    domain.getDomainName());
         }
     }
 

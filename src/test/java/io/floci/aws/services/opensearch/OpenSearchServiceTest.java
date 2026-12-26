@@ -248,6 +248,70 @@ class OpenSearchServiceTest {
         verify(domainManager).removeDomainContainers(any());
     }
 
+    /**
+     * A create whose start shutdown overtook, and whose container Docker then gives up, leaves no domain behind. The
+     * caller is refused the create, so a record kept under that name would read as a domain coming up for a client
+     * that has none, and come back as one when Floci starts again.
+     */
+    @Test
+    void createWhoseStartShutdownOvertakesLeavesNoDomainBehind() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            throw new OpenSearchDomainManager.ShuttingDownException("interrupted-domain");
+        });
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "interrupted-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        assertTrue(service.findDomain("interrupted-domain", US_EAST_1).isEmpty(),
+                "a create the caller was refused from still names a domain");
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.describeDomain(
+                "interrupted-domain", US_EAST_1)).getErrorCode());
+        verify(domainManager).removeDomainContainers(any());
+        verify(domainManager).removeDomainStorage(any());
+    }
+
+    /**
+     * A create whose container Docker would not give up keeps its record, marked deleted. The record is the only thing
+     * naming that container and its volume, and a domain read as deleted is finished off by the next start rather than
+     * coming back up as though its caller had not been refused.
+     */
+    @Test
+    void createWhoseContainerWillNotGoKeepsItsRecordMarkedDeleted() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            throw new OpenSearchDomainManager.ShuttingDownException("stuck-domain");
+        });
+        Mockito.doThrow(new IllegalStateException("Docker kept the container"))
+                .when(domainManager).removeDomainContainers(any());
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "stuck-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        assertTrue(domainStore.getForAccount(ACCOUNT, US_EAST_1 + "::stuck-domain").orElseThrow().isDeleted(),
+                "the record naming the container Docker kept");
+        assertTrue(service.listDomainNames(null, US_EAST_1).isEmpty(),
+                "a create the caller was refused from is listed as a domain");
+        verify(domainManager, Mockito.never()).removeDomainStorage(any());
+    }
+
+    /**
+     * A create whose record went while shutdown refused it leaves that name alone. A container is named for its
+     * domain, not for the create that started it, so any domain created under the name since keeps its own: only a
+     * container this create holds the ID of can go.
+     */
+    @Test
+    void createWhoseRecordWentLeavesTheContainerNameToWhoeverHoldsIt() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            domainStore.deleteForAccount(ACCOUNT, US_EAST_1 + "::reclaimed-domain");
+            throw new OpenSearchDomainManager.ShuttingDownException("reclaimed-domain");
+        });
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "reclaimed-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        verify(domainManager, Mockito.never()).removeDomainContainers(any());
+        verify(domainManager).stopDomain(any());
+    }
+
     @Test
     void readinessPollDoesNotBringBackADomainDeletedWhileItIsChecked() {
         when(domainManager.tryStartDomain(any())).thenReturn(true);
