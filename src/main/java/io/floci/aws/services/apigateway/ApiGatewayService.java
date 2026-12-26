@@ -1124,6 +1124,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
         String description = (String) request.getOrDefault("description", "");
+        String stageName = (String) request.get("stageName");
+        boolean deploysStage = stageName != null && !stageName.isBlank();
+        Map<String, String> stageVariables = deploysStage ? stageVariables(request) : null;
         String snapshot;
         Map<String, String> schemas;
         try {
@@ -1140,9 +1143,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         deploymentStore.put(deploymentKey(region, apiId, deployment.id()), deployment);
         LOG.infov("Created deployment {0} for API {1}", deployment.id(), apiId);
 
-        String stageName = (String) request.get("stageName");
-        if (stageName != null && !stageName.isBlank()) {
-            deployStage(region, apiId, stageName, deployment.id(), request);
+        if (deploysStage) {
+            deployStage(region, apiId, stageName, deployment.id(), stageVariables, request);
         }
         return deployment;
     }
@@ -1157,7 +1159,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * turns an existing cache cluster off, keeping its size.
      */
     private synchronized void deployStage(String region, String apiId, String stageName, String deploymentId,
-                                          Map<String, Object> request) {
+                                          Map<String, String> variables, Map<String, Object> request) {
         getRestApi(region, apiId);
         String key = stageKey(region, apiId, stageName);
         long now = System.currentTimeMillis() / 1000L;
@@ -1171,8 +1173,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         stage.setDeploymentId(deploymentId);
         stage.setLastUpdatedDate(now);
 
-        @SuppressWarnings("unchecked")
-        Map<String, String> variables = (Map<String, String>) request.get("variables");
         if (variables != null) {
             stage.setVariables(variables);
         }
@@ -1318,6 +1318,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
     private static final String STAGE_VARIABLE_PATH = "/variables/";
+    private static final Pattern STAGE_VARIABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
+    private static final Pattern STAGE_VARIABLE_VALUE = Pattern.compile("[A-Za-z0-9-._~:/?#&=,]+");
     private static final String INVALID_THROTTLING = "Invalid throttling setting";
     private static final int MAX_CACHE_TTL_SECONDS = 3600;
     private static final String INVALID_CACHE_TTL =
@@ -1346,9 +1348,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         stage.setCreatedDate(System.currentTimeMillis() / 1000L);
         stage.setLastUpdatedDate(stage.getCreatedDate());
 
-        @SuppressWarnings("unchecked")
-        Map<String, String> variables = (Map<String, String>) request.get("variables");
-        if (variables != null) stage.setVariables(variables);
+        Map<String, String> variables = stageVariables(request);
+        if (variables != null) {
+            stage.setVariables(variables);
+        }
 
         applyCacheClusterAndTracing(stage, request);
         if (request.get("tags") instanceof Map<?, ?> tags) {
@@ -1372,6 +1375,34 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         stageStore.put(stageKey(region, apiId, stageName), stage);
         LOG.infov("Created stage {0} for API {1}", stageName, apiId);
         return stage;
+    }
+
+    /** The {@code variables} of a request, each one checked, or null when the request has none. */
+    private static Map<String, String> stageVariables(Map<String, Object> request) {
+        if (!(request.get("variables") instanceof Map<?, ?> given)) {
+            return null;
+        }
+        Map<String, String> variables = new LinkedHashMap<>();
+        given.forEach((key, value) -> {
+            String name = String.valueOf(key);
+            String text = value instanceof String string ? string : null;
+            requireValidStageVariable(name, text);
+            variables.put(name, text);
+        });
+        return variables;
+    }
+
+    /**
+     * Refuses a stage variable outside what the CreateStage reference allows: "Variable names can have alphanumeric
+     * and underscore characters, and the values must match {@code [A-Za-z0-9-._~:/?#&=,]+}".
+     */
+    public static void requireValidStageVariable(String name, String value) {
+        if (!STAGE_VARIABLE_NAME.matcher(name).matches()
+                || value == null || !STAGE_VARIABLE_VALUE.matcher(value).matches()) {
+            throw new AwsException("BadRequestException", "Invalid stage variable " + name
+                    + ": names take letters, digits and underscores, and values must match "
+                    + STAGE_VARIABLE_VALUE, 400);
+        }
     }
 
     public Stage getStage(String region, String apiId, String stageName) {
@@ -1426,6 +1457,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     stage.setCacheClusterSize(value);
                 } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
                     String varKey = path.substring(STAGE_VARIABLE_PATH.length());
+                    requireValidStageVariable(varKey, value);
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
                     stage.getVariables().put(varKey, value);
                 } else {
