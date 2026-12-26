@@ -1228,18 +1228,39 @@ class SecretsManagerJsonHandlerTest {
     void listSecretsRejectsUnknownSortBy() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortBy", "sideways");
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(),
+                containsString("Value 'sideways' at 'sortBy' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [created-date, last-accessed-date, "
+                        + "last-changed-date, name]"));
     }
 
     @Test
     void listSecretsRejectsUnknownSortOrder() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortOrder", "sideways");
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(),
+                containsString("Value 'sideways' at 'sortOrder' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [asc, desc]"));
+    }
+
+    /**
+     * A null sort member leaves the request without a value, and both members have a documented default,
+     * so unlike a filter key it is not a violation at all.
+     */
+    @Test
+    void listSecretsTreatsANullSortMemberAsUnspecified() {
+        createSecret("sort-default-secret");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putNull("SortBy");
+        req.putNull("SortOrder");
+        ObjectNode list = listSecrets(req);
+
+        assertThat(list.get("SecretList").get(0).get("Name").asString(), is("sort-default-secret"));
     }
 
     @Test
