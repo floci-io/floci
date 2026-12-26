@@ -44,7 +44,9 @@ public class OpenSearchDomainManager {
      * counts as too much.
      *
      * <p>{@code cluster.routing.allocation.disk.threshold_enabled=false} is no substitute: it stops the engine's disk
-     * monitor, which also lifts the write block an index got before, so that index would stay read-only.
+     * monitor, which in OpenSearch, and in Elasticsearch since 7.4, also lifts the write block an index got before, so
+     * that index would stay read-only. Elasticsearch 7.1 never lifts that block itself, with either setting: it stays
+     * until {@code index.blocks.read_only_allow_delete} is cleared on the index.
      */
     private static final List<String> DISK_WATERMARKS = List.of(
             "cluster.routing.allocation.disk.watermark.low",

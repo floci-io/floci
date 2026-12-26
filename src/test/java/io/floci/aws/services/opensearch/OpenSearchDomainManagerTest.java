@@ -144,7 +144,8 @@ class OpenSearchDomainManagerTest {
         verify(builder).withEnv("cluster.routing.allocation.disk.watermark.low", "100%");
         verify(builder).withEnv("cluster.routing.allocation.disk.watermark.high", "100%");
         verify(builder).withEnv("cluster.routing.allocation.disk.watermark.flood_stage", "100%");
-        // Turned off, the engine's disk monitor would leave an index it blocked before blocked for good.
+        // Turned off, the disk monitor of OpenSearch and of Elasticsearch since 7.4 would no longer lift the block an
+        // index got before.
         verify(builder, never()).withEnv(eq("cluster.routing.allocation.disk.threshold_enabled"), anyString());
     }
 
