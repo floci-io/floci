@@ -171,6 +171,7 @@ services:
     - `Endpoint` is the domain's own address, since Floci serves a domain at one address; no network interface is created.
     - A list returns every endpoint in one page, without `NextToken`. A domain name that names no domain lists nothing.
     - An unknown domain ARN on `CreateVpcEndpoint`, or the ARN of a domain in another Region, is a `ValidationException`, and an unknown id on `UpdateVpcEndpoint` or `DeleteVpcEndpoint` a `ResourceNotFoundException`, as the API reference lists for each operation. Deleting a domain does not delete its VPC endpoints.
+- **Read by an AMP scraper:** an Amazon Managed Service for Prometheus scraper with an `openSearchConfiguration` source reads a domain's node with elasticsearch_exporter and sends its metrics to the scraper's destination under the user guide's `opensearch_` names, as the [Managed Prometheus](managed-prometheus.md#the-managed-opensearch-exporter) page describes.
 - **Domain ID format:** `{accountId}/{domainName}`
 - **`Created` flag:** `true` immediately in mock mode; set to `true` by the readiness poller in real mode once `/_cluster/health` reports `green` or `yellow`, or, for a domain running the Security plugin, once the plugin's `/_plugins/_security/health` reports `UP`.
 - **`Processing` flag:** `false` immediately in mock mode; `true` until the container is ready in real mode.

@@ -342,6 +342,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | CloudWatch Metrics | In-process | Custom metrics, statistics, alarms |
 | CloudWatch OAM | In-process | Full 15-operation sink, policy, cross-account link, and tagging API |
 | CloudWatch Observability Admin | In-process | Resource tags for telemetry: start, stop and status, with the Resource Explorer managed view it reads |
+| Managed Prometheus (AMP) | In-process with real Docker | Workspaces, rule groups, alert managers, scrapers and anomaly detectors; remote write, PromQL, rules and alerts on a real Cortex, scrapers as real collectors, detectors scored by a Random Cut Forest sidecar |
 | ElastiCache | Real Docker | Redis / Valkey protocol, IAM auth, SigV4 validation |
 | MemoryDB | Real Docker | Redis / Valkey protocol via real containers; JSON 1.1 control plane; reuses ElastiCache RESP proxy |
 | Aurora DSQL | Real Docker, mock mode available | PostgreSQL 16 per cluster behind a TLS endpoint with IAM token auth, `AWS IAM GRANT` role mappings; not yet DSQL's limits and async indexes |
@@ -433,6 +434,7 @@ Floci runs real Docker containers when in-process emulation would provide insuff
 | MWAA | `apache/airflow:<version>-python3.12` (`-python3.11` through 2.10.x) + `postgres:16-alpine` | Real Apache Airflow 2 (LocalExecutor: scheduler + webserver) or 3 (scheduler + DAG processor + API server) with its own Postgres metadata DB; webserver/CLI reachable via Floci's proxy |
 | CodeBuild | User-specified environment image | Buildspec execution, log streaming, S3 artifact upload |
 | OpenSearch | `opensearchproject/opensearch:2` | Full OpenSearch engine with REST API |
+| Managed Prometheus (AMP) | `quay.io/cortexproject/cortex:v1.22.0`, `prom/prometheus:v3.17.0`, `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0`, `danielqsj/kafka-exporter:v1.12.0`, `prometheuscommunity/elasticsearch-exporter:v1.11.0`, `floci/floci-sidecar-rcf:0.2.0` | Cortex serves every workspace's remote write, PromQL, rules and Alertmanager; each scraper runs a Prometheus agent, or an OpenTelemetry collector for a CloudWatch destination, with kafka_exporter or elasticsearch_exporter beside it for an MSK or OpenSearch source; anomaly detectors are scored with Random Cut Forest via a [Floci sidecar](https://github.com/floci-io/floci-sidecars) |
 | ECR | `registry:2` | OCI-compatible registry for docker push and docker pull |
 | Verified Permissions | `floci/floci-sidecar-cedar:1.1.0` | Cedar 4 policy parsing, schema validation and authorization decisions, via a [Floci sidecar](https://github.com/floci-io/floci-sidecars) |
 | AppSync | `floci/floci-sidecar-graphql:0.2.1` | graphql-java schema validation, query planning and execution, via a [Floci sidecar](https://github.com/floci-io/floci-sidecars) |
