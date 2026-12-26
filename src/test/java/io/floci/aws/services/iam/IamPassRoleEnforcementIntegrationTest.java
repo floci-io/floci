@@ -2322,10 +2322,8 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     private String roleTrusting(String service, String name) {
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(), """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service),
-                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                EnforcementFixtures.serviceTrust(service), EnforcementFixtures.policyOf(allow("s3:*", "*")));
     }
 
     private String instanceProfile(String roleName) {

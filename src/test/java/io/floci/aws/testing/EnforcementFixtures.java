@@ -675,6 +675,12 @@ public final class EnforcementFixtures {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
     }
 
+    /** A trust policy that lets the service principal {@code service} assume the role. */
+    public static String serviceTrust(String service) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"" + service
+                + "\"},\"Action\":\"sts:AssumeRole\"}");
+    }
+
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */
     public static String statement(String effect, String action, String resource) {
         return JsonNodeFactory.instance.objectNode().put("Effect", effect).put("Action", action)
