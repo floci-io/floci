@@ -88,11 +88,16 @@ table of that name, the one DynamoDB acts on.
   (`kms:GranteePrincipal`, `kms:RetiringPrincipal`), constrained to the table's encryption context
   (`kms:GrantConstraintType` `EncryptionContextSubset`), for an AWS resource (`kms:GrantIsForAWSResource`), with
   `kms:GrantOperations` `DescribeKey`, `GenerateDataKey`, `Decrypt`, `Encrypt`, `ReEncryptFrom`, `ReEncryptTo` and
-  `RetireGrant`. A key is decided by its own policy too: a table naming the AWS managed key (`alias/aws/dynamodb`)
-  needs no KMS permission of the caller's own, as that key's policy lets the account's principals make both requests
-  through DynamoDB, but an explicit deny of either in the caller's policies refuses it. Nothing of AWS KMS is checked
-  for a table taking the AWS managed key without naming it, for a key KMS does not hold, or for a restore that keeps
-  the source table's key, of which the guide says nothing.
+  `RetireGrant`. The grant is also checked on the AWS managed key, which the page's event names beside a customer
+  managed key ("When you use a customer managed key or an AWS managed key to protect your DynamoDB table"), whether
+  the table names it (`alias/aws/dynamodb`) or takes it with an `SSESpecification` that is `Enabled` without a key
+  ("the default DynamoDB key alias/aws/dynamodb", as the API reference says). `kms:DescribeKey` is not, as that key's
+  example policy lets DynamoDB's own principal make `kms:Describe*`. A key is decided by its own policy too, so a
+  table under the AWS managed key needs no KMS permission of the caller's own, as that key's policy lets the account's
+  principals make the grant through DynamoDB, but an explicit deny of `kms:CreateGrant` in the caller's policies
+  refuses it. Nothing of AWS KMS is checked for a table under the AWS owned key (an `SSESpecification` left out or
+  not `Enabled`), for a key KMS does not hold, or for a restore that keeps the source table's key, of which the guide
+  says nothing.
 - A `RestoreTableFromBackup` or `RestoreTableToPointInTime` is also checked on the table its `TargetTableName` names
   as each read and write action the
   [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)

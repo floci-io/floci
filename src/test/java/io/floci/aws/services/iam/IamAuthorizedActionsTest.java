@@ -1339,14 +1339,14 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
                 uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
         for (IamAuthorizedActions.Forwarded use : uses) {
-            assertEquals("SSESpecification.KMSMasterKeyId", use.named());
+            assertEquals("SSESpecification.KMSMasterKeyId", use.named().member());
             assertEquals("kms:ViaService", use.viaService());
             assertEquals("dynamodb", use.endpoint());
         }
         assertEquals("TableCreationParameters.SSESpecification.KMSMasterKeyId",
-                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(0).named());
+                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(0).named().member());
         assertEquals("SSESpecificationOverride.KMSMasterKeyId",
-                IamAuthorizedActions.forwarded("dynamodb:RestoreTableFromBackup").get(0).named());
+                IamAuthorizedActions.forwarded("dynamodb:RestoreTableFromBackup").get(0).named().member());
 
         JsonNode subset = uses.get(1).request().path("Constraints").path("EncryptionContextSubset");
         assertEquals("${TableName}", subset.path("aws:dynamodb:tableName").asString());
@@ -1363,6 +1363,46 @@ class IamAuthorizedActionsTest {
                 .asString());
         assertNull(IamAuthorizedActions.forwarded("aps:CreateWorkspace").get(0).named());
         assertEquals(List.of(), IamAuthorizedActions.forwarded("dynamodb:DescribeTable"));
+    }
+
+    /**
+     * DynamoDB makes DescribeKey as the caller on a customer managed key alone, and the CreateGrant on the AWS managed
+     * key too, which a table takes where its {@code SSESpecification} is {@code Enabled} and names no key: "the default
+     * DynamoDB key alias/aws/dynamodb", as botocore's model says.
+     */
+    @Test
+    void aTableTakingTheAwsManagedKeyWithoutNamingItHasDynamoDbMakeTheGrantOnIt() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("dynamodb:CreateTable");
+        IamAuthorizedActions.ForwardedNamed describe = uses.get(0).named();
+        IamAuthorizedActions.ForwardedNamed grant = uses.get(1).named();
+        assertEquals("KeyManager", describe.managerMember());
+        assertEquals("CUSTOMER", describe.manager());
+        assertNull(describe.unnamed());
+        assertNull(grant.manager());
+        assertEquals(new IamAuthorizedActions.ForwardedUnnamed("SSESpecification.Enabled", "alias/aws/dynamodb"),
+                grant.unnamed());
+        assertEquals("TableCreationParameters.SSESpecification.Enabled",
+                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(1).named().unnamed().when());
+
+        assertTrue(describe.madeOn(member -> Optional.of("CUSTOMER")));
+        assertFalse(describe.madeOn(member -> Optional.of("AWS")));
+        assertFalse(describe.madeOn(member -> Optional.empty()));
+        assertTrue(grant.madeOn(member -> Optional.of("AWS")));
+
+        assertEquals("alias/aws/dynamodb", grant.in(request("{\"SSESpecification\":{\"Enabled\":true}}")));
+        // As the handler reads Enabled: a string "true" counts, a JSON null key is no key.
+        assertEquals("alias/aws/dynamodb", grant.in(request(
+                "{\"SSESpecification\":{\"Enabled\":\"true\",\"KMSMasterKeyId\":null}}")));
+        assertEquals("alias/my-key", grant.in(request(
+                "{\"SSESpecification\":{\"Enabled\":true,\"KMSMasterKeyId\":\"alias/my-key\"}}")));
+        assertNull(grant.in(request("{\"SSESpecification\":{\"Enabled\":false}}")));
+        assertNull(grant.in(request("{\"SSESpecification\":{\"SSEType\":\"KMS\"}}")));
+        assertNull(grant.in(request("{}")));
+        assertNull(describe.in(request("{\"SSESpecification\":{\"Enabled\":true}}")));
+    }
+
+    private static JsonNode request(String text) {
+        return JacksonConfig.jsonMapper().readTree(text);
     }
 
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */

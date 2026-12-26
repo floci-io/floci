@@ -5101,6 +5101,20 @@ DYNAMODB_CREATOR_RE = re.compile(r"^The principal in the (?P<operation>[A-Z][A-Z
                                  r"the table\.$")
 # What a request the DynamoDB guide names without an event is sent for, when it is for the key the caller selected.
 DYNAMODB_SELECTED_RE = re.compile(r"\bthe KMS key you selected\b")
+# The sentence of a DynamoDB event's lead naming the kinds of key it is sent for: "When you use a customer managed key
+# or an AWS managed key to protect your DynamoDB table".
+DYNAMODB_KEYS_USED_RE = re.compile(r"^When you use (?P<kinds>.+?) to protect your DynamoDB table\b")
+# A kind of key the DynamoDB guide names, with its article: "an AWS managed key".
+KEY_KIND_RE = re.compile(r"^(?:an? )?(?P<manager>\S+) managed key$")
+# botocore's sentence of a boolean member taking an AWS managed key: SSESpecification's Enabled.
+MANAGED_KEY_ENABLED_RE = re.compile(r"\bIf enabled \(true\),.*?\ban Amazon Web Services managed key is used\b")
+# botocore's sentence of a member naming a key that names the key taken where it is absent: KMSMasterKeyId's "the
+# default DynamoDB key alias/aws/dynamodb".
+DEFAULT_KEY_RE = re.compile(r"\bthe default \w+ key (?P<key>alias/[A-Za-z0-9/_-]*[A-Za-z0-9_-])")
+# botocore's AWS KMS sentence on the alias prefix the keys of one manager hold: "The alias/aws/ prefix is reserved for
+# Amazon Web Services managed keys".
+MANAGED_ALIAS_PREFIX_RE = re.compile(r"\bThe (?P<prefix>alias/[a-z]+/) prefix is reserved for "
+                                     r"(?P<manager>[A-Z][a-z]+(?: [A-Z][a-z]+)*) managed keys\b")
 
 
 def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None = None,
@@ -5116,6 +5130,17 @@ def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None =
     customer managed key, which "provides only the required permissions", gives it through `kms:ViaService` and lets
     DynamoDB's service principal make it in no statement. Each such request must be an action of that statement and of
     the permissions DynamoDB requires, and is taken in that statement's order.
+
+    Each request is made on the kinds of key the guide says it is made as the caller for: an event's on those its lead
+    names ("When you use a customer managed key or an AWS managed key to protect your DynamoDB table"), each of whose
+    example key policies must give it through `kms:ViaService`; one without an event on those whose example policy
+    gives it so and lets DynamoDB's service principal make it in no statement (DescribeKey not on the AWS managed key,
+    whose policy lets DynamoDB's principal make `kms:Describe*`). A request made on one kind alone carries
+    `keyManager`, the member of botocore's AWS KMS key record whose value names that kind (`KeyManager`, `CUSTOMER`:
+    the kind's first word). One made on the AWS managed key carries `unnamed`, what a request naming no key takes, as
+    botocore's DynamoDB model says: the key "the default DynamoDB key alias/aws/dynamodb" names, under the alias prefix
+    botocore's AWS KMS model reserves for the AWS managed keys, where the boolean member beside the key's ("If enabled
+    (true), ... an Amazon Web Services managed key is used") is true.
 
     The operations are those of botocore's model whose request reaches the structure holding the member the guide's AWS
     CLI examples name the key with (`--sse-specification ...KMSMasterKeyId=...` of `create-table` and `update-table`):
@@ -5133,7 +5158,8 @@ def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None =
     caller's request that is not an action of the statement or of the required permissions, that DynamoDB's principal
     may make itself or that the reference does not give a key alone, a parameter or constraint botocore's AWS KMS
     request has no member for, a context value naming no one variable, or no operation reaching the member, fails
-    rather than dropping a check."""
+    rather than dropping a check, as do an event naming no kind of key, a kind no example policy or no value of
+    botocore's key record gives the request to, and a model saying not which key a request naming none takes."""
     by_name = {document.get("Name"): document for document in documents}
     if "dynamodb" not in by_name or "kms" not in by_name:
         return {}
@@ -5152,6 +5178,14 @@ def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None =
     if vias != [f"{endpoint}.*.amazonaws.com"]:
         raise ValueError(f"{page} conditions DynamoDB's use of a customer managed key on kms:ViaService {vias}, not "
                          f"the {endpoint} endpoint in any Region")
+    policies = {re.match(r"[a-z]+", name).group(0).upper(): statement
+                for name, statement in source["keyPolicies"].items()}
+    for kind, statement in policies.items():
+        through = [value for keys in statement["condition"].values() for key, value in keys.items()
+                   if key == "kms:ViaService"]
+        if len(through) != 1 or not fnmatchcase(through[0], f"{endpoint}.*.amazonaws.com"):
+            raise ValueError(f"{page} conditions DynamoDB's use of a key managed by {kind} on kms:ViaService "
+                             f"{through}, not the {endpoint} endpoint")
     operations = _dynamodb_key_operations(model, source["keyMembers"], xform_name, page)
     callers = {}
     for event in source["events"]:
@@ -5165,12 +5199,16 @@ def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None =
         if creators:
             callers[f"kms:{event['eventName']}"] = event
     service = f"{endpoint}.amazonaws.com"
+
+    def made_itself(action: str, statement: dict) -> bool:
+        """Whether the example policy `statement` lets DynamoDB's service principal make `action` itself."""
+        return any(each["service"] == service and each["effect"] == "Allow"
+                   and any(fnmatchcase(action, allowed) for allowed in each["actions"])
+                   for each in statement["servicePrincipals"])
     for request in source["requests"]:
         if DYNAMODB_SELECTED_RE.search(request["purpose"]):
             action = f"kms:{request['operation']}"
-            if any(each["service"] == service and each["effect"] == "Allow"
-                   and any(fnmatchcase(action, allowed) for allowed in each["actions"])
-                   for each in policy["servicePrincipals"]):
+            if made_itself(action, policy):
                 raise ValueError(f"{page} lets DynamoDB's service principal make {action} on a customer managed key "
                                  f"itself, so it says not whom the request for the key you selected is made as")
             callers.setdefault(action, None)
@@ -5179,6 +5217,28 @@ def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None =
     if unknown or not callers:
         raise ValueError(f"{page} has DynamoDB make {sorted(callers)} as the caller, not actions of its key policy "
                          f"statement {policy['actions']} and of the permissions it requires {sorted(required)}")
+    managed = {}
+    for action, event in callers.items():
+        if event is None:
+            managed[action] = [kind for kind, statement in policies.items()
+                             if any(fnmatchcase(action, allowed) for allowed in statement["actions"])
+                             and not made_itself(action, statement)]
+            continue
+        named = [match.group("kinds") for sentence in event["lead"]
+                 for match in [DYNAMODB_KEYS_USED_RE.match(sentence)] if match]
+        found = [KEY_KIND_RE.match(each.strip()) for each in (named[0].split(" or ") if len(named) == 1 else [])]
+        managed[action] = [match.group("manager").upper() for match in found if match]
+        if not found or len(managed[action]) != len(found):
+            raise ValueError(f"{page} names the kinds of key DynamoDB makes {action} as the caller for as {named}, "
+                             f"not one sentence of kinds")
+        refused = [kind for kind in managed[action] if kind not in policies
+                   or not any(fnmatchcase(action, allowed) for allowed in policies[kind]["actions"])
+                   or made_itself(action, policies[kind])]
+        if refused:
+            raise ValueError(f"{page} has DynamoDB make {action} as the caller on keys managed by {refused}, whose "
+                             f"example key policy gives it not through kms:ViaService alone")
+    manager, values = _kms_key_manager(kms_model, {kind for found in managed.values() for kind in found}, page)
+    unnamed = _dynamodb_unnamed_keys(model, kms_model, operations, values, page)
     of, variables = _dynamodb_context_variables(by_name, list(operations), source["context"], page)
     uses = []
     for action in (action for action in policy["actions"] if action in callers):
@@ -5192,9 +5252,70 @@ def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None =
                              f"it")
         event = callers[action]
         request = _dynamodb_kms_request(kms_model, action, event, endpoint, variables, page) if event else None
-        uses.append({**use, **({"request": request} if request else {})})
-    return {"dynamodb": {name: [{**use, "named": named, "of": of} for use in uses]
-                         for name, named in operations.items()}}
+        uses.append((managed[action], {**use, **({"request": request} if request else {})}))
+    for made_on, use in uses:
+        if set(made_on) != set(values) and len(made_on) != 1:
+            raise ValueError(f"{page} has DynamoDB make {use['action']} as the caller on {made_on}, not on one kind "
+                             f"of key or every kind")
+    found = {}
+    for name, named in operations.items():
+        default = unnamed[name]
+        found[name] = [{**use, "named": named, "of": of,
+                        **({"keyManager": {"member": manager, "value": made_on[0]}}
+                           if set(made_on) != set(values) else {}),
+                        **({"unnamed": {"when": default["when"], "resource": default["resource"]}}
+                           if default["manager"] in made_on else {})}
+                       for made_on, use in uses]
+    return {"dynamodb": found}
+
+
+def _kms_key_manager(kms_model: dict, kinds: set[str], page: str) -> tuple[str, list[str]]:
+    """The member of botocore's AWS KMS model whose values name the manager of a key, the kinds of key the DynamoDB
+    guide names by their first word ("customer managed key": `CUSTOMER`), with all its values: `KeyManager`."""
+    shapes = kms_model["shapes"]
+    members = {(member, data["shape"]) for shape in shapes.values() if shape.get("type") == "structure"
+               for member, data in (shape.get("members") or {}).items()
+               if kinds <= set(shapes.get(data["shape"], {}).get("enum") or [])}
+    if not kinds or len({member for member, _ in members}) != 1 or len({shape for _, shape in members}) != 1:
+        raise ValueError(f"{page} names the kinds of key {sorted(kinds)}, the values of no one member of botocore's "
+                         f"AWS KMS model")
+    member, shape = next(iter(members))
+    return member, list(shapes[shape]["enum"])
+
+
+def _dynamodb_unnamed_keys(model: dict, kms_model: dict, operations: dict[str, str], managers: list[str],
+                           page: str) -> dict[str, dict]:
+    """By operation, what its request naming no key at its path takes, as botocore's DynamoDB model says: the key
+    "the default DynamoDB key alias/aws/dynamodb" names in the key member's words, where the boolean member beside it
+    that "If enabled (true), ... an Amazon Web Services managed key is used" is true, with the manager the alias prefix
+    botocore's AWS KMS model reserves gives ("The alias/aws/ prefix is reserved for Amazon Web Services managed keys":
+    `AWS`, the words' initials)."""
+    shapes = model["shapes"]
+    operation = kms_model["operations"].get("CreateAlias", {})
+    request = kms_model["shapes"].get(operation.get("input", {}).get("shape"), {})
+    reserved = MANAGED_ALIAS_PREFIX_RE.search(_documentation_text(
+        ((request.get("members") or {}).get("AliasName") or {}).get("documentation", "")))
+    manager = "".join(word[0] for word in reserved.group("manager").split()) if reserved else None
+    if manager not in managers:
+        raise ValueError(f"botocore's AWS KMS model reserves an alias prefix for no manager of {managers}")
+    unnamed = {}
+    for name, path in operations.items():
+        steps = path.split(".")
+        holder = shapes[model["operations"][name]["input"]["shape"]]
+        for step in steps[:-1]:
+            holder = shapes[holder["members"][step]["shape"]]
+        members = holder.get("members") or {}
+        enabled = [member for member, data in members.items()
+                   if shapes.get(data["shape"], {}).get("type") == "boolean"
+                   and MANAGED_KEY_ENABLED_RE.search(_documentation_text(data.get("documentation", "")))]
+        default = DEFAULT_KEY_RE.search(_documentation_text(members[steps[-1]].get("documentation", "")))
+        if len(enabled) != 1 or default is None or not default.group("key").startswith(reserved.group("prefix")):
+            raise ValueError(f"botocore's {name} request says not which key it takes naming none at {path}: the "
+                             f"boolean members taking an AWS managed key {enabled}, the default key "
+                             f"{default.group('key') if default else None}")
+        unnamed[name] = {"when": ".".join([*steps[:-1], enabled[0]]), "resource": default.group("key"),
+                         "manager": manager}
+    return unnamed
 
 
 def _dynamodb_key_operations(model: dict, members: list[dict], xform_name, page: str) -> dict[str, str]:
@@ -7262,6 +7383,14 @@ def _forwarded_context_holds(context) -> bool:
         and context.get("provided", True) is True
 
 
+def _forwarded_unnamed_holds(unnamed) -> bool:
+    """Whether what a forwarded request naming no resource takes is the path of the boolean member taking it and the
+    alias it is found under."""
+    return isinstance(unnamed, dict) and set(unnamed) == {"when", "resource"} \
+        and MEMBER_PATH_RE.match(str(unnamed["when"])) is not None \
+        and re.fullmatch(r"alias/[A-Za-z0-9/_-]+", str(unnamed["resource"])) is not None
+
+
 def _held_key_manager_holds(manager) -> bool:
     """Whether a held forwarded request's key manager is the member of a key's record and the value it is made for."""
     return isinstance(manager, dict) and set(manager) == {"member", "value"} \
@@ -7499,10 +7628,13 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
                         or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
-                                       "context", "request", "named", "of"} \
+                                       "context", "request", "named", "of", "keyManager", "unnamed"} \
                         or ("named" in use) != ("of" in use) \
                         or "named" in use and not MEMBER_PATH_RE.match(str(use["named"])) \
                         or "of" in use and not HEADER_NAME_RE.match(str(use["of"])) \
+                        or "keyManager" in use and ("named" not in use
+                                                    or not _held_key_manager_holds(use["keyManager"])) \
+                        or "unnamed" in use and ("named" not in use or not _forwarded_unnamed_holds(use["unnamed"])) \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "request" in use and not _forwarded_request_holds(use["request"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
@@ -7518,7 +7650,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
                                     f"it acts on a copy's source, the request it is left out for or made for alone, "
                                     f"the context it sends, the members it sends, and the member naming its resource "
-                                    f"with the type whose variables it sends")
+                                    f"with the type whose variables it sends, the manager of the keys it is made on "
+                                    f"and what a request naming none takes")
     for namespace, operations in (document.get("heldForwarded") or {}).items():
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):

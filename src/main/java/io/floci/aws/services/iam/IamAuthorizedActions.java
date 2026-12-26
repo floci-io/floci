@@ -445,13 +445,13 @@ public final class IamAuthorizedActions {
      * it, {@code request} holds the members the request sends beside the resource it names, the service's principal in
      * the Region written {@code ${ServicePrincipal}} and a member of the operation's own as {@code ${<member>}}: the
      * grant AMP creates on a workspace's customer managed key, its operations and the principal it is for, and those
-     * Amazon MWAA attaches to an environment's, named after it. Where the file gives it, {@code named} is the path of
-     * members of the operation's request naming the resource: {@code SSESpecification.KMSMasterKeyId}, the key a
-     * DynamoDB table selects.
+     * Amazon MWAA attaches to an environment's, named after it. Where the file gives it, {@code named} is where the
+     * operation's request names the resource: {@code SSESpecification.KMSMasterKeyId}, the key a DynamoDB table
+     * selects.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request,
-                            String named) {
+                            ForwardedNamed named) {
 
         /** A request whose resource no member of the operation's request names. */
         public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
@@ -593,6 +593,51 @@ public final class IamAuthorizedActions {
         boolean holds(JsonNode request) {
             return JsonBooleanCoercion.checked(request.path(member)) == value;
         }
+    }
+
+    /**
+     * Where an operation's own request names the resource a forwarded request is made on: the path of its members
+     * {@code member}, {@code SSESpecification.KMSMasterKeyId} for the key a DynamoDB table selects. Where the file
+     * gives them, the request is made only on a target whose record holds {@code manager} in {@code managerMember}
+     * (DynamoDB's {@code kms:DescribeKey}, on a customer managed key alone, whose {@code KeyManager} is
+     * {@code CUSTOMER}), and a request naming nothing there takes what {@code unnamed} gives.
+     */
+    public record ForwardedNamed(String member, String managerMember, String manager, ForwardedUnnamed unnamed) {
+
+        /**
+         * What the operation's own request {@code request} names, as its handler reads the member: its text where it
+         * is given, what {@link #unnamed} gives where it is absent or null, and null where that gives nothing.
+         */
+        public String in(JsonNode request) {
+            JsonNode value = request.at(pointer(member));
+            if (!value.isMissingNode() && !value.isNull()) {
+                return JsonNodes.asText(value, null);
+            }
+            return unnamed != null && unnamed.holds(request) ? unnamed.resource() : null;
+        }
+
+        /** Whether the request is made on a target whose record gives {@code recorded} each member's value. */
+        public boolean madeOn(Function<String, Optional<String>> recorded) {
+            return manager == null || recorded.apply(managerMember).filter(manager::equals).isPresent();
+        }
+    }
+
+    /**
+     * What a request naming no resource at {@link ForwardedNamed#member} takes where its boolean member at the path
+     * {@code when} is true, read as its handler reads it, an absent one as false: {@code resource}, found in the
+     * caller's account. botocore's DynamoDB model says a table whose {@code SSESpecification} is {@code Enabled}
+     * without a {@code KMSMasterKeyId} takes "the default DynamoDB key alias/aws/dynamodb".
+     */
+    public record ForwardedUnnamed(String when, String resource) {
+
+        boolean holds(JsonNode request) {
+            return JsonNodes.asBoolean(request.at(pointer(when)), false);
+        }
+    }
+
+    /** The JSON pointer of a path of members, {@code SSESpecification.KMSMasterKeyId}. */
+    private static String pointer(String path) {
+        return "/" + path.replace('.', '/');
     }
 
     /**
@@ -2765,17 +2810,27 @@ public final class IamAuthorizedActions {
         int colon = action.indexOf(':');
         JsonNode request = use.path("request");
         String named = JsonNodes.asText(use.path("named"), null);
+        String managerMember = JsonNodes.asText(use.path("keyManager").path("member"), null);
+        String manager = JsonNodes.asText(use.path("keyManager").path("value"), null);
+        JsonNode unnamed = use.path("unnamed");
+        String when = JsonNodes.asText(unnamed.path("when"), null);
+        String resource = JsonNodes.asText(unnamed.path("resource"), null);
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
                 || type == null || endpoint == null
                 || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
-                || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
+                || !request.isMissingNode() && (!request.isObject() || request.isEmpty())
+                || (managerMember == null) != (manager == null) || !unnamed.isMissingNode() && (when == null
+                        || resource == null) || named == null && (manager != null || !unnamed.isMissingNode())) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
                     + " a forwarded request " + use + " that is not another service's action on a type, sent from an "
-                    + "endpoint with the members it sends and the member naming its resource");
+                    + "endpoint with the members it sends and the member naming its resource, the manager of what it "
+                    + "is made on and what a request naming none takes");
         }
         return new Forwarded(action, type, viaService, endpoint, JsonNodes.asBoolean(use.path("source"), false),
                 forwardedUnless(use.path("unless")), forwardedWhen(use.path("when")),
-                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null, named);
+                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null,
+                named == null ? null : new ForwardedNamed(named, managerMember, manager,
+                        unnamed.isMissingNode() ? null : new ForwardedUnnamed(when, resource)));
     }
 
     /**

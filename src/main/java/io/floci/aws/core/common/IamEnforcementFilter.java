@@ -1401,11 +1401,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * created, updated, restored or imported under a KMS key its {@code SSESpecification} names needs
      * {@code kms:DescribeKey} and {@code kms:CreateGrant} on the key, through DynamoDB, as the DynamoDB developer guide
      * says, with the keys the request the table gives carries ({@link IamAuthorizedActions.Forwarded#requestSentBy}):
-     * the grant's principals, operations and constraint type. A key is decided by its own policy as well, so the AWS
-     * managed key, whose policy lets the account's principals make both through DynamoDB, needs nothing of the
-     * caller's own. A name the action's service holds nothing under is the operation's own to refuse, so nothing is
-     * checked; one it holds but no longer acts on (a disabled key) is refused, as that service refuses it. Returns true
-     * when the request was aborted.
+     * the grant's principals, operations and constraint type. A table naming no key takes the AWS managed key where
+     * its {@code SSESpecification} is {@code Enabled} ({@link IamAuthorizedActions.ForwardedNamed#in}), and a request
+     * made on one manager's keys alone is checked on no other's: DynamoDB's {@code kms:DescribeKey} on a customer
+     * managed key, while its {@code kms:CreateGrant} is made as the caller on the AWS managed key too. A key is decided
+     * by its own policy as well, so the AWS managed key, whose policy lets the account's principals make the grant
+     * through DynamoDB, needs nothing of the caller's own unless a policy denies it. A name the action's service holds
+     * nothing under is the operation's own to refuse, so nothing is checked; one it holds but no longer acts on (a
+     * disabled key) is refused, as that service refuses it. Returns true when the request was aborted.
      */
     private boolean abortIfNamedUseDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                           CallerArns callerArns, String action, String operation,
@@ -1418,12 +1421,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         for (IamAuthorizedActions.Forwarded use : uses) {
             StoredResourceArns service = forwardedService(use);
-            String named = JsonNodes.asText(body.at("/" + use.named().replace('.', '/')), null);
+            String named = use.named().in(body);
             if (service == null || named == null || named.isBlank()) {
                 continue;
             }
             String account = AwsArnUtils.isArn(named) ? AwsArnUtils.parse(named).accountId() : accountId;
-            Optional<String> target = service.findInAccount(use.type(), List.of(named), account, region);
+            Optional<String> target = service.findInAccount(use.type(), List.of(named), account, region)
+                    .filter(found -> use.named().madeOn(member -> service.recorded(found, member)));
             if (target.isEmpty()) {
                 continue;
             }

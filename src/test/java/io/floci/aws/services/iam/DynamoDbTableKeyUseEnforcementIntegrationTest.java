@@ -50,6 +50,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A call on the items of a table encrypted under a customer managed key, or of its index, has DynamoDB use the key as
@@ -309,34 +310,53 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
     }
 
     /**
-     * A table naming the AWS managed key is decided by that key's policy, which lets the account's principals make
-     * DescribeKey and CreateGrant through DynamoDB: the caller needs no KMS permission of its own, and an explicit deny
-     * of kms:CreateGrant in its policies refuses the table.
+     * A table under the AWS managed key, named or taken by an {@code SSESpecification} that is {@code Enabled} without
+     * a key ("the default DynamoDB key alias/aws/dynamodb", as botocore's model says), has DynamoDB make the grant as
+     * the caller, decided by that key's policy as well, which lets the account's principals make it through DynamoDB:
+     * the caller needs no KMS permission of its own, and an explicit deny of kms:CreateGrant refuses the table. One of
+     * kms:DescribeKey does not, as the key's policy lets DynamoDB's own principal describe it.
      */
-    @Test
-    void aTableNamingTheAwsManagedKeyIsDecidedByThatKeysPolicy() {
+    @ParameterizedTest
+    @ValueSource(strings = {"", AWS_MANAGED_KEY})
+    void aTableUnderTheAwsManagedKeyIsDecidedByThatKeysPolicy(String named) {
+        Consumer<SSESpecification.Builder> sse = spec -> spec.enabled(true).sseType(SSEType.KMS)
+                .kmsMasterKeyId(named.isEmpty() ? null : named);
         String table = EnforcementFixtures.uniqueName("key-use");
-        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)));
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
+                + statement("Deny", "kms:DescribeKey", "*"));
         try (DynamoDbClient creating = user.client()) {
-            assertEquals(SSEType.KMS, create(creating, table, underKey(AWS_MANAGED_KEY)).sseDescription().sseType());
+            assertEquals(SSEType.KMS, create(creating, table, sse).sseDescription().sseType());
         }
         String other = EnforcementFixtures.uniqueName("key-use");
         User denied = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(other)) + ","
                 + statement("Deny", "kms:CreateGrant", "*"));
         try (DynamoDbClient creating = denied.client()) {
-            DynamoDbException refused = assertThrows(DynamoDbException.class,
-                    () -> create(creating, other, underKey(AWS_MANAGED_KEY)));
-            assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+            assertDeniedExplicitly(denied, "kms:CreateGrant", awsManagedKey(), () -> create(creating, other, sse));
         }
     }
 
     @Test
-    void creatingATableUnderTheAwsManagedKeyNeedsNothingOfKms() {
+    void updatingATableOntoTheAwsManagedKeyWithoutNamingItIsRefusedByADenyOfCreateGrant() {
+        String table = table(null);
+        User user = userWith(statement("Allow", "dynamodb:UpdateTable", tableArn(table)) + ","
+                + statement("Deny", "kms:CreateGrant", "*"));
+        try (DynamoDbClient updating = user.client()) {
+            assertDeniedExplicitly(user, "kms:CreateGrant", awsManagedKey(),
+                    () -> updating.updateTable(r -> r.tableName(table).sseSpecification(spec -> spec.enabled(true))));
+        }
+    }
+
+    /** A table under the AWS owned key, its SSESpecification left out or not Enabled, has DynamoDB ask KMS nothing. */
+    @Test
+    void aTableUnderTheAwsOwnedKeyAsksNothingOfKms() {
         String table = EnforcementFixtures.uniqueName("key-use");
-        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)));
+        String other = EnforcementFixtures.uniqueName("key-use");
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
+                + statement("Allow", "dynamodb:CreateTable", tableArn(other)) + ","
+                + statement("Deny", "kms:*", "*"));
         try (DynamoDbClient creating = user.client()) {
-            assertEquals(SSEType.KMS, create(creating, table, sse -> sse.enabled(true).sseType(SSEType.KMS))
-                    .sseDescription().sseType());
+            assertEquals(tableArn(table), create(creating, table, null).tableArn());
+            assertEquals(tableArn(other), create(creating, other, spec -> spec.enabled(false)).tableArn());
         }
     }
 
@@ -407,6 +427,16 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
                 + "\"kms:EncryptionContext:aws:dynamodb:subscriberId\":\"" + account + "\"}}}";
     }
 
+    /** A refusal of {@code action} on {@code resource} by an explicit deny in the policies of {@code user}. */
+    private static void assertDeniedExplicitly(User user, String action, String resource, Runnable call) {
+        DynamoDbException denied = assertThrows(DynamoDbException.class, call::run);
+        assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
+        String message = denied.awsErrorDetails().errorMessage();
+        assertTrue(message.startsWith("User: arn:aws:iam::" + ACCOUNT_ID + ":user/" + user.name()
+                + " is not authorized to perform: " + action + " on resource: " + resource
+                + " with an explicit deny in an identity-based policy"), message);
+    }
+
     /** SSE under {@code key}, named as a table's {@code KMSMasterKeyId} names it. */
     private static Consumer<SSESpecification.Builder> underKey(String key) {
         return sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key);
@@ -470,6 +500,13 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
 
     private String key() {
         return DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+    }
+
+    /** The ARN of the AWS managed key for DynamoDB in the test's account and Region. */
+    private String awsManagedKey() {
+        try (KmsClient kms = kms()) {
+            return kms.describeKey(r -> r.keyId(AWS_MANAGED_KEY)).keyMetadata().arn();
+        }
     }
 
     /** A table with an index on {@code other}, encrypted as {@code sse} says, or as by default where it is null. */
