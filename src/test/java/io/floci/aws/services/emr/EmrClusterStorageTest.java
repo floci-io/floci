@@ -3658,7 +3658,7 @@ class EmrClusterStorageTest {
         storage.removeAllBut(Set.of("j-up"));
 
         // This process did not start it, and its host reaches none of an earlier process's.
-        assertTrue(storage.hueInterface("j-up", 8888).isEmpty());
+        assertTrue(storage.sidecarInterface("j-up", EmrHue.SIDECAR, 8888).isEmpty());
     }
 
     @Test
@@ -3673,7 +3673,7 @@ class EmrClusterStorageTest {
         when(currentContainer.resolveContainerId()).thenReturn(Optional.empty());
 
         // Not started yet.
-        assertTrue(ticking.hueInterface("j-1", 8888).isEmpty());
+        assertTrue(ticking.sidecarInterface("j-1", EmrHue.SIDECAR, 8888).isEmpty());
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withHue(HUE), NOT_STOPPED);
 
@@ -3682,15 +3682,15 @@ class EmrClusterStorageTest {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.probeContainer(hueName)).thenReturn(ContainerLiveness.RUNNING);
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
-        assertEquals(Optional.of(published), ticking.hueInterface("j-1", 8888));
+        assertEquals(Optional.of(published), ticking.sidecarInterface("j-1", EmrHue.SIDECAR, 8888));
         // A Hue that has stopped is not reached.
         when(lifecycle.probeContainer(hueName)).thenReturn(ContainerLiveness.NOT_RUNNING);
-        assertTrue(ticking.hueInterface("j-1", 8888).isEmpty());
+        assertTrue(ticking.sidecarInterface("j-1", EmrHue.SIDECAR, 8888).isEmpty());
         when(lifecycle.probeContainer(hueName)).thenReturn(ContainerLiveness.RUNNING);
 
         ticking.remove("j-1");
 
-        assertTrue(ticking.hueInterface("j-1", 8888).isEmpty());
+        assertTrue(ticking.sidecarInterface("j-1", EmrHue.SIDECAR, 8888).isEmpty());
     }
 
     @Test

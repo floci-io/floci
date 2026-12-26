@@ -740,9 +740,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Set<String> runningEngines = ConcurrentHashMap.newKeySet();
     // Those of them that have become ready, coordinators and workers, which a later step finds running and has at once.
     private final Set<String> readyEngines = ConcurrentHashMap.newKeySet();
-    // The Hue containers this process has started, which a reset or a shutdown removes before the primary nodes whose
-    // network they share.
-    private final Set<String> runningHues = ConcurrentHashMap.newKeySet();
+    // The containers of the servers beside primary nodes this process has started, Hue's, by name, with which server
+    // each is, which a reset or a shutdown removes before the primary nodes whose network they share.
+    private final Map<String, EmrSidecar> runningSidecars = new ConcurrentHashMap<>();
     // For each cluster whose query engine's coordinator this process started, what its workers start from.
     private final Map<String, EngineCluster> engineClusters = new ConcurrentHashMap<>();
     // What each query engine worker this process started was started from, by container name.
@@ -1068,10 +1068,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         String engineImageId = queryEngine == null ? null : lifecycleManager.resolveImageForLaunch(
                 containerBuilder.resolveImage(queryEngine.image()), ImagePullPolicy.PREFER_CACHED, null).imageId();
-        // Hue's too, about 600 MB at its first pull, where the cluster runs it: beside its primary node, on a network
-        // of the cluster's own. Its YARN is read again under the lock, for its nodes; its Hue is the same then.
+        // Those of the servers beside its primary node too, Hue's about 600 MB at its first pull, where the cluster
+        // runs them, on a network of the cluster's own. Its YARN is read again under the lock, for its nodes; its
+        // servers are the same then.
         Yarn planned = yarnNow != null && !shared ? yarnNow.get() : null;
-        String hueImageId = planned == null || planned.hue() == null ? null : hueImage(clusterId, planned.hue());
+        Map<EmrSidecar, String> sidecarImageIds = new LinkedHashMap<>();
+        for (Sidecar sidecar : planned == null ? List.<Sidecar>of() : planned.sidecars()) {
+            String sidecarImageId = sidecarImage(clusterId, sidecar);
+            if (sidecarImageId != null) {
+                sidecarImageIds.put(sidecar.kind(), sidecarImageId);
+            }
+        }
         long deadline = nanoTime.getAsLong() + hdfsStartTimeout.toNanos();
         synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
             // Read here, so a resize before this took the lock counts, and one after it waits and finds these nodes.
@@ -1123,23 +1130,28 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 startQueryEngine(clusterId, accountId, region, containerId, host, engineImageId, hiveMetastore.role(),
                         queryEngine, queryEngine.workers(yarn), teardown, stopped);
             }
-            // The servers of its applications and its Hue run in the node's network namespace, as on that node on EMR,
-            // so they reach Floci as the node does: as the steps do where it is on their network too, else at Floci's
-            // address on the cluster's network, as its metastore and the executors YARN runs there do.
+            // The servers of its applications and those beside it run in the node's network namespace, as on that node
+            // on EMR, so they reach Floci as the node does: as the steps do where it is on their network too, else at
+            // Floci's address on the cluster's network, as its metastore and the executors YARN runs there do.
             String nodeEndpoint = null;
-            if (yarn != null && (yarn.hue() != null || !yarn.serverPorts().isEmpty())) {
+            if (yarn != null && (!yarn.sidecars().isEmpty() || !yarn.serverPorts().isEmpty())) {
                 nodeEndpoint = primaryJoinsSteps(clusterId, network, hiveMetastore, yarn) ? awsEnv.flociEndpoint()
                         : flociEndpointOn(name);
             }
-            if (yarn != null && yarn.hue() != null && hueImageId != null) {
+            for (Sidecar sidecar : yarn == null ? List.<Sidecar>of() : yarn.sidecars()) {
+                String sidecarImageId = sidecarImageIds.get(sidecar.kind());
+                if (sidecarImageId == null) {
+                    continue;
+                }
                 try {
-                    startHue(clusterId, accountId, region, containerId, host, hueImageId, yarn, nodeEndpoint, teardown,
-                            stopped);
+                    startSidecar(clusterId, accountId, region, containerId, host, sidecarImageId, sidecar, yarn,
+                            nodeEndpoint, teardown, stopped);
                 } catch (ClusterStorage.Stopped e) {
                     throw e;
                 } catch (RuntimeException e) {
-                    // No step uses Hue: the cluster runs on without it, and its next step, or its host, tries again.
-                    LOG.warnv(e, "Could not start the Hue of EMR cluster {0}: {1}", clusterId, e.getMessage());
+                    // No step uses it: the cluster runs on without it, and its next step, or its host, tries again.
+                    LOG.warnv(e, "Could not start the {0} of EMR cluster {1}: {2}", sidecar.kind().application(),
+                            clusterId, e.getMessage());
                 }
             }
             SparkJobRunner.Storage storage = volumes(clusterId).withHdfs(host, address(clusterId, containerId), name);
@@ -1836,9 +1848,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private String createContainer(String clusterId, String accountId, String region, String host, String imageId,
                                    String network, boolean shared, HiveMetastore hiveMetastore, Yarn yarn) {
         String name = hdfsName(clusterId);
-        // One left stopped goes first, and a removal Docker refuses fails the start as it is, not as a name clash: Hue
-        // and the query engine on its network before it, the cluster's engine, else any.
-        removeHue(hueName(clusterId));
+        // One left stopped goes first, and a removal Docker refuses fails the start as it is, not as a name clash: the
+        // servers beside it and the query engine on its network before it, the cluster's engine, else any.
+        sidecars(clusterId).keySet().forEach(this::removeSidecar);
         for (EmrQueryEngine engine : hiveMetastore != null && hiveMetastore.queryEngine() != null
                 ? List.of(hiveMetastore.queryEngine().engine()) : EmrQueryEngine.all()) {
             removeEngine(engineName(clusterId, engine));
@@ -1896,9 +1908,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.flinkHistory() != null) {
                 spec.withLoopbackPortBinding(yarn.flinkHistory().webPort(), 0);
             }
-            if (yarn.hue() != null) {
-                // Hue's, as its container shares the node's network (see hueInterface).
-                spec.withLoopbackPortBinding(yarn.hue().port(), 0);
+            // Those of the servers beside it, Hue's, whose containers share its network (see sidecarInterface).
+            for (Sidecar sidecar : yarn.sidecars()) {
+                spec.withLoopbackPortBinding(sidecar.port(), 0);
             }
             // The ports of its applications' servers, Livy's, Zeppelin's, Oozie's and HiveServer2's, whose containers
             // share its network too.
@@ -2308,59 +2320,60 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         readyEngines.remove(name);
     }
 
-    // The image of hue, pulled where the host does not have it, or null where Docker cannot give it: the cluster runs
-    // without Hue then, and its next step, or its host, tries again.
-    private String hueImage(String clusterId, Hue hue) {
+    // The image of sidecar, pulled where the host does not have it, or null where Docker cannot give it: the cluster
+    // runs without that server then, and its next step, or its host, tries again.
+    private String sidecarImage(String clusterId, Sidecar sidecar) {
         try {
-            return lifecycleManager.resolveImageForLaunch(containerBuilder.resolveImage(hue.image()),
+            return lifecycleManager.resolveImageForLaunch(containerBuilder.resolveImage(sidecar.image()),
                     ImagePullPolicy.PREFER_CACHED, null).imageId();
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not pull {0}, the Hue image of EMR cluster {1}: {2}", hue.image(), clusterId,
-                    e.getMessage());
+            LOG.warnv(e, "Could not pull {0}, the {1} image of EMR cluster {2}: {3}", sidecar.image(),
+                    sidecar.kind().application(), clusterId, e.getMessage());
             return null;
         }
     }
 
-    // Hue beside cluster clusterId's primary node, the container primary, named host, in a container of its own that
-    // shares that node's network, as a daemon of the node does, from imageId, with the Hue of yarn: one there is kept
-    // when this process started it on this primary node and it runs, reaching Floci at endpoint, or when Docker cannot
-    // tell; else another starts, on the cluster's volume for Hue, which keeps its database and session signing key
-    // while the cluster lasts, with a session of the cluster's instance profile's role for its S3 browser, as the
-    // metastore service has, else its account's credentials, held until it goes. Nothing waits for it, as no step uses
-    // it: its host reaches it once it runs (hueInterface).
-    private void startHue(String clusterId, String accountId, String region, String primary, String host,
-                          String imageId, Yarn yarn, String endpoint, long teardown, BooleanSupplier stopped) {
-        String name = hueName(clusterId);
+    // sidecar beside cluster clusterId's primary node, the container primary, named host, in a container of its own
+    // that shares that node's network, as a daemon of the node does, from imageId: one there is kept when this process
+    // started it on this primary node and it runs, reaching Floci at endpoint, or when Docker cannot tell; else another
+    // starts, on the cluster's volume for it, which keeps what it writes while the cluster lasts, Hue's database and
+    // session signing key for one, with a session of the cluster's instance profile's role, as the metastore service
+    // has, else its account's credentials, held until it goes. Nothing waits for it, as no step uses it: its host
+    // reaches it once it runs (sidecarInterface).
+    private void startSidecar(String clusterId, String accountId, String region, String primary, String host,
+                              String imageId, Sidecar sidecar, Yarn yarn, String endpoint, long teardown,
+                              BooleanSupplier stopped) {
+        EmrSidecar kind = sidecar.kind();
+        String name = sidecarName(clusterId, kind);
         String network = CONTAINER_NETWORK_PREFIX
                 + lifecycleManager.getDockerClient().inspectContainerCmd(primary).exec().getId();
-        ContainerLiveness liveness = runningHues.contains(name) ? lifecycleManager.probeContainer(name)
+        ContainerLiveness liveness = runningSidecars.containsKey(name) ? lifecycleManager.probeContainer(name)
                 : ContainerLiveness.NOT_RUNNING;
         if (liveness == ContainerLiveness.UNKNOWN || liveness == ContainerLiveness.RUNNING
                 && onNetwork(name, network) && sessionAt(name, endpoint)) {
             return;
         }
-        removeHue(name);
-        Hue hue = yarn.hue();
-        String data = hueDataName(clusterId);
+        removeSidecar(name);
+        String data = sidecarDataName(clusterId, kind);
         lifecycleManager.ensureVolume(data, labels(clusterId, accountId, region, COMPONENT));
         // Known before it starts, so a teardown while it starts removes it.
-        runningHues.add(name);
-        SessionCreds credentials = newSession(name, hue.role(), accountId, endpoint)
+        runningSidecars.put(name, kind);
+        SessionCreds credentials = newSession(name, sidecar.role(), accountId, endpoint)
                 .orElseGet(() -> awsEnv.fallbackCredentials(accountId));
         try {
-            lifecycleManager.createAndStart(containerBuilder.newContainer(imageId)
+            ContainerBuilder.Builder spec = containerBuilder.newContainer(imageId)
                     .withName(name)
                     .withNetworkMode(network)
-                    .withMemoryMb(hue.memoryMb())
-                    // Root, to give the volume to Hue's user, which runs Hue (EmrHue.ENTRYPOINT).
+                    .withMemoryMb(sidecar.memoryMb())
+                    // Root, to give the volume to the application's user, which its entrypoint runs it as.
                     .withUser("root")
-                    .withNamedVolume(data, EmrHue.DATA)
-                    .withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT))
-                    .withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(host, yarn.sparkHistory(), hue.livyPort(),
-                            hue.ooziePort(), hue.hiveServerPort(), new EmrHue.S3(region, endpoint, credentials)))
-                    .withEnv(EmrHue.CLUSTER_INI_VARIABLE, hue.clusterIni())
+                    .withNamedVolume(data, kind.data())
+                    .withEntrypoint(sidecar.entrypoint());
+            sidecar.env(new ClusterStorage.SidecarStart(host, region, endpoint, credentials, yarn))
+                    .forEach(spec::withEnv);
+            lifecycleManager.createAndStart(spec
                     .withLogRotation()
-                    .withLabels(labels(clusterId, accountId, region, EmrHue.COMPONENT))
+                    .withLabels(labels(clusterId, accountId, region, kind.component()))
                     .build());
         } catch (RuntimeException e) {
             // A start that fails leaves no session.
@@ -2369,7 +2382,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         // A teardown that looked for it before Docker made it has passed it by: it goes now, with the HDFS.
         stopIfStopped(clusterId, teardown, stopped);
-        LOG.infov("Started the Hue of EMR cluster {0}", clusterId);
+        LOG.infov("Started the {0} of EMR cluster {1}", kind.application(), clusterId);
     }
 
     // Whether the container named so runs on network, the namespace of the primary node now running.
@@ -2388,26 +2401,46 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // Removes the Hue container named so, and its session, a removal Docker refuses thrown.
-    private void removeHue(String name) {
+    // Removes the container named so of a server beside a primary node, and its session, a removal Docker refuses
+    // thrown.
+    private void removeSidecar(String name) {
         lifecycleManager.removeIfExistsStrict(name);
         releaseSession(name);
-        runningHues.remove(name);
+        runningSidecars.remove(name);
     }
 
-    // Removes the Hue container named so, as removeEngineKnown does a query engine's.
-    private boolean removeHueKnown(String name) {
-        return removedKnown(name, this::removeHue, "Hue");
+    // Removes the container named so of kind, as removeEngineKnown does a query engine's.
+    private boolean removeSidecarKnown(String name, EmrSidecar kind) {
+        return removedKnown(name, this::removeSidecar, kind.application());
     }
 
-    // The container of cluster clusterId's Hue.
-    private String hueName(String clusterId) {
-        return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-hue");
+    // Removes the containers of servers beside primary nodes, by name with which server each is, as
+    // removeSidecarKnown does each. Whether they are all gone.
+    private boolean removeSidecarsKnown(Map<String, EmrSidecar> sidecars) {
+        boolean gone = true;
+        for (Map.Entry<String, EmrSidecar> sidecar : sidecars.entrySet()) {
+            gone &= removeSidecarKnown(sidecar.getKey(), sidecar.getValue());
+        }
+        return gone;
     }
 
-    // The volume of cluster clusterId's Hue, its database and session signing key, which goes with the cluster.
-    private String hueDataName(String clusterId) {
-        return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-hue-data");
+    // The containers of cluster clusterId's servers beside its primary node, by name, with which server each is.
+    private Map<String, EmrSidecar> sidecars(String clusterId) {
+        Map<String, EmrSidecar> sidecars = new LinkedHashMap<>();
+        for (EmrSidecar kind : EmrSidecar.all()) {
+            sidecars.put(sidecarName(clusterId, kind), kind);
+        }
+        return sidecars;
+    }
+
+    // The container of cluster clusterId's server kind.
+    private String sidecarName(String clusterId, EmrSidecar kind) {
+        return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-" + kind.suffix());
+    }
+
+    // The volume of cluster clusterId's server kind, what it writes, which goes with the cluster.
+    private String sidecarDataName(String clusterId, EmrSidecar kind) {
+        return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-" + kind.suffix() + "-data");
     }
 
     // Removes the query engine's container named so, a removal Docker refuses logged and the container kept known, so
@@ -2991,20 +3024,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     /**
-     * Where Floci reaches the cluster's Hue on {@code port}, while the container this process started for it runs: at
-     * the port its primary node's container publishes for it, as for the node's web interfaces ({@link
+     * Where Floci reaches the cluster's server {@code kind} on {@code port}, while the container this process started
+     * for it runs: at the port its primary node's container publishes for it, as for the node's web interfaces ({@link
      * #webInterface}).
      */
     @Override
-    public Optional<ContainerLifecycleManager.EndpointInfo> hueInterface(String clusterId, int port) {
-        String name = hueName(clusterId);
+    public Optional<ContainerLifecycleManager.EndpointInfo> sidecarInterface(String clusterId, EmrSidecar kind,
+                                                                            int port) {
+        String name = sidecarName(clusterId, kind);
         try {
-            if (!runningHues.contains(name) || lifecycleManager.probeContainer(name) != ContainerLiveness.RUNNING) {
+            if (!runningSidecars.containsKey(name)
+                    || lifecycleManager.probeContainer(name) != ContainerLiveness.RUNNING) {
                 return Optional.empty();
             }
         } catch (RuntimeException e) {
             // Docker did not answer: as for a node not running, the client is told to try again.
-            LOG.debugv(e, "The Hue of EMR cluster {0} could not be looked at: {1}", clusterId, e.getMessage());
+            LOG.debugv(e, "The {0} of EMR cluster {1} could not be looked at: {2}", kind.application(), clusterId,
+                    e.getMessage());
             return Optional.empty();
         }
         return webInterface(clusterId, port);
@@ -3263,8 +3299,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // cluster's end or a teardown that has not reached the HDFS yet, stops and leaves it to the cluster's other steps.
     private void stopIfStopped(String clusterId, long teardown, BooleanSupplier stopped) {
         if (teardowns.get() != teardown) {
-            // Its Hue and its query engine first, which share the HDFS container's network.
-            removeHueKnown(hueName(clusterId));
+            // The servers beside it and its query engine first, which share the HDFS container's network.
+            removeSidecarsKnown(sidecars(clusterId));
             removeEnginesKnown(clusterId, engineClusters.get(clusterId));
             removeKnown(hdfsName(clusterId));
             throw new ClusterStorage.Stopped("Floci stopped the HDFS of EMR cluster " + clusterId);
@@ -3332,10 +3368,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             LOG.warnv(e, "Could not find the nodes of EMR cluster {0} to remove: {1}", clusterId, e.getMessage());
             nodesGone = false;
         }
-        // Its Hue and its query engine before its primary node, whose network they share.
-        boolean hueGone = removeHueKnown(hueName(clusterId));
+        // The servers beside it and its query engine before its primary node, whose network they share.
+        boolean sidecarsGone = removeSidecarsKnown(sidecars(clusterId));
         boolean engineGone = removeEnginesKnown(clusterId, run);
-        boolean containerGone = engineGone && hueGone && removeKnown(hdfsName(clusterId));
+        boolean containerGone = engineGone && sidecarsGone && removeKnown(hdfsName(clusterId));
         // Its relay goes, trusted no more, and every address given on its network with it, as does the session its
         // YARN applications reached S3 with, which went with its nodes.
         boolean relayGone = relays == null || relays.stop(clusterId);
@@ -3349,9 +3385,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         boolean homeGone = lifecycleManager.removeVolume(storage.home());
         boolean mntGone = lifecycleManager.removeVolume(storage.mnt());
         boolean metricsGone = lifecycleManager.removeVolume(storage.metricsCollector());
-        boolean hueDataGone = lifecycleManager.removeVolume(hueDataName(clusterId));
+        boolean sidecarDataGone = true;
+        for (EmrSidecar kind : EmrSidecar.all()) {
+            sidecarDataGone &= lifecycleManager.removeVolume(sidecarDataName(clusterId, kind));
+        }
         return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
-                && containerGone && engineGone && hueGone && hueDataGone && nodesGone && relayGone;
+                && containerGone && engineGone && sidecarsGone && sidecarDataGone && nodesGone && relayGone;
     }
 
     /**
@@ -3378,9 +3417,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         for (String name : List.copyOf(runningEngines)) {
             removeEngineKnown(name);
         }
-        for (String name : List.copyOf(runningHues)) {
-            removeHueKnown(name);
-        }
+        removeSidecarsKnown(Map.copyOf(runningSidecars));
         for (String name : List.copyOf(running)) {
             // What its history interfaces show goes into its kept history first, as nothing reads its HDFS after.
             if (lifecycleManager.probeContainer(name) == ContainerLiveness.RUNNING) {
@@ -3452,10 +3489,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 return removeEngineKnown(name);
             }, engine.application());
         }
-        // Its Hue too, whatever its cluster, not known as one this process started, which its host would reach: one
-        // Docker refuses to remove goes when its cluster does, when its primary node starts again, or at the next
-        // start.
-        removeLeft(EmrHue.COMPONENT, this::removeHueKnown, EmrHue.APPLICATION);
+        // The servers beside primary nodes too, whatever their cluster, not known as ones this process started, which
+        // their hosts would reach: one Docker refuses to remove goes when its cluster does, when its primary node
+        // starts again, or at the next start.
+        for (EmrSidecar kind : EmrSidecar.all()) {
+            removeLeft(kind.component(), name -> removeSidecarKnown(name, kind), kind.application());
+        }
         try {
             for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
                     .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,

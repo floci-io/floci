@@ -1407,7 +1407,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /** Where Floci reaches the Hue of the cluster of that id on {@code port}, while its container runs. */
     public Optional<ContainerLifecycleManager.EndpointInfo> hueInterface(String clusterId, int port) {
-        return clusterStorage == null ? Optional.empty() : clusterStorage.hueInterface(clusterId, port);
+        return clusterStorage == null ? Optional.empty()
+                : clusterStorage.sidecarInterface(clusterId, EmrHue.SIDECAR, port);
     }
 
     /**

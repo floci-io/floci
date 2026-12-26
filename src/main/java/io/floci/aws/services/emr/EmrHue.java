@@ -75,6 +75,8 @@ final class EmrHue {
     static final String DATABASE = DATA + "/desktop.db";
     /** Hue's session signing key, made at the first start on the cluster's volume, in {@link #DATA}. */
     static final String SECRET_KEY = DATA + "/secret_key";
+    /** Hue as Floci runs it beside a cluster's primary node: its container {@code emr-<cluster id>-hue}. */
+    static final EmrSidecar SIDECAR = new EmrSidecar(APPLICATION, COMPONENT, "hue", DATA);
     /**
      * What the container runs, as root, in the image's folder: the session signing key made where the volume has none,
      * readable by the image's user alone, everything on the volume given to that user, whatever user an earlier image
