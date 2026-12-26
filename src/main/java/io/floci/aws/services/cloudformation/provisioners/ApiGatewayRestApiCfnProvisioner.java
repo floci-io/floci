@@ -35,7 +35,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * CloudFormation provisioning for the REST API Gateway core types. RestApi, Resource, Method,
@@ -79,8 +78,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String REQUEST_VALIDATOR_KIND = "REQUEST_VALIDATOR";
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
-    private static final Pattern STAGE_VARIABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
-    private static final Pattern STAGE_VARIABLE_VALUE = Pattern.compile("[A-Za-z0-9-._~:/?#&=,]+");
     private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
     private static final Map<String, String> METHOD_SETTING_FIELDS = Map.of(
             "CacheDataEncrypted", "cacheDataEncrypted", "CacheTtlInSeconds", "cacheTtlInSeconds",
@@ -1348,12 +1345,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             node.properties().forEach(entry -> {
                 String text = stringMember("Variables", entry.getKey(), entry.getValue(), ctx);
                 if (text != null) {
-                    if (!STAGE_VARIABLE_NAME.matcher(entry.getKey()).matches()
-                            || !STAGE_VARIABLE_VALUE.matcher(text).matches()) {
-                        throw new AwsException("BadRequestException", "Invalid stage variable " + entry.getKey()
-                                + ": names take letters, digits and underscores, and values must match "
-                                + STAGE_VARIABLE_VALUE, 400);
-                    }
+                    ApiGatewayService.requireValidStageVariable(entry.getKey(), text);
                     variables.put(entry.getKey(), text);
                 }
             });
