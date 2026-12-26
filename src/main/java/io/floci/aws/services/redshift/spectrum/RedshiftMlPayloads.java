@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.CsvFields;
 import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -72,16 +73,7 @@ final class RedshiftMlPayloads {
             // reserialized, so a document printed over several lines still takes one
             return value == null ? "null" : parse(value, "The SUPER argument of " + model.functionName()).toString();
         }
-        return String.join(",", row.stream().map(RedshiftMlPayloads::csvField).toList());
-    }
-
-    private static String csvField(String value) {
-        if (value == null) {
-            return "";
-        }
-        boolean quoted = value.indexOf(',') >= 0 || value.indexOf('"') >= 0 || value.indexOf('\n') >= 0
-                || value.indexOf('\r') >= 0;
-        return quoted ? "\"" + value.replace("\"", "\"\"") + "\"" : value;
+        return String.join(",", row.stream().map(CsvFields::escape).toList());
     }
 
     /** The results a response body holds, as the text of each value or null for SQL NULL. */
