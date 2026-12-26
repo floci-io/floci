@@ -6180,19 +6180,15 @@ public class CloudFormationService implements ResourceProvider {
     private static final Set<String> OPERATION_STARTS = Set.of("CREATE_IN_PROGRESS", "UPDATE_IN_PROGRESS");
 
     /**
-     * Terminal statuses under which {@link #executeTemplate} actually finished creating or
-     * updating a stack's resources and computed its Outputs, including the two "committed but
-     * still tidying up" statuses, which still mean Outputs were resolved successfully.
+     * The statuses in which {@link #executeTemplate} leaves a nested stack whose resources and Outputs
+     * it committed. {@code UPDATE_COMPLETE_CLEANUP_IN_PROGRESS} is one of them: the update is committed,
+     * and only the deletion of what it replaced or removed is unfinished.
      *
-     * <p>Every other terminal status ({@code ROLLBACK_COMPLETE}, {@code ROLLBACK_FAILED},
-     * {@code UPDATE_ROLLBACK_COMPLETE}, {@code UPDATE_ROLLBACK_FAILED}, {@code CREATE_FAILED},
-     * {@code UPDATE_FAILED}) means the resource loop failed and rolled back before Outputs were
-     * ever computed: see {@link #executeTemplate}, which only reaches its Outputs block once the
-     * whole resource loop has succeeded. This is deliberately an allow-list rather than a
-     * deny-list of failure strings: a nested stack's own {@code rollbackFailedExecution} settles a
-     * failed create in {@code CREATE_FAILED} but a failed update in one of the
-     * {@code UPDATE_ROLLBACK_*} statuses, so checking for the FAILED strings here would set
-     * the parent's resource to {@code CREATE_COMPLETE} although the nested stack's update rolled back.
+     * <p>Any other status means the operation failed. A nested stack whose create failed ends in
+     * {@code CREATE_FAILED}, and one whose update failed ends in one of the
+     * {@code UPDATE_ROLLBACK_*} statuses. This is deliberately an allow-list rather than a
+     * deny-list of failure strings: checking for the FAILED strings here would set the parent's
+     * resource to {@code CREATE_COMPLETE} although the nested stack's update rolled back.
      */
     private static final Set<String> NESTED_STACK_SUCCESS_STATUSES = Set.of(
             "CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");
