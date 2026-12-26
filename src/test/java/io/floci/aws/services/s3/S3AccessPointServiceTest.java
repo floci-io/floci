@@ -273,7 +273,7 @@ class S3AccessPointServiceTest {
             assertEquals(refused[1], ex.getMessage());
         }
 
-        when(s3Service.holdsPrincipal(role)).thenReturn(true);
+        when(s3Service.holdsPrincipal("aws", role)).thenReturn(true);
         String unlistedKey = ",\"Condition\":{\"StringEquals\":{\"s3:NoSuchKey\":\"x\"}}";
         for (String accepted : new String[] {
                 statement.formatted(role, "s3:GetObject", own + "/object/*", ""),
@@ -307,6 +307,23 @@ class S3AccessPointServiceTest {
                 role.getExtendedData());
         assertEquals("Invalid principal in policy", blank.getMessage());
         assertNull(blank.getExtendedData());
+    }
+
+    /**
+     * An access point policy naming a CloudFront origin access identity is not resolved against CloudFront: AWS's
+     * evaluation suite checks that of a bucket policy alone.
+     */
+    @Test
+    void putPolicyLeavesAnOriginAccessIdentityUnresolved() {
+        service.create("identity-ap", "my-bucket", ACCOUNT, null, null, null);
+
+        service.putPolicy("identity-ap", ACCOUNT, REGION, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EUNKNOWN"},
+                  "Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/identity-ap/object/*"}]}""");
+
+        assertTrue(service.getPolicy("identity-ap", ACCOUNT, REGION).contains("EUNKNOWN"));
     }
 
     @Test

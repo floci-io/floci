@@ -40,6 +40,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -51,6 +52,7 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.BlockPublicAccessSetting;
 import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyScope;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -475,6 +477,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     @Inject
     Instance<RequestContext> requestContextInstance;
+
+    @Inject
+    Instance<CloudFrontService> cloudFrontServiceInstance;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -1852,8 +1857,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         authorizeCloudFrontGetObject(
                 bucketName,
                 key,
-                RequestPrincipal.iam(regionResolver.buildGlobalArn("iam", "cloudfront",
-                        "user/CloudFront Origin Access Identity " + originAccessIdentityId)),
+                RequestPrincipal.iam(StoredPolicyForm.originAccessIdentityPrincipal(regionResolver.getPartition(),
+                        originAccessIdentityId)),
                 null,
                 canonicalUserId);
     }
@@ -7718,8 +7723,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (resolveBucketEntry(bucketName).isEmpty()) {
             throw noSuchBucket();
         }
+        String partition = bucketPartition(bucketName);
         S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
-                S3ResourceArns.bucket(bucketPartition(bucketName), bucketName)), this::holdsPrincipal);
+                S3ResourceArns.bucket(partition, bucketName)), arn -> holdsPrincipal(partition, arn));
         if (S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {
             Optional<BlockPublicAccessSetting> refusing = S3BlockPublicAccessRefusals.refusing("PutBucketPolicy",
                     resourceBlockPublicAccess(bucketName), accessPointBlockPublicAccess(bucketName),
@@ -7733,8 +7739,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         mutateBucket(bucketName, bucket -> bucket.setPolicy(policy));
     }
 
-    /** Whether IAM holds the role or user {@code arn} names, under the path it names; none without IAM. */
-    boolean holdsPrincipal(String arn) {
+    /**
+     * Whether the principal a policy of a resource in {@code partition} names by {@code arn} exists: a CloudFront
+     * origin access identity CloudFront holds, named in that partition, or one IAM holds under that exact ARN.
+     */
+    boolean holdsPrincipal(String partition, String arn) {
+        if (StoredPolicyForm.originAccessIdentity(arn).isPresent()) {
+            return StoredPolicyForm.originAccessIdentity(partition, arn)
+                    .map(id -> cloudFrontServiceInstance.get().holdsCloudFrontOriginAccessIdentity(id))
+                    .orElse(false);
+        }
         return iamService != null && iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT;
     }
 

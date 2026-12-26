@@ -28,10 +28,17 @@ GROUP = ('<p>You can specify any of the following principals in a policy:</p><ul
          '<p>You cannot identify a user group as a principal in a policy (such as a resource-based policy) because '
          'groups relate to permissions, not authentication, and principals are authenticated IAM entities.</p>')
 PRINCIPAL = GROUP + ROLE + USER
+ORIGIN = ('<h5 id="private-content-updating-s3-bucket-policies-principal">Specify an OAI as the <code class="code">'
+          'Principal</code> in a bucket policy</h5><p>To specify an OAI as the <code class="code">Principal</code> in '
+          "an Amazon S3 bucket\n    policy, use the OAI's Amazon Resource Name (ARN), which includes the\n    OAI's "
+          "ID. "
+          'For example:</p>\n<pre class="programlisting"><code class="nohighlight">"Principal": <span>{</span>\n'
+          '    "AWS": "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity <code class="replaceable">'
+          '&lt;origin access identity ID&gt;</code>"\n}</code></pre>')
 
 
-def page(served: str = PAGE, principal: str = PRINCIPAL):
-    return {f.PAGE: served, f.PRINCIPAL_PAGE: principal}.__getitem__
+def page(served: str = PAGE, principal: str = PRINCIPAL, origin: str = ORIGIN):
+    return {f.PAGE: served, f.PRINCIPAL_PAGE: principal, f.ORIGIN_PAGE: origin}.__getitem__
 
 
 def test_the_types_are_read_in_the_grammar_order_with_their_rule():
@@ -91,8 +98,22 @@ def test_a_principal_page_saying_of_no_entity_or_twice_that_it_is_never_a_princi
 
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(page())
-    pages = {f.PAGE: PAGE, f.PRINCIPAL_PAGE: PRINCIPAL}
+    pages = {f.PAGE: PAGE, f.PRINCIPAL_PAGE: PRINCIPAL, f.ORIGIN_PAGE: ORIGIN}
     assert not f.stale(vendored, pages)
     assert f.stale(vendored, {**pages, f.PAGE: PAGE.replace('"CanonicalUser"', '"CanonicalUser" | "Other"')})
     assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: GROUP + ROLE})
     assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: GROUP.replace("user group", "user role") + ROLE + USER})
+    assert f.stale(vendored, {**pages, f.ORIGIN_PAGE: ORIGIN.replace("CloudFront Origin", "CloudFront Edge Origin")})
+
+
+def test_the_principal_of_an_origin_access_identity_is_read_with_its_sentence():
+    assert f.build(page())["originAccessIdentity"] == {
+        "principal": "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity <origin access identity ID>",
+        "sentence": "To specify an OAI as the Principal in an Amazon S3 bucket policy, use the OAI's Amazon Resource "
+                    "Name (ARN), which includes the OAI's ID."}
+
+
+@pytest.mark.parametrize("origin", [ORIGIN.replace("which includes", "holding"), ORIGIN + ORIGIN])
+def test_an_origin_page_giving_the_principal_otherwise_or_twice_is_refused(origin):
+    with pytest.raises(ValueError, match="origin access identity"):
+        f.build(page(origin=origin))

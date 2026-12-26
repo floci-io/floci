@@ -104,7 +104,9 @@ final class S3BucketPolicyValidator {
     /**
      * Throws {@code MalformedPolicy} when {@code policy} breaks the grammar or names what a policy of
      * {@code scope} cannot, a principal that has to exist included, which {@code principalExists} answers
-     * for.
+     * for: one IAM resolves to its unique id, and a CloudFront origin access identity, which S3 resolves against
+     * CloudFront ("S3 resolves an origin-access-identity principal against CloudFront: an unknown one is
+     * MalformedPolicy", as a check of AWS's evaluation suite asserts).
      */
     static void validate(String policy, ResourcePolicyScope scope, Predicate<String> principalExists) {
         Optional<S3PolicyRefusals.Refusal> tooLarge = S3PolicyRefusals.refusal(PUT_BUCKET_POLICY)
@@ -113,16 +115,29 @@ final class S3BucketPolicyValidator {
             // The status S3 answers every MalformedPolicy with, as S3BucketPolicyAwsCorpusTest's records give it.
             throw new AwsException(tooLarge.get().code(), tooLarge.get().worded(), 400);
         }
-        validate(policy, new Named(S3, PUT_BUCKET_POLICY, scope, principalExists, true));
+        validate(policy, new Named(S3, PUT_BUCKET_POLICY, scope, S3BucketPolicyValidator::resolvedInABucketPolicy,
+                principalExists, true));
     }
 
     /**
      * As {@link #validate(String, ResourcePolicyScope, Predicate)}, for an access point policy: its condition keys,
-     * and whether its actions act on its resources, are left unchecked.
+     * and whether its actions act on its resources, are left unchecked, and of the principals that have to exist only
+     * the ones IAM resolves are asked for, AWS's evaluation suite checking a CloudFront origin access identity in a
+     * bucket policy alone.
      */
     static void validateAccessPointPolicy(String policy, ResourcePolicyScope scope,
                                           Predicate<String> principalExists) {
-        validate(policy, new Named(S3_CONTROL, PUT_ACCESS_POINT_POLICY, scope, principalExists, false));
+        validate(policy, new Named(S3_CONTROL, PUT_ACCESS_POINT_POLICY, scope, StoredPolicyForm::resolvedOnSave,
+                principalExists, false));
+    }
+
+    /**
+     * Whether a bucket policy naming {@code principal} can be saved only if it exists: one IAM resolves to its unique
+     * id, or a CloudFront origin access identity.
+     */
+    private static boolean resolvedInABucketPolicy(String principal) {
+        return StoredPolicyForm.resolvedOnSave(principal)
+                || StoredPolicyForm.originAccessIdentity(principal).isPresent();
     }
 
     private static void validate(String policy, Named named) {
@@ -559,11 +574,11 @@ final class S3BucketPolicyValidator {
 
     /**
      * What a policy put by {@code operation} of {@code service} names, checked on top of the grammar against what
-     * {@code scope} says it can name, a principal no policy can name refused, and a principal IAM resolves when the
+     * {@code scope} says it can name, a principal no policy can name refused, and a principal {@code resolved} when the
      * policy is saved where {@code principalExists} says it exists; its condition keys, and whether its actions act on
      * its resources, only where {@code keysAndApplicability}.
      */
-    private record Named(String service, String operation, ResourcePolicyScope scope,
+    private record Named(String service, String operation, ResourcePolicyScope scope, Predicate<String> resolved,
                          Predicate<String> principalExists, boolean keysAndApplicability) {
 
         boolean action(String action) {
@@ -580,7 +595,7 @@ final class S3BucketPolicyValidator {
 
         boolean principal(String principal) {
             return !StoredPolicyForm.neverPrincipal(principal)
-                    && (!StoredPolicyForm.resolvedOnSave(principal) || principalExists.test(principal));
+                    && (!resolved.test(principal) || principalExists.test(principal));
         }
 
         Optional<String> inapplicable(List<String> actions, List<String> resources, boolean excluded) {

@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
@@ -67,6 +68,21 @@ public final class StoredPolicyForm {
                 in -> neverTypes(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    /**
+     * The principal a CloudFront origin access identity is named by, read once from
+     * {@code aws/iam-principal-types.json} ({@code originAccessIdentity}), which the same generator writes from the
+     * form the CloudFront Developer Guide gives it in: its ARN format, and the variable of the identity's id.
+     */
+    private static final class OriginAccessIdentity {
+        static final OriginAccessIdentityForm FORM = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "principal of an origin access identity",
+                in -> originAccessIdentityForm(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    /** The ARN format a CloudFront origin access identity is named by, and the variable of its id in it. */
+    record OriginAccessIdentityForm(String principal, String id) {
+    }
+
     private StoredPolicyForm() {
     }
 
@@ -93,6 +109,35 @@ public final class StoredPolicyForm {
      */
     public static boolean neverPrincipal(String principal) {
         return namesOneOf(principal, NeverPrincipals.TYPES);
+    }
+
+    /**
+     * The id of the CloudFront origin access identity {@code principal}, an identifier of a policy's {@code AWS}
+     * principal type, names, by the principal {@code originAccessIdentity} gives one in: empty when it names none, and
+     * when it names a pattern of them, read the way {@link #resolvedOnSave} reads its types.
+     */
+    public static Optional<String> originAccessIdentity(String principal) {
+        if (principal == null || PublicAccessConditions.hasWildcard(principal)) {
+            return Optional.empty();
+        }
+        OriginAccessIdentityForm form = OriginAccessIdentity.FORM;
+        return RequestResources.variablesOf(form.principal(), principal).map(values -> values.get(form.id()));
+    }
+
+    /**
+     * The id of the CloudFront origin access identity {@code principal} names in {@code partition}, read as
+     * {@link #originAccessIdentity(String)} reads it: empty as well when it names one in another partition.
+     */
+    public static Optional<String> originAccessIdentity(String partition, String principal) {
+        return originAccessIdentity(principal)
+                .filter(id -> principal.equals(originAccessIdentityPrincipal(partition, id)));
+    }
+
+    /** The principal naming the CloudFront origin access identity of {@code id} in {@code partition}. */
+    public static String originAccessIdentityPrincipal(String partition, String id) {
+        OriginAccessIdentityForm form = OriginAccessIdentity.FORM;
+        return RequestResources.namedArn(form.principal(), Map.of(form.id(), id), partition, null, null)
+                .orElseThrow();
     }
 
     /** Whether {@code principal} is the ARN of one IAM entity, in an account, of one of {@code types}. */
@@ -128,6 +173,17 @@ public final class StoredPolicyForm {
             throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " " + verb + " no principal" + where);
         }
         return Set.copyOf(types);
+    }
+
+    static OriginAccessIdentityForm originAccessIdentityForm(JsonNode file) {
+        JsonNode principal = file.path("originAccessIdentity").path("principal");
+        JsonNode id = file.path("originAccessIdentity").path("id");
+        if (!principal.isString() || !id.isString() || id.stringValue().isEmpty()
+                || !principal.stringValue().contains("${" + id.stringValue() + "}")) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " gives no principal of an origin access "
+                    + "identity naming the variable of its id");
+        }
+        return new OriginAccessIdentityForm(principal.stringValue(), id.stringValue());
     }
 
     static Set<String> principalTypes(JsonNode file) {
