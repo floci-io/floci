@@ -38,6 +38,7 @@ public class RedshiftMlInvoker {
     private static final String INVOCATION_ERROR = "XX000";
     private static final String NOT_AUTHORIZED = "42501";
     private static final int MAX_PAYLOAD_BYTES = 6 * 1024 * 1024;
+    private static final int MAX_ERROR_CHARS = 1_000;
 
     private final SageMakerRuntimeInvoker runtime;
     private final ServiceRoleAuthorizer authorizer;
@@ -108,19 +109,24 @@ public class RedshiftMlInvoker {
             reply = runtime.invoke(accountId, region, model.endpointName(), invocation);
         } catch (AwsException | SageMakerModelErrorException e) {
             throw new SpectrumSqlException(INVOCATION_ERROR, "Cannot invoke the SageMaker endpoint "
-                    + model.endpointName() + ": " + e.getMessage());
+                    + model.endpointName() + ": " + shortened(e.getMessage()));
         }
         String body = new String(reply.body(), StandardCharsets.UTF_8);
         if (reply.statusCode() < 200 || reply.statusCode() >= 300) {
             throw new SpectrumSqlException(INVOCATION_ERROR, "The SageMaker endpoint " + model.endpointName()
-                    + " answered with status " + reply.statusCode() + ": " + body);
+                    + " answered with status " + reply.statusCode() + ": " + shortened(body));
         }
-        List<String> results = RedshiftMlPayloads.decode(model, body, batch.size());
+        List<String> results = RedshiftMlPayloads.decode(model, body);
         if (results.size() != batch.size()) {
             throw new SpectrumSqlException(INVOCATION_ERROR, "The SageMaker endpoint " + model.endpointName()
                     + " returned " + results.size() + " results for " + batch.size() + " rows");
         }
         return results;
+    }
+
+    /** A container may answer an error with a whole page, too long for a SQL error message. */
+    private static String shortened(String message) {
+        return message.length() <= MAX_ERROR_CHARS ? message : message.substring(0, MAX_ERROR_CHARS) + "...";
     }
 
     private void requireAuthorized(ModelBinding model, String accountId, String region) {

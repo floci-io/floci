@@ -32,6 +32,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -285,6 +286,51 @@ class RedshiftMlInvokerTest {
 
         assertThat(error.sqlState(), equalTo("XX000"));
         assertThat(error.getMessage(), containsString("returned 3 results for 2 rows"));
+    }
+
+    @Test
+    void aNewlineTerminatedCsvResponseOneRowShortFails() {
+        model = body -> "5\n";
+
+        SpectrumSqlException error = failure(binding(List.of("integer"), "integer", Integer.MAX_VALUE, null),
+                column(null, "1"));
+
+        assertThat(error.sqlState(), equalTo("XX000"));
+        assertThat(error.getMessage(), containsString("returned 1 results for 2 rows"));
+    }
+
+    @Test
+    void anEmptyCsvResponseToOneRowIsNull() {
+        model = body -> "";
+        assertThat(invoke(scalar("integer"), rows(new String[] {"a", "1"})), equalTo(Arrays.asList((String) null)));
+        model = body -> "\n";
+        assertThat(invoke(scalar("integer"), rows(new String[] {"a", "1"})), equalTo(Arrays.asList((String) null)));
+    }
+
+    @Test
+    void dateAndTimestampResultsAreReadFromTheirIsoForm() {
+        model = body -> "2026-12-26";
+        assertThat(invoke(scalar("date"), rows(new String[] {"a", "1"})), equalTo(List.of("2026-12-26")));
+        model = body -> "2026-12-26T10:11:12.5";
+        assertThat(invoke(scalar("timestamp"), rows(new String[] {"a", "1"})),
+                equalTo(List.of("2026-12-26 10:11:12.5")));
+    }
+
+    @Test
+    void anExponentFarBeyondTheTypeFailsWithoutBeingExpanded() {
+        model = body -> "1e999999999";
+        assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).sqlState(), equalTo("22P02"));
+        model = body -> "1e-1000000";
+        assertThat(failure(scalar("numeric"), rows(new String[] {"a", "1"})).sqlState(), equalTo("22P02"));
+    }
+
+    @Test
+    void aLongContainerErrorIsCutInTheSqlError() {
+        model = body -> "x".repeat(100_000);
+        status = 500;
+        assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).getMessage().length(), lessThan(2_000));
+        status = 400;
+        assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).getMessage().length(), lessThan(2_000));
     }
 
     @Test

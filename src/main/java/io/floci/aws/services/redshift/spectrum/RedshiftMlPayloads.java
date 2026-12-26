@@ -29,6 +29,7 @@ final class RedshiftMlPayloads {
     private static final String SUPER_TYPE = "pg_catalog.super";
     private static final String RESULT_ERROR = "22P02";
     private static final String INVOCATION_ERROR = "XX000";
+    private static final int MAX_SCALE = 1_000;
     // floats stay exact: a SUPER number read as a double would lose digits, and stripping zeroes loses scale
     private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
@@ -84,10 +85,10 @@ final class RedshiftMlPayloads {
     }
 
     /** The results a response body holds, as the text of each value or null for SQL NULL. */
-    static List<String> decode(ModelBinding model, String body, int expected) {
+    static List<String> decode(ModelBinding model, String body) {
         String source = "The response of the SageMaker endpoint " + model.endpointName();
         if (!returnsSuper(model)) {
-            return csvLines(body, expected).stream().map(line -> scalar(model, line)).toList();
+            return csvLines(body).stream().map(line -> scalar(model, line)).toList();
         }
         List<String> documents = model.maxBatchRows() == 1 ? List.of(body)
                 : lines(body).stream().filter(line -> !line.isBlank()).toList();
@@ -99,11 +100,13 @@ final class RedshiftMlPayloads {
         return results;
     }
 
-    /** An empty line is an empty result, so only the newline that ends the last line is dropped. */
-    private static List<String> csvLines(String body, int expected) {
+    /**
+     * An empty line is an empty result, and one final newline ends the last line. It never stands for a further empty
+     * result, which would hide a response one row short.
+     */
+    private static List<String> csvLines(String body) {
         List<String> lines = lines(body);
-        boolean terminated = lines.size() == expected + 1 && lines.getLast().isEmpty();
-        return terminated ? lines.subList(0, expected) : lines;
+        return lines.size() > 1 && lines.getLast().isEmpty() ? lines.subList(0, lines.size() - 1) : lines;
     }
 
     private static List<String> lines(String body) {
@@ -134,13 +137,13 @@ final class RedshiftMlPayloads {
     private static JsonNode typed(String base, String text) {
         return switch (base) {
             case "smallint", "integer", "bigint", "numeric" -> "NaN".equalsIgnoreCase(text)
-                    ? StringNode.valueOf("NaN") : DecimalNode.valueOf(new BigDecimal(text));
+                    ? StringNode.valueOf("NaN") : DecimalNode.valueOf(decimal(text));
             // Python prints the non-finite values as nan and inf
             case "real", "double precision" -> switch (text.toLowerCase(Locale.ROOT)) {
                 case "nan" -> StringNode.valueOf("NaN");
                 case "inf", "infinity" -> StringNode.valueOf("Infinity");
                 case "-inf", "-infinity" -> StringNode.valueOf("-Infinity");
-                default -> DecimalNode.valueOf(new BigDecimal(text));
+                default -> DecimalNode.valueOf(decimal(text));
             };
             case "boolean" -> switch (text.toLowerCase(Locale.ROOT)) {
                 case "t", "true", "1" -> BooleanNode.TRUE;
@@ -149,6 +152,15 @@ final class RedshiftMlPayloads {
             };
             default -> StringNode.valueOf(text);
         };
+    }
+
+    /** Refuses an exponent no Redshift type holds, which writing the number out in full would expand. */
+    private static BigDecimal decimal(String text) {
+        BigDecimal value = new BigDecimal(text);
+        if (Math.abs((long) value.scale()) > MAX_SCALE) {
+            throw new NumberFormatException("Exponent out of range");
+        }
+        return value;
     }
 
     private static JsonNode parse(String document, String source) {
