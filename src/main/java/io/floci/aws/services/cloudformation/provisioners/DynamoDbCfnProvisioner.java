@@ -1125,13 +1125,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * The rules the CloudFormation reference sets for a global table template, weighed before DynamoDB
      * is reached so a template that breaks one deploys nothing: {@code Replicas} names the Region the stack
      * deploys to, a table of more than one replica declares {@code StreamSpecification}, the streams
-     * settings change only while the table has one replica, and one update moves a single replica. The two
-     * update rules weigh the table the update keeps: an update under another {@code TableName} creates a new
-     * table and moves nothing of the old one, and the reference lifts the replica limit for the update that
-     * sets {@code TableType} to {@code Regional}, which drops every other replica on purpose. The reference gives
-     * the stream rules for a table of eventual consistency, and Floci accepts {@code MultiRegionConsistency}
-     * without applying it, so a template asking for {@code STRONG} is weighed by the same rules and warned
-     * for the setting it does not get.
+     * settings change only while the table has one replica, and one update moves a single replica. Both
+     * stream rules are dropped for a {@code STRONG} table, which needs no stream and may change one at any
+     * time. The two update rules weigh the table the update keeps: an update under another {@code TableName}
+     * creates a new table and moves nothing of the old one, and a strong table lifts the replica limit for
+     * the update that converts it from one Region into a global table, as the reference lets it carry three
+     * replicas away. The limit is lifted as well for the update that sets {@code TableType} to
+     * {@code Regional}, which drops every other replica on purpose, and for no other {@code Regional}
+     * template: naming a second Region there describes a global table, which the reference rejects. Floci
+     * checks {@code MultiRegionConsistency} and {@code TableType} and applies neither, so a template gets
+     * the rules of the mode it names and the warning for the setting it does not.
      */
     private void validateGlobalTableTemplate(JsonNode props, String tableName, ProvisionContext ctx) {
         String region = ctx.region();
@@ -1140,8 +1143,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " Replicas must include the stack Region "
                     + region, 400);
         }
+        // The stream rules are the ones the reference lifts outright for a strong table.
+        boolean strong = "STRONG".equals(ctx.resolveOptional(props, "MultiRegionConsistency"));
         JsonNode stream = props != null ? ctx.engine().resolveNode(props.get("StreamSpecification")) : null;
-        if (declared.size() > 1 && (stream == null || stream.isNull())) {
+        if (!strong && declared.size() > 1 && (stream == null || stream.isNull())) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " requires StreamSpecification for a table"
                     + " of more than one replica", 400);
         }
@@ -1152,19 +1157,22 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> prior = declaredReplicaRegions(ctx.priorProperties(), ctx.priorEngine());
         // Disassociation keeps the table by removing every other replica, which is the one update the
-        // replica limit exempts.
-        boolean disassociates = "Regional".equals(ctx.resolveOptional(props, "TableType"));
+        // replica limit exempts. The stack Region is already known to be in the list, so one entry in it
+        // is that Region and nothing else.
+        boolean disassociates = "Regional".equals(ctx.resolveOptional(props, "TableType")) && declared.size() == 1;
+        // A single-Region table is what the reference lets a strong update convert from, so a table of
+        // several replicas still moves one.
+        boolean converts = strong && prior.size() <= 1;
         // A previous template that declared no replicas leaves nothing this update moved, so the
         // limit is weighed only against a list it did declare.
-        if (!disassociates && ctx.previouslyDeclared("Replicas")
+        if (!disassociates && !converts && ctx.previouslyDeclared("Replicas")
                 && countMissing(prior, declared) + countMissing(declared, prior) > 1) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " can add or remove one replica in each"
                     + " update", 400);
         }
-        // The table the update arrives at keeps the replicas of either template, so dropping to a
-        // single replica does not free the stream setting to change in the same operation.
-        if (ctx.changes(GLOBAL_TABLE, props).edited("StreamSpecification")
-                && (declared.size() > 1 || prior.size() > 1)) {
+        // The table the update arrives at is the one that has replicas, so a template adding its first
+        // replica with the stream that replica needs changes the setting while the table still has one.
+        if (!strong && ctx.changes(GLOBAL_TABLE, props).edited("StreamSpecification") && prior.size() > 1) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " can change StreamSpecification only while"
                     + " it has one replica", 400);
         }

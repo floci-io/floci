@@ -276,21 +276,46 @@ class DynamoDbCfnProvisionerTest {
     }
 
     /**
-     * The reference gives the stream rules for a table of eventual consistency, but Floci accepts
-     * {@code MultiRegionConsistency} and applies nothing of it, so a strong-consistency template is weighed
-     * like any other and warned for the setting it does not get.
+     * A strong-consistency table needs no stream and may change one whenever it likes, so neither stream rule
+     * weighs its template. Floci applies no such mode, which the gap warning says.
      */
     @Test
-    void globalTableStreamRulesIgnoreMultiRegionConsistency() throws Exception {
+    void globalTableOfStrongConsistencyNeedsNoStream() throws Exception {
+        stubGlobalTable();
         StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\","
+                + "\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + "]}"), ctx());
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2"), List.of(), "us-east-1");
+        verify(dynamoDb, never()).enableStream(anyString(), anyString(), anyString());
+    }
+
+    /** The reference converts a strong table from one Region to a global table of three in one update. */
+    @Test
+    void globalTableStrongUpdateConvertsOneRegionIntoThree() throws Exception {
+        stubGlobalTable();
+
+        provisioner.provision(keptGlobalTable(),
                 props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
-                        + replica("us-east-1") + "," + replica("us-west-2") + "]}"), ctx()));
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2", "eu-west-1"), List.of(), "us-east-1");
+    }
+
+    /** The exemption is that conversion, not the mode, so a strong table of several replicas moves one. */
+    @Test
+    void globalTableStrongUpdateOfTwoReplicasAtOnceIsRefused() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + ","
+                        + replica("ap-south-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\","
+                        + "\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + "]}")));
 
         assertEquals("ValidationError", e.getErrorCode());
-        assertEquals("AWS::DynamoDB::GlobalTable requires StreamSpecification for a table of more than one replica",
-                e.getMessage());
+        assertEquals("AWS::DynamoDB::GlobalTable can add or remove one replica in each update", e.getMessage());
         verifyNoInteractions(dynamoDb);
     }
 
@@ -322,6 +347,23 @@ class DynamoDbCfnProvisionerTest {
         // Only the limit is exempt here: the resource is still marked a global table, as Floci models
         // no disassociation beyond it.
         verify(dynamoDb).ensureGlobalTable(TABLE_NAME, "us-east-1");
+    }
+
+    /**
+     * A {@code Regional} template that keeps a second replica describes a global table, which the reference
+     * rejects, so it carries no exemption from the limit the disassociation update is given.
+     */
+    @Test
+    void globalTableRegionalUpdateOfSeveralReplicasIsRefused() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\"," + STREAM + ",\"TableType\":\"Regional\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "]}"),
+                updateCtx(TABLE_NAME, globalTable(replica("us-east-1"), replica("us-west-2"),
+                        replica("eu-west-1"), replica("ap-south-1")))));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::DynamoDB::GlobalTable can add or remove one replica in each update", e.getMessage());
+        verifyNoInteractions(dynamoDb);
     }
 
     /** The stream-change rule still weighs a disassociation, which the reference keeps unrelated settings out of. */
@@ -356,6 +398,22 @@ class DynamoDbCfnProvisionerTest {
                 eq("us-east-1"));
         verify(dynamoDb).applyReplicaUpdates("orders-new", List.of("us-west-2", "eu-west-1", "ap-south-1"),
                 List.of(), "us-east-1");
+    }
+
+    /**
+     * The table an update arrives at has one replica when it adds the second with the stream that replica
+     * needs, which is what CDK's {@code TableV2} emits, so the stream rule weighs that table and passes.
+     */
+    @Test
+    void globalTableFirstReplicaWithItsStreamIsAllowed() throws Exception {
+        stubGlobalTable();
+
+        provisioner.provision(keptGlobalTable(),
+                props(globalTable(replica("us-east-1"), replica("us-west-2"))),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"));
+
+        verify(dynamoDb).enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1");
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2"), List.of(), "us-east-1");
     }
 
     @Test
