@@ -35,27 +35,32 @@ class EmrHueTest {
                 proxy_api_url=http://ip-10-0-0-1.ec2.internal:8088
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
                 spark_history_server_url=http://ip-10-0-0-1.ec2.internal:18080
-                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", true, 0, 0));
+                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", true, 0, 0, 0));
         // No Spark History Server where the cluster runs none.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0)
                 .endsWith("history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888\n"));
     }
 
     @Test
-    void flocisIniPointsHuesSparkNotebookAndOozieEditorAtTheClustersLivyAndOozieServersOnThePrimaryNode() {
-        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 11001);
+    void flocisIniPointsHuesNotebookAndOozieAndHiveEditorsAtTheClustersServersOnThePrimaryNode() {
+        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 11001, 10010);
         assertTrue(ini.endsWith("""
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
                 [spark]
                 livy_server_url=http://ip-10-0-0-1.ec2.internal:8999
                 [liboozie]
                 oozie_url=http://ip-10-0-0-1.ec2.internal:11001/oozie
+                [beeswax]
+                hive_server_host=ip-10-0-0-1.ec2.internal
+                hive_server_port=10010
                 """), ini);
         // Each only where the cluster runs its server.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 11001)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 11001, 0)
                 .endsWith("19888\n[liboozie]\noozie_url=http://ip-10-0-0-1.ec2.internal:11001/oozie\n"));
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 0)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 0, 0)
                 .endsWith("19888\n[spark]\nlivy_server_url=http://ip-10-0-0-1.ec2.internal:8999\n"));
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 10000)
+                .endsWith("19888\n[beeswax]\nhive_server_host=ip-10-0-0-1.ec2.internal\nhive_server_port=10000\n"));
     }
 
     @Test

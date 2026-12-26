@@ -128,9 +128,10 @@ class EmrClusterStorageTest {
 
     private static final String IMAGE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
-    // A cluster's Hue, its hue-ini setting its time zone, and the cluster's Livy and Oozie servers at their ports.
+    // A cluster's Hue, its hue-ini setting its time zone, and the cluster's Livy and Oozie servers and HiveServer2 at
+    // their ports.
     private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
-            "[desktop]\ntime_zone=UTC\n", 8998, 11000);
+            "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000);
     private static final Supplier<ClusterStorage.Yarn> WITH_HUE = () -> new ClusterStorage.Yarn(4096, 4).withHue(HUE);
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
     // Where a node's daemons listen, as its script reads it once written.
@@ -3457,10 +3458,10 @@ class EmrClusterStorageTest {
         verify(hueSpec).withNetworkMode("container:c6c6c6");
         verify(hueSpec).withMemoryMb(1024);
         verify(hueSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT));
-        // Floci's settings, the cluster's HDFS, YARN, Livy and Oozie on the primary node and a signing key of its own,
-        // then the cluster's.
+        // Floci's settings, the cluster's HDFS, YARN, Livy, Oozie and HiveServer2 on the primary node and a signing key
+        // of its own, then the cluster's.
         verify(hueSpec).withEnv(eq(EmrHue.FLOCI_INI_VARIABLE),
-                argThat(ini -> withSecret(EmrHue.flociIni(HOST, "SECRET", true, 8998, 11000), ini)));
+                argThat(ini -> withSecret(EmrHue.flociIni(HOST, "SECRET", true, 8998, 11000, 10000), ini)));
         verify(hueSpec).withEnv(EmrHue.CLUSTER_INI_VARIABLE, HUE.clusterIni());
         verify(hueSpec).withLabels(argThat(labels ->
                 EmrHue.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));

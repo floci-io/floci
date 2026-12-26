@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -34,15 +35,18 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Hue on an EMR cluster through Floci's Docker runner for real, with {@code floci.services.emr.hue.enabled} and {@code
- * floci.services.emr.livy.enabled} on: an emr-7.5.0 cluster whose {@code Applications} name Hadoop, Spark, Livy and Hue
- * runs the Hue project's image of its release's Hue, 4.11.0, beside its primary node, at the port its {@code hue-ini}
- * names. A browser outside the cluster signs in through Floci on the cluster's own host, the first sign-in making Hue's
- * superuser as on EMR, and finds a step's Spark application in Hue's job browser, which reads the cluster's YARN; a
- * client signs in for a token, with which Hue's file browser reads a file a step put in the cluster's HDFS, through
- * WebHDFS as the user signed in, and Hue's Spark notebook runs a PySpark statement in a session on the cluster's Livy.
+ * floci.services.emr.livy.enabled} on: an emr-7.5.0 cluster whose {@code Applications} name Hadoop, Spark, Livy, Hive
+ * and Hue runs the Hue project's image of its release's Hue, 4.11.0, beside its primary node, at the port its {@code
+ * hue-ini} names. A browser outside the cluster signs in through Floci on the cluster's own host, the first sign-in
+ * making Hue's superuser as on EMR, and finds a step's Spark application in Hue's job browser, which reads the
+ * cluster's YARN; a client signs in for a token, with which Hue's file browser reads a file a step put in the cluster's
+ * HDFS, through WebHDFS as the user signed in, Hue's Spark notebook runs a PySpark statement in a session on the
+ * cluster's Livy, and Hue's Hive editor runs a query on the cluster's HiveServer2, which runs it with Tez on the
+ * cluster's YARN as that user.
  *
  * <p>A nightly check: the release's Spark and Hive images, Hue's of about 600 MB, Livy's download, the cluster's HDFS
  * and YARN, and YARN applications take minutes and gigabytes.
@@ -52,9 +56,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 // Bounded waits: the cluster's start of up to ten minutes, with Livy's download, its primary node's images, HDFS and
 // YARN and Hue's image and start, ten, the two steps', five each, Livy's server, five, the notebook's session, three,
-// as Hue waits about two for it, its statement, five, and two more for the requests between them; the Nightly checks
-// job's timeout counts the 45.
-@Timeout(value = 45, unit = TimeUnit.MINUTES)
+// as Hue waits about two for it, its statement, five, the Hive query, five, and two more for the requests between
+// them; the Nightly checks job's timeout counts the 50.
+@Timeout(value = 50, unit = TimeUnit.MINUTES)
 class EmrHueNightlyIntegrationTest {
 
     /** Clusters run in containers, and run Floci's Hue and Livy. */
@@ -76,8 +80,6 @@ class EmrHueNightlyIntegrationTest {
     // Hue's first user, whom its first sign-in makes, as on EMR.
     private static final String USER = "floci";
     private static final String PASSWORD = "Floci-Hue-Check-1";
-    // The id of the notebook's snippet, which its history keeps it under.
-    private static final String SNIPPET = "pyspark";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @RegisterExtension
@@ -98,7 +100,7 @@ class EmrHueNightlyIntegrationTest {
         // Hue at a port of the cluster's hue-ini, which the host reaches, as EMR's users reach it on the primary node.
         String clusterId = emr("RunJobFlow", "{\"Name\":\"hue\",\"ReleaseLabel\":\"emr-7.5.0\","
                 + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},"
-                + "{\"Name\":\"Hue\"}],"
+                + "{\"Name\":\"Hive\"},{\"Name\":\"Hue\"}],"
                 + "\"Configurations\":[{\"Classification\":\"hue-ini\",\"Configurations\":[{\"Classification\":"
                 + "\"desktop\",\"Properties\":{\"http_port\":\"8889\"}}]}],"
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":[{\"Name\":\"primary\","
@@ -160,36 +162,70 @@ class EmrHueNightlyIntegrationTest {
                 .contentType("application/x-www-form-urlencoded").formParam("session", "{\"type\":\"pyspark\"}")
                 .post("/api/editor/create_session").then().statusCode(200).extract().jsonPath();
         assertEquals(0, created.getInt("status"), created.prettify());
-        ObjectNode notebook = JSON.createObjectNode().put("type", "query-pyspark").put("name", "")
+        JsonPath counted = run(clusterId, host, access, "pyspark", created.getMap("session"),
+                "print(spark.range(7).count())");
+        assertEquals("7", counted.getString("result.data[0][0]"), counted.prettify());
+        // Closed, as Hue's editor closes a notebook's session, which ends its YARN application and frees the node's
+        // YARN for the Hive query's.
+        JsonPath closed = hue(host).header("Authorization", "Bearer " + access)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("session", JSON.valueToTree(created.getMap("session")).toString())
+                .post("/api/editor/close_session").then().statusCode(200).extract().jsonPath();
+        assertEquals(0, closed.getInt("status"), closed.prettify());
+
+        // Hue's Hive editor: a query on the cluster's HiveServer2, in a session Hue opens on it as the user signed in,
+        // whom the server lets Hue act for, which its aggregate runs as a Tez job on the cluster's YARN.
+        JsonPath summed = run(clusterId, host, access, "hive", null,
+                "select sum(x) from (select explode(array(1, 2, 3)) as x) t");
+        assertEquals("6", summed.getString("result.data[0][0]"), summed.prettify());
+    }
+
+    // Runs a statement in Hue's editor as a snippet of that type, which its notebook's history keeps under the type,
+    // in session where there is one, else in one Hue opens: it executes it, asks for its status until it ends, as
+    // Hue's editor does, each request carrying the notebook and the snippet's handle, and fetches its result. One that
+    // fails fails the check with the statement's log, which Hue's editor shows its user.
+    private static JsonPath run(String clusterId, String host, String access, String type, Map<String, Object> session,
+                                String statement) {
+        ObjectNode notebook = JSON.createObjectNode().put("type", "query-" + type).put("name", "")
                 .put("isSaved", false);
-        notebook.putArray("snippets").addObject().put("id", SNIPPET).put("type", "pyspark").put("status", "")
+        notebook.putArray("snippets").addObject().put("id", type).put("type", type).put("status", "")
                 .putObject("properties");
-        notebook.putArray("sessions").add(JSON.valueToTree(created.getMap("session")));
-        ObjectNode snippet = JSON.createObjectNode().put("id", SNIPPET).put("type", "pyspark")
-                .put("statement", "print(spark.range(7).count())").put("status", "running");
+        ArrayNode sessions = notebook.putArray("sessions");
+        if (session != null) {
+            sessions.add(JSON.valueToTree(session));
+        }
+        ObjectNode snippet = JSON.createObjectNode().put("id", type).put("type", type).put("statement", statement)
+                .put("status", "running");
         snippet.putObject("properties");
         snippet.putObject("result");
-        JsonPath executed = notebook(host, access, "/api/editor/execute/pyspark", notebook, snippet);
+        JsonPath executed = notebook(host, access, "/api/editor/execute/" + type, notebook, snippet);
         notebook.put("uuid", executed.getString("history_uuid"));
         snippet.putObject("result").set("handle", JSON.valueToTree(executed.getMap("handle")));
-        String status = await("the statement of " + clusterId + "'s notebook to end").atMost(Duration.ofMinutes(5))
-                .pollInterval(Duration.ofSeconds(2))
-                .until(() -> notebook(host, access, "/api/editor/check_status", notebook, snippet)
-                        .getString("query_status.status"), found -> !found.equals("waiting")
-                        && !found.equals("running"));
-        assertEquals("available", status);
-        JsonPath fetched = notebook(host, access, "/api/editor/fetch_result_data", notebook, snippet);
-        assertEquals("7", fetched.getString("result.data[0][0]"), fetched.prettify());
+        JsonPath ended = await("the " + type + " statement of " + clusterId + "'s notebook to end")
+                .atMost(Duration.ofMinutes(5)).pollInterval(Duration.ofSeconds(2))
+                .until(() -> answer(host, access, "/api/editor/check_status", notebook, snippet),
+                        found -> found.getInt("status") != 0
+                                || !List.of("waiting", "running").contains(found.getString("query_status.status")));
+        if (ended.getInt("status") != 0 || !"available".equals(ended.getString("query_status.status"))) {
+            fail(ended.prettify() + "\n" + answer(host, access, "/api/editor/get_logs", notebook, snippet)
+                    .getString("logs"));
+        }
+        return notebook(host, access, "/api/editor/fetch_result_data", notebook, snippet);
     }
 
     // A request of Hue's editor, with the notebook and snippet it names, which succeeds.
     private static JsonPath notebook(String host, String access, String path, ObjectNode notebook,
                                      ObjectNode snippet) {
-        JsonPath answered = hue(host).header("Authorization", "Bearer " + access)
+        JsonPath answered = answer(host, access, path, notebook, snippet);
+        assertEquals(0, answered.getInt("status"), answered.prettify());
+        return answered;
+    }
+
+    // Hue's answer to a request of its editor, with the notebook and snippet it names.
+    private static JsonPath answer(String host, String access, String path, ObjectNode notebook, ObjectNode snippet) {
+        return hue(host).header("Authorization", "Bearer " + access)
                 .contentType("application/x-www-form-urlencoded").formParam("notebook", notebook.toString())
                 .formParam("snippet", snippet.toString()).formParam("rows", "100").formParam("startOver", "true")
                 .post(path).then().statusCode(200).extract().jsonPath();
-        assertEquals(0, answered.getInt("status"), answered.prettify());
-        return answered;
     }
 }

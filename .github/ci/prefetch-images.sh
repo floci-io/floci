@@ -205,7 +205,8 @@ starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/py
 # EmrClusterShrinkNightlyIntegrationTest a cluster shrink, EmrTrinoNightlyIntegrationTest a cluster's trino-cli
 # steps, EmrZeppelinNightlyIntegrationTest a cluster's Zeppelin server and its Spark interpreter,
 # EmrOozieNightlyIntegrationTest a cluster's Oozie server, the conversion of its packages and its workflow's actions,
-# and EmrHueNightlyIntegrationTest a cluster's Spark step, which Hue's job browser lists, and its Livy server.
+# and EmrHueNightlyIntegrationTest a cluster's Spark step, which Hue's job browser lists, its Livy server and its
+# HiveServer2.
 starts EmrDockerRunnerNightlyIntegrationTest EmrHiveStepsNightlyIntegrationTest EmrServerlessCustomImageNightlyIntegrationTest \
     EmrFlociContainerNightlyIntegrationTest EmrPigStepsNightlyIntegrationTest EmrNotebookExecutionNightlyIntegrationTest \
     EmrAppUiNightlyIntegrationTest EmrClusterShrinkNightlyIntegrationTest EmrTrinoNightlyIntegrationTest \
