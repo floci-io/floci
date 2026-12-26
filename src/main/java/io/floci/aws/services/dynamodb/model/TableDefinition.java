@@ -400,23 +400,6 @@ public class TableDefinition {
         return null;
     }
 
-    /**
-     * Returns all sort key attribute names in key-schema order. For a composite sort key this
-     * contains more than one element; ordering must consider all of them, not just the first.
-     *
-     * <p>{@code @JsonIgnore}d: it is derived from {@code keySchema} (redundant with
-     * {@link #getSortKeyName()}), and without a backing setter Jackson's getter-as-setter
-     * fallback tries to append into the immutable list this method returns, throwing
-     * {@code UnsupportedOperationException} on deserialization whenever the table has a sort key.
-     */
-    @JsonIgnore
-    public List<String> getSortKeyNames() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .toList();
-    }
-
     public Optional<GlobalSecondaryIndex> findGsi(String indexName) {
         if (globalSecondaryIndexes == null) {
             return Optional.empty();

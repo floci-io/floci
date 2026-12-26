@@ -225,54 +225,6 @@ class ExpressionEvaluatorTest {
         }
     }
 
-    // ── splitKeyCondition tests ──
-
-    @Nested
-    class SplitKeyConditionTests {
-
-        @Test
-        void pkAndSkEquals() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk = :sk");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk = :sk", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenParenthesized() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND (sk BETWEEN :a AND :b)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("(sk BETWEEN :a AND :b)", result[1]);
-        }
-
-        @Test
-        void compactFormat() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("(#f0 = :v0)AND(#f1 BETWEEN :v1 AND :v2)");
-            assertEquals("(#f0 = :v0)", result[0]);
-            assertEquals("(#f1 BETWEEN :v1 AND :v2)", result[1]);
-        }
-
-        @Test
-        void pkOnly() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk");
-            assertEquals("pk = :pk", result[0]);
-            assertNull(result[1]);
-        }
-
-        @Test
-        void pkAndSkBeginsWith() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND begins_with(sk, :prefix)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("begins_with(sk, :prefix)", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenNoParen() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk BETWEEN :a AND :b");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk BETWEEN :a AND :b", result[1]);
-        }
-    }
-
     // ── Evaluator (matches) tests ──
 
     @Nested

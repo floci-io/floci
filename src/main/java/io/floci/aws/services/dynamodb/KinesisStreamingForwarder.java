@@ -62,16 +62,11 @@ public class KinesisStreamingForwarder {
 
     enum Health { HEALTHY, RETRYING, GAVE_UP }
 
-    record PendingRecord(String accountId, String region, String streamName, String tableName,
-                         byte[] data, String partitionKey, Instant enqueuedAt) {
+    record PendingRecord(String accountId, String region, String streamName, byte[] data, String partitionKey) {
     }
 
     /** Per-destination delivery state. Every field is accessed only while holding {@code this} monitor. */
     static final class DestinationState {
-        final String key;
-        final String accountId;
-        final String region;
-        final String tableName;
         final String streamArn;
         final ArrayDeque<PendingRecord> queue = new ArrayDeque<>();
         long epoch;
@@ -86,11 +81,7 @@ public class KinesisStreamingForwarder {
         String lastErrorMessage;
         Health health = Health.HEALTHY;
 
-        DestinationState(String key, String accountId, String region, String tableName, String streamArn) {
-            this.key = key;
-            this.accountId = accountId;
-            this.region = region;
-            this.tableName = tableName;
+        DestinationState(String streamArn) {
             this.streamArn = streamArn;
         }
     }
@@ -192,8 +183,8 @@ public class KinesisStreamingForwarder {
             String streamArn = target.getKey();
             String streamName = extractStreamName(streamArn);
             DestinationState st = stateFor(ownerAccountId, region, table.getTableName(), streamArn);
-            PendingRecord rec = new PendingRecord(ownerAccountId, region, streamName, table.getTableName(),
-                    dataByPrecision.get(target.getValue()), partitionKey, now);
+            PendingRecord rec = new PendingRecord(ownerAccountId, region, streamName,
+                    dataByPrecision.get(target.getValue()), partitionKey);
             synchronized (st) {
                 if (st.queue.size() >= MAX_BUFFERED) {
                     st.queue.pollFirst(); // drop OLDEST
@@ -212,8 +203,7 @@ public class KinesisStreamingForwarder {
 
     private DestinationState stateFor(String accountId, String region, String tableName, String streamArn) {
         String key = accountId + "|" + region + "|" + tableName + "|" + streamArn;
-        return states.computeIfAbsent(key,
-                k -> new DestinationState(k, accountId, region, tableName, streamArn));
+        return states.computeIfAbsent(key, k -> new DestinationState(streamArn));
     }
 
     // ──────────────────────────── Drain (per-destination single-flight; I/O outside the lock) ────────────────────────────
