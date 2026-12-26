@@ -155,8 +155,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         Set<String> suffixes = new HashSet<>();
         suffixes.add("localhost");
         EmbeddedDnsServer.BUILTIN_SUFFIXES.forEach(s -> suffixes.add(s.toLowerCase()));
-        hostname.ifPresent(h -> suffixes.add(h.toLowerCase()));
-        extraSuffixes.ifPresent(list -> list.forEach(s -> suffixes.add(s.toLowerCase())));
+        hostname.ifPresent(h -> suffixes.add(h.toLowerCase(Locale.ROOT)));
+        extraSuffixes.ifPresent(list -> list.forEach(s -> suffixes.add(s.toLowerCase(Locale.ROOT))));
         return Set.copyOf(suffixes);
     }
 
@@ -723,7 +723,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         // Index 0 is exempt: a host whose *first* label is the service label
         // (emr-serverless.<endpoint>) was already read as a bucket before this change.
         for (int i = 1; i < labels.length; i++) {
-            if (NON_S3_SERVICE_LABELS.contains(labels[i].toLowerCase())) {
+            if (NON_S3_SERVICE_LABELS.contains(labels[i].toLowerCase(Locale.ROOT))) {
                 return null;
             }
         }
@@ -791,7 +791,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
         // Transfer acceleration is global: it names no region, only an optional dualstack.
         if ("s3-accelerate".equals(head)) {
-            if (i < n && DUALSTACK.equals(labels[i].toLowerCase())) {
+            if (i < n && DUALSTACK.equals(labels[i].toLowerCase(Locale.ROOT))) {
                 i++;
             }
             return i == n;
@@ -810,7 +810,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (!"s3".equals(head) && !"s3-fips".equals(head) && !"s3-website".equals(head)) {
             return false;
         }
-        boolean dualstack = i < n && DUALSTACK.equals(labels[i].toLowerCase());
+        boolean dualstack = i < n && DUALSTACK.equals(labels[i].toLowerCase(Locale.ROOT));
         if (dualstack) {
             i++;
         }
@@ -870,7 +870,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     private static String bucketBeforeWebsiteQualifier(String hostname) {
         String[] labels = hostname.split("\\.", -1);
         for (int i = labels.length - 2; i >= 1; i--) {
-            if (labels[i].toLowerCase().startsWith("s3-website")) {
+            if (labels[i].toLowerCase(Locale.ROOT).startsWith("s3-website")) {
                 return String.join(".", Arrays.copyOfRange(labels, 0, i));
             }
         }
@@ -914,7 +914,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
         String[] labels = candidate.split("\\.", -1);
         for (int i = 1; i < labels.length; i++) {
-            if (NON_S3_SERVICE_LABELS.contains(labels[i].toLowerCase())) {
+            if (NON_S3_SERVICE_LABELS.contains(labels[i].toLowerCase(Locale.ROOT))) {
                 return false;
             }
         }
@@ -952,7 +952,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (baseHostname != null && matchesEndpointHost(remainder, baseHostname)) {
             return true;
         }
-        return serviceHostSuffixes.contains(remainder.toLowerCase());
+        return serviceHostSuffixes.contains(remainder.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -963,8 +963,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (remainder.equalsIgnoreCase(hostname)) {
             return true;
         }
-        String lowerRem = remainder.toLowerCase();
-        String lowerHost = hostname.toLowerCase();
+        String lowerRem = remainder.toLowerCase(Locale.ROOT);
+        String lowerHost = hostname.toLowerCase(Locale.ROOT);
         String suffix = "." + lowerHost;
         if (lowerRem.startsWith("s3.") && lowerRem.endsWith(suffix)
                 && lowerRem.length() > "s3.".length() + suffix.length()) {
