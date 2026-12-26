@@ -2418,14 +2418,14 @@ class KmsServiceTest {
     @Test
     void enableAndGetKeyRotationStatus() {
         KmsKey key = kmsService.createKey(null, REGION);
-        kmsService.enableKeyRotation(key.getKeyId(), REGION);
+        kmsService.enableKeyRotation(key.getKeyId(), null, REGION);
         assertTrue(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
 
     @Test
     void disableKeyRotationAfterEnable() {
         KmsKey key = kmsService.createKey(null, REGION);
-        kmsService.enableKeyRotation(key.getKeyId(), REGION);
+        kmsService.enableKeyRotation(key.getKeyId(), null, REGION);
         kmsService.disableKeyRotation(key.getKeyId(), REGION);
         assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
@@ -2442,7 +2442,7 @@ class KmsServiceTest {
         key.setKeySpec(KmsKeySpec.RSA_2048);
         key.setKeyUsage(KmsKeyUsage.SIGN_VERIFY);
         assertThrows(AwsException.class, () ->
-                kmsService.enableKeyRotation(key.getKeyId(), REGION));
+                kmsService.enableKeyRotation(key.getKeyId(), null, REGION));
     }
 
     @Test
@@ -3798,7 +3798,7 @@ class KmsServiceTest {
 
             String keyId = key.getKeyId();
             AwsException ex = assertThrows(AwsException.class, () ->
-                    kmsService.enableKeyRotation(keyId, REGION));
+                    kmsService.enableKeyRotation(keyId, null, REGION));
             assertEquals("UnsupportedOperationException", ex.getErrorCode());
         }
 
@@ -4272,7 +4272,7 @@ class KmsServiceTest {
             denied.put("CancelKeyDeletion", () -> kmsService.cancelKeyDeletion(alias, REGION));
             denied.put("PutKeyPolicy", () -> kmsService.putKeyPolicy(alias, "{}", REGION));
             denied.put("UpdateKeyDescription", () -> kmsService.updateKeyDescription(alias, "mine now", REGION));
-            denied.put("EnableKeyRotation", () -> kmsService.enableKeyRotation(alias, REGION));
+            denied.put("EnableKeyRotation", () -> kmsService.enableKeyRotation(alias, null, REGION));
             denied.put("DisableKeyRotation", () -> kmsService.disableKeyRotation(alias, REGION));
             denied.put("EnableKey", () -> kmsService.enableKey(alias, REGION));
             denied.put("DisableKey", () -> kmsService.disableKey(alias, REGION));

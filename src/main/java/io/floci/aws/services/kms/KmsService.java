@@ -1119,8 +1119,15 @@ public class KmsService implements ResourceProvider {
         return anchor + (elapsedPeriods + 1) * period;
     }
 
-    public void enableKeyRotation(String keyId, String region) {
-        enableKeyRotation(keyId, null, region);
+    /**
+     * Refuses a period outside the range EnableKeyRotation takes; null, a request without one, is taken. A period a
+     * CloudFormation stack declares is refused the same way.
+     */
+    public static void requireRotationPeriodInRange(Integer rotationPeriodInDays) {
+        if (rotationPeriodInDays != null) {
+            KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays")
+                    .require("rotationPeriodInDays", rotationPeriodInDays);
+        }
     }
 
     public void enableKeyRotation(String keyId, Integer rotationPeriodInDays, String region) {
@@ -1184,7 +1191,8 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
+    /** The rotation period of a key whose rotation is enabled without one. */
+    public static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
 
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
