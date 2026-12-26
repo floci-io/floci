@@ -170,8 +170,9 @@ class OpenSearchDomainManagerTest {
     }
 
     /**
-     * The 1.0 images ignore {@code DISABLE_SECURITY_PLUGIN} and take the plugin's own setting. The images since refuse
-     * to start on both, and those since 2.12 on the setting alone, so each image gets only the one it reads.
+     * The 1.0 images ignore {@code DISABLE_SECURITY_PLUGIN} and take the plugin's own setting. The 1.3.20
+     * image refuses to start on both, and those since 2.12 on the setting alone, so each image gets only the one it
+     * reads.
      */
     @ParameterizedTest
     @CsvSource({

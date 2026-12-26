@@ -574,8 +574,8 @@ public class OpenSearchDomainManager {
     /**
      * Whether the image is an OpenSearch 1.0 one, whose entrypoint does not know {@code DISABLE_SECURITY_PLUGIN} and
      * whose node then serves TLS and asks for credentials. It takes {@code plugins.security.disabled} instead. No
-     * other image may get that setting: with the variable too, a later one refuses to start on a setting given twice,
-     * and without the variable, one from 2.12 on exits for want of an admin password.
+     * other image may get that setting: with the variable too, the 1.3.20 image refuses to start on a setting given
+     * twice, and without the variable, one from 2.12 on exits for want of an admin password.
      */
     private static boolean ignoresDisableSecurityPlugin(String image) {
         return imageName(image).startsWith("opensearch:1.0.");
