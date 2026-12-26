@@ -132,10 +132,6 @@ public class IamConditionContextResolver {
     private static final String INHERITANCE = "floci.inheritance.";
     private static final String ROUTED = "floci.routed.";
     private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
-    public static final String OBJECT_LOCK_MODE = "s3:object-lock-mode";
-    public static final String OBJECT_LOCK_RETAIN_UNTIL_DATE = "s3:object-lock-retain-until-date";
-    public static final String OBJECT_LOCK_REMAINING_RETENTION_DAYS = "s3:object-lock-remaining-retention-days";
-    public static final String OBJECT_LOCK_LEGAL_HOLD = "s3:object-lock-legal-hold";
     static final String RESOURCE_AUTH_TYPE = "lambda:Resource/WebFunctionAuthType";
 
     private final Instance<DynamoDbFacade> dynamoDbFacade;
@@ -2296,12 +2292,10 @@ public class IamConditionContextResolver {
             return s3UploadConditionContext(uploaded, ctx, uploadKeysReading(operation));
         }
         return switch (action) {
-            // The Object Lock keys come from what the request sets: an object creation's headers, the
-            // retention and legal-hold bodies. The tags a creation or a PutObjectTagging sets are the tag-on-create
-            // table's (TagOnCreate), which the filter adds.
+            // An object creation's encryption keys come from its headers. The Object Lock keys are not read: no AWS
+            // source says which header or body member of a request each holds. The tags a creation or a
+            // PutObjectTagging sets are the tag-on-create table's (TagOnCreate), which the filter adds.
             case "s3:PutObject" -> s3CreationConditionContext(action, operation, ctx);
-            case "s3:PutObjectRetention" -> S3ObjectActions.retentionBodyConditions(bodyText(ctx), clock.instant());
-            case "s3:PutObjectLegalHold" -> S3ObjectActions.legalHoldBodyConditions(bodyText(ctx), clock.instant());
             // Object tags: an action the Service Reference gives s3:ExistingObjectTag/<key>
             // (S3ControlTagConditionKeys) carries the tags of the version the request targets, the
             // versionId picking it. That is what real AWS was measured to do as well: s3:DeleteObject
@@ -2317,15 +2311,15 @@ public class IamConditionContextResolver {
      * The keys an object's creation sets from its headers ({@link S3ObjectActions#objectCreationConditions}), a KMS
      * key its encryption header names found in its bucket's Region, where S3 reads it. Each header is read only where
      * the request of {@code operation} sends it ({@link #sendsHeader}): an UploadPartCopy, checked as
-     * {@code s3:PutObject}, sends neither the encryption nor the Object Lock headers, and applies none of them to the
-     * part it copies, so none of its keys is read from them.
+     * {@code s3:PutObject}, sends no encryption header, and applies none to the part it copies, so none of its keys is
+     * read from them.
      */
     private Map<String, List<String>> s3CreationConditionContext(String action, String operation,
                                                                  ContainerRequestContext ctx) {
         String routed = operation == null ? action : operation;
         String entry = RequestConditionKeys.entry(action, operation);
         Map<String, List<String>> conditions = S3ObjectActions.objectCreationConditions(
-                name -> sendsHeader(entry, routed, name) ? ctx.getHeaderString(name) : null, clock.instant());
+                name -> sendsHeader(entry, routed, name) ? ctx.getHeaderString(name) : null);
         String bucket = s3BucketName(ctx.getUriInfo().getPath());
         String region = bucket == null || !s3Service.isResolvable() ? null
                 : s3Service.get().findBucketRegion(bucket).orElse(null);
