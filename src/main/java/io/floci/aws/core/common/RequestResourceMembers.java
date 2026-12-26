@@ -928,6 +928,42 @@ final class RequestResourceMembers {
         }
 
         /**
+         * The resource of {@code type} the resource {@code arn} names is or lies in ({@link RequestResources#within}):
+         * the format of the one type of the ARN's namespace it is of, a type none of whose narrower types' formats it
+         * also fits (a DynamoDB index's ARN fits its table's format too), read for its variables, and the type's format
+         * filled with those of its own. Empty for an ARN of no one type, or of a type whose format gives not every
+         * variable of {@code type}'s.
+         */
+        Optional<RequestResources.Within> within(String arn, String type) {
+            if (!AwsArnUtils.isArn(arn)) {
+                return Optional.empty();
+            }
+            Map<String, ArnFormat> kinds = formats.getOrDefault(AwsArnUtils.parse(arn).service(), Map.of());
+            ArnFormat wanted = kinds.get(type);
+            List<ArnFormat> own = kinds.values().stream()
+                    .filter(format -> format.pattern().matcher(arn).matches() && format.narrower().stream()
+                            .map(kinds::get)
+                            .noneMatch(narrower -> narrower != null && narrower.pattern().matcher(arn).matches()))
+                    .toList();
+            if (wanted == null || own.size() != 1) {
+                return Optional.empty();
+            }
+            return variables(own.getFirst().format(), arn).flatMap(values -> {
+                Map<String, String> named = new LinkedHashMap<>();
+                Matcher variable = VARIABLE.matcher(wanted.format());
+                while (variable.find()) {
+                    String value = values.get(variable.group(1));
+                    if (value == null) {
+                        return Optional.empty();
+                    }
+                    named.put(variable.group(1), value);
+                }
+                return Optional.of(new RequestResources.Within(filled(wanted.format(), named),
+                        Collections.unmodifiableMap(named)));
+            });
+        }
+
+        /**
          * The ARN of the resource whose tags each resource-tag key named after another type reads for the resource
          * {@code arn} names ({@code containerTagKeys}), by the key's prefix: the resource of that type it lies in, the
          * type's format filled with the values the ARN gives the variables of its own (an S3 Tables table's

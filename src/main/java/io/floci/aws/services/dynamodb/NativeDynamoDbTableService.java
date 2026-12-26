@@ -17,6 +17,7 @@ import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -111,13 +112,15 @@ public class NativeDynamoDbTableService {
     private final DynamoDbService dynamoDbService;
     private final DynamoDbStreamService streamService;
     private final KinesisService kinesisService;
+    private final KmsService kmsService;
 
     @Inject
     public NativeDynamoDbTableService(DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
-                                      KinesisService kinesisService) {
+                                      KinesisService kinesisService, KmsService kmsService) {
         this.dynamoDbService = dynamoDbService;
         this.streamService = streamService;
         this.kinesisService = kinesisService;
+        this.kmsService = kmsService;
     }
 
     /**
@@ -902,8 +905,20 @@ public class NativeDynamoDbTableService {
         }
     }
 
-    private static String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
-        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(tableArn);
+    /**
+     * The key a table's {@code KMSMasterKeyId} names, by the key's ARN in the table's account and Region, which
+     * DynamoDB records as {@code SSEDescription.KMSMasterKeyArn} whichever way the request names the key: an alias
+     * pointed at another key later leaves the table on the key it named. AWS's managed key for none; the identifier as
+     * given for a key KMS holds nothing under, or with no KMS beside the table (a unit test's).
+     */
+    private String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
+        if (kmsMasterKeyId == null) {
+            return defaultKmsMasterKeyArn(tableArn);
+        }
+        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return Optional.ofNullable(kmsService)
+                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, table.accountId(), table.region()))
+                .orElse(kmsMasterKeyId);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

@@ -81,7 +81,8 @@ class DynamoDbNativeBackendTest {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storageFactory, streamConfig);
         DynamoDbService service = new DynamoDbService(storageFactory, new RegionResolver(REGION, ACCOUNT), streams,
                 forwarder, null, mapper, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
-        NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class));
+        NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams,
+                mock(KinesisService.class), null);
         backend = new NativeDynamoDbBackend(new NativeDynamoDbJsonHandler(service, tables, mapper,
                         mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(DynamoDbBulkOperationService.class),
                         mock(DynamoDbReplicaAutoScalingService.class)),

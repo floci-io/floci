@@ -9,13 +9,18 @@
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/partiql/plans.rs",
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/read_filter.rs",
       "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/expressions/legacy_conditions.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/encryption_access.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/encryption_grant.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/encryption.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/table.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-kms-trentservice/src/state.rs",
       "https://api.github.com/repos/aws/aws-emulator/contents/services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/ops"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_request_keys.py",
     "botocore": "botocore 1.45.5 (installed package)",
     "retrieved": "2026-12-26",
     "license": "CC0-1.0",
-    "note": "AWS's emulator of DynamoDB: each method of its request keys taking a parameter of the request, with the condition key it gives the value it sets and the default it sets where the request gives none; and, at each place an operation's handler authorizes its keys, the member of the request, or of the part of it the place authorizes, as botocore names it, each method is passed, and the operation the place says it is performed inside, with the key that is given as and the text each operation gives. Also whether a statement reads its whole source, as its planner decides it for each kind of statement, with the key and the text each answer gives. Also how its constructors of request keys set the key whose value is a constant (the selection a read asks for), with how a selection is resolved, and, for each handler, the members it builds them from for an action named as a literal, by the parameter each is passed for. Also how its constructors of the partitions a call addresses set them, the text each type of value gives, and what each kind of statement addresses, and, for each handler, the constructor its authorization's keys address the partitions by, for the action it names, with the maps of attribute values it reads them from (each path of the request, as botocore names it, whose members it reads), the members a key condition, or a statement and its parameters, is read from. Also the key each attribute a call names is given as, the member holding the attribute names its expressions' tokens stand for, and the grammar each member holding an expression is parsed in, and, for each handler, the members holding the expressions it checks those names against."
+    "note": "AWS's emulator of DynamoDB: each method of its request keys taking a parameter of the request, with the condition key it gives the value it sets and the default it sets where the request gives none; and, at each place an operation's handler authorizes its keys, the member of the request, or of the part of it the place authorizes, as botocore names it, each method is passed, and the operation the place says it is performed inside, with the key that is given as and the text each operation gives. Also whether a statement reads its whole source, as its planner decides it for each kind of statement, with the key and the text each answer gives. Also how its constructors of request keys set the key whose value is a constant (the selection a read asks for), with how a selection is resolved, and, for each handler, the members it builds them from for an action named as a literal, by the parameter each is passed for. Also how its constructors of the partitions a call addresses set them, the text each type of value gives, and what each kind of statement addresses, and, for each handler, the constructor its authorization's keys address the partitions by, for the action it names, with the maps of attribute values it reads them from (each path of the request, as botocore names it, whose members it reads), the members a key condition, or a statement and its parameters, is read from. Also the key each attribute a call names is given as, the member holding the attribute names its expressions' tokens stand for, and the grammar each member holding an expression is parsed in, and, for each handler, the members holding the expressions it checks those names against. Also how the caller's use of the KMS key a table is encrypted under is decided for a call on its items: the KMS operation, made through the service's endpoint, the manager whose keys alone are decided, the encryption context, each key with what it holds, the member of the table's description holding the key, and the operations whose handlers ask it."
   },
   "methods": {
     "reporting_capacity": {
@@ -628,5 +633,49 @@
         "UpdateExpression"
       ]
     }
-  ]
+  ],
+  "keyUse": {
+    "of": "table",
+    "operation": "Decrypt",
+    "throughService": true,
+    "keyManager": {
+      "field": "key_manager",
+      "value": "CUSTOMER"
+    },
+    "context": {
+      "function": "table_encryption_context",
+      "pairs": [
+        {
+          "key": "aws:dynamodb:tableName",
+          "holds": {
+            "field": "name",
+            "member": "TableName"
+          }
+        },
+        {
+          "key": "aws:dynamodb:subscriberId",
+          "holds": "account"
+        }
+      ]
+    },
+    "record": "TableDescription",
+    "held": "SSEDescription.KMSMasterKeyArn",
+    "operations": [
+      "BatchExecuteStatement",
+      "BatchGetItem",
+      "BatchWriteItem",
+      "DeleteItem",
+      "ExecuteStatement",
+      "ExecuteTransaction",
+      "GetItem",
+      "PutItem",
+      "Query",
+      "Scan",
+      "SearchVectors",
+      "StartBulkPutItems",
+      "TransactGetItems",
+      "TransactWriteItems",
+      "UpdateItem"
+    ]
+  }
 }

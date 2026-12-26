@@ -94,11 +94,20 @@ PLANS = RAW + "state/partiql/plans.rs"
 # The modules parsing a read's filter and a write's condition, each in the grammar it is written in.
 READ_FILTER = RAW + "state/read_filter.rs"
 CONDITIONS = RAW + "state/expressions/legacy_conditions.rs"
+# The modules deciding whether the caller of a call on a table's items may use the KMS key the table is encrypted under,
+# giving the encryption context that key is used under, recording the key a table holds and describing it, and the
+# table's own description, with the KMS crate's store naming the managers of keys.
+KEY_USE = RAW + "state/encryption_access.rs"
+KEY_CONTEXT = RAW + "state/encryption_grant.rs"
+ENCRYPTION = RAW + "state/encryption.rs"
+TABLE = RAW + "state/table.rs"
+KMS_STATE = "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-kms-trentservice/" \
+            "src/state.rs"
 MODEL = Path("dynamodb/2012-08-10")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 # What the sources say, the fields a refresh compares; the date they were read on is no change.
-FIELDS = ("methods", "selections", "addressing", "enclosing", "fullTableScan", "attributes", "handlers")
+FIELDS = ("methods", "selections", "addressing", "enclosing", "fullTableScan", "attributes", "handlers", "keyUse")
 # How `condition_context` gives the attributes a call names as a key: each name the field holds, under the key.
 ATTRIBUTES_CONTEXT_RE = re.compile(r"context\.extend\(keys\.(?P<field>\w+)\.iter\(\)\.flatten\(\)"
                                    r"\.map\(\|(?P<value>\w+)\|\((?P<key>[A-Z_]+)\.to_string\(\),"
@@ -230,6 +239,26 @@ SOURCE_KEY_RE = re.compile(r"^match(?P<index>\w+)\.and_then\(\|(?P<named>\w+)\|\
 # partition attribute is compared equal to.
 DENIAL_RE = re.compile(r"\bauthorization::denial\w*\(")
 ADDRESSING_RE = re.compile(r"\b(?:AddressedKeys::(?P<constructor>\w+)|RequestKeys::(?P<keys>\w+))\(")
+# How the use of a table's KMS key is decided for the caller: the function deciding it, the table's field holding its
+# encryption, read as an option, the field of that encryption naming the key resolved, the one manager whose keys alone
+# it decides, the use, by the constant naming the KMS operation, made through the service's endpoint, and the context it
+# is decided under, by the function of the context module giving it, passed the table's field it is.
+KEY_USE_FUNCTION_RE = re.compile(r"\bpubfn(?P<function>\w*key_use_denial)\b")
+KEY_USE_OF_RE = re.compile(r",table:&super::(?P<type>\w+),?\)->Option<String>\{")
+KEY_USE_ENCRYPTION_RE = re.compile(r"\blet(?P<binding>\w+)=table\.(?P<field>\w+)\.as_ref\(\)\?;")
+KEY_USE_KEY_RE = re.compile(r"\.resolve\(&table\.region,&(?P<binding>\w+)\.(?P<field>\w+)\)")
+KEY_USE_MANAGER_RE = re.compile(r"\bifkey\.(?P<field>\w+)!=kms_store::(?P<manager>[A-Z_]+)\{returnNone;\}")
+KEY_USE_THROUGH_RE = re.compile(r"\bRequestedUse::through_service\((?P<operation>[A-Z_]+),")
+KEY_USE_CONTEXT_RE = re.compile(r"\bSome\(&super::encryption_grant::(?P<function>\w+)\(&table\.(?P<field>\w+),?\)\)")
+# The pairs of the encryption context: each key, by its constant, with what it holds, the parameter of the function
+# giving it or the account the emulator runs as.
+CONTEXT_PAIR_RE = re.compile(r"\((?P<key>[A-Z_]+)\.to_string\(\),(?P<value>(?:::)?[\w:]+?(?:\(\))?)\.to_string\(\),?\)")
+ACCOUNT_VALUE = "::engine::emulator_account_id()"
+# A description built of a record: the type it is, and each member set from a field of the record.
+DESCRIBE_RE = re.compile(r"\bpubfndescribe\(&self,now:SystemTime\)->(?P<shape>\w+)\{")
+DESCRIBED_KEY_RE = re.compile(r"\b(?P<member>\w+):Some\(self\.(?P<field>\w+)\.clone\(\)\)")
+DESCRIBED_RECORD_RE = re.compile(r"\b(?P<member>\w+):self\.(?P<field>\w+)\.as_ref\(\)\.map\(\|(?P<each>\w+)\|"
+                                 r"(?P=each)\.describe\(now\)\)")
 COMPARED_RE = re.compile(r"^(?P<comparisons>\w+)\.iter\(\)\.filter\(\|(?P<each>\w+)\|\{?(?P=each)\.attribute==(?P<table>\w+)"
                          r"\.partition_key_name\(\)&&(?P=each)\.operator==\w+::Equal\}?\)\.map\(\|(?P=each)\|\{?(?P=each)"
                          r"\.operands\.first\(\)\.and_then\(\w+::defined\)\}?\)$")
@@ -1399,13 +1428,110 @@ def operation_named(model: dict, file: str) -> str:
     return named[0]
 
 
+def described(source: str, field: str, pattern: re.Pattern, where: str) -> tuple[str, str]:
+    """The type a record's one description is, and the member of it set from the record's `field` as `pattern` reads
+    it."""
+    code = compact(masked(source))
+    start, end = body(code, DESCRIBE_RE.pattern, where)
+    shape = DESCRIBE_RE.search(code).group("shape")
+    members = [found.group("member") for found in pattern.finditer(code[start:end]) if found.group("field") == field]
+    if len(members) != 1:
+        raise ValueError(f"{where}: the description sets {len(members)} members from {field}, not one: its layout "
+                         f"changed")
+    return shape, members[0]
+
+
+def held_member(table: str, field: str, model: dict) -> str:
+    """The member of the table's description, as botocore names it, set from the table's `field` itself."""
+    record, member = described(table, field, DESCRIBED_KEY_RE, TABLE)
+    found = [name for name in model["shapes"].get(record, {}).get("members", {}) if snake(name) == member]
+    if len(found) != 1:
+        raise ValueError(f"botocore's DynamoDB model has no member of {record} named {member}")
+    return found[0]
+
+
+def key_use(access: str, context: str, encryption: str, table: str, kms_state: str, handlers: dict[str, str],
+            model: dict) -> dict:
+    """How the use of a table's KMS key is decided for the caller of a call on its items, and the operations whose
+    handlers ask it: the type of the store's table the decision is passed, the KMS operation, made through the service's
+    endpoint, the one manager whose keys alone are decided, by the key's field read and its value in the KMS crate, the
+    context, each key with what it holds (the table's field the function giving it is passed, with the member of the
+    table's description set from it, or the account), the function giving the context, and the member of the table's
+    description holding the key, as botocore names each step of it from the record it is."""
+    code = compact(masked(access))
+    functions = KEY_USE_FUNCTION_RE.findall(code)
+    if len(functions) != 1:
+        raise ValueError(f"{KEY_USE}: {len(functions)} functions decide the use of a table's key, not one")
+    start, end = body(code, KEY_USE_FUNCTION_RE.pattern, KEY_USE)
+    decision = code[start:end]
+    of = KEY_USE_OF_RE.search(code[:start])
+    if of is None:
+        raise ValueError(f"{KEY_USE}: the decision is passed no table of the store")
+    held = KEY_USE_ENCRYPTION_RE.findall(decision)
+    keys = KEY_USE_KEY_RE.findall(decision)
+    managers = KEY_USE_MANAGER_RE.findall(decision)
+    uses = KEY_USE_THROUGH_RE.findall(decision)
+    contexts = KEY_USE_CONTEXT_RE.findall(decision)
+    if len(held) != 1 or len(keys) != 1 or keys[0][0] != held[0][0] or len(managers) != 1 or len(uses) != 1 \
+            or len(contexts) != 1:
+        raise ValueError(f"{KEY_USE}: the decision reads no one encryption of the table and key of it, one manager "
+                         f"whose keys alone it decides, one use made through the service and one context: its layout "
+                         f"changed")
+    operation = constants(access, STRING_CONSTANT_RE).get(uses[0])
+    field, manager_constant = managers[0]
+    manager = constants(kms_state, STRING_CONSTANT_RE).get(manager_constant)
+    if not operation or not manager:
+        raise ValueError(f"{KEY_USE}: {uses[0]} or {manager_constant} names no string constant")
+    function, passed = contexts[0]
+    grants = compact(masked(context))
+    signature = rf"\bpubfn{function}\((?P<parameter>\w+):&str\)->HashMap<String,String>\{{"
+    parameter = re.search(signature, grants)
+    if parameter is None:
+        raise ValueError(f"{KEY_CONTEXT}: no function {function} taking one name gives the context")
+    start, end = body(grants, signature, KEY_CONTEXT)
+    named = constants(context, STRING_CONSTANT_RE)
+    pairs = []
+    for found in CONTEXT_PAIR_RE.finditer(grants[start:end]):
+        value = found.group("value")
+        holds = {"field": passed, "member": held_member(table, passed, model)} \
+            if value == parameter.group("parameter") else "account" if value == ACCOUNT_VALUE else None
+        if found.group("key") not in named or holds is None:
+            raise ValueError(f"{KEY_CONTEXT}: the context pairs {found.group('key')} with {value}, no constant key "
+                             f"holding the table's field or the account")
+        pairs.append({"key": named[found.group("key")], "holds": holds})
+    if not pairs:
+        raise ValueError(f"{KEY_CONTEXT}: {function} gives no pair")
+    record, member = described(table, held[0][1], DESCRIBED_RECORD_RE, TABLE)
+    shape, key_member = described(encryption, keys[0][1], DESCRIBED_KEY_RE, ENCRYPTION)
+    steps = []
+    for owner, rust in ((record, member), (shape, key_member)):
+        spec = model["shapes"].get(owner, {})
+        found = [name for name in spec.get("members", {}) if snake(name) == rust]
+        if spec.get("type") != "structure" or len(found) != 1:
+            raise ValueError(f"botocore's DynamoDB model has no structure {owner} with one member named {rust}")
+        steps.append(found[0])
+    if model["shapes"][record]["members"][steps[0]]["shape"] != shape:
+        raise ValueError(f"botocore's {record}.{steps[0]} is no {shape}, which the emulator describes it as")
+    called = re.compile(rf"\bcrate::state::{functions[0]}\(")
+    operations = sorted(operation_named(model, file) for file, source in handlers.items()
+                        if called.search(masked(source)))
+    if not operations:
+        raise ValueError(f"no handler of {LISTING} asks {functions[0]}")
+    return {"of": snake(of.group("type")), "operation": operation, "throughService": True,
+            "keyManager": {"field": field, "value": manager},
+            "context": {"function": function, "pairs": pairs}, "record": record, "held": ".".join(steps),
+            "operations": operations}
+
+
 def read_all(fetch=fetch_url) -> dict[str, str]:
     """The crate's list of handlers, each handler, the authorization module, the module resolving selections, the
-    store's types, the PartiQL module and its planner, and the modules parsing a filter and a condition."""
+    store's types, the PartiQL module and its planner, the modules parsing a filter and a condition, and the modules
+    deciding and describing a table's use of its KMS key, with the KMS crate's store."""
     listing = fetch(LISTING)
     return {LISTING: listing, AUTHORIZATION: fetch(AUTHORIZATION), INDEXED_READ: fetch(INDEXED_READ),
             STATE: fetch(STATE), PARTIQL: fetch(PARTIQL), PLANS: fetch(PLANS), READ_FILTER: fetch(READ_FILTER),
-            CONDITIONS: fetch(CONDITIONS),
+            CONDITIONS: fetch(CONDITIONS), KEY_USE: fetch(KEY_USE), KEY_CONTEXT: fetch(KEY_CONTEXT),
+            ENCRYPTION: fetch(ENCRYPTION), TABLE: fetch(TABLE), KMS_STATE: fetch(KMS_STATE),
             **{RAW + "ops/" + name: fetch(RAW + "ops/" + name) for name in handler_files(listing)}}
 
 
@@ -1453,6 +1579,8 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
     if unparsed:
         raise ValueError(f"the handlers of {LISTING} check {', '.join(unparsed)}, which no call this reading reads "
                          f"parses")
+    keys = key_use(fetch(KEY_USE), fetch(KEY_CONTEXT), fetch(ENCRYPTION), fetch(TABLE), fetch(KMS_STATE),
+                   {file: fetch(RAW + "ops/" + file) for file in handler_files(fetch(LISTING))}, model)
     passed = {method for handler in handlers for site in handler.get("authorizations", [])
               for method in site.get("calls", {})}
     if set(methods) - passed:
@@ -1461,7 +1589,8 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
     return {
         "_source": {
             "repository": f"{REPOSITORY}/tree/main/{CRATE}",
-            "files": [AUTHORIZATION, INDEXED_READ, STATE, PARTIQL, PLANS, READ_FILTER, CONDITIONS, LISTING],
+            "files": [AUTHORIZATION, INDEXED_READ, STATE, PARTIQL, PLANS, READ_FILTER, CONDITIONS, KEY_USE,
+                      KEY_CONTEXT, ENCRYPTION, TABLE, KMS_STATE, LISTING],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "botocore": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -1483,7 +1612,11 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
                     "a key condition, or a statement and its parameters, is read from. Also the key each attribute a "
                     "call names is given as, the member holding the attribute names its expressions' tokens stand "
                     "for, and the grammar each member holding an expression is parsed in, and, for each handler, the "
-                    "members holding the expressions it checks those names against.",
+                    "members holding the expressions it checks those names against. Also how the caller's use of "
+                    "the KMS key a table is encrypted under is decided for a call on its items: the KMS operation, "
+                    "made through the service's endpoint, the manager whose keys alone are decided, the encryption "
+                    "context, each key with what it holds, the member of the table's description holding the key, "
+                    "and the operations whose handlers ask it.",
         },
         "methods": methods,
         "selections": selection,
@@ -1492,6 +1625,7 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
         "fullTableScan": scanning,
         "attributes": {**named, "names": names.pop(), "grammars": dict(sorted(grammars.items()))},
         "handlers": handlers,
+        "keyUse": keys,
     }
 
 

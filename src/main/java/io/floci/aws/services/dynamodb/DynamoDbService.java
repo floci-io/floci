@@ -4451,6 +4451,14 @@ public class DynamoDbService {
                 .map(StreamResourcePolicy::getPolicy);
     }
 
+    /**
+     * The table {@code arn} names, found as {@link #storedTags} finds it, in the account and Region the ARN names;
+     * empty for an index's ARN, or one naming nothing stored.
+     */
+    public Optional<TableDefinition> storedTable(String arn) {
+        return storedTableOf(arn).filter(table -> arn.equals(table.getTableArn()));
+    }
+
     /** The table {@code arn} names, or the table of the index it names, in the account and Region it names. */
     private Optional<TableDefinition> storedTableOf(String arn) {
         return storedTableNamedIn(arn)

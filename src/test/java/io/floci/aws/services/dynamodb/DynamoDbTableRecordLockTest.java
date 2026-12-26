@@ -45,7 +45,7 @@ class DynamoDbTableRecordLockTest {
         tables = new ParkingStore<>();
         DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), tables);
         service = new DynamoDbService(tables, null, new RegionResolver(REGION, ACCOUNT), streams, null);
-        tableService = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class));
+        tableService = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class), null);
         service.createTable(TABLE, List.of(new KeySchemaElement("id", "HASH")),
                 List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
         service.tagResource(TABLE_ARN, Map.of("kept", "yes"), REGION);

@@ -80,6 +80,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
@@ -647,6 +648,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
         List<String> checkedOn = granted;
+        List<String> actedOn = granted;
         if (RequestResources.checkedByParts(resolvedOperation.operation())) {
             List<RequestResources.Target> targets = arnBuilder.targets(credentialScope, resolvedOperation.operation(),
                     ctx, region, accountId, requestPartition());
@@ -683,6 +685,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (!ownResources.isEmpty()) {
                 checkedOn = List.copyOf(ownResources);
             }
+            actedOn = Stream.concat(granted.stream(), partResources.stream().flatMap(List::stream)).distinct()
+                    .toList();
         } else {
             // Each tag specification's tags on the resources of its type (TagOnCreate#ownChecks).
             List<TagOnCreate.OwnCheck> ownChecks = tagOnCreate.filter(TagOnCreate.Tagging::requestTags)
@@ -709,6 +713,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         if (abortIfForwardedDenied(ctx, caller, principal, callerArns.orElse(null), action,
                 resolvedOperation.operation(), credentialScope, checkedOn, region, accountId, akid)) {
+            return;
+        }
+        if (abortIfHeldUseDenied(ctx, caller, principal, callerArns.orElse(null), action,
+                resolvedOperation.operation(), credentialScope, actedOn, region, accountId, akid)) {
             return;
         }
         if (abortIfLaunchDenied(ctx, caller, principal, callerArns.orElse(null), action,
@@ -1327,6 +1335,57 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     use.action(), on, use.viaService(), use.endpoint(), target.isPresent()), context, action,
                     credentialScope, region, accountId, akid)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request whose operation has its service ask another, as the caller, to act on what the record of the resource
+     * of a type each of {@code resources} is or lies in holds ({@link IamAuthorizedActions#heldUses}) also needs that
+     * action there: a call on a DynamoDB table's items, or an index's, {@code kms:Decrypt} on the customer managed key
+     * the table is encrypted under, through DynamoDB's endpoint in the table's Region, with the table's name and
+     * account in the encryption context. Each such resource is checked once. Nothing is checked for one its service
+     * does not hold or whose record holds nothing there (a table not encrypted under a KMS key), for a value naming
+     * nothing the action's service holds, or for a target whose record holds another manager (an AWS managed key),
+     * none of which the service decides for its caller. A target the action's service holds but no longer acts on (a
+     * disabled key, or one pending deletion) is refused, as DynamoDB refuses a call on a table whose key KMS will not
+     * use, whatever the policies say. Returns true when the request was aborted.
+     */
+    private boolean abortIfHeldUseDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                         CallerArns callerArns, String action, String operation,
+                                         String credentialScope, List<String> resources, String region,
+                                         String accountId, String akid) {
+        for (IamAuthorizedActions.HeldUse held : IamAuthorizedActions.heldUses(operation)) {
+            IamAuthorizedActions.Forwarded use = held.use();
+            StoredResourceArns service = forwardedService(use);
+            if (service == null) {
+                continue;
+            }
+            Set<RequestResources.Within> holders = new LinkedHashSet<>();
+            resources.forEach(resource -> RequestResources.within(resource, held.of()).ifPresent(holders::add));
+            for (RequestResources.Within holder : holders) {
+                AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+                StoredResourceArns stored = arnBuilder.storedResourceArns(arn.service());
+                List<String> named = stored == null ? List.of() : stored
+                        .recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of());
+                Optional<String> target = named.stream().findFirst()
+                        .flatMap(value -> service.findInAccount(use.type(), List.of(value), arn.accountId(),
+                                arn.region()))
+                        .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
+                                .isPresent());
+                if (target.isEmpty()) {
+                    continue;
+                }
+                boolean usable = service.usable(target.get());
+                Map<String, List<String>> context = !usable ? Map.of() : new HashMap<>(conditionContextResolver
+                        .forwardedConditions(use, target.get(), arn.region(), requestPartition(), arn.accountId(),
+                                held.request(holder.variables())));
+                if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, new RequestResources.Forwarded(
+                        use.action(), target.get(), use.viaService(), use.endpoint(), usable), context, action,
+                        credentialScope, region, accountId, akid)) {
+                    return true;
+                }
             }
         }
         return false;

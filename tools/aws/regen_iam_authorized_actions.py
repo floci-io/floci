@@ -444,6 +444,9 @@ APS_KAFKA_EXPORTER_ACCESS = REPO_ROOT / "tools/aws/sources/aps-kafka-exporter-ac
 # and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
+# How AWS's emulator of DynamoDB decides the caller's use of the KMS key a table is encrypted under, for a call on its
+# items, as tools/aws/fetch_dynamodb_request_keys.py copies it beside the keys those calls give.
+DYNAMODB_REQUEST_KEYS = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 # The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
 # regen_cfn_handler_permissions.py vendors.
 CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
@@ -2041,6 +2044,13 @@ def load_aps_kms_permissions(source: Path = APS_KMS_PERMISSIONS) -> dict:
     and the AWS CloudTrail events of the requests AMP sends to AWS KMS. The file is required: without it a workspace
     created with a customer managed key would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dynamodb_key_use(source: Path = DYNAMODB_REQUEST_KEYS) -> dict:
+    """The vendored emulator's reading of the caller's use of a table's KMS key (`keyUse`). The file is required:
+    without it a call on the items of a table encrypted under a customer managed key would need nothing beside its own
+    action."""
+    return json.loads(source.read_text(encoding="utf-8"))["keyUse"]
 
 
 def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
@@ -4977,6 +4987,101 @@ def mwaa_forwarded(documents: list[dict], source: dict, handlers: dict | None = 
     return {"airflow": {operations[0]: uses}}
 
 
+@functools.lru_cache(maxsize=None)
+def _botocore_model(name: str) -> dict:
+    """botocore's newest model of the service `name`, read once; not to be changed."""
+    return load_model(latest_model_dir(resolve_botocore_data(None)[0], name))
+
+
+def _snake(name: str) -> str:
+    """A member's name as Rust generated from a Smithy model names it (`KeyManager`: `key_manager`)."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+
+
+def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                            kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The request a DynamoDB call on a table's items has DynamoDB make to AWS KMS as the caller, on the key the table
+    is encrypted under, from AWS's emulator of DynamoDB (`source`, `load_dynamodb_key_use`): the operation the decision
+    names on the KMS crate's store, made through DynamoDB's endpoint, for a key whose manager is the one it names alone,
+    with the encryption context it gives, for each operation whose handler asks it. As `forwarded`'s do, the use carries
+    the one resource type the Service Reference gives the action, its `ViaService` key and the endpoint prefix of
+    `model` (botocore's DynamoDB model unless given); beside them:
+
+    The action is the operation in the namespace of the KMS model's endpoint prefix. `of`, the type of the table the
+    decision is passed, a resource type of the reference's; `held`, the member of that
+    table's description holding the key, as botocore names it (`SSEDescription.KMSMasterKeyArn`); `keyManager`, the
+    member of the one structure of botocore's AWS KMS model (`kms_model`) the key's field the decision reads is, and
+    the value it decides keys of alone, one of the member's enum; `context`, the member of the action's request in that
+    model the function giving the context is named for, and each of its pairs' key with the variable of the type's ARN
+    format whose value it holds: the description's member the table's field is, or the account.
+
+    Nothing where the reference has no document of either namespace. An operation botocore does not have, a KMS
+    operation the reference does not give a key alone or no `ViaService`, a use not made through the service, a type
+    the reference does not give, a field or value of no such member, a context no member of the request is named for,
+    or a pair holding what the ARN format has no variable for, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "dynamodb" not in by_name:
+        return {}
+    model = _botocore_model("dynamodb") if model is None else model
+    kms_model = _botocore_model("kms") if kms_model is None else kms_model
+    endpoint = model["metadata"]["endpointPrefix"]
+    kms = kms_model["metadata"]["endpointPrefix"]
+    if kms not in by_name:
+        return {}
+    operation = source["operation"]
+    if operation not in kms_model["operations"] or source.get("throughService") is not True:
+        raise ValueError(f"the emulator of DynamoDB decides {operation}, which botocore's AWS KMS model does not have, "
+                         f"or not through the service")
+    action = f"{kms}:{operation}"
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"the emulator of DynamoDB decides {action}, an action the Service Reference does not give a "
+                         f"key alone")
+    use = _forwarded_use(action, listed, kinds[0], endpoint)
+    if "viaService" not in use:
+        raise ValueError(f"the emulator of DynamoDB decides {action} through the service, which the Service Reference "
+                         f"gives no {kms}:ViaService")
+    formats = [each.get("ARNFormats") or [] for each in by_name["dynamodb"].get("Resources") or []
+               if each.get("Name") == source["of"]]
+    if len(formats) != 1 or len(formats[0]) != 1:
+        raise ValueError(f"the emulator of DynamoDB decides the use for a {source['of']}, which the Service Reference "
+                         f"gives no one ARN format")
+    variables = re.findall(r"\$\{(\w+)}", formats[0][0])
+    manager = source["keyManager"]
+    owners = [(name, member) for name, shape in kms_model["shapes"].items() if shape.get("type") == "structure"
+              for member in shape.get("members") or {} if _snake(member) == manager["field"]]
+    if len(owners) != 1 or manager["value"] not in kms_model["shapes"].get(
+            kms_model["shapes"][owners[0][0]]["members"][owners[0][1]]["shape"], {}).get("enum", []):
+        raise ValueError(f"the emulator of DynamoDB decides keys whose {manager['field']} is {manager['value']}, no "
+                         f"value of one member of botocore's AWS KMS model")
+    request = kms_model["shapes"][kms_model["operations"][operation]["input"]["shape"]].get("members") or {}
+    function = source["context"]["function"]
+    named = [member for member in request if function == _snake(member) or function.endswith("_" + _snake(member))]
+    if len(named) != 1:
+        raise ValueError(f"the emulator of DynamoDB gives the context by {function}, which names no one member of "
+                         f"botocore's {action} request")
+    pairs = {}
+    for pair in source["context"]["pairs"]:
+        holds = pair["holds"]
+        variable = "Account" if holds == "account" else holds.get("member") if isinstance(holds, dict) else None
+        if variable not in variables:
+            raise ValueError(f"the emulator of DynamoDB gives {pair['key']} what the {source['of']} ARN format "
+                             f"{formats[0][0]} has no variable for")
+        pairs[pair["key"]] = variable
+    record = model["shapes"].get(source["record"], {})
+    for step in source["held"].split("."):
+        record = model["shapes"].get(((record.get("members") or {}).get(step) or {}).get("shape"), {})
+    if not record:
+        raise ValueError(f"botocore's DynamoDB model has no member {source['held']} of {source['record']}")
+    unknown = [name for name in source["operations"] if name not in model["operations"]]
+    if unknown or not source["operations"]:
+        raise ValueError(f"the emulator of DynamoDB decides the use for {unknown}, operations botocore does not have")
+    held = {**use, "of": source["of"], "held": source["held"],
+            "keyManager": {"member": owners[0][1], "value": manager["value"]},
+            "context": {"member": named[0], "pairs": pairs}}
+    return {"dynamodb": {name: [held] for name in sorted(source["operations"])}}
+
+
 def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, resource: str, named: list[str]) -> dict:
     """The request making a grant the MWAA user guide gives, as `mwaa_forwarded` says."""
     request = {}
@@ -6750,6 +6855,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
                       **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
+        "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -6803,6 +6909,23 @@ def _forwarded_context_holds(context) -> bool:
     return set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
         and context.get("provided", True) is True
+
+
+def _held_key_manager_holds(manager) -> bool:
+    """Whether a held forwarded request's key manager is the member of a key's record and the value it is made for."""
+    return isinstance(manager, dict) and set(manager) == {"member", "value"} \
+        and re.fullmatch(r"[A-Z][A-Za-z]+", str(manager["member"])) is not None \
+        and re.fullmatch(r"[A-Z][A-Z_]*", str(manager["value"])) is not None
+
+
+def _held_context_holds(context) -> bool:
+    """Whether a held forwarded request's context is the member carrying it and each pair's key with the variable of
+    the ARN of the type holding the key whose value it holds."""
+    return isinstance(context, dict) and set(context) == {"member", "pairs"} \
+        and re.fullmatch(r"[A-Z][A-Za-z]+", str(context["member"])) is not None \
+        and isinstance(context["pairs"], dict) and bool(context["pairs"]) \
+        and all(re.fullmatch(r"[a-z0-9-]+:[a-z0-9-]+:[A-Za-z]+", str(key)) is not None
+                and re.fullmatch(r"[A-Z][A-Za-z]+", str(value)) is not None for key, value in context["pairs"].items())
 
 
 def _companion_forwarded_holds(action: str, use) -> bool:
@@ -7035,6 +7158,23 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
                                     f"it acts on a copy's source, the request it is left out for or made for alone, "
                                     f"the context it sends and the members it sends")
+    for namespace, operations in (document.get("heldForwarded") or {}).items():
+        for operation, uses in (operations.items() if isinstance(operations, dict) else []):
+            for use in (uses if isinstance(uses, list) else [None]):
+                if not isinstance(use, dict) \
+                        or set(use) != {"action", "type", "viaService", "endpoint", "of", "held", "keyManager",
+                                        "context"} \
+                        or not ACTION_RE.match(str(use.get("action"))) \
+                        or str(use.get("action")).startswith(namespace + ":") \
+                        or use.get("viaService") != str(use.get("action")).split(":", 1)[0] + ":ViaService" \
+                        or not all(HEADER_NAME_RE.match(str(use.get(field))) for field in ("type", "endpoint", "of")) \
+                        or not re.fullmatch(r"[A-Z][A-Za-z]*(?:\.[A-Z][A-Za-z]*)*", str(use.get("held"))) \
+                        or not _held_key_manager_holds(use.get("keyManager")) \
+                        or not _held_context_holds(use.get("context")):
+                    problems.append(f"heldForwarded {namespace}:{operation} is not another namespace's action, the "
+                                    f"resource type it acts on, its ViaService key, the endpoint it names, the type "
+                                    f"whose record holds it, the member holding it, the manager of the keys it is "
+                                    f"made for and the context it sends")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -8276,6 +8416,7 @@ def main(argv: list[str] | None = None) -> int:
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **aps_forwarded(documents, aps_permissions),
                                   **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
+                    "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

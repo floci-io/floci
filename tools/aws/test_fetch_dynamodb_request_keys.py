@@ -443,8 +443,99 @@ pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
     ) {
         return Err(denied(denial));
     }
+    if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+        return Err(denied(denial));
+    }
     Ok(output)
 }
+'''
+
+KEY_USE = '''//! Whether the CALLER of a data-plane call may USE the KMS key the table it addresses is encrypted under.
+use ::service_com_amazonaws_kms_trentservice::state as kms_store;
+
+/// The KMS operation every data-plane call on an encrypted table performs.
+pub const DECRYPT_OPERATION: &str = "Decrypt";
+
+/// A comment naming `pub fn other_key_use_denial` is not read.
+pub fn table_key_use_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    table: &super::Table,
+) -> Option<String> {
+    let encryption = table.encryption.as_ref()?;
+    let keys = kms_store::service_state(engine)?;
+    let caller = kms_store::authorization::caller(engine, ctx);
+    let store = keys.lock();
+    let key = match store.resolve(&table.region, &encryption.key_arn) {
+        kms_store::KeyRef::Found(key) => key,
+        kms_store::KeyRef::NotFound | kms_store::KeyRef::MalformedArn => return None,
+    };
+    if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER {
+        return None;
+    }
+    kms_store::authorization::authorize_use(
+        &caller,
+        &store,
+        &table.region,
+        key,
+        kms_store::authorization::RequestedUse::through_service(
+            DECRYPT_OPERATION,
+            &super::regional_endpoint_host(&table.region),
+        ),
+        Some(&super::encryption_grant::table_encryption_context(
+            &table.name,
+        )),
+        None,
+    )
+    .err()
+}
+'''
+
+KEY_CONTEXT = '''pub const TABLE_CONTEXT_KEY: &str = "aws:dynamodb:tableName";
+pub const SUBSCRIBER_CONTEXT_KEY: &str = "aws:dynamodb:subscriberId";
+
+pub fn table_encryption_context(name: &str) -> HashMap<String, String> {
+    // A comment naming `(OTHER_KEY.to_string(), other.to_string())` is not a pair.
+    HashMap::from([
+        (TABLE_CONTEXT_KEY.to_string(), name.to_string()),
+        (
+            SUBSCRIBER_CONTEXT_KEY.to_string(),
+            ::engine::emulator_account_id().to_string(),
+        ),
+    ])
+}
+'''
+
+ENCRYPTION = '''pub struct TableEncryption {
+    pub key_arn: String,
+    pub enabled_at: SystemTime,
+}
+
+impl TableEncryption {
+    pub fn describe(&self, now: SystemTime) -> SSEDescription {
+        SSEDescription {
+            status: Some(self.status(now).to_string()),
+            kms_master_key_arn: Some(self.key_arn.clone()),
+        }
+    }
+}
+'''
+
+TABLE = '''impl Table {
+    pub fn describe(&self, now: SystemTime) -> TableDescription {
+        TableDescription {
+            table_name: Some(self.name.clone()),
+            sse_description: self
+                .encryption
+                .as_ref()
+                .map(|encryption| encryption.describe(now)),
+        }
+    }
+}
+'''
+
+KMS_STATE = '''pub const KEY_MANAGER_CUSTOMER: &str = "CUSTOMER";
+pub const KEY_MANAGER_AWS: &str = "AWS";
 '''
 
 QUERY = '''const PROJECTION_EXPRESSION: &str = "ProjectionExpression";
@@ -635,6 +726,10 @@ MODEL = {"operations": {
         "Statement": {"shape": "String"}, "Parameters": {"shape": "ParameterList"}}},
     "ParameterList": {"type": "list", "member": {"shape": "AttributeValue"}},
     "ListTablesInput": {"type": "structure", "members": {"Limit": {"shape": "String"}}},
+    "TableDescription": {"type": "structure", "members": {"TableName": {"shape": "String"},
+                                                           "SSEDescription": {"shape": "SSEDescription"}}},
+    "SSEDescription": {"type": "structure", "members": {"Status": {"shape": "String"},
+                                                         "KMSMasterKeyArn": {"shape": "String"}}},
 }}
 
 
@@ -650,10 +745,16 @@ def served(**handlers: str):
     plans = files.pop("plans.rs", PLANS)
     read_filter = files.pop("read_filter.rs", READ_FILTER)
     conditions = files.pop("legacy_conditions.rs", CONDITIONS)
+    key_use = files.pop("encryption_access.rs", KEY_USE)
+    key_context = files.pop("encryption_grant.rs", KEY_CONTEXT)
+    encryption = files.pop("encryption.rs", ENCRYPTION)
+    table = files.pop("table.rs", TABLE)
+    kms_state = files.pop("kms_state.rs", KMS_STATE)
     pages = {f.LISTING: json.dumps([{"type": "file", "name": name} for name in files]
                                    + [{"type": "dir", "name": "nested"}]),
              f.AUTHORIZATION: authorization, f.INDEXED_READ: indexed_read, f.STATE: state, f.PARTIQL: partiql,
-             f.PLANS: plans, f.READ_FILTER: read_filter, f.CONDITIONS: conditions}
+             f.PLANS: plans, f.READ_FILTER: read_filter, f.CONDITIONS: conditions, f.KEY_USE: key_use,
+             f.KEY_CONTEXT: key_context, f.ENCRYPTION: encryption, f.TABLE: table, f.KMS_STATE: kms_state}
     pages.update({f.RAW + "ops/" + name: code for name, code in files.items()})
     return pages.__getitem__
 
@@ -1000,6 +1101,9 @@ def test_an_authorization_passing_no_keys_of_its_own_addresses_nothing():
     if let Some(denial) = crate::state::authorization::denial(&caller, table, "dynamodb:GetItem", now) {
         return Err(denied(denial));
     }
+    if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+        return Err(denied(denial));
+    }
     Ok(output)
 }
 """
@@ -1216,3 +1320,60 @@ def test_the_vendored_file_gives_the_attributes_and_each_handlers_checked_expres
     assert expressions["UpdateItem"] == ["ConditionExpression", "UpdateExpression"]
     assert expressions["Scan"] == ["FilterExpression", "ProjectionExpression"]
     assert not {"BatchWriteItem", "ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction"} & set(expressions)
+
+
+def test_the_vendored_file_gives_the_callers_use_of_a_tables_key_on_each_data_operation():
+    vendored = json.loads(f.OUTPUT.read_text())
+    assert vendored["keyUse"] == {
+        "of": "table", "operation": "Decrypt", "throughService": True,
+        "keyManager": {"field": "key_manager", "value": "CUSTOMER"},
+        "context": {"function": "table_encryption_context",
+                    "pairs": [{"key": "aws:dynamodb:tableName", "holds": {"field": "name", "member": "TableName"}},
+                              {"key": "aws:dynamodb:subscriberId", "holds": "account"}]},
+        "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn",
+        "operations": ["BatchExecuteStatement", "BatchGetItem", "BatchWriteItem", "DeleteItem", "ExecuteStatement",
+                       "ExecuteTransaction", "GetItem", "PutItem", "Query", "Scan", "SearchVectors",
+                       "StartBulkPutItems", "TransactGetItems", "TransactWriteItems", "UpdateItem"]}
+
+
+def test_the_key_use_is_the_kms_operation_its_manager_its_context_the_member_holding_the_key_and_the_askers():
+    assert built(served())["keyUse"] == {
+        "of": "table", "operation": "Decrypt", "throughService": True,
+        "keyManager": {"field": "key_manager", "value": "CUSTOMER"},
+        "context": {"function": "table_encryption_context",
+                    "pairs": [{"key": "aws:dynamodb:tableName", "holds": {"field": "name", "member": "TableName"}},
+                              {"key": "aws:dynamodb:subscriberId", "holds": "account"}]},
+        "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn", "operations": ["GetItem"]}
+
+
+@pytest.mark.parametrize(("file", "old", "new", "refusal"), [
+    ("encryption_access.rs", "pub fn table_key_use_denial", "pub fn table_key_use_refusal",
+     "0 functions decide the use"),
+    ("encryption_access.rs", "if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER {\n        return None;\n    }",
+     "", "one manager whose keys alone"),
+    ("encryption_access.rs", "RequestedUse::through_service(", "RequestedUse::directly(", "one use made through"),
+    ("encryption_access.rs", "let encryption = table.encryption.as_ref()?;",
+     "let encryption = table.encryption.as_ref().unwrap();", "no one encryption of the table"),
+    ("encryption_access.rs", '"Decrypt"', "OTHER", "names no string constant"),
+    ("encryption_access.rs", "table: &super::Table,", "table: &Other,", "passed no table of the store"),
+    ("kms_state.rs", '"CUSTOMER"', "OTHER", "names no string constant"),
+    ("encryption_grant.rs", "name.to_string()),", "other.to_string()),", "no constant key holding"),
+    ("encryption_grant.rs", "(name: &str)", "(name: String)", "no function table_encryption_context"),
+    ("encryption.rs", "kms_master_key_arn: Some(self.key_arn.clone()),", "", "sets 0 members from key_arn"),
+    ("table.rs", "table_name: Some(self.name.clone()),", "", "sets 0 members from name"),
+    ("table.rs", "sse_description:", "encryption_description:", "no structure TableDescription with one member"),
+    ("get_item.rs", "crate::state::table_key_use_denial(", "crate::state::other_denial(", "no handler of"),
+])
+def test_a_key_use_written_otherwise_than_this_reading_reads_is_refused(file, old, new, refusal):
+    sources = {"encryption_access.rs": KEY_USE, "encryption_grant.rs": KEY_CONTEXT, "encryption.rs": ENCRYPTION,
+               "table.rs": TABLE, "kms_state.rs": KMS_STATE, "get_item.rs": GET_ITEM}
+    assert old in sources[file]
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+        built(served(**{file.replace(".", "__"): sources[file].replace(old, new)}))
+
+
+def test_a_description_whose_member_botocore_types_otherwise_is_refused():
+    model = json.loads(json.dumps(MODEL))
+    model["shapes"]["TableDescription"]["members"]["SSEDescription"]["shape"] = "String"
+    with pytest.raises(ValueError, match=re.escape("is no SSEDescription")):
+        f.build(served(), model, "botocore test")

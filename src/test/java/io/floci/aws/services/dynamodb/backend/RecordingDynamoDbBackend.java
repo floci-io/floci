@@ -227,6 +227,12 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        invocations.add(new Invocation("storedTable", null, null));
+        return Optional.empty();
+    }
+
+    @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         return record("applyReplicaUpdates", scope);

@@ -6921,3 +6921,109 @@ def test_a_copy_whose_vendored_page_names_an_action_on_its_source_reads_it_whate
     with pytest.raises(ValueError, match="not one action of an operation its document lists"):
         r.copy_source(documents, None, {"s3express": {**unlisted, "permissions": [
             {**unlisted["permissions"][0], "operation": "UploadPartCopy"}]}})
+
+
+# How AWS's emulator of DynamoDB decides the caller's use of a table's KMS key, as
+# tools/aws/fetch_dynamodb_request_keys.py copies it, and the models and reference documents it is read against.
+KEY_USE = {
+    "of": "table", "operation": "Decrypt", "throughService": True,
+    "keyManager": {"field": "key_manager", "value": "CUSTOMER"},
+    "context": {"function": "table_encryption_context",
+                "pairs": [{"key": "aws:dynamodb:tableName", "holds": {"field": "name", "member": "TableName"}},
+                          {"key": "aws:dynamodb:subscriberId", "holds": "account"}]},
+    "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn", "operations": ["Query", "GetItem"]}
+KEY_USE_MODEL = {
+    "metadata": {"endpointPrefix": "dynamodb"},
+    "operations": {"GetItem": {}, "Query": {}, "DescribeTable": {}},
+    "shapes": {"TableDescription": {"type": "structure", "members": {
+                   "TableName": {"shape": "S"}, "SSEDescription": {"shape": "SSEDescription"}}},
+               "SSEDescription": {"type": "structure", "members": {"KMSMasterKeyArn": {"shape": "S"}}},
+               "S": {"type": "string"}}}
+KEY_USE_KMS_MODEL = {
+    "metadata": {"endpointPrefix": "kms"},
+    "operations": {"Decrypt": {"input": {"shape": "DecryptRequest"}}},
+    "shapes": {"DecryptRequest": {"type": "structure", "members": {
+                   "KeyId": {"shape": "S"}, "EncryptionContext": {"shape": "M"}}},
+               "KeyMetadata": {"type": "structure", "members": {"KeyManager": {"shape": "KeyManagerType"}}},
+               "KeyManagerType": {"type": "string", "enum": ["AWS", "CUSTOMER"]},
+               "M": {"type": "map"}, "S": {"type": "string"}}}
+KEY_USE_REFERENCE = [
+    {"Name": "dynamodb", "Operations": [], "Actions": [], "Resources": [
+        {"Name": "table", "ARNFormats": ["arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"]},
+        {"Name": "index", "ARNFormats": [
+            "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}"]}]},
+    {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}]
+HELD_DECRYPT = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "dynamodb",
+                "of": "table", "held": "SSEDescription.KMSMasterKeyArn",
+                "keyManager": {"member": "KeyManager", "value": "CUSTOMER"},
+                "context": {"member": "EncryptionContext",
+                            "pairs": {"aws:dynamodb:tableName": "TableName", "aws:dynamodb:subscriberId": "Account"}}}
+
+
+def held_forwarded(source=KEY_USE, documents=KEY_USE_REFERENCE, model=KEY_USE_MODEL, kms_model=KEY_USE_KMS_MODEL):
+    return r.dynamodb_held_forwarded(documents, source, model, kms_model)
+
+
+def test_a_call_on_a_tables_items_has_dynamodb_use_the_customer_managed_key_its_description_names():
+    found = held_forwarded()
+    assert found == {"dynamodb": {"GetItem": [HELD_DECRYPT], "Query": [HELD_DECRYPT]}}
+    document = anchored()
+    document["heldForwarded"] = found
+    assert r.validate(document, []) == []
+    assert held_forwarded(documents=KEY_USE_REFERENCE[1:]) == {}
+    assert held_forwarded(documents=KEY_USE_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_file_has_each_call_on_a_tables_items_use_its_key():
+    vendored = json.loads(r.OUTPUT.read_text())["heldForwarded"]["dynamodb"]
+    assert vendored["GetItem"] == [HELD_DECRYPT]
+    assert {"StartBulkPutItems", "TransactWriteItems", "ExecuteStatement"} <= set(vendored)
+    assert "DescribeTable" not in vendored
+
+
+def test_the_vendored_key_use_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dynamodb_key_use(tmp_path / "dynamodb-request-keys.json")
+
+
+def _kms_reference(**action):
+    return [KEY_USE_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [{"Name": "Decrypt", **action}]}]
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**KEY_USE, "operation": "Unwrap"}}, "botocore's AWS KMS model does not have"),
+    ({"source": {**KEY_USE, "throughService": False}}, "or not through the service"),
+    ({"documents": _kms_reference(Resources=[{"Name": "alias"}], ActionConditionKeys=["kms:ViaService"])},
+     "key alone"),
+    ({"documents": _kms_reference(Resources=[{"Name": "key"}])}, "gives no kms:ViaService"),
+    ({"source": {**KEY_USE, "of": "global-table"}}, "no one ARN format"),
+    ({"source": {**KEY_USE, "keyManager": {"field": "key_owner", "value": "CUSTOMER"}}}, "no value of one member"),
+    ({"source": {**KEY_USE, "keyManager": {"field": "key_manager", "value": "PARTNER"}}}, "no value of one member"),
+    ({"source": {**KEY_USE, "context": {**KEY_USE["context"], "function": "table_grant"}}}, "names no one member"),
+    ({"source": {**KEY_USE, "context": {**KEY_USE["context"], "pairs": [
+        {"key": "aws:dynamodb:tableArn", "holds": {"field": "arn", "member": "TableArn"}}]}}}, "has no variable for"),
+    ({"source": {**KEY_USE, "held": "SSEDescription.KeyArn"}}, "no member SSEDescription.KeyArn"),
+    ({"source": {**KEY_USE, "operations": ["GetItem", "ScanAll"]}}, "operations botocore does not have"),
+])
+def test_a_key_use_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        held_forwarded(**changed)
+
+
+@pytest.mark.parametrize("use", [
+    {**HELD_DECRYPT, "action": "dynamodb:Decrypt"},
+    {**HELD_DECRYPT, "viaService": "dynamodb:ViaService"},
+    {key: value for key, value in HELD_DECRYPT.items() if key != "held"},
+    {**HELD_DECRYPT, "held": "sse_description.kms_master_key_arn"},
+    {**HELD_DECRYPT, "keyManager": {"member": "KeyManager"}},
+    {**HELD_DECRYPT, "keyManager": {"member": "KeyManager", "value": "customer"}},
+    {**HELD_DECRYPT, "context": {"member": "EncryptionContext", "pairs": {}}},
+    {**HELD_DECRYPT, "context": {"member": "EncryptionContext", "pairs": {"tableName": "TableName"}}},
+    {**HELD_DECRYPT, "context": {"member": "EncryptionContext", "pairs": {"aws:dynamodb:tableName": "${TableName}"}}},
+    {**HELD_DECRYPT, "request": {"KeyId": "x"}},
+])
+def test_a_malformed_held_forwarded_request_is_refused(use):
+    document = anchored()
+    document["heldForwarded"] = {"dynamodb": {"GetItem": [use]}}
+    assert any("heldForwarded dynamodb:GetItem" in problem for problem in r.validate(document, []))

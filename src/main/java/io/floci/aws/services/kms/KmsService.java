@@ -2938,7 +2938,8 @@ public class KmsService implements ResourceProvider {
     /**
      * The records botocore gives the key {@code keyArn} names, read in the account and Region of the ARN, by member as
      * botocore names it in each, as DescribeKey and GetKeyLastUsage give them. Its {@code KeyMetadata}'s properties:
-     * its {@code KeySpec}, {@code KeyUsage}, {@code Origin} and {@code MultiRegion}, and for a multi-Region key its
+     * its {@code KeySpec}, {@code KeyUsage}, {@code Origin}, {@code KeyManager} and {@code MultiRegion}, and for a
+     * multi-Region key its
      * {@code MultiRegionConfiguration.MultiRegionKeyType}. And GetKeyLastUsage's record, its dates as ISO-8601
      * instants: its creation date, the date tracking started, which botocore gives as that date "or the date the KMS
      * key was created, whichever is later", and its last use, where it was used since. Empty when that account holds
@@ -2981,6 +2982,7 @@ public class KmsService implements ResourceProvider {
         record.put("KeySpec", key.getKeySpec().name());
         record.put("KeyUsage", key.getKeyUsage().name());
         record.put("Origin", key.getOrigin());
+        record.put("KeyManager", key.getKeyManager());
         record.put("MultiRegion", String.valueOf(key.isMultiRegion()));
         if (key.isMultiRegion()) {
             record.put("MultiRegionConfiguration.MultiRegionKeyType", key.getMultiRegionKeyType());

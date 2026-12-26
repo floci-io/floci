@@ -4178,6 +4178,15 @@ class KmsServiceTest {
             }
         }
 
+        /** A key's record holds who manages it, as DescribeKey's {@code KeyMetadata.KeyManager} does. */
+        @Test
+        void aKeysRecordHoldsWhoManagesIt() {
+            assertEquals("AWS", kmsService.keyRecord(kmsService.describeKey("alias/aws/s3", REGION).getArn())
+                    .get("KeyManager"));
+            assertEquals("CUSTOMER", kmsService.keyRecord(kmsService.createKey("customer", REGION).getArn())
+                    .get("KeyManager"));
+        }
+
         @Test
         void describeKeyResolvesAReservedAliasWithoutAPriorListAliases() {
             KmsKey key = kmsService.describeKey("alias/aws/s3", REGION);

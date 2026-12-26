@@ -127,6 +127,12 @@ public interface DynamoDbTableAccess {
      */
     Map<String, String> storedTags(String arn);
 
+    /**
+     * The table {@code arn} names, in the account and Region the ARN names, read without changing anything; empty for
+     * an ARN naming no table held, an index's, or any other resource's.
+     */
+    Optional<TableDefinition> storedTable(String arn);
+
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 

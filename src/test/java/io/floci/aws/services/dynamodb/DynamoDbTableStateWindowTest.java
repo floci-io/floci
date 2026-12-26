@@ -653,7 +653,7 @@ class DynamoDbTableStateWindowTest {
         call("CreateTable", createRequest("Tbl", ""));
         call("UpdateTable", throughputUpdate(6, 7));
 
-        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null)
+        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null, null)
                 .updateThroughput("Tbl", new DynamoDbTableAccess.ThroughputChange(new DynamoDbTableAccess.ThroughputSpec(
                         new DynamoDbTableAccess.CapacityUnits(8, 9), null), Map.of()), REGION);
 

@@ -1,0 +1,76 @@
+package io.floci.aws.testing;
+
+import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.BulkOperationDescription;
+import software.amazon.awssdk.services.dynamodb.model.BulkOperationInputFormat;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+
+import java.net.URI;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * The users, clients and refusal DynamoDB IAM enforcement tests share, in account {@value #ACCOUNT_ID} and
+ * {@code us-east-1}.
+ */
+public final class DynamoDbEnforcementFixtures {
+
+    public static final String ACCOUNT_ID = "000000000000";
+
+    /** A user, and a DynamoDB client signing as it. */
+    public record User(String name, DynamoDbClient client) {
+    }
+
+    private DynamoDbEnforcementFixtures() {
+    }
+
+    /** A client signing as the account's root, which no policy refuses. */
+    public static DynamoDbClient admin(URI baseUri) {
+        return AwsTestClients.create(DynamoDbClient.builder(), ACCOUNT_ID, Region.US_EAST_1, baseUri);
+    }
+
+    /** A user named by {@code prefix}, whose one policy holds {@code statements}, removed by {@code cleanup}. */
+    public static User userWith(PartitionCleanup cleanup, URI baseUri, String prefix, String statements) {
+        String userName = EnforcementFixtures.uniqueName(prefix);
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT_ID, "iam"),
+                userName);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), userName, "only",
+                policyOf(statements));
+        return new User(userName, AwsTestClients.create(DynamoDbClient.builder(), user.accessKeyId(),
+                user.secretAccessKey(), Region.US_EAST_1, baseUri));
+    }
+
+    /** The ARN of {@code table} in {@code region}. */
+    public static String tableArn(String region, String table) {
+        return "arn:aws:dynamodb:" + region + ":" + ACCOUNT_ID + ":table/" + table;
+    }
+
+    /** The ARN of {@code table} in {@code us-east-1}. */
+    public static String tableArn(String table) {
+        return tableArn("us-east-1", table);
+    }
+
+    /** A StartBulkPutItems into {@code table}, reading and reporting under buckets named from {@code buckets}. */
+    public static BulkOperationDescription startBulkPutItems(DynamoDbClient client, String table, String buckets) {
+        return client.startBulkPutItems(r -> r.tableName(table)
+                .inputS3Configuration(in -> in.s3Bucket(buckets + "-input").s3KeyPrefix("in/")
+                        .inputFormat(BulkOperationInputFormat.DYNAMODB_JSON))
+                .outputS3Configuration(out -> out.s3Bucket(buckets + "-output").s3KeyPrefix("out")
+                        .outputTypeWithStrings("ERROR"))).bulkOperationDescription();
+    }
+
+    /** {@code call} refused because no identity-based policy allows {@code user} {@code action} on {@code resource}. */
+    public static void assertDenied(User user, String action, String resource, Runnable call) {
+        DynamoDbException denied = assertThrows(DynamoDbException.class, call::run);
+        assertEquals(400, denied.statusCode());
+        assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
+        assertEquals("User: arn:aws:iam::" + ACCOUNT_ID + ":user/" + user.name() + " is not authorized to perform: "
+                + action + " on resource: " + resource + " because no identity-based policy allows the " + action
+                + " action", denied.awsErrorDetails().errorMessage());
+    }
+}

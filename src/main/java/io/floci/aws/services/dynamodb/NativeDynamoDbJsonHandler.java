@@ -129,7 +129,8 @@ public class NativeDynamoDbJsonHandler {
     /** Package-private constructor for testing. */
     NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, DynamoDbStreamService dynamoDbStreamService,
                               KinesisService kinesisService, ObjectMapper objectMapper) {
-        this(dynamoDbService, new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService),
+        this(dynamoDbService,
+                new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService, null),
                 objectMapper, null, false, null, null);
     }
 
@@ -4436,6 +4437,11 @@ public class NativeDynamoDbJsonHandler {
             ccArray.add(cc);
         });
         response.set("ConsumedCapacity", ccArray);
+    }
+
+    /** The table as DescribeTable describes it, its {@code Table}. */
+    ObjectNode description(TableDefinition table) {
+        return tableToNode(table);
     }
 
     private ObjectNode tableToNode(TableDefinition table) {

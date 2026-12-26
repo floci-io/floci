@@ -139,7 +139,7 @@ public final class IamAuthorizedActions {
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
                  Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
                  Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
-                 Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<HeldUse>> heldForwarded, Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
@@ -494,6 +494,26 @@ public final class IamAuthorizedActions {
      * {@code KmsKeyId}.
      */
     public record HeldForwarded(Forwarded use, String held) {
+    }
+
+    /**
+     * A request an operation has its service make to another as the caller ({@code use}), on what the record of the
+     * resource of type {@code of} each resource the operation acts on is or lies in holds in {@code held}, as botocore
+     * names that member of the record: a DynamoDB call on a table's items, {@code kms:Decrypt} on the key its table's
+     * {@code SSEDescription.KMSMasterKeyArn} names. It is made only on a target whose record holds {@code manager} in
+     * {@code managerMember} (a customer managed key's {@code KeyManager}), and sends {@code contextMember} holding,
+     * under each key of {@code pairs}, the value the resource's ARN gives the variable it names.
+     */
+    public record HeldUse(Forwarded use, String of, String held, String managerMember, String manager,
+                          String contextMember, Map<String, String> pairs) {
+
+        /** The body of the request made for a resource whose ARN gives its format's variables {@code variables}. */
+        public ObjectNode request(Map<String, String> variables) {
+            ObjectNode request = JsonNodeFactory.instance.objectNode();
+            ObjectNode context = request.putObject(contextMember);
+            pairs.forEach((key, variable) -> context.put(key, variables.get(variable)));
+            return request;
+        }
     }
 
     /**
@@ -1596,6 +1616,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
+     * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
+     */
+    public static List<HeldUse> heldUses(String operation) {
+        return Holder.TABLE.heldForwarded().getOrDefault(operation, List.of());
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -2056,7 +2084,7 @@ public final class IamAuthorizedActions {
                 copySource(document.path("copySource")), ownerAccount(document.path("ownerAccount")),
                 anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
-                forwarded(document.path("forwarded")),
+                forwarded(document.path("forwarded")), heldUses(document.path("heldForwarded")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
@@ -2590,6 +2618,43 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
         return Map.copyOf(found);
+    }
+
+    /** Each namespace's operations' requests on what a record holds, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<HeldUse>> heldUses(JsonNode namespaces) {
+        Map<String, List<HeldUse>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<HeldUse> uses = new ArrayList<>();
+            for (JsonNode use : operation.getValue()) {
+                uses.add(heldUse(namespace.getKey(), operation.getKey(), use));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */
+    private static HeldUse heldUse(String namespace, String operation, JsonNode use) {
+        String of = JsonNodes.asText(use.path("of"), null);
+        String held = JsonNodes.asText(use.path("held"), null);
+        String managerMember = JsonNodes.asText(use.path("keyManager").path("member"), null);
+        String manager = JsonNodes.asText(use.path("keyManager").path("value"), null);
+        String contextMember = JsonNodes.asText(use.path("context").path("member"), null);
+        Map<String, String> pairs = new LinkedHashMap<>();
+        use.path("context").path("pairs").properties()
+                .forEach(pair -> pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
+        if (!use.isObject() || of == null || held == null || managerMember == null || manager == null
+                || contextMember == null || pairs.isEmpty() || pairs.containsValue("")) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation + " a request "
+                    + use + " that is not made on what the record of a type holds, for a manager of its target, with "
+                    + "the context pairs it sends");
+        }
+        ObjectNode forwarded = (ObjectNode) use.deepCopy();
+        for (String field : List.of("of", "held", "keyManager", "context")) {
+            forwarded.remove(field);
+        }
+        return new HeldUse(forwardedUse(namespace, operation, forwarded), of, held, managerMember, manager,
+                contextMember, Collections.unmodifiableMap(pairs));
     }
 
     /** The request {@code use} gives, which the service of {@code namespace} makes to another for the operation. */

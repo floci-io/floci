@@ -7016,9 +7016,11 @@ def action_table_resources(operation: str, checked_as: str, resources: list[dict
     (`_scoped_resource`). StartBulkPutItems is checked as `dynamodb:StartBulkOperation` on any bulk operation
     (`bulk-operation/*`) and as `dynamodb:BulkPutItems` on the table its `TableName` names ("The target table"). Its
     own action, a row of no such table, is not checked. A row's description saying more of the check ("The start call
-    also evaluates the target table's tags and resource-based policy") is not read: the action is checked on its scope
-    alone. The resources as they are and none for any other operation; an operation named otherwise, or whose own
-    action acts on what its request names, fails the generation."""
+    also evaluates the target table's tags and resource-based policy") needs nothing more: the start call's check of
+    `dynamodb:BulkPutItems` on the target table is evaluated with that table's tags and policy, while the action is
+    checked on its own scope alone, which the Service Reference gives no condition key. The resources as they are and
+    none for any other operation; an operation named otherwise, or whose own action acts on what its request names,
+    fails the generation."""
     table = source["actionTable"]
     rows = {row["action"]: row for row in table["rows"]}
     others = [action for action in rows if action in authorized and action != checked_as]

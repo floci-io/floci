@@ -56,8 +56,23 @@ table of that name, the one DynamoDB acts on.
   [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
   lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on
   the table its `TableName` names. No action named `StartBulkPutItems` is checked, as none exists. The page also
-  says the start call evaluates the target table's tags and resource-based policy; Floci does not apply those to
-  `dynamodb:StartBulkOperation`.
+  says the start call evaluates the target table's tags and resource-based policy: the check of
+  `dynamodb:BulkPutItems` on the table is evaluated with them, while `dynamodb:StartBulkOperation` is checked on its
+  own scope, which the Service Authorization Reference gives no condition key.
+- A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
+  that key, as
+  [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
+  decides it for `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, `BatchGetItem`,
+  `BatchWriteItem`, `TransactGetItems`, `TransactWriteItems`, `ExecuteStatement`, `BatchExecuteStatement`,
+  `ExecuteTransaction`, `SearchVectors` and `StartBulkPutItems`, the last as the bulk put items page says ("If the
+  caller does not have it, StartBulkPutItems returns an AccessDeniedException and no operation starts"). The request
+  comes through DynamoDB's endpoint in the table's Region (`kms:ViaService`), with the table's name and account as
+  its encryption context (`kms:EncryptionContext:aws:dynamodb:tableName`,
+  `kms:EncryptionContext:aws:dynamodb:subscriberId`). A table under the AWS managed key, or under no KMS key of its
+  own, needs nothing of AWS KMS. The key is the one the table records as `SSEDescription.KMSMasterKeyArn`, which is
+  the key's ARN however `KMSMasterKeyId` named it, so pointing an alias at another key later leaves the table on its
+  key. A customer managed key KMS no longer uses (disabled, or pending deletion) refuses the call whatever the
+  policies allow.
 - A `RestoreTableFromBackup` or `RestoreTableToPointInTime` is also checked on the table its `TargetTableName` names
   as each read and write action the
   [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)

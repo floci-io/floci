@@ -1186,6 +1186,35 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * A call on a table's items has DynamoDB use the customer managed key the table's description names as the caller,
+     * through DynamoDB's endpoint, with the table's name and account as the encryption context, as AWS's emulator of
+     * DynamoDB decides it; a call on the table itself does not.
+     */
+    @Test
+    void aCallOnATablesItemsUsesTheCustomerManagedKeyItsDescriptionNames() {
+        for (String operation : List.of("dynamodb:GetItem", "dynamodb:Query", "dynamodb:TransactWriteItems",
+                "dynamodb:BatchGetItem", "dynamodb:ExecuteStatement", "dynamodb:StartBulkPutItems")) {
+            List<IamAuthorizedActions.HeldUse> uses = IamAuthorizedActions.heldUses(operation);
+            assertEquals(1, uses.size(), operation);
+            IamAuthorizedActions.HeldUse decrypt = uses.get(0);
+            assertEquals("kms:Decrypt", decrypt.use().action());
+            assertEquals("key", decrypt.use().type());
+            assertEquals("kms:ViaService", decrypt.use().viaService());
+            assertEquals("dynamodb", decrypt.use().endpoint());
+            assertNull(decrypt.use().context());
+            assertEquals("table", decrypt.of());
+            assertEquals("SSEDescription.KMSMasterKeyArn", decrypt.held());
+            assertEquals("KeyManager", decrypt.managerMember());
+            assertEquals("CUSTOMER", decrypt.manager());
+            assertEquals("{\"EncryptionContext\":{\"aws:dynamodb:tableName\":\"orders\","
+                    + "\"aws:dynamodb:subscriberId\":\"111122223333\"}}", decrypt.request(Map.of("Partition", "aws",
+                    "Region", "us-east-1", "Account", "111122223333", "TableName", "orders")).toString());
+        }
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeTable"));
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:UpdateTable"));
+    }
+
+    /**
      * The Step Functions guide's two tables: what each operation needs on a state machine's key and an activity's, in
      * their order, with the encryption context the page gives each and the option that needs no KMS permission.
      */

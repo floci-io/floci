@@ -734,6 +734,24 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return held;
     }
 
+    /**
+     * The table {@code arn} names, matched on the whole ARN in the account and Region it names, as DynamoDB Local
+     * describes it; empty for an index's ARN, any other, or a table DynamoDB Local does not have.
+     */
+    @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (parts.length != 2 || !"table".equals(parts[0]) || !arn.equals(
+                regionResolver.buildArn("dynamodb", parsed.region(), parsed.accountId(), parsed.resource()))) {
+            return Optional.empty();
+        }
+        return findTable(new Scope(parsed.accountId(), parsed.region()), parts[1]);
+    }
+
     private String existingTableKey(Scope scope, String resourceArn) {
         if (!AwsArnUtils.looksLikeArn(resourceArn)) {
             throw new AwsException("ValidationException", "Invalid TableArn", 400);

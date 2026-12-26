@@ -1191,6 +1191,22 @@ public final class RequestResources {
         return keys != null && key != null && keys.lists(key);
     }
 
+    /**
+     * The resource of a type a resource lies in, or is: its ARN, and the value that ARN gives each variable of the
+     * type's format, by the variable's name.
+     */
+    public record Within(String arn, Map<String, String> variables) {
+    }
+
+    /**
+     * The resource of {@code type} the resource {@code arn} names is or lies in, of the ARN's namespace, as the Service
+     * Reference gives their ARN formats: a DynamoDB index's table, or the table itself. Empty for an ARN of no one type
+     * of its namespace, or one whose format gives not every variable of {@code type}'s.
+     */
+    public static Optional<Within> within(String arn, String type) {
+        return RequestResourceMembers.table().within(arn, type);
+    }
+
     /** Whether the Service Reference gives {@code namespace} each of {@code types}, by its ARN format. */
     public static boolean hasTypes(String namespace, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats().get(namespace);
