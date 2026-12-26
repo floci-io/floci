@@ -50,6 +50,10 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `UpdatePurchaseOrders` | Updates purchase orders for an agreement |
 | `GetEntitlements` | - |
 | `PutDeploymentParameter` | Creates or updates an AWS Marketplace deployment parameter |
+| `StartDeploymentConfigurationJob` | - |
+| `ListDeploymentConfigurationJobs` | - |
+| `GetDeploymentConfigurationJob` | - |
+| `GetDeploymentConfiguration` | - |
 | `GetBuyerDashboard` | Returns an embeddable AWS Marketplace buyer dashboard URL |
 | `BatchMeterUsage` | Submits a batch of Marketplace usage records |
 | `MeterUsage` | Submits metered usage for a Marketplace product |
@@ -113,7 +117,15 @@ AWS exposes this service as read-only: `GetEntitlements` is the only public oper
 
 ## Marketplace Deployment
 
-Deployment parameters and idempotency records are persisted through `StorageFactory` and isolated by AWS account.
+Deployment parameters, deployment configurations and idempotency records are persisted through `StorageFactory` and isolated by AWS account.
+
+`StartDeploymentConfigurationJob` answers `IN_PROGRESS`, and the job has `SUCCEEDED` by the next read. Its configuration is then the active one for the product and delivery option.
+
+### Known deviations
+
+- AWS fails a job whose fulfillment URL it cannot reach. Floci checks the URL's form and never calls it, so no job fails.
+- `GetDeploymentConfiguration` answers the account that published the configuration. On AWS, buyers entitled to the product can read it too.
+- A product ID is checked for its form, not looked up in the catalog.
 
 ## Marketplace Reporting
 
@@ -138,7 +150,7 @@ request is checked as the action AWS checks for its operation, on the resources 
 change set by its catalog and id, an entity by its catalog and id (under the ARN the catalog minted it with, its entity
 type included), a deployment configuration by its catalog, product and delivery option, a deployment parameter under the product its path gives, a listing, an offer, an offer set or a
 product by its id, and a dashboard or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
-condition reads the tags Floci holds on a catalog entity, a change set or a deployment parameter. A `StartChangeSet`
+condition reads the tags Floci holds on a catalog entity, a change set, a deployment configuration or a deployment parameter. A `StartChangeSet`
 change of type `AddDeliveryOptions` passes the role each AMI source in its details names (`AmiSource.AccessRoleArn`,
 "used by AWS Marketplace to access the provided AMI") to AWS Marketplace, so it also needs `iam:PassRole` on that role,
 whether the change gives its details as `DetailsDocument` or as the `Details` string. A `StartChangeSet` is checked

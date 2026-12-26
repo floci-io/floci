@@ -10,7 +10,7 @@ import java.util.Optional;
 
 /**
  * What IAM asks AWS Marketplace of the resources a request names: the tags the catalog keeps on an entity or a change
- * set and the tags of a deployment parameter, types the Service Reference gives {@code aws:ResourceTag/<key>}, which
+ * set and the tags of a deployment configuration or parameter, types the Service Reference gives {@code aws:ResourceTag/<key>}, which
  * the request-resources table's resource-tag keys for the type take as their values. Every type is named by the ids
  * its ARN carries, and an entity a request names by its catalog and id alone by the ARN the catalog minted it with.
  */
