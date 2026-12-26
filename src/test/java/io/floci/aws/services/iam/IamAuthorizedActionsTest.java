@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -2368,7 +2369,8 @@ class IamAuthorizedActionsTest {
                         "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
                         "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"));
         paths.forEach((operation, named) -> {
-            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("logs:" + operation);
+            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("logs:" + operation).stream()
+                    .filter(companion -> !companion.on().isEmpty()).toList();
             assertEquals(named, companions.stream().flatMap(companion -> companion.on().stream()).toList());
             for (IamAuthorizedActions.Companion companion : companions) {
                 assertEquals("secretsmanager:GetSecretValue", companion.action());
@@ -2379,6 +2381,35 @@ class IamAuthorizedActionsTest {
                 assertEquals("SecretARN", companion.forwarded().use().context().key());
             }
         });
+    }
+
+    /**
+     * botocore's documentation of the account policy operations needs an action for each type of policy: "To create a
+     * data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions."
+     */
+    @Test
+    void anAccountPolicyNeedsTheActionOfItsType() {
+        Map<String, Map<String, String>> needed = Map.of(
+                "PutAccountPolicy", Map.of("DATA_PROTECTION_POLICY", "logs:PutDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:PutSubscriptionFilter",
+                        "FIELD_INDEX_POLICY", "logs:PutIndexPolicy",
+                        "TRANSFORMER_POLICY", "logs:PutTransformer",
+                        "METRIC_EXTRACTION_POLICY", "logs:PutMetricExtractionPolicy",
+                        "RETENTION_POLICY", "logs:PutRetentionPolicy"),
+                "DescribeAccountPolicies", Map.of("DATA_PROTECTION_POLICY", "logs:GetDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:DescribeSubscriptionFilters",
+                        "FIELD_INDEX_POLICY", "logs:DescribeIndexPolicies",
+                        "TRANSFORMER_POLICY", "logs:GetTransformer"),
+                "DeleteAccountPolicy", Map.of("DATA_PROTECTION_POLICY", "logs:DeleteDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:DeleteSubscriptionFilter",
+                        "FIELD_INDEX_POLICY", "logs:DeleteIndexPolicy",
+                        "TRANSFORMER_POLICY", "logs:DeleteTransformer",
+                        "RETENTION_POLICY", "logs:DeleteRetentionPolicy"));
+        needed.forEach((operation, byType) -> assertEquals(byType,
+                IamAuthorizedActions.companions("logs:" + operation).stream()
+                        .filter(companion -> "policyType".equals(companion.member()))
+                        .collect(Collectors.toMap(companion -> companion.values().getFirst(),
+                                IamAuthorizedActions.Companion::action))));
     }
 
     @Test

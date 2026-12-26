@@ -3406,6 +3406,82 @@
       ]
     },
     "logs": {
+      "DeleteAccountPolicy": [
+        {
+          "action": "logs:DeleteDataProtectionPolicy",
+          "member": "policyType",
+          "values": [
+            "DATA_PROTECTION_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:DeleteIndexPolicy",
+          "member": "policyType",
+          "values": [
+            "FIELD_INDEX_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:DeleteRetentionPolicy",
+          "member": "policyType",
+          "values": [
+            "RETENTION_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:DeleteSubscriptionFilter",
+          "member": "policyType",
+          "values": [
+            "SUBSCRIPTION_FILTER_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:DeleteTransformer",
+          "member": "policyType",
+          "values": [
+            "TRANSFORMER_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DescribeAccountPolicies": [
+        {
+          "action": "logs:GetDataProtectionPolicy",
+          "member": "policyType",
+          "values": [
+            "DATA_PROTECTION_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:DescribeIndexPolicies",
+          "member": "policyType",
+          "values": [
+            "FIELD_INDEX_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:DescribeSubscriptionFilters",
+          "member": "policyType",
+          "values": [
+            "SUBSCRIPTION_FILTER_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:GetTransformer",
+          "member": "policyType",
+          "values": [
+            "TRANSFORMER_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "FilterLogEvents": [
         {
           "action": "logs:Unmask",
@@ -3500,6 +3576,54 @@
               "arn": "resource"
             }
           },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:PutDataProtectionPolicy",
+          "member": "policyType",
+          "values": [
+            "DATA_PROTECTION_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:PutIndexPolicy",
+          "member": "policyType",
+          "values": [
+            "FIELD_INDEX_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:PutMetricExtractionPolicy",
+          "member": "policyType",
+          "values": [
+            "METRIC_EXTRACTION_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:PutRetentionPolicy",
+          "member": "policyType",
+          "values": [
+            "RETENTION_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:PutSubscriptionFilter",
+          "member": "policyType",
+          "values": [
+            "SUBSCRIPTION_FILTER_POLICY"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "logs:PutTransformer",
+          "member": "policyType",
+          "values": [
+            "TRANSFORMER_POLICY"
+          ],
           "callerPolicyWhenChained": false
         }
       ],

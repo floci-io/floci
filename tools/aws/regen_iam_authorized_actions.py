@@ -6588,7 +6588,8 @@ def companions(documents: list[dict], page: dict | None,
     `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
-    boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
+    boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
+    needs for the kind of thing a member's value says it acts on (`kind_companions`). Each request is read in
     botocore's model of its client (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
@@ -6615,7 +6616,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *destination_region_companions(documents, global_tables, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions):
+    for reading in (documented_companions, member_flag_companions, kind_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -6824,6 +6825,10 @@ REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is 
 REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
                              r"<ul>(?P<list>.*?)</ul>", re.S)
 REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
+# A sentence of the operation's saying what it does with a thing of a kind needs an action beside its own ("To create a
+# data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.").
+KIND_RE = re.compile(r"\bTo [a-z]+ (?:an? |the )?(?P<words>[a-z]+(?: [a-z]+)*), you must have the "
+                     r"(?P<first>[a-z0-9-]+:[A-Za-z]+) and (?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -7066,6 +7071,57 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                  "callerPolicyWhenChained": False})
         if not found.get(namespace):
             found.pop(namespace, None)
+    return found
+
+
+def kind_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                    given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own for the kind of
+    thing it acts on: a sentence needing the operation's own action and another of its namespace for a thing whose
+    words are a value of an enum one member of the request takes ("To create a data protection policy, you must have
+    the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.", `DATA_PROTECTION_POLICY` of
+    PutAccountPolicy's `policyType`). The action is needed where the request gives the member that value, where the
+    operation's own is. The reference need not list it for the operation: it lists none for DescribeAccountPolicies.
+    Words no enum of the request has ("facets for field index policies") name no kind, and are left unread; words two
+    members' enums have fail the generation. An action another reading gives the operation (`given`) gives none. Read
+    in botocore's model of each client the reference lists the operation for (`models` by client, botocore's own
+    unless given)."""
+    def kind(words: str) -> tuple[str, ...]:
+        parts = re.findall(r"[a-z0-9]+", words.lower())
+        return (*parts[:-1], re.sub(r"s$", "", re.sub(r"ies$", "y", parts[-1])))
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+            needed: set[tuple[str, str, str]] = set()
+            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
+                for sentence in KIND_RE.finditer(_plain(spec.get("documentation") or "")):
+                    both = {sentence["first"], sentence["second"]}
+                    others = both - {f"{namespace}:{name}"}
+                    if len(both) != 2 or len(others) != 1:
+                        continue
+                    action = others.pop()
+                    if action.split(":", 1)[0] != namespace or action in already:
+                        continue
+                    values = {(member, value)
+                              for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                              if held.get("location") is None
+                              for value in shapes[held["shape"]].get("enum") or []
+                              if kind(value) == kind(sentence["words"])}
+                    if len(values) > 1:
+                        raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for "
+                                         f"'{sentence['words']}', which more than one value of its request names: "
+                                         f"{sorted(values)}")
+                    needed |= {(member, value, action) for member, value in values}
+            if needed:
+                found.setdefault(namespace, {})[name] = [
+                    {"action": action, "member": member, "values": [value], "callerPolicyWhenChained": False}
+                    for member, value, action in sorted(needed)]
     return found
 
 

@@ -7662,3 +7662,50 @@ def test_a_malformed_dynamodb_forwarded_request_is_refused(use):
     document = anchored()
     document["forwarded"] = {"dynamodb": {"CreateTable": [use]}}
     assert any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
+
+
+def kind_document(sentence: str, members: dict | None = None) -> tuple[dict, dict]:
+    """CloudWatch Logs' reference listing DescribeAccountPolicies as authorized by its own action alone, and botocore's
+    model of its request, whose documentation says `sentence`."""
+    document = {"Name": "logs", "Operations": [{"Name": "DescribeAccountPolicies", "SDK": [{"Name": "logs"}],
+                                                "AuthorizedActions": [{"Service": "logs",
+                                                                       "Name": "DescribeAccountPolicies"}]}],
+                "Actions": [{"Name": "DescribeAccountPolicies"}]}
+    model = {"operations": {"DescribeAccountPolicies": {
+        "input": {"shape": "In"}, "documentation": f"<p>Lists them.</p> <ul> <li> <p>{sentence}</p> </li> </ul>"}},
+        "shapes": {"String": {"type": "string"},
+                   "PolicyType": {"type": "string", "enum": ["DATA_PROTECTION_POLICY", "FIELD_INDEX_POLICY"]},
+                   "In": {"type": "structure", "members": members or {
+                       "policyType": {"shape": "PolicyType"}, "policyName": {"shape": "String"}}}}}
+    return document, {"logs": model}
+
+
+SEES = ("To see {}, you must have the <code>logs:GetDataProtectionPolicy</code> and "
+        "<code>logs:DescribeAccountPolicies</code> permissions.")
+
+
+@pytest.mark.parametrize("words", ["data protection policies", "a data protection policy"])
+def test_the_action_a_kind_needs_is_needed_where_the_request_names_the_kind(words):
+    document, models = kind_document(SEES.format(words))
+    assert r.kind_companions([document], models) == {"logs": {"DescribeAccountPolicies": [
+        {"action": "logs:GetDataProtectionPolicy", "member": "policyType", "values": ["DATA_PROTECTION_POLICY"],
+         "callerPolicyWhenChained": False}]}}
+    assert r.kind_companions([document], models, {"logs": {"DescribeAccountPolicies": [
+        {"action": "logs:GetDataProtectionPolicy"}]}}) == {}
+
+
+@pytest.mark.parametrize("sentence", [
+    SEES.format("facets for field index policies"),
+    SEES.format("data protection policies").replace("logs:DescribeAccountPolicies", "logs:GetLogEvents"),
+    SEES.format("data protection policies").replace("logs:GetData", "iam:GetData"),
+    "To see data protection policies, you must have the <code>logs:DescribeAccountPolicies</code> permission."])
+def test_a_sentence_naming_no_kind_or_no_second_action_of_the_service_is_left_unread(sentence):
+    document, models = kind_document(sentence)
+    assert r.kind_companions([document], models) == {}
+
+
+def test_a_kind_two_members_name_fails_the_generation():
+    document, models = kind_document(SEES.format("data protection policies"),
+                                     {"policyType": {"shape": "PolicyType"}, "otherType": {"shape": "PolicyType"}})
+    with pytest.raises(ValueError, match="more than one value of its request names"):
+        r.kind_companions([document], models)
