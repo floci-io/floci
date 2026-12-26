@@ -21,6 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -1073,9 +1074,73 @@ public final class RequestResources {
      * {@code RequestItems}, keyed by table.
      */
     public static boolean namedByMapKeys(String operation) {
+        return mapKeyedMember(operation).isPresent();
+    }
+
+    /**
+     * The map member of {@code operation}'s request whose keys name its resources, each key's entry the request for
+     * what the key names, as the request-resources table reads it: a DynamoDB {@code BatchGetItem}'s
+     * {@code RequestItems}. Empty for a request naming its resources otherwise.
+     */
+    public static Optional<String> mapKeyedMember(String operation) {
         List<RequestResourceMembers.Resource> resources = RequestResourceMembers.table().operations().get(operation);
-        return resources != null && resources.stream().anyMatch(resource -> resource.fill().values().stream()
-                .anyMatch(member -> member.map() && member.field() == null));
+        return resources == null ? Optional.empty() : resources.stream()
+                .flatMap(resource -> resource.fill().values().stream())
+                .filter(member -> member.map() && member.field() == null)
+                .map(RequestResourceMembers.Member::name)
+                .findFirst();
+    }
+
+    /**
+     * The one member of {@code operation}'s request every resource of it filled by name is filled from, as the
+     * request-resources table reads it: a DynamoDB {@code GetItem}'s or {@code Query}'s {@code TableName}, which a
+     * query's index is named with too, and {@code CreateTable}'s beside the source table its ARN names whole. Empty
+     * where those share no single member of the request itself.
+     */
+    public static Optional<String> namingMember(String operation) {
+        return sharedMember(RequestResourceMembers.table().operations().get(operation),
+                member -> member.list() || member.map() || member.field() != null ? null : member.name());
+    }
+
+    /**
+     * The one member of a part of {@code operation}'s request checked as {@code action} every resource it is checked on
+     * by name is filled from, within the part, as the request-resources table reads it: the {@code TableName} of a
+     * DynamoDB {@code TransactWriteItems} item checked as {@code dynamodb:ConditionCheckItem}. Empty where they share
+     * none.
+     */
+    public static Optional<String> partNamingMember(String operation, String action) {
+        return sharedMember(RequestResourceMembers.table().checkedAs().getOrDefault(operation, Map.of()).get(action),
+                member -> {
+            if (!member.list() || member.field() == null) {
+                return null;
+            }
+            RequestResourceMembers.Member innermost = member.field();
+            while (innermost.field() != null) {
+                innermost = innermost.field();
+            }
+            return innermost.name();
+        });
+    }
+
+    private static Optional<String> sharedMember(List<RequestResourceMembers.Resource> resources,
+                                                 Function<RequestResourceMembers.Member, String> named) {
+        if (resources == null || resources.isEmpty()) {
+            return Optional.empty();
+        }
+        Set<String> shared = null;
+        for (RequestResourceMembers.Resource resource : resources) {
+            if (resource.fill().isEmpty()) {
+                continue;
+            }
+            Set<String> names = new HashSet<>();
+            resource.fill().values().stream().map(named).filter(Objects::nonNull).forEach(names::add);
+            if (shared == null) {
+                shared = names;
+            } else {
+                shared.retainAll(names);
+            }
+        }
+        return shared != null && shared.size() == 1 ? Optional.of(shared.iterator().next()) : Optional.empty();
     }
 
     /**

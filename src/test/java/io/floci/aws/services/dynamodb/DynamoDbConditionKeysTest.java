@@ -622,7 +622,7 @@ class DynamoDbConditionKeysTest {
                 {"RequestItems":{"orders":{"Keys":[{"pk":{"S":"o-1"}}]},"other":{"Keys":[{"id":{"S":"x"}}]}},
                  "ReturnConsumedCapacity":"TOTAL","Extra":{"nested":true}}""");
 
-        JsonNode orders = DynamoDbConditionKeys.batchTableRequest(batch, "orders");
+        JsonNode orders = DynamoDbConditionKeys.batchTableRequest("dynamodb:BatchGetItem", batch, "orders");
 
         assertEquals(1, orders.path("RequestItems").size());
         assertTrue(orders.path("RequestItems").has("orders"));
