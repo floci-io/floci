@@ -7,7 +7,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
@@ -31,7 +30,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
@@ -52,10 +50,8 @@ import java.util.regex.Pattern;
 public class LambdaUdfInvoker {
 
     private static final Logger LOG = Logger.getLogger(LambdaUdfInvoker.class);
-    private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
     private static final String INVOKE_ACTION = "lambda:InvokeFunction";
     private static final String FUNCTION_ERROR = "XX000";
-    private static final String NOT_AUTHORIZED = "42501";
     private static final long FIRST_RETRY_DELAY_MILLIS = 50;
     private static final long MAX_RETRY_DELAY_MILLIS = 1_000;
     // floats stay exact: a numeric result read as a double would lose digits, and stripping zeroes loses scale
@@ -110,37 +106,17 @@ public class LambdaUdfInvoker {
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
                 session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
-        for (List<ArrayNode> batch : batches(function, rows)) {
+        // arguments serializes as "[" + records joined by "," + "]"
+        List<List<ArrayNode>> batches = ExternalInvocationSupport.batches(
+                rows,
+                row -> record(function, row),
+                record -> record.toString().getBytes(StandardCharsets.UTF_8).length,
+                function.maxBatchRows(), function.maxBatchSizeBytes(), 2, 1);
+        for (List<ArrayNode> batch : batches) {
             ObjectNode request = request(function, session, clusterArn, user, queryId, batch);
             results.addAll(call(function, functionArn, request, batch.size()));
         }
         return results;
-    }
-
-    /** Splits the rows into the batches the function's limits allow; a row over the size limit goes alone. */
-    private static List<List<ArrayNode>> batches(ExternalFunctionBinding function, List<List<String>> rows) {
-        List<List<ArrayNode>> batches = new ArrayList<>();
-        List<ArrayNode> batch = new ArrayList<>();
-        // arguments serializes as "[" + records joined by "," + "]"
-        long bytes = 2;
-        for (List<String> row : rows) {
-            ArrayNode record = record(function, row);
-            long size = record.toString().getBytes(StandardCharsets.UTF_8).length;
-            long added = batch.isEmpty() ? size : size + 1;
-            if (!batch.isEmpty() && (batch.size() >= function.maxBatchRows()
-                    || bytes + added > function.maxBatchSizeBytes())) {
-                batches.add(batch);
-                batch = new ArrayList<>();
-                bytes = 2;
-                added = size;
-            }
-            batch.add(record);
-            bytes += added;
-        }
-        if (!batch.isEmpty()) {
-            batches.add(batch);
-        }
-        return batches;
     }
 
     private static ArrayNode record(ExternalFunctionBinding function, List<String> row) {
@@ -300,19 +276,9 @@ public class LambdaUdfInvoker {
     }
 
     private void requireAuthorized(ExternalFunctionBinding function, String accountId, String functionArn) {
-        Optional<String> refusal = authorizer.refusal(function.iamRoleArn(), accountId, REDSHIFT_PRINCIPAL, null,
-                List.of());
-        if (refusal.isPresent()) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
-        }
-        if (!config.services().iam().enforcementEnabled()) {
-            return;
-        }
-        refusal = roleAccess.refusal(function.iamRoleArn(), INVOKE_ACTION, functionArn,
-                AwsArnUtils.parse(functionArn).region(), Map.of());
-        if (refusal.isPresent()) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
-        }
+        ExternalInvocationSupport.requireAuthorized(authorizer, config, function.iamRoleArn(), accountId,
+                () -> roleAccess.refusal(function.iamRoleArn(), INVOKE_ACTION, functionArn,
+                        AwsArnUtils.parse(functionArn).region(), Map.of()));
     }
 
     private static void sleep(long millis) {

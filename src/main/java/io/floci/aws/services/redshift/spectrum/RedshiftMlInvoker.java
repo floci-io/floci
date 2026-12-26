@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.sagemaker.SageMakerModelErrorException;
@@ -13,12 +13,11 @@ import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Invocation;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Reply;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 
 /**
  * Calls the SageMaker endpoint behind a Redshift ML remote-inference model with batches of argument rows, in the
@@ -32,11 +31,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class RedshiftMlInvoker {
 
-    private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
     private static final String INVOKE_ACTION = "sagemaker:InvokeEndpoint";
-    private static final String TARGET_MODEL_KEY = "sagemaker:TargetModel";
     private static final String INVOCATION_ERROR = "XX000";
-    private static final String NOT_AUTHORIZED = "42501";
     private static final int MAX_PAYLOAD_BYTES = 6 * 1024 * 1024;
     private static final int MAX_ERROR_CHARS = 1_000;
 
@@ -70,34 +66,15 @@ public class RedshiftMlInvoker {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
         requireAuthorized(model, session.accountId(), region);
         List<String> results = new ArrayList<>(rows.size());
-        for (List<String> batch : batches(model, rows)) {
+        List<List<String>> batches = ExternalInvocationSupport.batches(
+                rows,
+                row -> RedshiftMlPayloads.encode(model, row),
+                line -> line.getBytes(StandardCharsets.UTF_8).length,
+                model.maxBatchRows(), MAX_PAYLOAD_BYTES, 0, 1);
+        for (List<String> batch : batches) {
             results.addAll(call(model, session.accountId(), region, batch));
         }
         return results;
-    }
-
-    /** Splits the encoded rows into the batches the limits allow; a row over the size limit goes alone. */
-    private static List<List<String>> batches(ModelBinding model, List<List<String>> rows) {
-        List<List<String>> batches = new ArrayList<>();
-        List<String> batch = new ArrayList<>();
-        long bytes = 0;
-        for (List<String> row : rows) {
-            String line = RedshiftMlPayloads.encode(model, row);
-            long size = line.getBytes(StandardCharsets.UTF_8).length;
-            // the lines of a batch are joined by a newline
-            if (!batch.isEmpty() && (batch.size() >= model.maxBatchRows()
-                    || bytes + 1 + size > MAX_PAYLOAD_BYTES)) {
-                batches.add(batch);
-                batch = new ArrayList<>();
-                bytes = 0;
-            }
-            bytes += batch.isEmpty() ? size : size + 1;
-            batch.add(line);
-        }
-        if (!batch.isEmpty()) {
-            batches.add(batch);
-        }
-        return batches;
     }
 
     private List<String> call(ModelBinding model, String accountId, String region, List<String> batch) {
@@ -130,21 +107,15 @@ public class RedshiftMlInvoker {
     }
 
     private void requireAuthorized(ModelBinding model, String accountId, String region) {
-        Optional<String> refusal = authorizer.refusal(model.iamRoleArn(), accountId, REDSHIFT_PRINCIPAL, null,
-                List.of());
-        if (refusal.isPresent()) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
-        }
-        if (!config.services().iam().enforcementEnabled()) {
-            return;
-        }
-        String endpointArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "sagemaker", region,
-                accountId, "endpoint/" + model.endpointName()).toString();
-        Map<String, List<String>> conditionKeys = model.endpointModelName() == null ? Map.of()
-                : Map.of(TARGET_MODEL_KEY, List.of(model.endpointModelName()));
-        refusal = roleAccess.refusal(model.iamRoleArn(), INVOKE_ACTION, endpointArn, region, conditionKeys);
-        if (refusal.isPresent()) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
-        }
+        SentRequest request = SentRequest.json(JsonNodeFactory.instance.objectNode()
+                .put("EndpointName", model.endpointName()));
+        ExternalInvocationSupport.requireAuthorized(authorizer, config, model.iamRoleArn(), accountId,
+                () -> roleAccess.requestRefusalAs(INVOKE_ACTION, request,
+                        regionResolver.partitionForRegion(region), region, accountId,
+                        (check, context) -> roleAccess.refusal(model.iamRoleArn(), check.action(), check.resource(),
+                                region, model.endpointModelName() == null ? context
+                                        : IamConditionContextResolver.withHeader(context, check.action(),
+                                                SageMakerRuntimeInvoker.TARGET_MODEL_HEADER,
+                                                model.endpointModelName()))));
     }
 }

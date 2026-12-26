@@ -21,7 +21,7 @@ import java.time.Duration;
 @ApplicationScoped
 public class SageMakerRuntimeInvoker {
 
-    static final String TARGET_MODEL_HEADER = "X-Amzn-SageMaker-Target-Model";
+    public static final String TARGET_MODEL_HEADER = "X-Amzn-SageMaker-Target-Model";
 
     private static final Logger LOG = Logger.getLogger(SageMakerRuntimeInvoker.class);
 

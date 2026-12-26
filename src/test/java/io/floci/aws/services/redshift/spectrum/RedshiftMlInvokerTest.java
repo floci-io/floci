@@ -1,14 +1,15 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.sun.net.httpserver.Headers;
-import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
+import io.floci.aws.testing.FakeSageMakerContainer;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,15 +18,11 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.UnaryOperator;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -53,12 +50,9 @@ class RedshiftMlInvokerTest {
     private static final SpectrumSession SESSION = new SpectrumSession(ACCOUNT, ACCOUNT + ":cluster-1", "dev",
             List.of(), false);
 
-    private final List<String> requests = new ArrayList<>();
-    private final List<Headers> requestHeaders = new ArrayList<>();
-    private int status = 200;
-    private UnaryOperator<String> model = body -> "1";
+    private Map<String, List<String>> resourceContext = Map.of();
 
-    private HttpServer container;
+    private FakeSageMakerContainer container;
     private EndpointResource endpoint;
     private SageMakerService sageMaker;
     private ServiceRoleAuthorizer authorizer;
@@ -68,22 +62,8 @@ class RedshiftMlInvokerTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        container = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        container.createContext("/invocations", exchange -> {
-            String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            requests.add(request);
-            requestHeaders.add(exchange.getRequestHeaders());
-            byte[] body = model.apply(request).getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
-            exchange.getResponseBody().write(body);
-            exchange.close();
-        });
-        container.start();
-        endpoint = new EndpointResource();
-        endpoint.endpointName = "churn";
-        endpoint.endpointStatus = "InService";
-        endpoint.invokeHost = "127.0.0.1";
-        endpoint.invokePort = container.getAddress().getPort();
+        container = FakeSageMakerContainer.start();
+        endpoint = container.endpoint("churn");
         sageMaker = mock(SageMakerService.class);
         when(sageMaker.endpoint(any(), any(), any())).thenReturn(Optional.empty());
         when(sageMaker.endpoint(ACCOUNT, REGION, "churn")).thenReturn(Optional.of(endpoint));
@@ -92,6 +72,18 @@ class RedshiftMlInvokerTest {
                 .thenReturn(Optional.empty());
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
         when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
+        when(roleAccess.requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(), anyString(),
+                any())).thenAnswer(call -> {
+            RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
+            return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
+                            call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
+                    .map(check -> {
+                        Map<String, List<String>> context = new LinkedHashMap<>(check.context());
+                        context.putAll(resourceContext);
+                        return decision.refusal(check, context);
+                    })
+                    .flatMap(Optional::stream).findFirst();
+        });
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         RegionResolver regions = mock(RegionResolver.class);
@@ -103,7 +95,7 @@ class RedshiftMlInvokerTest {
 
     @AfterEach
     void stopContainer() {
-        container.stop(0);
+        container.close();
     }
 
     private static ModelBinding binding(List<String> arguments, String returns, int maxBatchRows,
@@ -133,55 +125,55 @@ class RedshiftMlInvokerTest {
     }
 
     private String header(String name) {
-        return requestHeaders.getFirst().getFirst(name);
+        return container.firstHeader(name);
     }
 
     @Test
     void scalarRowsTravelAsCsvAndResultsKeepTheirOrder() {
-        model = body -> "3\n1\n2\n";
+        container.respond("3\n1\n2\n");
 
         List<String> results = invoke(scalar("integer"),
                 rows(new String[] {"a", "1"}, new String[] {"b", "2"}, new String[] {"c", "3"}));
 
         assertThat(results, equalTo(List.of("3", "1", "2")));
-        assertThat(requests, equalTo(List.of("a,1\nb,2\nc,3")));
+        assertThat(container.requests(), equalTo(List.of("a,1\nb,2\nc,3")));
         assertThat(header("Content-Type"), equalTo("text/csv"));
         assertThat(header("Accept"), equalTo("text/csv"));
     }
 
     @Test
     void csvSendsNullAsAnEmptyFieldAndQuotesASeparator() {
-        model = body -> "1\r\n2";
+        container.respond("1\r\n2");
 
         List<String> results = invoke(scalar("integer"),
                 rows(new String[] {null, null}, new String[] {"a,\"b\"\nc", "2"}));
 
         assertThat(results, equalTo(List.of("1", "2")));
-        assertThat(requests, equalTo(List.of(",\n\"a,\"\"b\"\"\nc\",2")));
+        assertThat(container.requests(), equalTo(List.of(",\n\"a,\"\"b\"\"\nc\",2")));
     }
 
     @Test
     void csvResultsAreReadAsTheReturnType() {
-        model = body -> "1.0\n";
+        container.respond("1.0\n");
         assertThat(invoke(scalar("bigint"), rows(new String[] {"a", "1"})), equalTo(List.of("1")));
-        model = body -> "1.5e-3";
+        container.respond("1.5e-3");
         assertThat(invoke(scalar("double precision"), rows(new String[] {"a", "1"})), equalTo(List.of("0.0015")));
-        model = body -> "nan";
+        container.respond("nan");
         assertThat(invoke(scalar("real"), rows(new String[] {"a", "1"})), equalTo(List.of("NaN")));
-        model = body -> "-inf";
+        container.respond("-inf");
         assertThat(invoke(scalar("real"), rows(new String[] {"a", "1"})), equalTo(List.of("-Infinity")));
-        model = body -> "12.50";
+        container.respond("12.50");
         assertThat(invoke(scalar("numeric(10,2)"), rows(new String[] {"a", "1"})), equalTo(List.of("12.50")));
-        model = body -> "True";
+        container.respond("True");
         assertThat(invoke(scalar("boolean"), rows(new String[] {"a", "1"})), equalTo(List.of("true")));
-        model = body -> "will churn, soon";
+        container.respond("will churn, soon");
         assertThat(invoke(scalar("character varying(20)"), rows(new String[] {"a", "1"})),
                 equalTo(List.of("will churn, soon")));
     }
 
     @Test
     void anEmptyCsvResultIsNullExceptForACharacterType() {
-        model = body -> "\n5\n\n";
+        container.respond("\n5\n\n");
         List<List<String>> three = rows(new String[] {"a", "1"}, new String[] {"b", "2"}, new String[] {"c", "3"});
 
         assertThat(invoke(scalar("integer"), three), equalTo(Arrays.asList(null, "5", null)));
@@ -190,25 +182,25 @@ class RedshiftMlInvokerTest {
 
     @Test
     void aCsvResultThatDoesNotFitTheReturnTypeFailsNamingTheEndpoint() {
-        model = body -> "yes";
+        container.respond("yes");
         SpectrumSqlException text = failure(scalar("integer"), rows(new String[] {"a", "1"}));
         assertThat(text.sqlState(), equalTo("22P02"));
         assertThat(text.getMessage(), containsString("churn"));
 
-        model = body -> "1.5";
+        container.respond("1.5");
         assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).sqlState(), equalTo("22P02"));
-        model = body -> "40000";
+        container.respond("40000");
         assertThat(failure(scalar("smallint"), rows(new String[] {"a", "1"})).sqlState(), equalTo("22P02"));
     }
 
     @Test
     void superWithOneRowPerBatchTravelsAsJson() {
-        model = body -> "{\n  \"generated\": 1.10,\n  \"echo\": " + body + "\n}";
+        container.respond(body -> "{\n  \"generated\": 1.10,\n  \"echo\": " + body + "\n}");
 
         List<String> results = invoke(binding(List.of(SUPER), SUPER, 1, null),
                 column("{\"inputs\": \"hi\"}", null));
 
-        assertThat(requests, equalTo(List.of("{\"inputs\":\"hi\"}", "null")));
+        assertThat(container.requests(), equalTo(List.of("{\"inputs\":\"hi\"}", "null")));
         assertThat(results, equalTo(List.of("{\"generated\":1.10,\"echo\":{\"inputs\":\"hi\"}}",
                 "{\"generated\":1.10,\"echo\":null}")));
         assertThat(header("Content-Type"), equalTo("application/json"));
@@ -217,12 +209,12 @@ class RedshiftMlInvokerTest {
 
     @Test
     void superWithSeveralRowsPerBatchTravelsAsJsonLines() {
-        model = body -> body + "\n";
+        container.respond(body -> body + "\n");
 
         List<String> results = invoke(binding(List.of(SUPER), SUPER, 2, null),
                 column("{\"a\": 1}", null, "[1, 2]"));
 
-        assertThat(requests, equalTo(List.of("{\"a\":1}\nnull", "[1,2]")));
+        assertThat(container.requests(), equalTo(List.of("{\"a\":1}\nnull", "[1,2]")));
         assertThat(results, equalTo(Arrays.asList("{\"a\":1}", null, "[1,2]")));
         assertThat(header("Content-Type"), equalTo("application/jsonlines"));
         assertThat(header("Accept"), equalTo("application/jsonlines"));
@@ -230,7 +222,7 @@ class RedshiftMlInvokerTest {
 
     @Test
     void scalarArgumentsWithASuperResultSendCsvAndAcceptJsonLines() {
-        model = body -> "{\"score\":0.5}";
+        container.respond("{\"score\":0.5}");
 
         List<String> results = invoke(scalar(SUPER), rows(new String[] {"a", "1"}));
 
@@ -241,25 +233,25 @@ class RedshiftMlInvokerTest {
 
     @Test
     void aSuperResultThatIsNotJsonFails() {
-        model = body -> "oops";
+        container.respond("oops");
         assertThat(failure(binding(List.of(SUPER), SUPER, 1, null), column("1")).sqlState(), equalTo("XX000"));
-        model = body -> "";
+        container.respond("");
         assertThat(failure(binding(List.of(SUPER), SUPER, 1, null), column("1")).sqlState(), equalTo("XX000"));
     }
 
     @Test
     void splitsRowsIntoBatchesOfAtMostMaxBatchRows() {
-        model = body -> body;
+        container.respond(body -> body);
 
         List<String> results = invoke(binding(List.of("integer"), "integer", 2, null), column("1", "2", "3"));
 
-        assertThat(requests, equalTo(List.of("1\n2", "3")));
+        assertThat(container.requests(), equalTo(List.of("1\n2", "3")));
         assertThat(results, equalTo(List.of("1", "2", "3")));
     }
 
     @Test
     void splitsRowsIntoBatchesOfAtMostThePayloadLimit() {
-        model = body -> body.lines().map(line -> "1").reduce((left, right) -> left + "\n" + right).orElse("");
+        container.respond(body -> body.lines().map(line -> "1").reduce((left, right) -> left + "\n" + right).orElse(""));
         String half = "x".repeat(3 * 1024 * 1024);
         String justUnderHalf = "x".repeat(3 * 1024 * 1024 - 1);
 
@@ -268,19 +260,19 @@ class RedshiftMlInvokerTest {
                 column(half, half, justUnderHalf));
 
         assertThat(results, equalTo(List.of("1", "1", "1")));
-        assertThat(requests.stream().map(String::length).toList(),
+        assertThat(container.requests().stream().map(String::length).toList(),
                 equalTo(List.of(3 * 1024 * 1024, 6 * 1024 * 1024)));
     }
 
     @Test
     void noRowsMakeNoCall() {
         assertThat(invoke(scalar("integer"), List.of()), empty());
-        assertThat(requests, empty());
+        assertThat(container.requests(), empty());
     }
 
     @Test
     void aResultCountOtherThanTheRowCountFails() {
-        model = body -> "1\n2\n3";
+        container.respond("1\n2\n3");
         SpectrumSqlException error = failure(scalar("integer"),
                 rows(new String[] {"a", "1"}, new String[] {"b", "2"}));
 
@@ -290,7 +282,7 @@ class RedshiftMlInvokerTest {
 
     @Test
     void aNewlineTerminatedCsvResponseOneRowShortFails() {
-        model = body -> "5\n";
+        container.respond("5\n");
 
         SpectrumSqlException error = failure(binding(List.of("integer"), "integer", Integer.MAX_VALUE, null),
                 column(null, "1"));
@@ -301,42 +293,42 @@ class RedshiftMlInvokerTest {
 
     @Test
     void anEmptyCsvResponseToOneRowIsNull() {
-        model = body -> "";
+        container.respond("");
         assertThat(invoke(scalar("integer"), rows(new String[] {"a", "1"})), equalTo(Arrays.asList((String) null)));
-        model = body -> "\n";
+        container.respond("\n");
         assertThat(invoke(scalar("integer"), rows(new String[] {"a", "1"})), equalTo(Arrays.asList((String) null)));
     }
 
     @Test
     void dateAndTimestampResultsAreReadFromTheirIsoForm() {
-        model = body -> "2026-12-26";
+        container.respond("2026-12-26");
         assertThat(invoke(scalar("date"), rows(new String[] {"a", "1"})), equalTo(List.of("2026-12-26")));
-        model = body -> "2026-12-26T10:11:12.5";
+        container.respond("2026-12-26T10:11:12.5");
         assertThat(invoke(scalar("timestamp"), rows(new String[] {"a", "1"})),
                 equalTo(List.of("2026-12-26 10:11:12.5")));
     }
 
     @Test
     void anExponentFarBeyondTheTypeFailsWithoutBeingExpanded() {
-        model = body -> "1e999999999";
+        container.respond("1e999999999");
         assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).sqlState(), equalTo("22P02"));
-        model = body -> "1e-1000000";
+        container.respond("1e-1000000");
         assertThat(failure(scalar("numeric"), rows(new String[] {"a", "1"})).sqlState(), equalTo("22P02"));
     }
 
     @Test
     void aLongContainerErrorIsCutInTheSqlError() {
-        model = body -> "x".repeat(100_000);
-        status = 500;
+        container.respond("x".repeat(100_000));
+        container.status(500);
         assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).getMessage().length(), lessThan(2_000));
-        status = 400;
+        container.status(400);
         assertThat(failure(scalar("integer"), rows(new String[] {"a", "1"})).getMessage().length(), lessThan(2_000));
     }
 
     @Test
     void aRowOfTheWrongWidthFailsBeforeAnyCall() {
         assertThat(failure(scalar("integer"), column("a")).sqlState(), equalTo("XX000"));
-        assertThat(requests, empty());
+        assertThat(container.requests(), empty());
     }
 
     @Test
@@ -349,12 +341,33 @@ class RedshiftMlInvokerTest {
     }
 
     @Test
+    void theEndpointResourceTagsReachTheRoleCheck() {
+        resourceContext = Map.of("aws:ResourceTag/env", List.of("prod"));
+
+        invoke(scalar("integer"), rows(new String[] {"a", "1"}));
+
+        verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION,
+                Map.of("aws:ResourceTag/env", List.of("prod")));
+    }
+
+    @Test
+    void theEndpointResourceTagsAndTargetModelReachTheRoleCheckTogether() {
+        resourceContext = Map.of("aws:ResourceTag/env", List.of("prod"));
+
+        invoke(binding(List.of("integer"), "integer", 1, "company_a/model.tar.gz"), column("1"));
+
+        verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION,
+                Map.of("aws:ResourceTag/env", List.of("prod"),
+                        "sagemaker:TargetModel", List.of("company_a/model.tar.gz")));
+    }
+
+    @Test
     void theRoleMustTrustRedshiftAndBeAllowedToInvokeTheEndpoint() {
         invoke(scalar("integer"), rows(new String[] {"a", "1"}));
 
         verify(authorizer).refusal(ROLE, ACCOUNT, "redshift.amazonaws.com", null, List.of());
         verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION, Map.of());
-        assertThat(requests, hasSize(1));
+        assertThat(container.requests(), hasSize(1));
     }
 
     @Test
@@ -366,7 +379,7 @@ class RedshiftMlInvokerTest {
 
         assertThat(error.sqlState(), equalTo("42501"));
         assertThat(error.getMessage(), equalTo("no trust"));
-        assertThat(requests, empty());
+        assertThat(container.requests(), empty());
     }
 
     @Test
@@ -378,7 +391,7 @@ class RedshiftMlInvokerTest {
 
         assertThat(error.sqlState(), equalTo("42501"));
         assertThat(error.getMessage(), equalTo("denied"));
-        assertThat(requests, empty());
+        assertThat(container.requests(), empty());
     }
 
     @Test
@@ -387,6 +400,8 @@ class RedshiftMlInvokerTest {
 
         invoke(scalar("integer"), rows(new String[] {"a", "1"}));
 
+        verify(roleAccess, never()).requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(),
+                anyString(), any());
         verify(roleAccess, never()).refusal(anyString(), anyString(), anyString(), any(), any());
     }
 
@@ -411,8 +426,8 @@ class RedshiftMlInvokerTest {
 
     @Test
     void aModelErrorFailsWithTheContainersMessage() {
-        status = 500;
-        model = body -> "model exploded";
+        container.status(500);
+        container.respond("model exploded");
 
         SpectrumSqlException error = failure(scalar("integer"), rows(new String[] {"a", "1"}));
 
@@ -422,8 +437,8 @@ class RedshiftMlInvokerTest {
 
     @Test
     void aContainerClientErrorFailsRatherThanBeingReadAsAResult() {
-        status = 415;
-        model = body -> "7";
+        container.status(415);
+        container.respond("7");
 
         SpectrumSqlException error = failure(scalar("character varying"), rows(new String[] {"a", "1"}));
 
