@@ -603,6 +603,19 @@ class ApplicationAutoScalingServiceTest {
     }
 
     @Test
+    void aPolicyThatStopsTrackingATargetLeavesNoAlarms() {
+        register();
+        service.putScalingPolicy("cpu", "TargetTrackingScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                targetTracking(65.0, "ECSServiceAverageCPUUtilization", null), null, REGION);
+
+        ScalingPolicy policy = service.putScalingPolicy("cpu", "StepScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                null, null, REGION);
+
+        assertTrue(policy.getAlarms().isEmpty());
+        assertTrue(alarmsInCloudWatch.isEmpty());
+    }
+
+    @Test
     void customizedMetricAlarmsWatchTheMetricIdentityTheCallerGave() {
         register();
         TargetTrackingConfiguration config = new TargetTrackingConfiguration();

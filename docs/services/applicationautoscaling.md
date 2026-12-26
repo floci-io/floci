@@ -25,6 +25,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 | `PutScalingPolicy` | Creates or updates a scaling policy and its CloudWatch alarms |
 | `DescribeScalingPolicies` | Lists scaling policies in a namespace, optionally filtered |
 | `DeleteScalingPolicy` | Deletes a scaling policy and its CloudWatch alarms |
+| `GetPredictiveScalingForecast` | Returns the load and capacity forecast of a predictive scaling policy |
 | `DescribeScalingActivities` | Lists recorded capacity-change events for a scalable target |
 | `ListTagsForResource` | Returns the tags on a scalable target |
 | `TagResource` | Adds or overwrites tags on a scalable target |
@@ -243,8 +244,24 @@ so the message is Floci's own reading.
   `StartTime`/`EndTime` on every dimension, but only `at()` actions on
   `ecs:service:DesiredCount` fire. Cron and rate expressions are checked by field shape,
   not by full range or step arithmetic.
-- `PredictiveScalingPolicyConfiguration` is accepted only insofar as `PolicyType` is
-  validated; the configuration block is not stored.
+- **`PredictiveScaling` policies forecast but don't scale.** `ForecastAndScale` changes no
+  capacity. AWS doesn't publish how it forecasts, so the values of
+  `GetPredictiveScalingForecast` are Floci's own, made from the load metric's CloudWatch data at
+  each request rather than every 6 hours. An hour's load is the mean of the same hour one and
+  two weeks before, or of the same hour of the earlier days until there are two weeks of data.
+  As on AWS, a forecast reaches 48 hours ahead and needs 24 hours of data; with less, it has no
+  values. Its capacity is the load divided by 60 times the target, which keeps each task near
+  the target every minute; AWS's own capacity values can differ. A load metric given as a math
+  expression has no values, and Floci publishes no `AWS/ECS` utilization itself, so that data
+  has to be put. The load is the metric's hourly `Sum`, so it counts every task only when each
+  task puts its own value.
+- `PutScalingPolicy` and CloudFormation check `PredictiveScalingPolicyConfiguration`. The
+  model's constraints answer AWS's validation message; the rules the API reference only
+  describes (one metric specification, a metric pair or a load and a scaling metric,
+  `MaxCapacityBuffer` only with `IncreaseMaxCapacity`, one query of each metric that returns
+  data, the configuration only and always with the `PredictiveScaling` type) answer a
+  `ValidationException` in Floci's own words. A member left out is not returned with its
+  default, as AWS does not say whether it returns one.
 - **The evaluation range's exact width is an approximation.** Alarm evaluation follows
   CloudWatch's documented precedence: a wider "evaluation range" than
   `Period × EvaluationPeriods` is queried, and whenever enough *real* datapoints exist within
