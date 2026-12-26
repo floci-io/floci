@@ -1984,12 +1984,7 @@ class Ec2ContainerManagerTest {
     void launchPointsTheImdsProxyAtFlocisAddressOnTheVpcNetworkItJoined() throws Exception {
         LaunchHarness harness = launchHarness();
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
-        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
-        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
-        when(inspect.exec()).thenReturn(response);
-        when(harness.vpcNetworkManager.attach(any(), eq("us-west-2"), eq("vpc-lease"), eq("subnet-lease"),
-                eq(TEST_CONTAINER_ID), eq("10.0.1.10"))).thenReturn(Optional.of("floci-vpc-4566-us-west-2-vpc-1"));
+        onVpcNetwork(harness);
         when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-4566-us-west-2-vpc-1"))
                 .thenReturn(Optional.of("10.0.1.2"));
 

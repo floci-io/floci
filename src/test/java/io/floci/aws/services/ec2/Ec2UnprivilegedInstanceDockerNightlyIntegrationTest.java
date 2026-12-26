@@ -59,10 +59,7 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
     // set up now that the guest has no capability to add the address or the redirect itself.
     @Test
     void anInstanceRunsUnprivilegedAndStillReadsItsMetadata() {
-        DockerAvailability.assumeLinuxDocker(docker);
-        when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal(TestImages.PYTHON_ALPINE));
-        Instance instance = ec2.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1,
-                null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        Instance instance = runInstance();
         try {
             ec2.awaitContainerLaunch(instance);
             assertEquals("running", instance.getState().getName());
@@ -82,7 +79,7 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
             assertNotEquals(0, link.exitCode(), "an unprivileged guest added a network link: " + link.summary());
         } finally {
             ec2.terminateInstances(REGION, List.of(instance.getInstanceId()));
-            await().atMost(Duration.ofSeconds(30)).until(() -> "terminated".equals(instance.getState().getName()));
+            awaitState(instance, "terminated", Duration.ofSeconds(30));
         }
     }
 
@@ -90,26 +87,31 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
     // reach, left in at launch, or back after a stop and start, for which Docker writes that file again.
     @Test
     void anInstancesOwnNameLeadsToItsPrivateAddressAlsoAfterAStopAndStart() {
-        DockerAvailability.assumeLinuxDocker(docker);
-        when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal(TestImages.PYTHON_ALPINE));
-        Instance instance = ec2.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1,
-                null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        Instance instance = runInstance();
         try {
             ec2.awaitContainerLaunch(instance);
             String privateAddress = instance.getPrivateIpAddress();
             awaitOwnAddress(instance, privateAddress);
 
             ec2.stopInstances(REGION, List.of(instance.getInstanceId()));
-            awaitState(instance, "stopped");
+            awaitState(instance, "stopped", Duration.ofSeconds(60));
             ec2.startInstances(REGION, List.of(instance.getInstanceId()));
-            awaitState(instance, "running");
+            awaitState(instance, "running", Duration.ofSeconds(60));
 
             assertEquals(privateAddress, instance.getPrivateIpAddress());
             awaitOwnAddress(instance, privateAddress);
         } finally {
             ec2.terminateInstances(REGION, List.of(instance.getInstanceId()));
-            awaitState(instance, "terminated");
+            awaitState(instance, "terminated", Duration.ofSeconds(60));
         }
+    }
+
+    /** Requests one Python instance, whose launch the caller awaits inside the try that terminates it. */
+    private Instance runInstance() {
+        DockerAvailability.assumeLinuxDocker(docker);
+        when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal(TestImages.PYTHON_ALPINE));
+        return ec2.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1,
+                null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
     }
 
     private void awaitOwnAddress(Instance instance, String expected) {
@@ -120,7 +122,7 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
         });
     }
 
-    private static void awaitState(Instance instance, String state) {
-        await().atMost(Duration.ofSeconds(60)).until(() -> state.equals(instance.getState().getName()));
+    private static void awaitState(Instance instance, String state, Duration timeout) {
+        await().atMost(timeout).until(() -> state.equals(instance.getState().getName()));
     }
 }
