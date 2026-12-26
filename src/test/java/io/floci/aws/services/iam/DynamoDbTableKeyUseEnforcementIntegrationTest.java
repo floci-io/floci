@@ -18,6 +18,8 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationStatus;
+import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsAction;
+import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsStatus;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
@@ -45,8 +47,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A call on the items of a table encrypted under a customer managed key, or of its index, has DynamoDB use the key as
- * the caller, so the caller needs {@code kms:Decrypt} on it, asked through DynamoDB's endpoint with the table's name and
- * account in the encryption context, as AWS's emulator of DynamoDB decides it. A table under the AWS managed key, or
+ * the caller, so the caller needs {@code kms:Decrypt} on it, asked through DynamoDB's endpoint with the table's name
+ * and account in the encryption context, as AWS's emulator of DynamoDB decides it, and so does an update of its
+ * Contributor Insights, as the developer guide says it needs {@code kms:Decrypt}. A table under the AWS managed key, or
  * under no KMS key, needs nothing of KMS.
  */
 @QuarkusTest
@@ -107,6 +110,37 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         try (DynamoDbClient starting = allowed.client()) {
             assertEquals(BulkOperationStatus.IN_PROGRESS,
                     startBulkPutItems(starting, table, "key-use").bulkOperationStatus());
+        }
+    }
+
+    /**
+     * The Contributor Insights page: "For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in
+     * order to update Contributor Insights", the table's or its index's.
+     */
+    @Test
+    void updatingContributorInsightsOnATableUnderACustomerManagedKeyNeedsDecryptOnTheKey() {
+        String key = key();
+        String table = table(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key));
+        String updates = statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table)) + ","
+                + statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table) + "/index/*");
+        User refused = userWith(updates);
+        try (DynamoDbClient updating = refused.client()) {
+            assertDenied(refused, key, () -> enableInsights(updating, table, null));
+            assertDenied(refused, key, () -> enableInsights(updating, table, INDEX));
+        }
+        User allowed = userWith(updates + "," + decrypt(key, THROUGH_DYNAMODB, table, ACCOUNT_ID));
+        try (DynamoDbClient updating = allowed.client()) {
+            assertEquals(ContributorInsightsStatus.ENABLING, enableInsights(updating, table, null));
+            assertEquals(ContributorInsightsStatus.ENABLING, enableInsights(updating, table, INDEX));
+        }
+    }
+
+    @Test
+    void updatingContributorInsightsOnATableUnderTheAwsManagedKeyNeedsNothingOfKms() {
+        String table = table(sse -> sse.enabled(true).sseType(SSEType.KMS));
+        User user = userWith(statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table)));
+        try (DynamoDbClient updating = user.client()) {
+            assertEquals(ContributorInsightsStatus.ENABLING, enableInsights(updating, table, null));
         }
     }
 
@@ -213,6 +247,12 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         return client.query(r -> r.tableName(table).indexName(INDEX).keyConditionExpression("#other = :other")
                 .expressionAttributeNames(Map.of("#other", "other"))
                 .expressionAttributeValues(Map.of(":other", AttributeValue.fromS("absent")))).count();
+    }
+
+    /** An ENABLE of the Contributor Insights of {@code table}, or of its index {@code index}; the status answered. */
+    private static ContributorInsightsStatus enableInsights(DynamoDbClient client, String table, String index) {
+        return client.updateContributorInsights(r -> r.tableName(table).indexName(index)
+                .contributorInsightsAction(ContributorInsightsAction.ENABLE)).contributorInsightsStatus();
     }
 
     private static void transactGet(DynamoDbClient client, String table) {

@@ -2,6 +2,8 @@
 """Tests for fetch_dynamodb_permissions.py, on pages in the Amazon DynamoDB developer guide's markup."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import fetch_dynamodb_permissions as f
@@ -60,6 +62,37 @@ BACKUP = ('<html><body><h1>Using IAM with backup and restore</h1><p>The followin
           + example(1, "RestoreTableFromBackup", RESTORE_STATEMENT, RESTORE_NOTE)
           + example(2, "ListBackups", '{ "Effect": "Allow", "Action": "dynamodb:ListBackups", "Resource": "*" }')
           + '</body></html>')
+
+CONTRIBUTOR_INSIGHTS_SLR = ('{ "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": '
+                            '"arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/R", '
+                            '"Condition": { "StringLike": { "iam:AWSServiceName": '
+                            '"contributorinsights.dynamodb.amazonaws.com"}} }')
+CONTRIBUTOR_INSIGHTS_UPDATE = ('{ "Effect": "Allow", "Action": [ "dynamodb:UpdateContributorInsights" ], "Resource": '
+                               '"arn:aws:dynamodb:*:*:table/*" }')
+
+
+def led_policy(statements: str) -> str:
+    return ('<awsdocs-tabs><dl style="display: none"><dt>JSON</dt><dd tab-id="json"><pre class="programlisting">'
+            '<code class="json "><code class="userinput">{ "Version":"2012-10-17", "Statement": [ '
+            + statements + ' ] }</code></code></pre></dd></dl></awsdocs-tabs>')
+
+
+CONTRIBUTOR_INSIGHTS = (
+    '<html><body><h1>Using IAM with CloudWatch contributor insights for DynamoDB</h1><p>The following permissions are '
+    'required.</p><h2 id="access-policy-Contributor_Insights-example1">Example: Enable or disable CloudWatch '
+    'contributor insights for DynamoDB</h2> <p>The following IAM policy grants permissions to enable or disable '
+    'CloudWatch Contributor Insights for DynamoDB.</p> '
+    + led_policy(CONTRIBUTOR_INSIGHTS_SLR + ", " + CONTRIBUTOR_INSIGHTS_UPDATE)
+    + ' <p> For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update '
+    'Contributor Insights. </p> '
+    + led_policy(CONTRIBUTOR_INSIGHTS_SLR + ", " + CONTRIBUTOR_INSIGHTS_UPDATE + ', { "Effect": "Allow", "Resource": '
+                 '"arn:aws:kms:*:*:key/*", "Action": [ "kms:Decrypt" ] }')
+    + '<h2 id="access-policy-Contributor_Insights-example2">Example: Retrieve CloudWatch contributor insights rule '
+    'report</h2> <p>The following IAM policy grants permissions to retrieve CloudWatch Contributor Insights rule '
+    'report.</p> '
+    + led_policy('{ "Effect": "Allow", "Action": [ "cloudwatch:GetInsightRuleReport" ], "Resource": '
+                 '"arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*" }')
+    + '</body></html>')
 
 
 def test_the_partiql_page_gives_each_required_permission_with_its_action():
@@ -151,6 +184,56 @@ def test_an_example_page_whose_examples_changed_is_refused(page, refusal):
         f.read_examples(page, f.TRANSACTIONS_PAGE)
 
 
+def test_each_example_of_the_contributor_insights_page_gives_the_sentence_leading_it():
+    slr = {"effect": "Allow", "actions": ["iam:CreateServiceLinkedRole"],
+           "resources": ["arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/R"],
+           "condition": {"StringLike": {"iam:AWSServiceName": ["contributorinsights.dynamodb.amazonaws.com"]}}}
+    update = {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"],
+              "resources": ["arn:aws:dynamodb:*:*:table/*"], "condition": {}}
+    enable = "Example: Enable or disable CloudWatch contributor insights for DynamoDB"
+    assert f.read_led_examples(CONTRIBUTOR_INSIGHTS, f.CONTRIBUTOR_INSIGHTS_PAGE) == {
+        "page": f.CONTRIBUTOR_INSIGHTS_PAGE, "examples": [
+            {"heading": enable, "lead": [{"text": "The following IAM policy grants permissions to enable or disable "
+                                                  "CloudWatch Contributor Insights for DynamoDB.", "code": []}],
+             "statements": [slr, update]},
+            {"heading": enable, "lead": [{"text": "For tables encryped by KMS key, the user needs to have kms:Decrypt "
+                                                  "permissions in order to update Contributor Insights.", "code": []}],
+             "statements": [slr, update, {"effect": "Allow", "actions": ["kms:Decrypt"],
+                                          "resources": ["arn:aws:kms:*:*:key/*"], "condition": {}}]},
+            {"heading": "Example: Retrieve CloudWatch contributor insights rule report",
+             "lead": [{"text": "The following IAM policy grants permissions to retrieve CloudWatch Contributor "
+                               "Insights rule report.", "code": []}],
+             "statements": [{"effect": "Allow", "actions": ["cloudwatch:GetInsightRuleReport"],
+                             "resources": ["arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*"],
+                             "condition": {}}]}]}
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (CONTRIBUTOR_INSIGHTS.replace('"Version":"2012-10-17",', '"Version":"2012-10-17"', 1), "that is not JSON"),
+    (CONTRIBUTOR_INSIGHTS.replace('"Effect": "Allow", "Action": [ "cloudwatch', '"NotAction": "x", "Action": [ "cl'),
+     "not an effect of actions"),
+    (CONTRIBUTOR_INSIGHTS.replace('"Statement": [ { "Effect": "Allow", "Action": [ "cloudwatch:GetInsightRuleReport" '
+                                  '], "Resource": "arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*" '
+                                  '} ]', '"Statement": [ ]'), "with no statement"),
+    (CONTRIBUTOR_INSIGHTS.replace('</h2> <p>The following IAM policy grants permissions to retrieve CloudWatch '
+                                  'Contributor Insights rule report.</p>', '</h2>'), "no paragraph before it"),
+    (CONTRIBUTOR_INSIGHTS.replace('<h2 id="', '<h3 id="'), "no example policy under a heading"),
+])
+def test_a_contributor_insights_page_whose_examples_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_led_examples(page, f.CONTRIBUTOR_INSIGHTS_PAGE)
+
+
+def test_the_vendored_file_gives_the_decrypt_an_update_of_contributor_insights_needs():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert vendored["ledPolicies"]["page"] == f.CONTRIBUTOR_INSIGHTS_PAGE
+    led = [example for example in vendored["ledPolicies"]["examples"]
+           if any("kms:Decrypt" in lead["text"] for lead in example["lead"])]
+    assert len(led) == 1
+    assert {action for statement in led[0]["statements"] for action in statement["actions"]} >= {
+        "dynamodb:UpdateContributorInsights", "kms:Decrypt"}
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -161,9 +244,16 @@ def test_a_page_whose_layout_changed_is_refused():
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    vendored = f.build(PARTIQL, TRANSACTIONS, BULK, BACKUP)
-    assert not f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'))
-    assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP)
+    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS)
+    vendored = f.build(*pages)
+    assert not f.stale(vendored, *pages)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
+                   CONTRIBUTOR_INSIGHTS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP,
+                   CONTRIBUTOR_INSIGHTS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
+                   CONTRIBUTOR_INSIGHTS)
+    assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP,
+                   CONTRIBUTOR_INSIGHTS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP,
+                   CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"))

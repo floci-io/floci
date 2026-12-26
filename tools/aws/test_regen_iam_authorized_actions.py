@@ -6975,7 +6975,7 @@ KEY_USE = {
     "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn", "operations": ["Query", "GetItem"]}
 KEY_USE_MODEL = {
     "metadata": {"endpointPrefix": "dynamodb"},
-    "operations": {"GetItem": {}, "Query": {}, "DescribeTable": {}},
+    "operations": {"GetItem": {}, "Query": {}, "DescribeTable": {}, "UpdateContributorInsights": {}},
     "shapes": {"TableDescription": {"type": "structure", "members": {
                    "TableName": {"shape": "S"}, "SSEDescription": {"shape": "SSEDescription"}}},
                "SSEDescription": {"type": "structure", "members": {"KMSMasterKeyArn": {"shape": "S"}}},
@@ -7002,8 +7002,25 @@ HELD_DECRYPT = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaSe
                             "pairs": {"aws:dynamodb:tableName": "TableName", "aws:dynamodb:subscriberId": "Account"}}}
 
 
-def held_forwarded(source=KEY_USE, documents=KEY_USE_REFERENCE, model=KEY_USE_MODEL, kms_model=KEY_USE_KMS_MODEL):
-    return r.dynamodb_held_forwarded(documents, source, model, kms_model)
+KEY_USE_LEAD = ("For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update "
+                "Contributor Insights.")
+KEY_USE_LED = [
+    {"heading": "Example: Enable or disable", "lead": [{"text": "The following IAM policy grants permissions to enable "
+                                                                "or disable CloudWatch Contributor Insights.",
+                                                        "code": []}],
+     "statements": [{"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"],
+                     "condition": {}}]},
+    {"heading": "Example: Enable or disable", "lead": [{"text": KEY_USE_LEAD, "code": []}],
+     "statements": [{"effect": "Allow", "actions": ["iam:CreateServiceLinkedRole"], "resources": ["*"],
+                     "condition": {}},
+                    {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"],
+                     "condition": {}},
+                    {"effect": "Allow", "actions": ["kms:Decrypt"], "resources": ["*"], "condition": {}}]}]
+
+
+def held_forwarded(source=KEY_USE, documents=KEY_USE_REFERENCE, model=KEY_USE_MODEL, kms_model=KEY_USE_KMS_MODEL,
+                   led=None):
+    return r.dynamodb_held_forwarded(documents, source, model, kms_model, led=led)
 
 
 def test_a_call_on_a_tables_items_has_dynamodb_use_the_customer_managed_key_its_description_names():
@@ -7026,6 +7043,45 @@ def test_the_vendored_file_has_each_call_on_a_tables_items_use_its_key():
 def test_the_vendored_key_use_is_required(tmp_path):
     with pytest.raises(FileNotFoundError):
         r.load_dynamodb_key_use(tmp_path / "dynamodb-request-keys.json")
+
+
+def test_an_update_of_contributor_insights_uses_the_key_as_the_guide_says_it_needs_decrypt():
+    assert held_forwarded(led=KEY_USE_LED) == {"dynamodb": {
+        "GetItem": [HELD_DECRYPT], "Query": [HELD_DECRYPT], "UpdateContributorInsights": [HELD_DECRYPT]}}
+    assert held_forwarded(led=KEY_USE_LED[:1]) == held_forwarded()
+    lead = {"text": "The user needs kms:Decrypt* permissions or kms:DecryptAll permissions.", "code": []}
+    assert held_forwarded(led=[{**KEY_USE_LED[1], "lead": [lead]}]) == held_forwarded()
+
+
+def test_the_vendored_file_has_an_update_of_contributor_insights_use_its_tables_key():
+    assert "UpdateContributorInsights" in r._led_operations(r.load_dynamodb_led_policies(), "kms:Decrypt", "dynamodb",
+                                                            r._botocore_model("dynamodb"))
+    vendored = json.loads(r.OUTPUT.read_text())["heldForwarded"]["dynamodb"]
+    assert vendored["UpdateContributorInsights"] == vendored["GetItem"]
+    assert "DescribeContributorInsights" not in vendored
+
+
+def test_the_vendored_led_policies_are_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dynamodb_led_policies(tmp_path / "dynamodb-permissions.json")
+
+
+def _led(statements):
+    return [{**KEY_USE_LED[1], "statements": statements}]
+
+
+@pytest.mark.parametrize("led", [
+    _led([{"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"], "condition": {}}]),
+    _led([{"effect": "Deny", "actions": ["kms:Decrypt"], "resources": ["*"], "condition": {}},
+          {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"], "condition": {}}]),
+    _led([{"effect": "Allow", "actions": ["kms:Decrypt", "iam:CreateServiceLinkedRole"], "resources": ["*"],
+           "condition": {}}]),
+    _led([{"effect": "Allow", "actions": ["kms:Decrypt", "dynamodb:UpdateInsights"], "resources": ["*"],
+           "condition": {}}]),
+])
+def test_a_policy_led_by_the_decrypt_that_allows_no_operation_with_it_fails_rather_than_dropping_a_check(led):
+    with pytest.raises(ValueError, match="is led by a sentence naming kms:Decrypt"):
+        held_forwarded(led=led)
 
 
 def _kms_reference(**action):

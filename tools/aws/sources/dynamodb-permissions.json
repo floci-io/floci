@@ -4,11 +4,12 @@
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
-    "retrieved": "2026-12-25",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, the backup page's example policies with an important note under them, and the PartiQL and transactions pages' example policies with each statement's condition, copied as they stand."
+    "retrieved": "2026-12-26",
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, and the Contributor Insights page's example policies with the sentence leading each, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -485,5 +486,151 @@
         }
       ]
     }
-  ]
+  ],
+  "ledPolicies": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html",
+    "examples": [
+      {
+        "heading": "Example: Enable or disable CloudWatch contributor insights for DynamoDB",
+        "lead": [
+          {
+            "text": "The following IAM policy grants permissions to enable or disable CloudWatch Contributor Insights for DynamoDB.",
+            "code": []
+          }
+        ],
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "iam:CreateServiceLinkedRole"
+            ],
+            "resources": [
+              "arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+            ],
+            "condition": {
+              "StringLike": {
+                "iam:AWSServiceName": [
+                  "contributorinsights.dynamodb.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:UpdateContributorInsights"
+            ],
+            "resources": [
+              "arn:aws:dynamodb:*:*:table/*"
+            ],
+            "condition": {}
+          }
+        ]
+      },
+      {
+        "heading": "Example: Enable or disable CloudWatch contributor insights for DynamoDB",
+        "lead": [
+          {
+            "text": "For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update Contributor Insights.",
+            "code": []
+          }
+        ],
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "iam:CreateServiceLinkedRole"
+            ],
+            "resources": [
+              "arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+            ],
+            "condition": {
+              "StringLike": {
+                "iam:AWSServiceName": [
+                  "contributorinsights.dynamodb.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:UpdateContributorInsights"
+            ],
+            "resources": [
+              "arn:aws:dynamodb:*:*:table/*"
+            ],
+            "condition": {}
+          },
+          {
+            "effect": "Allow",
+            "actions": [
+              "kms:Decrypt"
+            ],
+            "resources": [
+              "arn:aws:kms:*:*:key/*"
+            ],
+            "condition": {}
+          }
+        ]
+      },
+      {
+        "heading": "Example: Retrieve CloudWatch contributor insights rule report",
+        "lead": [
+          {
+            "text": "The following IAM policy grants permissions to retrieve CloudWatch Contributor Insights rule report.",
+            "code": []
+          }
+        ],
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "cloudwatch:GetInsightRuleReport"
+            ],
+            "resources": [
+              "arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*"
+            ],
+            "condition": {}
+          }
+        ]
+      },
+      {
+        "heading": "Example: Selectively apply CloudWatch contributor insights for DynamoDB permissions based on resource",
+        "lead": [
+          {
+            "text": "The following IAM policy grants permissions to allow the ListContributorInsights and DescribeContributorInsights actions and denies the UpdateContributorInsights action for a specific global secondary index.",
+            "code": [
+              "ListContributorInsights",
+              "DescribeContributorInsights",
+              "UpdateContributorInsights"
+            ]
+          }
+        ],
+        "statements": [
+          {
+            "effect": "Allow",
+            "actions": [
+              "dynamodb:ListContributorInsights",
+              "dynamodb:DescribeContributorInsights"
+            ],
+            "resources": [
+              "*"
+            ],
+            "condition": {}
+          },
+          {
+            "effect": "Deny",
+            "actions": [
+              "dynamodb:UpdateContributorInsights"
+            ],
+            "resources": [
+              "arn:aws:dynamodb:us-west-2:123456789012:table/Books/index/Author-index"
+            ],
+            "condition": {}
+          }
+        ]
+      }
+    ]
+  }
 }

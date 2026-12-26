@@ -447,6 +447,7 @@ MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
 # How AWS's emulator of DynamoDB decides the caller's use of the KMS key a table is encrypted under, for a call on its
 # items, as tools/aws/fetch_dynamodb_request_keys.py copies it beside the keys those calls give.
 DYNAMODB_REQUEST_KEYS = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
+DYNAMODB_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 # The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
 # regen_cfn_handler_permissions.py vendors.
 CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
@@ -2051,6 +2052,13 @@ def load_dynamodb_key_use(source: Path = DYNAMODB_REQUEST_KEYS) -> dict:
     without it a call on the items of a table encrypted under a customer managed key would need nothing beside its own
     action."""
     return json.loads(source.read_text(encoding="utf-8"))["keyUse"]
+
+
+def load_dynamodb_led_policies(source: Path = DYNAMODB_PERMISSIONS) -> list[dict]:
+    """The vendored DynamoDB developer guide's example policies with the sentence leading each (`ledPolicies`). The file
+    is required: without it an UpdateContributorInsights on a table encrypted under a customer managed key would need
+    nothing beside its own action."""
+    return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]["examples"]
 
 
 def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
@@ -4999,11 +5007,15 @@ def _snake(name: str) -> str:
 
 
 def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | None = None,
-                            kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+                            kms_model: dict | None = None,
+                            led: list[dict] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The request a DynamoDB call on a table's items has DynamoDB make to AWS KMS as the caller, on the key the table
     is encrypted under, from AWS's emulator of DynamoDB (`source`, `load_dynamodb_key_use`): the operation the decision
     names on the KMS crate's store, made through DynamoDB's endpoint, for a key whose manager is the one it names alone,
-    with the encryption context it gives, for each operation whose handler asks it. As `forwarded`'s do, the use carries
+    with the encryption context it gives, for each operation whose handler asks it, and for each operation an example
+    policy of the developer guide's (`led`, `load_dynamodb_led_policies`) gives the same action
+    (`_led_operations`: UpdateContributorInsights, "For tables encryped by KMS key, the user needs to have kms:Decrypt
+    permissions in order to update Contributor Insights"). As `forwarded`'s do, the use carries
     the one resource type the Service Reference gives the action, its `ViaService` key and the endpoint prefix of
     `model` (botocore's DynamoDB model unless given); beside them:
 
@@ -5079,7 +5091,30 @@ def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | N
     held = {**use, "of": source["of"], "held": source["held"],
             "keyManager": {"member": owners[0][1], "value": manager["value"]},
             "context": {"member": named[0], "pairs": pairs}}
-    return {"dynamodb": {name: [held] for name in sorted(source["operations"])}}
+    operations = set(source["operations"]) | set(_led_operations(led or [], action, endpoint, model))
+    return {"dynamodb": {name: [held] for name in sorted(operations)}}
+
+
+def _led_operations(led: list[dict], action: str, namespace: str, model: dict) -> list[str]:
+    """The operations of `model` an example policy of the developer guide's needs `action` for: one whose leading
+    sentence names the action, allowing it beside the action of `namespace` each of those operations is named, as the
+    Contributor Insights page's policy allowing kms:Decrypt beside dynamodb:UpdateContributorInsights is led by "For
+    tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update Contributor Insights".
+    A policy so led that allows not the action, or no action of an operation botocore has, fails rather than dropping
+    a check."""
+    found = []
+    for example in led:
+        if not any(re.search(rf"(?<![\w:]){re.escape(action)}(?![\w*])", lead["text"]) for lead in example["lead"]):
+            continue
+        allowed = [each for statement in example["statements"] if statement["effect"] == "Allow"
+                   for each in statement["actions"]]
+        own = [each.split(":", 1)[1] for each in allowed if each.split(":", 1)[0] == namespace]
+        if action not in allowed or not own or any(name not in model["operations"] for name in own):
+            raise ValueError(f"the developer guide's example '{example['heading']}' is led by a sentence naming "
+                             f"{action} but allows {allowed}, not it beside the action of an operation botocore's "
+                             f"{namespace} model has")
+        found += own
+    return found
 
 
 def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, resource: str, named: list[str]) -> dict:
@@ -6884,7 +6919,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
                       **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
-        "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use()),
+        "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -8449,7 +8484,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **aps_forwarded(documents, aps_permissions),
                                   **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
-                    "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use()),
+                    "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(),
+                                                             led=load_dynamodb_led_policies()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

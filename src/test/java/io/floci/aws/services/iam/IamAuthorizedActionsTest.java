@@ -1188,12 +1188,14 @@ class IamAuthorizedActionsTest {
     /**
      * A call on a table's items has DynamoDB use the customer managed key the table's description names as the caller,
      * through DynamoDB's endpoint, with the table's name and account as the encryption context, as AWS's emulator of
-     * DynamoDB decides it; a call on the table itself does not.
+     * DynamoDB decides it, and so does an update of its Contributor Insights, as the developer guide says it needs
+     * {@code kms:Decrypt}; a call on the table itself does not.
      */
     @Test
     void aCallOnATablesItemsUsesTheCustomerManagedKeyItsDescriptionNames() {
         for (String operation : List.of("dynamodb:GetItem", "dynamodb:Query", "dynamodb:TransactWriteItems",
-                "dynamodb:BatchGetItem", "dynamodb:ExecuteStatement", "dynamodb:StartBulkPutItems")) {
+                "dynamodb:BatchGetItem", "dynamodb:ExecuteStatement", "dynamodb:StartBulkPutItems",
+                "dynamodb:UpdateContributorInsights")) {
             List<IamAuthorizedActions.HeldUse> uses = IamAuthorizedActions.heldUses(operation);
             assertEquals(1, uses.size(), operation);
             IamAuthorizedActions.HeldUse decrypt = uses.get(0);
@@ -1211,6 +1213,7 @@ class IamAuthorizedActionsTest {
                     "Region", "us-east-1", "Account", "111122223333", "TableName", "orders")).toString());
         }
         assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeTable"));
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeContributorInsights"));
         assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:UpdateTable"));
     }
 

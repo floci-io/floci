@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what the Amazon DynamoDB developer guide says its PartiQL statements, transaction items, bulk put items and
-restores need permission for into tools/aws/sources/dynamodb-permissions.json, a source of the IAM tables.
+"""Vendor what the Amazon DynamoDB developer guide says its PartiQL statements, transaction items, bulk put items,
+restores and Contributor Insights need permission for into tools/aws/sources/dynamodb-permissions.json, a source of the
+IAM tables.
 
 The Service Reference authorizes ExecuteStatement, BatchExecuteStatement and ExecuteTransaction by the four PartiQL
 actions and TransactWriteItems by ConditionCheckItem, DeleteItem, PutItem and UpdateItem, but not which statement or
@@ -37,6 +38,16 @@ page's example policies the actions a restore needs on its target table:
 
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html
 
+The Contributor Insights page gives a permission the Service Reference does not list for UpdateContributorInsights at
+all, in the sentence leading one of its example policies:
+
+    For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update Contributor
+    Insights.
+      (a policy allowing iam:CreateServiceLinkedRole on the service-linked role, dynamodb:UpdateContributorInsights on
+       arn:aws:dynamodb:*:*:table/* and kms:Decrypt on arn:aws:kms:*:*:key/*)
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html
+
 The PartiQL and transactions pages also give example policies, some of them conditioned on the keys a statement or
 an item carries:
 
@@ -50,7 +61,8 @@ This script copies the PartiQL page's list of required permissions, the transact
 permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items
 page's table of IAM actions, each example policy of the backup page with an important note under it, its lead and
 the note sentence by sentence, and each example policy of the PartiQL and transactions pages, its heading and each
-statement's effect, actions, resources and condition, as they stand.
+statement's effect, actions, resources and condition, and each example policy of the Contributor Insights page with
+the heading of its section and the sentence leading it, its statements read alike, as they stand.
 Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
@@ -72,7 +84,9 @@ PARTIQL_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide
 TRANSACTIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html"
 BULK_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html"
 BACKUP_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html"
-PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE)
+CONTRIBUTOR_INSIGHTS_PAGE = ("https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/"
+                             "Contributor_Insights_IAM.html")
+PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 
@@ -181,55 +195,87 @@ def read_policy_notes(page: str) -> dict:
     return {"page": BACKUP_PAGE, "examples": examples}
 
 
+def statements_of(policy: str, url: str, where: str) -> list[dict]:
+    """The statements of an example policy as the page prints it: each one's effect, actions, resources and condition,
+    each condition's values as a list."""
+    try:
+        document = json.loads(html.unescape(re.sub(r"<[^>]+>", "", policy)))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{url} gives a policy {where} that is not JSON ({error})") from error
+    statements = []
+    for statement in document.get("Statement") or []:
+        actions, resources = statement.get("Action"), statement.get("Resource")
+        condition = statement.get("Condition") or {}
+        if set(statement) - {"Sid", "Effect", "Action", "Resource", "Condition"} or not actions or not resources \
+                or not isinstance(condition, dict) or not all(isinstance(keys, dict) for keys in condition.values()):
+            raise ValueError(f"{url} gives a statement {statement} {where} that is not an effect of actions on "
+                             f"resources under a condition")
+        statements.append({"effect": statement.get("Effect"),
+                           "actions": [actions] if isinstance(actions, str) else list(actions),
+                           "resources": [resources] if isinstance(resources, str) else list(resources),
+                           "condition": {operator: {key: [values] if isinstance(values, str) else list(values)
+                                                    for key, values in keys.items()}
+                                         for operator, keys in condition.items()}})
+    if not statements:
+        raise ValueError(f"{url} gives a policy {where} with no statement: its layout changed")
+    return statements
+
+
+def example_sections(page: str, url: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Each section of a page that gives example policies under a heading: its heading, and each of its policies with
+    the section's markup before it."""
+    sections = []
+    for section in re.split(r'(?=<h2 id=")', page):
+        heading = re.match(r'<h2 id="[^"]*">(.*?)</h2>', section, re.S)
+        policies = [(section[:policy.start()], policy.group(1)) for policy in POLICY_RE.finditer(section)]
+        if heading is not None and policies:
+            sections.append((text(heading.group(1)), policies))
+    if not sections:
+        raise ValueError(f"{url} gives no example policy under a heading: its layout changed")
+    return sections
+
+
+def read_led_examples(page: str, url: str) -> dict:
+    """Each example policy of a page, however many a section gives: the heading of its section, the sentences of the
+    paragraph nearest before it, its lead, with the names they set as code, and its statements."""
+    examples = []
+    for heading, policies in example_sections(page, url):
+        for before, policy in policies:
+            leads = re.findall(r"<p>(.*?)</p>", before, re.S)
+            if not leads:
+                raise ValueError(f"{url} gives a policy under '{heading}' with no paragraph before it: its layout "
+                                 f"changed")
+            examples.append({"heading": heading,
+                             "lead": [sentence(part) for part in re.split(r"(?<=\.)\s+(?=[A-Z<])", leads[-1].strip())
+                                      if text(part)],
+                             "statements": statements_of(policy, url, f"under '{heading}'")})
+    return {"page": url, "examples": examples}
+
+
 def read_examples(page: str, url: str) -> dict:
     """Each example policy of a page, by the heading of its section: the effect, actions, resources and condition of
     each of its statements, each condition's values as a list."""
     examples = []
-    for section in re.split(r'(?=<h2 id=")', page):
-        heading = re.match(r'<h2 id="[^"]*">(.*?)</h2>', section, re.S)
-        policies = POLICY_RE.findall(section)
-        if heading is None or not policies:
-            continue
+    for heading, policies in example_sections(page, url):
         if len(policies) != 1:
-            raise ValueError(f"{url} gives {len(policies)} policies under '{text(heading.group(1))}', not one: its "
-                             f"layout changed")
-        try:
-            policy = json.loads(html.unescape(re.sub(r"<[^>]+>", "", policies[0])))
-        except json.JSONDecodeError as error:
-            raise ValueError(f"{url} gives a policy under '{text(heading.group(1))}' that is not JSON ({error})") \
-                from error
-        statements = []
-        for statement in policy.get("Statement") or []:
-            actions, resources = statement.get("Action"), statement.get("Resource")
-            condition = statement.get("Condition") or {}
-            if set(statement) - {"Sid", "Effect", "Action", "Resource", "Condition"} or not actions or not resources \
-                    or not isinstance(condition, dict) \
-                    or not all(isinstance(keys, dict) for keys in condition.values()):
-                raise ValueError(f"{url} gives a statement {statement} under '{text(heading.group(1))}' that is not an "
-                                 f"effect of actions on resources under a condition")
-            statements.append({"effect": statement.get("Effect"),
-                               "actions": [actions] if isinstance(actions, str) else list(actions),
-                               "resources": [resources] if isinstance(resources, str) else list(resources),
-                               "condition": {operator: {key: [values] if isinstance(values, str) else list(values)
-                                                        for key, values in keys.items()}
-                                             for operator, keys in condition.items()}})
-        examples.append({"heading": text(heading.group(1)), "statements": statements})
-    if not examples:
-        raise ValueError(f"{url} gives no example policy under a heading: its layout changed")
+            raise ValueError(f"{url} gives {len(policies)} policies under '{heading}', not one: its layout changed")
+        examples.append({"heading": heading, "statements": statements_of(policies[0][1], url, f"under '{heading}'")})
     return {"page": url, "examples": examples}
 
 
-def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str) -> dict:
+def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str,
+          contributor_insights_page: str) -> dict:
     return {
         "_source": {
-            "pages": [PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE],
+            "pages": list(PAGES),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the "
                     "permissions of each kind of item, sentence by sentence, each with the names the page sets as "
                     "code, the bulk put items page's table of IAM actions, the backup page's example policies with an "
-                    "important note under them, and the PartiQL and transactions pages' example policies with each "
-                    "statement's condition, copied as they stand.",
+                    "important note under them, the PartiQL and transactions pages' example policies with each "
+                    "statement's condition, and the Contributor Insights page's example policies with the sentence "
+                    "leading each, copied as they stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
@@ -237,6 +283,7 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
         "policyNotes": read_policy_notes(backup_page),
         "examplePolicies": [read_examples(partiql_page, PARTIQL_PAGE),
                             read_examples(transactions_page, TRANSACTIONS_PAGE)],
+        "ledPolicies": read_led_examples(contributor_insights_page, CONTRIBUTOR_INSIGHTS_PAGE),
     }
 
 
@@ -246,14 +293,15 @@ def fetch_url(url: str) -> str:
         return response.read().decode("utf-8")
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str, str, str]:
-    """The PartiQL page, the transactions page, the bulk put items page and the backup page."""
-    return fetch(PARTIQL_PAGE), fetch(TRANSACTIONS_PAGE), fetch(BULK_PAGE), fetch(BACKUP_PAGE)
+def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
+    """The PartiQL page, the transactions page, the bulk put items page, the backup page and the Contributor Insights
+    page."""
+    return tuple(fetch(page) for page in PAGES)
 
 
-def stale(vendored: dict, partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str) -> bool:
+def stale(vendored: dict, *pages: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(partiql_page, transactions_page, bulk_page, backup_page)
+    built = build(*pages)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
@@ -280,7 +328,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
           f"{len(built['transactions']['sentences'])} transaction sentences, {len(built['actionTable']['rows'])} bulk "
           f"put items actions, {len(built['policyNotes']['examples'])} noted example policies, "
           f"{sum(len(page['examples']) for page in built['examplePolicies'])} PartiQL and transaction example "
-          f"policies)")
+          f"policies, {len(built['ledPolicies']['examples'])} Contributor Insights example policies)")
     return 0
 
 

@@ -5385,6 +5385,27 @@
           }
         }
       ],
+      "UpdateContributorInsights": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
       "UpdateItem": [
         {
           "action": "kms:Decrypt",

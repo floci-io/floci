@@ -65,7 +65,11 @@ table of that name, the one DynamoDB acts on.
   decides it for `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, `BatchGetItem`,
   `BatchWriteItem`, `TransactGetItems`, `TransactWriteItems`, `ExecuteStatement`, `BatchExecuteStatement`,
   `ExecuteTransaction`, `SearchVectors` and `StartBulkPutItems`, the last as the bulk put items page says ("If the
-  caller does not have it, StartBulkPutItems returns an AccessDeniedException and no operation starts"). The request
+  caller does not have it, StartBulkPutItems returns an AccessDeniedException and no operation starts"), and for
+  `UpdateContributorInsights`, on the table or its index, as the
+  [Contributor Insights IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)
+  says ("For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update
+  Contributor Insights"). The request
   comes through DynamoDB's endpoint in the table's Region (`kms:ViaService`), with the table's name and account as
   its encryption context (`kms:EncryptionContext:aws:dynamodb:tableName`,
   `kms:EncryptionContext:aws:dynamodb:subscriberId`). A table under the AWS managed key, or under no KMS key of its
