@@ -3410,8 +3410,7 @@ public class IamConditionContextResolver {
                     .filter(match -> match.action().equals(action.substring("dynamodb:".length())))
                     .isPresent()
                 && isLegacyDynamoDbMediaType(ctx);
-        return legacy ? DynamoDbConditionKeys.extractLegacy(action, body, table)
-                : DynamoDbConditionKeys.extract(action, body, table);
+        return legacy ? DynamoDbConditionKeys.legacy() : DynamoDbConditionKeys.extract(action, body, table);
     }
 
     /**

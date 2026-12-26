@@ -180,6 +180,12 @@ between the two API versions. Missing tables return `ResourceNotFoundException`.
 Other operations under this legacy target return `UnknownOperationException`;
 the modern target remains the full API.
 
+With IAM enforcement enabled, a request under this target gives none of DynamoDB's fine-grained condition keys
+(`dynamodb:LeadingKeys`, `dynamodb:Attributes`, `dynamodb:Select` or the request values): Floci reads them from
+generated data about the 2012-08-10 API, and no source reads the older API's members for IAM. A `ForAllValues`
+condition holds for a request giving none, so a policy scoping access by these keys needs the
+`"Null": {"dynamodb:LeadingKeys": "false"}` guard to hold such a request out.
+
 The explicit Boto 2 suite in `compatibility-tests/sdk-test-python/legacy/`
 exercises table discovery, paginated key queries and
 batch deletion against the same tables used by Boto 3. The wire contracts follow
@@ -197,7 +203,7 @@ authorizes a read with, as the generated DynamoDB condition key table records it
 `ALL_ATTRIBUTES` when they do not. A `Query` or `Scan` gives the `Select` it states, else `SPECIFIC_ATTRIBUTES` when
 it names a projection, `ALL_PROJECTED_ATTRIBUTES` when it reads an index, and `ALL_ATTRIBUTES` otherwise. Blank
 expressions and empty lists name no projection. A PartiQL statement gives no `dynamodb:Select`, as the emulator
-authorizes one with none. Legacy Query uses `Count` and `AttributesToGet` for the same purpose.
+authorizes one with none.
 
 ## IAM attributes
 

@@ -69,7 +69,7 @@ class DynamoDbFgacEnforcementIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"json", "cbor", "legacy"})
+    @ValueSource(strings = {"json", "cbor"})
     void defaultSelectionIsAvailableToExplicitAllowPoliciesAcrossProtocols(String protocol) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String tableName = "fgac-select-wire-" + suffix;
@@ -89,14 +89,10 @@ class DynamoDbFgacEnforcementIntegrationTest {
                   {"Effect":"Allow","Action":"dynamodb:Query","Resource":"*",
                    "Condition":{"StringEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}}]}
                 """);
-        String body = "legacy".equals(protocol)
-                ? """
-                  {"TableName":"%s","HashKeyValue":{"S":"USER_alice"}}
-                  """.formatted(tableName)
-                : """
-                  {"TableName":"%s","KeyConditions":{"PK":{
-                    "ComparisonOperator":"EQ","AttributeValueList":[{"S":"USER_alice"}]}}}
-                  """.formatted(tableName);
+        String body = """
+                {"TableName":"%s","KeyConditions":{"PK":{
+                  "ComparisonOperator":"EQ","AttributeValueList":[{"S":"USER_alice"}]}}}
+                """.formatted(tableName);
         if ("cbor".equals(protocol)) {
             ObjectMapper cbor = JacksonConfig.cborMapper();
             JsonNode request = JacksonConfig.jsonMapper().readTree(body);
@@ -107,8 +103,7 @@ class DynamoDbFgacEnforcementIntegrationTest {
             assertEquals(0, cbor.readTree(result).path("Count").asInt());
         } else {
             given().header("Authorization", auth(accessKey, "dynamodb"))
-                    .header("X-Amz-Target", "legacy".equals(protocol)
-                            ? "DynamoDB_20111205.Query" : "DynamoDB_20120810.Query")
+                    .header("X-Amz-Target", "DynamoDB_20120810.Query")
                     .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then().statusCode(200)
                     .body("Count", equalTo(0));
         }
@@ -119,9 +114,13 @@ class DynamoDbFgacEnforcementIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    /**
+     * A 2011-12-05 request gives none of DynamoDB's keys, as no generated table reads its members, so the guide's
+     * LeadingKeys policy, guarded by {@code Null}, denies it on every partition, its own included.
+     */
     @ParameterizedTest
     @ValueSource(strings = {"Query", "BatchWriteItem"})
-    void legacyKeysCannotBypassLeadingKeyPolicyWithoutNullGuard(String action) {
+    void aLegacyRequestGivesNoKeysSoTheNullGuardDeniesIt(String action) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String tableName = "fgac-legacy-" + suffix;
         String roleName = "FgacLegacyRole" + suffix;
@@ -135,7 +134,7 @@ class DynamoDbFgacEnforcementIntegrationTest {
                         """.formatted(tableName)).post("/").then().statusCode(200);
         createRole(roleName);
         putBroadDynamoDbRolePolicy(roleName);
-        String accessKey = assumeRoleWithLeadingKeysSessionPolicy(roleName, false);
+        String accessKey = assumeRoleWithLeadingKeysSessionPolicy(roleName);
         for (String user : new String[]{"USER_bob", "USER_alice"}) {
             String body = "Query".equals(action)
                     ? """
@@ -145,71 +144,11 @@ class DynamoDbFgacEnforcementIntegrationTest {
                       {"RequestItems":{"%s":[{"DeleteRequest":{"Key":{
                         "HashKeyElement":{"S":"%s"},"RangeKeyElement":{"S":"profile"}}}}]}}
                       """.formatted(tableName, user);
-            if ("USER_bob".equals(user)) {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205." + action)
-                        .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then()
-                        .statusCode(400).body(containsString("AccessDeniedException"));
-            } else {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205." + action)
-                        .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then().statusCode(200);
-            }
+            given().header("Authorization", auth(accessKey, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20111205." + action)
+                    .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then()
+                    .statusCode(400).body(containsString("AccessDeniedException"));
         }
-    }
-
-    @Test
-    void legacyQueryHonorsProjectedAttributesAndExplicitPartitionDeny() {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String tableName = "fgac-legacy-attributes-" + suffix;
-        String roleName = "FgacLegacyAttributes" + suffix;
-        given().header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
-                .header("X-Amz-Target", "DynamoDB_20120810.CreateTable").contentType(DYNAMODB_CONTENT_TYPE)
-                .body("""
-                        {"TableName":"%s","KeySchema":[{"AttributeName":"PK","KeyType":"HASH"},
-                          {"AttributeName":"SK","KeyType":"RANGE"}],
-                         "AttributeDefinitions":[{"AttributeName":"PK","AttributeType":"S"},
-                          {"AttributeName":"SK","AttributeType":"S"}],"BillingMode":"PAY_PER_REQUEST"}
-                        """.formatted(tableName)).post("/").then().statusCode(200);
-        given().header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
-                .header("X-Amz-Target", "DynamoDB_20120810.PutItem").contentType(DYNAMODB_CONTENT_TYPE)
-                .body("""
-                        {"TableName":"%s","Item":{"PK":{"S":"USER_alice"},"SK":{"S":"one"},
-                        "public":{"S":"visible"},"secret":{"S":"fixture-private"}}}
-                        """.formatted(tableName)).post("/").then().statusCode(200);
-        createRole(roleName);
-        putBroadDynamoDbRolePolicy(roleName);
-        String accessKey = assumeRoleWithSessionPolicy(roleName, """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"dynamodb:Query","Resource":"*",
-                   "Condition":{"ForAllValues:StringEquals":{"dynamodb:Attributes":["PK","SK","public"]}}},
-                  {"Effect":"Deny","Action":"dynamodb:Query","Resource":"*",
-                   "Condition":{"ForAnyValue:StringEquals":{"dynamodb:LeadingKeys":["USER_denied"]}}}]}
-                """);
-        for (String[] query : new String[][]{
-                {"USER_alice", "public", "200"}, {"USER_alice", "secret", "400"}, {"USER_denied", "public", "400"}}) {
-            if ("200".equals(query[2])) {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205.Query").contentType(DYNAMODB_CONTENT_TYPE)
-                        .body("""
-                                {"TableName":"%s","HashKeyValue":{"S":"%s"},"AttributesToGet":["%s"]}
-                                """.formatted(tableName, query[0], query[1]))
-                        .post("/").then().statusCode(200);
-            } else {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205.Query").contentType(DYNAMODB_CONTENT_TYPE)
-                        .body("""
-                                {"TableName":"%s","HashKeyValue":{"S":"%s"},"AttributesToGet":["%s"]}
-                                """.formatted(tableName, query[0], query[1]))
-                        .post("/").then().statusCode(400).body(containsString("AccessDeniedException"));
-            }
-        }
-        given().header("Authorization", auth(accessKey, "dynamodb"))
-                .header("X-Amz-Target", "DynamoDB_20111205.Query").contentType(DYNAMODB_CONTENT_TYPE)
-                .body("""
-                        {"TableName":"%s","HashKeyValue":{"S":"USER_alice"}}
-                        """.formatted(tableName)).post("/").then().statusCode(200)
-                .body("Items[0].secret.S", equalTo("fixture-private"));
     }
 
     @Test
