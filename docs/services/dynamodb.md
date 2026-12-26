@@ -428,6 +428,8 @@ lists the streams of a table newest first. Each stream keeps its own resource-ba
 the table is deleted, that policy can still be read and deleted, but not replaced. While its stream
 is disabled, a table's description leaves out `StreamSpecification` and keeps `LatestStreamArn`.
 
+The records of a disabled stream are kept compressed, and unpacked when they are read.
+
 A stream keeps its `StreamViewType` for good, as on AWS. `UpdateTable` refuses to enable a stream on a
 table that has one, so disable it first. A CloudFormation update with another `StreamViewType` does both, for
 `AWS::DynamoDB::Table` and `AWS::DynamoDB::GlobalTable` (CDK's `TableV2`): the old stream ends `DISABLED` with

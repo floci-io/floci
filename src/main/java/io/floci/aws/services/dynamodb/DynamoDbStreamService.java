@@ -290,8 +290,8 @@ public class DynamoDbStreamService {
     }
 
     /**
-     * Disabling a stream closes its open shards, as on AWS; what they hold stays readable. Returns when the stream was
-     * first disabled, or null when the table has no stream.
+     * Disabling a stream closes its open shards, as on AWS; what they hold is packed and stays readable. Returns when
+     * the stream was first disabled, or null when the table has no stream.
      */
     public Instant disableStream(String tableArn) {
         return disableStream(tableArn, clock.instant());
@@ -313,6 +313,7 @@ public class DynamoDbStreamService {
                     state.disabledAt = at;
                 }
                 disabledAt = state.disabledAt;
+                state.shards.forEach(shard -> shard.pack(objectMapper));
             }
         }
         LOG.infov("Disabled stream {0}", sd.getStreamArn());
@@ -386,7 +387,7 @@ public class DynamoDbStreamService {
             shard.lastCreatedAtMillis = Math.max(shard.lastCreatedAtMillis, now.toEpochMilli());
             record.setCreatedAtMillis(shard.lastCreatedAtMillis);
             record.setSequenceNumber(sequence(state.counter.incrementAndGet()));
-            shard.records.addLast(record);
+            shard.add(record);
             shard.lastSequence = record.getSequenceNumber();
             state.retained++;
             while (state.retained > settings.maxRecords()) {
@@ -682,15 +683,10 @@ public class DynamoDbStreamService {
      * Up to {@code limit} of {@code records}, oldest first, from where {@code cursor} reads. Records are kept in
      * sequence order, so a binary search finds the first one without walking or copying the shard.
      */
-    private static List<DynamoDbStreamRecord> readFrom(RingBuffer<DynamoDbStreamRecord> records, Cursor cursor,
+    private static List<DynamoDbStreamRecord> readFrom(OrderedRecords<DynamoDbStreamRecord> records, Cursor cursor,
                                                        int limit) {
         int from = records.firstIndexWhere(record -> reads(cursor, record));
-        int to = from + Math.min(limit, records.size() - from);
-        List<DynamoDbStreamRecord> page = new ArrayList<>(to - from);
-        for (int i = from; i < to; i++) {
-            page.add(records.get(i));
-        }
-        return page;
+        return records.slice(from, from + Math.min(limit, records.size() - from));
     }
 
     /** Whether {@code record} is at or past where {@code cursor} reads from. */
@@ -735,9 +731,8 @@ public class DynamoDbStreamService {
     private void maintain(StreamState state, Instant now) {
         if (settings.retention()) {
             for (Shard shard : state.shards) {
-                while (!shard.records.isEmpty() && pastRetention(shard.records.getFirst().getApproximateCreationDateTime(), now)) {
-                    state.trimFirst(shard);
-                }
+                state.trimFirst(shard, shard.records.leadingWhere(
+                        record -> pastRetention(record.getApproximateCreationDateTime(), now)));
             }
             Instant closedBefore = now.minus(RETENTION);
             state.shards.removeIf(shard -> {
@@ -915,13 +910,17 @@ public class DynamoDbStreamService {
                 }
             }
             if (oldest != null) {
-                trimFirst(oldest);
+                trimFirst(oldest, 1);
             }
         }
 
-        void trimFirst(Shard shard) {
-            shard.trimmedThrough = shard.records.removeFirst().getSequenceNumber();
-            retained--;
+        void trimFirst(Shard shard, int count) {
+            if (count == 0) {
+                return;
+            }
+            shard.trimmedThrough = shard.records.get(count - 1).getSequenceNumber();
+            shard.records.removeFirst(count);
+            retained -= count;
         }
     }
 
@@ -932,7 +931,9 @@ public class DynamoDbStreamService {
         final int slot;
         final String startingSequenceNumber;
         final Instant openedAt;
-        final RingBuffer<DynamoDbStreamRecord> records = new RingBuffer<>();
+        /** Takes new records. Null once the stream is disabled, when {@link #records} is packed. */
+        private RingBuffer<DynamoDbStreamRecord> tail = new RingBuffer<>();
+        OrderedRecords<DynamoDbStreamRecord> records = tail;
         /** The sequence number of the newest record ever added, or null. */
         String lastSequence;
         long lastCreatedAtMillis;
@@ -954,6 +955,18 @@ public class DynamoDbStreamService {
 
         boolean open() {
             return closedAt == null;
+        }
+
+        void add(DynamoDbStreamRecord record) {
+            tail.addLast(record);
+        }
+
+        /** Compresses the records of a shard nothing is written to any more. */
+        void pack(ObjectMapper mapper) {
+            if (tail != null) {
+                records = new PackedStreamRecords(tail, mapper);
+                tail = null;
+            }
         }
 
         void close(Instant now) {
