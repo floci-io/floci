@@ -780,8 +780,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aScheduleNeedsTheSchedulerActionOnItsArnAndPassRoleOnItsTargetsRole() {
-        String role = role("scheduler");
-        String other = role("scheduler-other");
+        String role = roleTrusting(SCHEDULER, "scheduler");
+        String other = roleTrusting(SCHEDULER, "scheduler-other");
         User user = user("passrole-scheduler");
         String name = "passrole-schedule-" + suffix();
         String path = "/schedules/" + name;
@@ -2319,6 +2319,13 @@ class IamPassRoleEnforcementIntegrationTest {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, path, name + "-" + suffix(),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
+    }
+
+    private String roleTrusting(String service, String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
     }
 
     private String instanceProfile(String roleName) {

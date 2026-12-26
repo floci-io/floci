@@ -1,9 +1,13 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
+import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
+import io.floci.aws.services.scheduler.model.ScheduleRequest;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
@@ -43,6 +47,7 @@ import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.trust;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -233,17 +238,73 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
         try {
             String dlqName = uniqueName("sched-uni-dlq");
             String dlqUrl = harness.createQueue(dlqName);
-            Role role = role(trust("events.amazonaws.com", null), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
+            Role role = role(trust(SCHEDULER, null), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
 
-            harness.fireOnce(UNIVERSAL_PREFIX + "sns:tagResource", role.arn(),
+            harness.fireOnce(ACCOUNT, UNIVERSAL_PREFIX + "sns:tagResource", role.arn(),
                     "{\"ResourceArn\":\"" + topic.getTopicArn() + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}",
-                    dlqName);
+                    dlqName, () -> iam.updateAssumeRolePolicy(r -> r.roleName(role.name())
+                            .policyDocument(trust("events.amazonaws.com", null))));
 
             assertEquals(0, sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).size());
             assertEquals(Map.of(), snsService.listTagsForResource(topic.getTopicArn(), REGION));
         } finally {
             snsService.deleteTopic(topic.getTopicArn(), REGION);
         }
+    }
+
+    @Test
+    void roleSchedulerCannotAssume_isRefusedOnCreateAndUpdate() {
+        String allowAll = "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}";
+        Role trusting = role(trust(SCHEDULER, null), allowAll);
+        Role notTrusting = role(trust("events.amazonaws.com", null), allowAll);
+        Role ofAnotherGroup = role(trust(SCHEDULER, sourceArn("schedule-group/other")), allowAll);
+        Role ofAnotherAccount = role(trust(SCHEDULER, "{\"StringEquals\":{\"aws:SourceAccount\":\"111122223333\"}}"),
+                allowAll);
+        String missing = "arn:aws:iam::" + ACCOUNT + ":role/" + uniqueName("sched-uni-missing");
+        String name = uniqueName("sched-uni-role");
+        Role ofTheSchedule = role(trust(SCHEDULER, sourceArn("schedule/default/" + name)), allowAll);
+
+        for (String roleArn : List.of(notTrusting.arn(), ofAnotherGroup.arn(), ofAnotherAccount.arn(),
+                ofTheSchedule.arn(), missing)) {
+            assertCannotAssume(assertThrows(AwsException.class,
+                    () -> schedulerService.createSchedule(scheduleNaming(name, roleArn), REGION)));
+        }
+        schedulerService.createSchedule(scheduleNaming(name, trusting.arn()), REGION);
+        harness.trackSchedule(name);
+        for (String roleArn : List.of(notTrusting.arn(), missing)) {
+            assertCannotAssume(assertThrows(AwsException.class,
+                    () -> schedulerService.createSchedule(scheduleNaming(name, roleArn), REGION)));
+            assertCannotAssume(assertThrows(AwsException.class,
+                    () -> schedulerService.updateSchedule(scheduleNaming(name, roleArn), REGION)));
+        }
+        assertEquals(trusting.arn(), schedulerService.getSchedule(name, null, REGION).getTarget().getRoleArn());
+
+        Role ofTheGroup = role(trust(SCHEDULER, "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT
+                + "\",\"aws:SourceArn\":\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":schedule-group/default\"}}"),
+                allowAll);
+        schedulerService.updateSchedule(scheduleNaming(name, ofTheGroup.arn()), REGION);
+        assertEquals(ofTheGroup.arn(), schedulerService.getSchedule(name, null, REGION).getTarget().getRoleArn());
+    }
+
+    private static String sourceArn(String resource) {
+        return "{\"StringEquals\":{\"aws:SourceArn\":\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":" + resource
+                + "\"}}";
+    }
+
+    private static void assertCannotAssume(AwsException refusal) {
+        assertEquals("ValidationException", refusal.getErrorCode());
+        assertEquals(400, refusal.getHttpStatus());
+        assertEquals("The execution role you provide must allow AWS EventBridge Scheduler to assume the role.",
+                refusal.getMessage());
+    }
+
+    private static ScheduleRequest scheduleNaming(String name, String roleArn) {
+        ScheduleRequest request = new ScheduleRequest();
+        request.setName(name);
+        request.setScheduleExpression("rate(1 hour)");
+        request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", null));
+        request.setTarget(new Target("arn:aws:sqs:us-east-1:" + ACCOUNT + ":sched-uni-none", roleArn, null, null));
+        return request;
     }
 
     private Call call(String action) {

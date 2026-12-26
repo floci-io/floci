@@ -183,6 +183,12 @@ final class SchedulerTestHarness {
 
     /** As the four-argument form, for a schedule and a dead-letter queue in {@code account}. */
     String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName) {
+        return fireOnce(account, targetArn, roleArn, input, dlqName, () -> { });
+    }
+
+    /** As the five-argument form, running {@code beforeFiring} once the schedule is created. */
+    String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName,
+                    Runnable beforeFiring) {
         String scheduleName = uniqueName("once");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         Target target = new Target();
@@ -196,6 +202,7 @@ final class SchedulerTestHarness {
         request.setTarget(target);
         RequestScopes.runAs(account, REGION, () -> schedulerService.createSchedule(request, REGION));
         scheduleNames.add(scheduleName);
+        beforeFiring.run();
         return fire(scheduleName, fireAt, dlqName, account);
     }
 

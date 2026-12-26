@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -75,6 +76,10 @@ class StepFunctionsControlTaskIamIntegrationTest {
     private static final String CHILD_DEFINITION = "{\"StartAt\":\"Done\",\"States\":{\"Done\":{\"Type\":\"Pass\",\"End\":true}}}";
     private static final Check NOTHING_TO_READ = () -> { };
     private static final String SCHEDULE_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/scheduler";
+    private static final String SCHEDULER_TRUST = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+             "Principal":{"Service":"scheduler.amazonaws.com"}}]}
+            """;
     private static final AtomicInteger HTTP_CALLS = new AtomicInteger();
     private static HttpServer httpServer;
 
@@ -107,6 +112,12 @@ class StepFunctionsControlTaskIamIntegrationTest {
     @BeforeEach
     void resetEndpoint() {
         HTTP_CALLS.set(0);
+    }
+
+    @BeforeEach
+    void createTheRoleSchedulesName() {
+        EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "scheduler", SCHEDULER_TRUST,
+                READ_ONLY);
     }
 
     static Stream<String> everyApi() {
