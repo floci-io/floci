@@ -195,6 +195,22 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void putItemSendsStreamAndKinesisTheItemAsItIsStored() throws Exception {
+        String region = "eu-west-1";
+        DynamoDbStreamService stream = mock(DynamoDbStreamService.class);
+        KinesisStreamingForwarder kinesis = mock(KinesisStreamingForwarder.class);
+        service = new DynamoDbService(new InMemoryStorage<>(), null,
+                new RegionResolver(region, "000000000000"), stream, kinesis);
+        createUsersTable(region);
+
+        service.putItem("Users", mapper.readTree("{\"userId\":{\"S\":\"u\"},\"n\":{\"N\":\"01.50\"}}"), region);
+
+        JsonNode stored = mapper.readTree("{\"userId\":{\"S\":\"u\"},\"n\":{\"N\":\"1.5\"}}");
+        verify(stream).captureEvent(eq("INSERT"), isNull(), eq(stored), any(), eq(region));
+        verify(kinesis).forward(eq("INSERT"), isNull(), eq(stored), any(), eq(region), eq("000000000000"));
+    }
+
+    @Test
     void updateItemThatCreatesTheItemEmitsInsertToStreamAndKinesis() throws Exception {
         String region = "eu-west-1";
         DynamoDbStreamService stream = mock(DynamoDbStreamService.class);

@@ -1805,10 +1805,10 @@ public class DynamoDbService implements AccountPurgeable {
             String ownerAccountId = regionResolver.getAccountId();
             Runnable streamEvent = () -> {
                 if (streamService != null) {
-                    streamService.captureEvent(eventName, existing, item, table, region);
+                    streamService.captureEvent(eventName, existing, normalizedItem, table, region);
                 }
                 if (kinesisForwarder != null) {
-                    kinesisForwarder.forward(eventName, existing, item, table, region, ownerAccountId);
+                    kinesisForwarder.forward(eventName, existing, normalizedItem, table, region, ownerAccountId);
                 }
             };
             if (deferredStreamEvents != null) {
