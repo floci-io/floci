@@ -94,7 +94,6 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
-import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -502,8 +501,8 @@ public class DynamoDbService implements AccountPurgeable {
         persistedTables.forEach((scopedKey, table) -> {
             DynamoDbTableItems items = itemsByTable.get(scopedKey);
             pointInTimeRecovery.rekey(scopedKey, items == null ? List.of() : items.values(),
-                    item -> buildItemKeyFromNode(item, table.getPartitionKeyName(), table.getSortKeyName()),
-                    item -> olderItemKey(item, table.getPartitionKeyName(), table.getSortKeyName()));
+                    item -> DynamoDbItemKey.of(table, item),
+                    item -> DynamoDbItemKey.older(item, table.getPartitionKeyName(), table.getSortKeyName()));
         });
     }
 
@@ -551,8 +550,7 @@ public class DynamoDbService implements AccountPurgeable {
         }
         DynamoDbTableItems rekeyedItems = new DynamoDbTableItems();
         for (JsonNode item : persistedItems.values()) {
-            rekeyedItems.put(buildItemKeyFromNode(
-                    item, table.getPartitionKeyName(), table.getSortKeyName()), item);
+            rekeyedItems.put(DynamoDbItemKey.of(table, item), item);
         }
         return rekeyedItems;
     }
@@ -2268,7 +2266,7 @@ public class DynamoDbService implements AccountPurgeable {
                             : index.after(exclusiveStartKey, forward),
                     index.position(partitionKey, !forward), forward), matches, sizeOf, maxRows, maxBytes));
         } else {
-            String partition = partitionKeyPrefix(partitionKey, accessPath.partitionKeyName());
+            String partition = DynamoDbItemKey.partition(partitionKey, accessPath.partitionKeyName());
             String sortKey = accessPath.sortKeyName();
             page = DynamoDbPage.read(items.range(
                     exclusiveStartKey == null ? tablePosition(partition, sortKey, start.key(), start.before())
@@ -2406,8 +2404,8 @@ public class DynamoDbService implements AccountPurgeable {
         Iterator<DynamoDbScanRows.Row> rows = accessPath.isGlobalSecondaryIndex()
                 ? indexRows(items, table, accessPath, segmentStart, segmentEnd, exclusiveStartKey, maxRows)
                 : DynamoDbScanRows.of(items, accessPath, order, segmentStart, segmentEnd,
-                        exclusiveStartKey, exclusiveStartKey == null ? null : buildItemKeyFromNode(
-                                exclusiveStartKey, table.getPartitionKeyName(), table.getSortKeyName()));
+                        exclusiveStartKey, exclusiveStartKey == null ? null
+                                : DynamoDbItemKey.of(table, exclusiveStartKey));
         Map<Integer, Long> bytesByPartition = new HashMap<>();
 
         // Parsed when the first item is evaluated, so a scan that evaluates no item doesn't read it.
@@ -2536,10 +2534,6 @@ public class DynamoDbService implements AccountPurgeable {
         return accessPath.isIndex() ? readSize : DynamoDbItemSize.billedItemSize(table, item, readSize);
     }
 
-    public boolean matchesKeyConditionPublic(JsonNode attrValue, JsonNode condition) {
-        return matchesKeyCondition(attrValue, condition);
-    }
-
     public boolean matchesScanFilterPublic(JsonNode item, JsonNode scanFilter, String conditionalOperator) {
         boolean useOr = "OR".equals(conditionalOperator);
         Iterator<Map.Entry<String, JsonNode>> fields = scanFilter.properties().iterator();
@@ -2548,7 +2542,7 @@ public class DynamoDbService implements AccountPurgeable {
             String attrName = entry.getKey();
             JsonNode condition = entry.getValue();
             JsonNode attrValue = item.get(attrName);
-            boolean matched = matchesKeyCondition(attrValue, condition);
+            boolean matched = DynamoDbLegacyCondition.matches(attrValue, condition);
             if (matched == useOr) {
                 return useOr;
             }
@@ -5225,34 +5219,7 @@ public class DynamoDbService implements AccountPurgeable {
             DynamoDbAttributeValueValidator.requireBase64(skAttr);
             validateKeySize(skAttr, false);
         }
-        return itemKey(item, pkName, skName);
-    }
-
-    private String partitionKeyPrefix(JsonNode item, String pkName) {
-        return DynamoDbKeyHash.hex(item, List.of(pkName)) + encodeKeySegment(extractScalarValue(item.get(pkName)));
-    }
-
-    private String itemKey(JsonNode item, String pkName, String skName) {
-        String key = partitionKeyPrefix(item, pkName);
-        JsonNode skAttr = skName == null ? null : item.get(skName);
-        if (skAttr == null) {
-            return key;
-        }
-        String sortable = new DynamoDbSortableKey(key).add(skAttr).text();
-        // Earlier versions stored B keys that are not base64. Their bytes can equal those of another key.
-        return skAttr.has("B") ? sortable + "#" + extractScalarValue(skAttr) : sortable;
-    }
-
-    // '#' separates composite key segments in the in-memory map. Escape it and the escape
-    // character inside each segment so legal string key values cannot produce the same map key.
-    static String encodeKeySegment(String value) {
-        if (value == null) {
-            return "";
-        }
-        if (value.indexOf('#') < 0 && value.indexOf('\\') < 0) {
-            return value;
-        }
-        return value.replace("\\", "\\\\").replace("#", "\\#");
+        return DynamoDbItemKey.of(item, pkName, skName);
     }
 
     private void validateKeySize(JsonNode attr, boolean partitionKey) {
@@ -5489,15 +5456,6 @@ public class DynamoDbService implements AccountPurgeable {
         return DynamoDbKeyValueErrors.emptyIndexKeyValue(type, indexName, attrName);
     }
 
-    private String olderItemKey(JsonNode item, String pkName, String skName) {
-        String key = encodeKeySegment(extractScalarValue(item.get(pkName)));
-        return skName == null ? key : key + "#" + encodeKeySegment(extractScalarValue(item.get(skName)));
-    }
-
-    private String buildItemKeyFromNode(JsonNode item, String pkName, String skName) {
-        return item.get(pkName) == null ? "" : itemKey(item, pkName, skName);
-    }
-
     // Emits a LastEvaluatedKey carrying every key attribute of the access path, partition keys first,
     // and the table key of an index read so the cursor uniquely identifies a row. See floci-io/floci#1675.
     JsonNode buildKeyNode(TableDefinition table, JsonNode item, DynamoDbAccessPath accessPath) {
@@ -5517,84 +5475,6 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         return keyNode;
-    }
-
-    private String extractScalarValue(JsonNode attrValue) {
-        if (attrValue == null) return null;
-        if (attrValue.has("S")) return JsonNodes.asText(attrValue.get("S"));
-        if (attrValue.has("N")) return DynamoDbNumberUtils.normalizedOrRaw(JsonNodes.asText(attrValue.get("N")));
-        if (attrValue.has("B")) return JsonNodes.asText(attrValue.get("B"));
-        if (attrValue.has("BOOL")) return JsonNodes.asText(attrValue.get("BOOL"));
-        return JsonNodes.asText(attrValue);
-    }
-
-    private static JsonNode comparisonAttribute(JsonNode condition) {
-        if (condition == null) return null;
-        JsonNode attrValueList = condition.get("AttributeValueList");
-        if (attrValueList != null && attrValueList.isArray() && !attrValueList.isEmpty()) {
-            return attrValueList.get(0);
-        }
-        return null;
-    }
-
-    private boolean matchesKeyCondition(JsonNode attrValue, JsonNode condition) {
-        if (condition == null) return true;
-        String op = condition.has("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
-        JsonNode avl = condition.get("AttributeValueList");
-        JsonNode compareAttr = avl != null && avl.isArray() && !avl.isEmpty() ? avl.get(0) : null;
-
-        return switch (op) {
-            case "EQ" -> {
-                if (attrValue == null || compareAttr == null) {
-                    yield false;
-                }
-                // Deep equality, so set/list/map values compare by content rather than
-                // collapsing to an empty scalar and matching everything.
-                yield attributeValuesEqual(attrValue, compareAttr);
-            }
-            case "NE" -> {
-                if (attrValue == null || compareAttr == null) {
-                    yield true;
-                }
-                yield !attributeValuesEqual(attrValue, compareAttr);
-            }
-            case "NULL" -> attrValue == null;
-            case "NOT_NULL" -> attrValue != null;
-            case "BEGINS_WITH" -> {
-                if (attrValue == null || compareAttr == null) {
-                    yield false;
-                }
-                if (attrValue.has("B") && compareAttr.has("B")) {
-                    yield ExpressionEvaluator.startsWith(
-                            DynamoDbKeyHash.bytesOf(attrValue), DynamoDbKeyHash.bytesOf(compareAttr));
-                }
-                yield attrValue.has("S") && compareAttr.has("S")
-                        && JsonNodes.asText(attrValue.get("S")).startsWith(JsonNodes.asText(compareAttr.get("S")));
-            }
-            case "CONTAINS" -> attrValue != null && compareAttr != null
-                    && ExpressionEvaluator.contains(attrValue, compareAttr);
-            case "NOT_CONTAINS" -> attrValue != null && compareAttr != null
-                    && !ExpressionEvaluator.contains(attrValue, compareAttr);
-            case "IN" -> {
-                if (attrValue == null || avl == null) {
-                    yield false;
-                }
-                yield avl.valueStream().anyMatch(value -> attributeValuesEqual(attrValue, value));
-            }
-            case "GT" -> comparesAs(attrValue, compareAttr, order -> 0 < order);
-            case "GE" -> comparesAs(attrValue, compareAttr, order -> 0 <= order);
-            case "LT" -> comparesAs(attrValue, compareAttr, order -> order < 0);
-            case "LE" -> comparesAs(attrValue, compareAttr, order -> order <= 0);
-            case "BETWEEN" -> avl != null && 2 <= avl.size()
-                    && comparesAs(attrValue, avl.get(0), order -> 0 <= order)
-                    && comparesAs(attrValue, avl.get(1), order -> order <= 0);
-            default -> true;
-        };
-    }
-
-    private static boolean comparesAs(JsonNode attrValue, JsonNode operand, IntPredicate order) {
-        return attrValue != null && operand != null && ExpressionEvaluator.areOrdered(attrValue, operand)
-                && order.test(ExpressionEvaluator.compareAttributeValues(attrValue, operand));
     }
 
     private static int compareKeyAttributes(JsonNode a, JsonNode b, List<String> keyNames) {
@@ -5696,7 +5576,7 @@ public class DynamoDbService implements AccountPurgeable {
             partitionKey.set(name, keyConditionExpression != null
                     ? DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                             keyConditionExpression, exprAttrNames, exprAttrValues, name)
-                    : comparisonAttribute(keyConditions.get(name)));
+                    : DynamoDbLegacyCondition.operand(keyConditions.get(name)));
         }
         return partitionKey;
     }
@@ -5708,7 +5588,7 @@ public class DynamoDbService implements AccountPurgeable {
             return item -> ExpressionEvaluator.evaluate(condition, item, exprAttrNames, exprAttrValues);
         }
         return item -> keyConditions.properties().stream().allMatch(condition ->
-                matchesKeyCondition(item.get(condition.getKey()), condition.getValue()));
+                DynamoDbLegacyCondition.matches(item.get(condition.getKey()), condition.getValue()));
     }
 
     /** The position before or after the items of a partition that have the sort key the key holds, or all of them. */
@@ -5732,18 +5612,7 @@ public class DynamoDbService implements AccountPurgeable {
             return keyConditionExpression == null ? null : DynamoDbAccessPathValidator.keyConditionInclusiveEnd(
                     keyConditionExpression, exprAttrNames, exprAttrValues, sortKey, forward);
         }
-        JsonNode condition = keyConditions.get(sortKey);
-        JsonNode values = condition == null ? null : condition.get("AttributeValueList");
-        if (values == null || values.isEmpty()) {
-            return null;
-        }
-        return switch (JsonNodes.asText(condition.path("ComparisonOperator"), "EQ")) {
-            case "EQ" -> values.get(0);
-            case "LE" -> forward ? values.get(0) : null;
-            case "GE" -> forward ? null : values.get(0);
-            case "BETWEEN" -> values.get(forward ? 1 : 0);
-            default -> null;
-        };
+        return DynamoDbLegacyCondition.inclusiveEnd(keyConditions.get(sortKey), forward);
     }
 
     /** The start of a Query lies before or after the rows with the key attributes this holds. */
@@ -5760,7 +5629,7 @@ public class DynamoDbService implements AccountPurgeable {
             DynamoDbAccessPathValidator.KeyBound bound = keyConditionExpression != null
                     ? DynamoDbAccessPathValidator.keyConditionStart(
                             keyConditionExpression, exprAttrNames, exprAttrValues, name, forward)
-                    : legacyKeyConditionStart(keyConditions.get(name), forward);
+                    : DynamoDbLegacyCondition.start(keyConditions.get(name), forward);
             if (bound == null) {
                 break;
             }
@@ -5768,15 +5637,6 @@ public class DynamoDbService implements AccountPurgeable {
             inclusive = bound.inclusive();
         }
         return new KeyRangeStart(key, inclusive == forward);
-    }
-
-    private static DynamoDbAccessPathValidator.KeyBound legacyKeyConditionStart(JsonNode condition, boolean forward) {
-        if (condition == null) {
-            return null;
-        }
-        JsonNode values = condition.path("AttributeValueList");
-        return DynamoDbAccessPathValidator.keyConditionStart(
-                JsonNodes.asText(condition.path("ComparisonOperator")), values.get(0), values.get(1), forward);
     }
 
     static AwsException resourceNotFoundException(String tableName) {

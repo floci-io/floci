@@ -1363,7 +1363,7 @@ public class NativeDynamoDbJsonHandler {
             } else {
                 // Exists:true always carries a Value, so it evaluates as an attribute
                 // comparison exactly like a bare Value: must exist AND match.
-                condResult = dynamoDbService.matchesKeyConditionPublic(attrValue, normalizeLegacyCondition(condition));
+                condResult = DynamoDbLegacyCondition.matches(attrValue, normalizeLegacyCondition(condition));
             }
             if (useOr) overall = overall || condResult;
             else overall = overall && condResult;
@@ -1458,7 +1458,7 @@ public class NativeDynamoDbJsonHandler {
 
     /**
      * Converts a legacy Expected condition from the {"Value": {...}} form to the
-     * {"AttributeValueList": [{...}]} form expected by matchesKeyCondition.
+     * {"AttributeValueList": [{...}]} form expected by {@link DynamoDbLegacyCondition}.
      * Operators that already use AttributeValueList (IN, BETWEEN) pass through unchanged.
      */
     private JsonNode normalizeLegacyCondition(JsonNode condition) {
