@@ -22,6 +22,7 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +38,7 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.awaitility.Awaitility.await;
@@ -138,6 +140,33 @@ class AthenaServiceTest {
                 .getState() == QueryExecutionState.SUCCEEDED);
         verify(glueService, never()).getTables(anyString());
         verifyNoInteractions(duckClient);
+    }
+
+    /** A query with named columns, one the engine describes first, a write and a {@code CREATE TABLE AS}. */
+    @Test
+    void aQueryWhoseCastsAreTranslatedOnTheTextLogsWhyOnce() {
+        when(glueService.getTable("default", "copied"))
+                .thenThrow(new AwsException("EntityNotFoundException", "none", 400));
+        for (String statement : List.of("SELECT CAST(a AS VARCHAR)%s FROM t", "SELECT *, CAST(a AS VARCHAR)%s FROM t",
+                "INSERT INTO u SELECT CAST(a AS VARCHAR)%s FROM t",
+                "CREATE TABLE copied AS SELECT CAST(a AS VARCHAR)%s AS a FROM t")) {
+            assertEquals(List.of(), castFallbacks(statement.formatted("")), statement);
+            assertEquals(List.of("Trino's grammar does not read the statement"),
+                    castFallbacks(statement.formatted("::VARCHAR")), statement);
+        }
+    }
+
+    /** The reasons logged for the query's id while it ran. */
+    private List<String> castFallbacks(String sql) {
+        AtomicReference<String> id = new AtomicReference<>();
+        List<String> logged = LogCapture.capture(TrinoSqlCompatibility.class, () -> {
+            id.set(service.startQueryExecution(sql, "primary", null, new ResultConfiguration("s3://results/")));
+            await().atMost(Duration.ofSeconds(5))
+                    .until(() -> readQueryState(id.get()) != QueryExecutionState.RUNNING);
+        }).stream().map(LogCapture::formatted).toList();
+        String prefix = "Query " + id.get() + ": translating its cast types on the text: ";
+        return logged.stream().filter(line -> line.startsWith(prefix))
+                .map(line -> line.substring(prefix.length())).toList();
     }
 
     @Test

@@ -54,6 +54,8 @@ class AthenaColumnNamesSidecarIntegrationTest {
                 "SELECT *, upper(name) FROM " + table + " ORDER BY id LIMIT 1");
         assertResult(List.of("_col0"), List.of("2"), "SELECT * FROM (SELECT count(*) FROM " + table + ")");
         assertResult(List.of("_col0"), List.of("2026-01-02"), "SELECT CAST('2026-01-02' AS date)");
+        assertResult(List.of("id", "name", "_col2"), List.of("1", "a", "[1]"),
+                "SELECT *, CAST(CAST(ARRAY[id] AS ARRAY<BIGINT>) AS VARCHAR) FROM " + table + " ORDER BY id LIMIT 1");
         assertResult(List.of("_col0"), List.of("1"), "SELECT 1 UNION ALL SELECT 2 ORDER BY 1 LIMIT 1");
         assertResult(List.of("_col0"), List.of("1"), "SELECT row_number() OVER w WINDOW w AS ()");
     }

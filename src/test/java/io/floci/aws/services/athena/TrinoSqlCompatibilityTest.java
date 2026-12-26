@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.athena.TrinoSqlCompatibility.CastPath;
 import org.junit.jupiter.api.Test;
 
 import java.time.ZoneId;
@@ -10,6 +11,8 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,6 +109,36 @@ class TrinoSqlCompatibilityTest {
         assertEquals("SELECT CAST(json_parse(col) AS JSON[]) FROM t",
                 TrinoSqlCompatibility.translate("SELECT CAST(json_parse(col) AS ARRAY<JSON>) FROM t"));
         assertEquals("SELECT cast(x as BIGINT[])", TrinoSqlCompatibility.translate("SELECT cast(x as ARRAY(BIGINT))"));
+    }
+
+    @Test
+    void theCastPathTellsWhetherAndWhyTheTypesWereWrittenOnTheText() {
+        String cast = "CAST(x AS ARRAY<JSON>)";
+        String deep = "(".repeat(TrinoStatementParser.MAX_NESTING) + cast + ")".repeat(TrinoStatementParser.MAX_NESTING);
+
+        assertTranslation("SELECT x::VARCHAR FROM broadcast", CastPath.NO_CAST, "SELECT x::VARCHAR FROM broadcast");
+        assertTranslation("SELECT CAST(x AS JSON[])", CastPath.TREE, "SELECT " + cast);
+        assertTranslation("SELECT CAST(x AS JSON[]), y::VARCHAR", CastPath.UNREADABLE, "SELECT " + cast + ", y::VARCHAR");
+        assertTranslation("SELECT " + deep.replace("ARRAY<JSON>", "JSON[]"), CastPath.TOO_DEEP, "SELECT " + deep);
+        assertNull(CastPath.NO_CAST.fallbackReason());
+        assertNull(CastPath.TREE.fallbackReason());
+        assertNotNull(CastPath.UNREADABLE.fallbackReason());
+        assertNotNull(CastPath.TOO_DEEP.fallbackReason());
+    }
+
+    private static void assertTranslation(String duckDb, CastPath path, String trino) {
+        assertEquals(new TrinoSqlCompatibility.Translation(duckDb, path), TrinoSqlCompatibility.translation(trino));
+    }
+
+    /** The syntax Trino's grammar does not read is what sends each to the text. */
+    @Test
+    void theTypesOfAStatementTrinoDoesNotReadAreWrittenOnTheText() {
+        assertTranslation("SELECT TRY_CAST(CAST(x AS MAP(VARCHAR, BIGINT[])) AS STRUCT(a VARCHAR[], field1 DOUBLE PRECISION)), "
+                        + "CAST(t AS timestamp with time zone), 'CAST(x AS ARRAY<JSON>)', y::VARCHAR", CastPath.UNREADABLE,
+                "SELECT TRY_CAST(CAST(x AS MAP<VARCHAR, ARRAY(BIGINT)>) AS ROW(a /* note */ ARRAY<VARCHAR>, DOUBLE PRECISION)), "
+                        + "CAST(t AS timestamp(3) with time zone), 'CAST(x AS ARRAY<JSON>)', y::VARCHAR");
+        assertTranslation("SELECT json_extract(CAST(x AS JSON[]), '/a'), y::VARCHAR", CastPath.UNREADABLE,
+                "SELECT json_extract(CAST(x AS ARRAY<JSON>), '$.a'), y::VARCHAR");
     }
 
     @Test
@@ -403,7 +436,7 @@ class TrinoSqlCompatibilityTest {
                 translateBesideAZonedValue("SELECT DATE (CAST(a AS ARRAY<TIMESTAMP>)[1])"));
         for (String sql : List.of(
                 "SELECT DATE '2026-12-02', CAST(d AS VARCHAR[]), to_date(s), t.date FROM t",
-                "SELECT CAST(a AS DATE[]), 'CAST(x AS DATE)', \"date(x)\"",
+                "SELECT 'CAST(x AS DATE)', \"date(x)\"",
                 "INSERT INTO date (d, n) SELECT d, n FROM date",
                 "INSERT INTO main.date (d, n) SELECT 1, 2",
                 "CREATE TABLE IF NOT EXISTS date (d, n) AS SELECT 1, 2",
