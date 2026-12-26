@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.ses.SesV2Requests.getConfigurationSet;
 import static io.floci.aws.services.ses.SesV2Requests.post;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static org.hamcrest.Matchers.anEmptyMap;
@@ -148,7 +149,7 @@ class SesContactListOptionsV2IntegrationTest {
         updateSet("\"MessageSecurityOptions\":{\"SigningScheme\":{\"DefaultScheme\":{}}},"
                 + "\"ContactListOptions\":" + options)
                 .statusCode(status).body("message", equalTo(message));
-        getSet().body("ContactListOptions.ListManagementOptions.TopicName", equalTo("news"))
+        getConfigurationSet(SET).body("ContactListOptions.ListManagementOptions.TopicName", equalTo("news"))
                 .body("$", not(hasKey("MessageSecurityOptions")));
     }
 
@@ -164,19 +165,20 @@ class SesContactListOptionsV2IntegrationTest {
     @Test
     void contactListOptions_areReplacedOnlyWhenGiven() {
         post(SETS, "{\"ConfigurationSetName\":\"" + SET + "\"}").statusCode(200);
-        getSet().body("$", not(hasKey("ContactListOptions")));
+        getConfigurationSet(SET).body("$", not(hasKey("ContactListOptions")));
 
         updateSet("\"ContactListOptions\":" + USES_NEWS).statusCode(200);
         updateSet("\"ContactListOptions\":null").statusCode(200);
-        getSet().body("ContactListOptions.ListManagementOptions.ContactListName", equalTo("options-list"))
+        getConfigurationSet(SET)
+                .body("ContactListOptions.ListManagementOptions.ContactListName", equalTo("options-list"))
                 .body("ContactListOptions.ListManagementOptions.TopicName", equalTo("news"))
                 .body("ContactListOptions", not(hasKey("NoContactListOptions")));
 
         updateSet("\"ContactListOptions\":" + list("\"options-list\"")).statusCode(200);
-        getSet().body("ContactListOptions.ListManagementOptions", not(hasKey("TopicName")));
+        getConfigurationSet(SET).body("ContactListOptions.ListManagementOptions", not(hasKey("TopicName")));
 
         updateSet("\"ContactListOptions\":{\"NoContactListOptions\":{}}").statusCode(200);
-        getSet().body("ContactListOptions.NoContactListOptions", anEmptyMap())
+        getConfigurationSet(SET).body("ContactListOptions.NoContactListOptions", anEmptyMap())
                 .body("ContactListOptions", not(hasKey("ListManagementOptions")));
     }
 
@@ -229,9 +231,5 @@ class SesContactListOptionsV2IntegrationTest {
 
     private static ValidatableResponse updateSet(String members) {
         return post(UPDATE, "{\"ConfigurationSetName\":\"" + SET + "\"," + members + "}");
-    }
-
-    private static ValidatableResponse getSet() {
-        return v2().when().get(SETS + "/" + SET).then().statusCode(200);
     }
 }

@@ -40,4 +40,8 @@ final class SesV2Requests {
     static ValidatableResponse post(String authorization, String path, String body) {
         return v2(authorization).body(body).when().post(path).then();
     }
+
+    static ValidatableResponse getConfigurationSet(String name) {
+        return v2().when().get("/v2/email/configuration-sets/" + name).then().statusCode(200);
+    }
 }
