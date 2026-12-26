@@ -57,7 +57,6 @@ AWS::Cognito::UserPoolResourceServer	update not yet on the engine's changes (#66
 AWS::Cognito::UserPoolUser	update not yet on the engine's changes (#6606)
 AWS::Config::ConfigRule	update not yet on the engine's changes (#6606)
 AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
-AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
 AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
 AWS::EC2::KeyPair	update not yet on the engine's changes (#6606)
 AWS::EC2::LaunchTemplate	update not yet on the engine's changes (#6606)

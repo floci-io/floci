@@ -176,6 +176,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (replaces && ctx.reusesPriorEntity(tableName)) {
             throw CfnExceptions.customNamedReplacement(tableName);
         }
+        if (GLOBAL_TABLE.equals(r.getResourceType())) {
+            validateGlobalTableTemplate(props, ctx);
+        }
         JsonNode ttlSpec = props != null ? engine.resolveNode(props.get("TimeToLiveSpecification")) : null;
         boolean ttlDeclared = ttlSpec != null && !ttlSpec.isNull();
         if (ttlDeclared) {
@@ -1124,6 +1127,85 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * The rules the CloudFormation reference sets for a global table template, weighed before DynamoDB
+     * is reached so a template that breaks one deploys nothing: {@code Replicas} names the Region the stack
+     * deploys to, a table of more than one replica declares {@code StreamSpecification}, the streams
+     * settings change only while the table has one replica, and one update moves a single replica. The
+     * reference gives the stream rules and the replica limit for a table of eventual consistency, so a
+     * template that asks for {@code STRONG} is weighed for its Regions alone; the provisioner reads no
+     * other part of that setting.
+     */
+    private void validateGlobalTableTemplate(JsonNode props, ProvisionContext ctx) {
+        String region = ctx.region();
+        List<String> declared = declaredReplicaRegions(props, ctx.engine());
+        if (!declared.contains(region)) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " Replicas must include the stack Region "
+                    + region, 400);
+        }
+        if ("STRONG".equals(ctx.resolveOptional(props, "MultiRegionConsistency"))) {
+            return;
+        }
+        JsonNode stream = props != null ? ctx.engine().resolveNode(props.get("StreamSpecification")) : null;
+        if (declared.size() > 1 && (stream == null || stream.isNull())) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " requires StreamSpecification for a table"
+                    + " of more than one replica", 400);
+        }
+        if (!ctx.isUpdate() || ctx.priorProperties() == null) {
+            return;
+        }
+        List<String> prior = declaredReplicaRegions(ctx.priorProperties(), ctx.priorEngine());
+        // A previous template that declared no replicas leaves nothing this update moved, so the
+        // limit is weighed only against a list it did declare.
+        if (ctx.previouslyDeclared("Replicas")
+                && countMissing(prior, declared) + countMissing(declared, prior) > 1) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " can add or remove one replica in each"
+                    + " update", 400);
+        }
+        // The table the update arrives at keeps the replicas of either template, so dropping to a
+        // single replica does not free the stream setting to change in the same operation.
+        boolean streamsEdited = streamsEdited(ctx.changes(GLOBAL_TABLE, props));
+        if (streamsEdited && (declared.size() > 1 || prior.size() > 1)) {
+            throw new AwsException("ValidationError", GLOBAL_TABLE + " can change StreamSpecification only while"
+                    + " it has one replica", 400);
+        }
+    }
+
+    /**
+     * The Regions a template's {@code Replicas} declares, resolved, with blanks and repeats dropped.
+     * The Region the stack deploys to belongs in the list, as the reference requires, and the table
+     * serves it itself, so {@link #reconcileGlobalTableReplicas} filters it back out.
+     */
+    private List<String> declaredReplicaRegions(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<String> regions = new ArrayList<>();
+        JsonNode replicas = props != null ? engine.resolveNode(props.get("Replicas")) : null;
+        if (replicas != null && replicas.isArray()) {
+            for (JsonNode replica : replicas) {
+                String replicaRegion = engine.resolve(replica.path("Region"));
+                if (replicaRegion != null && !replicaRegion.isBlank() && !regions.contains(replicaRegion)) {
+                    regions.add(replicaRegion);
+                }
+            }
+        }
+        return regions;
+    }
+
+    /** How many of {@code regions} {@code known} does not list. */
+    private static int countMissing(List<String> known, List<String> regions) {
+        int missing = 0;
+        for (String region : regions) {
+            if (!known.contains(region)) {
+                missing++;
+            }
+        }
+        return missing;
+    }
+
+    private static boolean streamsEdited(PropertyChanges changes) {
+        PropertyChanges.Kind kind = changes.kindOf("StreamSpecification");
+        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
+    }
+
+    /**
      * Reconciles a global table's tracked replica regions to its declared {@code Replicas} property.
      * Serves create and update: declared regions absent from the table are added and tracked regions
      * no longer declared are removed, so an UpdateStack that edits the Replicas list converges rather
@@ -1133,19 +1215,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * lists the deployment region as an ACTIVE replica alongside the others, as AWS does.
      */
     private void reconcileGlobalTableReplicas(String tableName, JsonNode props, ProvisionContext ctx) {
-        CloudFormationTemplateEngine engine = ctx.engine();
         String localRegion = ctx.region();
-        List<String> declared = new ArrayList<>();
-        JsonNode replicas = props != null ? engine.resolveNode(props.get("Replicas")) : null;
-        if (replicas != null && replicas.isArray()) {
-            for (JsonNode replica : replicas) {
-                String replicaRegion = engine.resolve(replica.path("Region"));
-                if (replicaRegion != null && !replicaRegion.isBlank()
-                        && !replicaRegion.equals(localRegion) && !declared.contains(replicaRegion)) {
-                    declared.add(replicaRegion);
-                }
-            }
-        }
+        List<String> declared = declaredReplicaRegions(props, ctx.engine());
+        declared.removeIf(localRegion::equals);
 
         Scope scope = new Scope(ctx.accountId(), localRegion);
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
