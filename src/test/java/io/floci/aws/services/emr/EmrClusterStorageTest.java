@@ -128,10 +128,12 @@ class EmrClusterStorageTest {
 
     private static final String IMAGE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
-    // A cluster's Hue, its hue-ini setting its time zone, and the cluster's Livy and Oozie servers and HiveServer2 at
-    // their ports.
+    // A cluster's Hue, its hue-ini setting its time zone, the cluster's Livy and Oozie servers and HiveServer2 at their
+    // ports, and the role of its instance profile.
     private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
-            "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000);
+            "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000, "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole");
+    // The account's credentials, which a Hue whose role IAM does not hold signs with.
+    private static final SessionCreds ACCOUNT_CREDENTIALS = new SessionCreds("123456789012", "test", "test");
     private static final Supplier<ClusterStorage.Yarn> WITH_HUE = () -> new ClusterStorage.Yarn(4096, 4).withHue(HUE);
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
     // Where a node's daemons listen, as its script reads it once written.
@@ -3446,7 +3448,7 @@ class EmrClusterStorageTest {
         String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()));
-        ContainerBuilder.Builder hueSpec = besidePrimary("gethue/hue:4.11.0", "sha256:hue");
+        ContainerBuilder.Builder hueSpec = hueBesidePrimary();
         List<String> removed = new ArrayList<>();
         doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeIfExistsStrict(anyString());
 
@@ -3458,10 +3460,12 @@ class EmrClusterStorageTest {
         verify(hueSpec).withNetworkMode("container:c6c6c6");
         verify(hueSpec).withMemoryMb(1024);
         verify(hueSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT));
-        // Floci's settings, the cluster's HDFS, YARN, Livy, Oozie and HiveServer2 on the primary node and a signing key
-        // of its own, then the cluster's.
-        verify(hueSpec).withEnv(eq(EmrHue.FLOCI_INI_VARIABLE),
-                argThat(ini -> withSecret(EmrHue.flociIni(HOST, "SECRET", true, 8998, 11000, 10000), ini)));
+        // Floci's settings, the cluster's HDFS, YARN, Livy, Oozie and HiveServer2 on the primary node, a signing key of
+        // its own and S3 through Floci at the address the node reaches it at, with the account's credentials where IAM
+        // holds no such role, then the cluster's.
+        verify(hueSpec).withEnv(eq(EmrHue.FLOCI_INI_VARIABLE), argThat(ini -> withSecret(EmrHue.flociIni(HOST,
+                "SECRET", true, 8998, 11000, 10000, new EmrHue.S3("us-east-1", "http://floci:4566",
+                        ACCOUNT_CREDENTIALS)), ini)));
         verify(hueSpec).withEnv(EmrHue.CLUSTER_INI_VARIABLE, HUE.clusterIni());
         verify(hueSpec).withLabels(argThat(labels ->
                 EmrHue.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
@@ -3489,7 +3493,7 @@ class EmrClusterStorageTest {
     @Test
     void aHueATeardownPassedByWhileDockerMadeItGoesWithTheHdfs() {
         String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
-        besidePrimary("gethue/hue:4.11.0", "sha256:hue");
+        hueBesidePrimary();
         List<String> removed = new ArrayList<>();
         doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeIfExistsStrict(anyString());
         // A reset looks for Hue while Docker makes its container, so it finds none to remove.
@@ -3535,6 +3539,9 @@ class EmrClusterStorageTest {
                 .thenThrow(new IllegalStateException("Docker refused the container"))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()));
         primaryFoundRunningAtTheNextStep();
+        when(roleCredentials.forRole(HUE.role(), "123456789012", hueName)).thenReturn(
+                Optional.of(new SessionCreds("ASIAHUE1", "secret", "token")),
+                Optional.of(new SessionCreds("ASIAHUE2", "secret", "token")));
 
         // No step uses it, so the step goes on.
         assertDoesNotThrow(() -> ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
@@ -3543,12 +3550,63 @@ class EmrClusterStorageTest {
 
         verify(lifecycle, times(3)).createAndStart(any());
         verify(lifecycle, atLeastOnce()).removeIfExistsStrict(hueName);
+        // The session of the one that could not start went with it; the one running keeps its own.
+        verify(roleCredentials).unregister("123456789012", "ASIAHUE1");
+        verify(roleCredentials, never()).unregister("123456789012", "ASIAHUE2");
+    }
+
+    @Test
+    void huesS3BrowserSignsWithASessionOfTheInstanceProfilesRoleThatGoesWithItsContainer() {
+        String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()));
+        ContainerBuilder.Builder hueSpec = hueBesidePrimary();
+        SessionCreds session = new SessionCreds("ASIAHUE", "secret", "token");
+        when(roleCredentials.forRole(HUE.role(), "123456789012", hueName)).thenReturn(Optional.of(session));
+
+        storage.hdfs("j-1", "123456789012", "eu-west-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
+
+        verify(hueSpec).withEnv(eq(EmrHue.FLOCI_INI_VARIABLE), argThat(ini -> withSecret(EmrHue.flociIni(HOST,
+                "SECRET", false, 8998, 11000, 10000, new EmrHue.S3("eu-west-1", "http://floci:4566", session)), ini)));
+        verify(roleCredentials, never()).unregister(anyString(), anyString());
+
+        storage.remove("j-1");
+
+        verify(roleCredentials).unregister("123456789012", "ASIAHUE");
+    }
+
+    @Test
+    void aHueRunningOnItsPrimaryNodeIsKeptUntilFlocisAddressThereChangesThenStartsAgainWithANewSession() {
+        String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("h-2", Map.of()));
+        primaryFoundRunningAtTheNextStep();
+        when(roleCredentials.forRole(HUE.role(), "123456789012", hueName)).thenReturn(
+                Optional.of(new SessionCreds("ASIAHUE1", "secret", "token")),
+                Optional.of(new SessionCreds("ASIAHUE2", "secret", "token")));
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
+        when(lifecycle.probeContainer(hueName)).thenReturn(ContainerLiveness.RUNNING);
+        runningOn(hueName, "container:c6c6c6");
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
+
+        // Kept, with its session.
+        verify(lifecycle, times(2)).createAndStart(any());
+        verify(roleCredentials, never()).unregister(anyString(), anyString());
+
+        // Floci answers at another address: its S3 browser would not reach it.
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4567");
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
+
+        verify(lifecycle, times(3)).createAndStart(any());
+        verify(roleCredentials).unregister("123456789012", "ASIAHUE1");
     }
 
     @Test
     void aHueImageDockerCannotPullLeavesTheClusterRunningWithoutHue() {
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
-        besidePrimary("gethue/hue:4.11.0", "sha256:hue");
+        hueBesidePrimary();
         when(lifecycle.resolveImageForLaunch("gethue/hue:4.11.0", ImagePullPolicy.PREFER_CACHED, null))
                 .thenThrow(new IllegalStateException("Docker Hub did not answer"));
 
@@ -3600,7 +3658,7 @@ class EmrClusterStorageTest {
         String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()));
-        besidePrimary("gethue/hue:4.11.0", "sha256:hue");
+        hueBesidePrimary();
         ContainerLifecycleManager.EndpointInfo published = new ContainerLifecycleManager.EndpointInfo("localhost",
                 32803);
         when(lifecycle.resolveEndpoint(hdfsName, 8888, hdfsName)).thenReturn(published);
@@ -4738,12 +4796,21 @@ class EmrClusterStorageTest {
     // A primary node with Hue that starts as c-6, then is found running by the cluster's next step, as hdfsName, the
     // container c6c6c6.
     private void primaryFoundRunningAtTheNextStep() {
-        besidePrimary("gethue/hue:4.11.0", "sha256:hue");
+        hueBesidePrimary();
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING, ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp(anyString(), eq(hdfsName))).thenReturn("172.18.0.7");
         runningOn(hdfsName, hdfsName);
         when(docker.inspectContainerCmd(hdfsName).exec().getId()).thenReturn("c6c6c6");
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+    }
+
+    // What a Hue beside a primary node that starts as c-6 meets (besidePrimary), with Floci at http://floci:4566 on
+    // the steps' network, which the node joins, and IAM holding no role for it unless a test says so. The spec of its
+    // container.
+    private ContainerBuilder.Builder hueBesidePrimary() {
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
+        when(awsEnv.fallbackCredentials("123456789012")).thenReturn(ACCOUNT_CREDENTIALS);
+        return besidePrimary("gethue/hue:4.11.0", "sha256:hue");
     }
 
     // What a container beside a primary node that starts as c-6 meets: the node, its network the namespace of the

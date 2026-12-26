@@ -1,10 +1,12 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EmrRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.S3TestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -16,6 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -24,6 +29,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.emr.HueRequests.hue;
@@ -44,9 +50,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  * hue-ini} names. A browser outside the cluster signs in through Floci on the cluster's own host, the first sign-in
  * making Hue's superuser as on EMR, and finds a step's Spark application in Hue's job browser, which reads the
  * cluster's YARN; a client signs in for a token, with which Hue's file browser reads a file a step put in the cluster's
- * HDFS, through WebHDFS as the user signed in, Hue's Spark notebook runs a PySpark statement in a session on the
- * cluster's Livy, and Hue's Hive editor runs a query on the cluster's HiveServer2, which runs it with Tez on the
- * cluster's YARN as that user.
+ * HDFS, through WebHDFS as the user signed in, and lists and reads an object in Floci's S3, which Hue reaches with the
+ * cluster's credentials, Hue's Spark notebook runs a PySpark statement in a session on the cluster's Livy, and Hue's
+ * Hive editor runs a query on the cluster's HiveServer2, which runs it with Tez on the cluster's YARN as that user.
  *
  * <p>A nightly check: the release's Spark and Hive images, Hue's of about 600 MB, Livy's download, the cluster's HDFS
  * and YARN, and YARN applications take minutes and gigabytes.
@@ -75,6 +81,8 @@ class EmrHueNightlyIntegrationTest {
     // The folder and file a step puts in the cluster's HDFS, which Hue's file browser reads.
     private static final String FOLDER = "/user/hadoop/floci-hue";
     private static final String FILE = FOLDER + "/hello.txt";
+    // The object in Floci's S3 that Hue's file browser reads, under a folder of its bucket.
+    private static final String KEY = "hue/hello.txt";
     // The step's Spark application, as YARN and Hue's job browser name it.
     private static final String APPLICATION = "floci-pi";
     // Hue's first user, whom its first sign-in makes, as on EMR.
@@ -97,6 +105,13 @@ class EmrHueNightlyIntegrationTest {
     void aBrowserAndAClientSignInToHueThroughTheClustersHostAndReadItsYarnAndHdfs() throws Exception {
         // Enabled, the check needs Docker: without a daemon it fails rather than pass having run nothing.
         assertTrue(DockerAvailability.isAvailable(), "the nightly check needs a Docker daemon");
+        // An object in Floci's S3, in the cluster's account.
+        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "000000000000", Region.US_EAST_1);
+        cleanup.register(s3::close);
+        String bucket = "emr-hue-" + UUID.randomUUID().toString().substring(0, 8);
+        s3.createBucket(request -> request.bucket(bucket));
+        cleanup.register(() -> S3TestClients.deleteBucket(s3, bucket));
+        s3.putObject(request -> request.bucket(bucket).key(KEY), RequestBody.fromString("floci=s3\n"));
         // Hue at a port of the cluster's hue-ini, which the host reaches, as EMR's users reach it on the primary node.
         String clusterId = emr("RunJobFlow", "{\"Name\":\"hue\",\"ReleaseLabel\":\"emr-7.5.0\","
                 + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},"
@@ -141,15 +156,13 @@ class EmrHueNightlyIntegrationTest {
         String access = hue(host).contentType("application/x-www-form-urlencoded").formParam("username", USER)
                 .formParam("password", PASSWORD).post("/api/token/auth").then().statusCode(200).extract().jsonPath()
                 .getString("access");
-        JsonPath folder = hue(host).header("Authorization", "Bearer " + access).get("/api/storage/view=" + FOLDER)
-                .then().statusCode(200).extract().jsonPath();
-        // Hue answers a folder it cannot read with its error alone.
-        List<String> files = folder.getList("files.name");
-        assertNotNull(files, folder.prettify());
-        assertTrue(files.contains("hello.txt"), folder.prettify());
-        JsonPath file = hue(host).header("Authorization", "Bearer " + access).get("/api/storage/view=" + FILE)
-                .then().statusCode(200).extract().jsonPath();
-        assertEquals("floci=ok\n", file.getString("view.contents"), file.prettify());
+        assertListed(view(host, access, FOLDER), "hello.txt");
+        assertContents(view(host, access, FILE), "floci=ok\n");
+        // Its file browser on S3, Floci's, which its superuser reaches as on EMR: the buckets, the bucket's folder and
+        // the object in it.
+        assertListed(view(host, access, "s3a://"), bucket);
+        assertListed(view(host, access, "s3a://" + bucket + "/"), "hue");
+        assertContents(view(host, access, "s3a://" + bucket + "/" + KEY), "floci=s3\n");
 
         // Hue's Spark notebook: a PySpark session on the cluster's Livy, once its server answers, which Hue waits for,
         // then a statement in it, which runs on the cluster's YARN, and its output, each request carrying the session
@@ -178,6 +191,25 @@ class EmrHueNightlyIntegrationTest {
         JsonPath summed = run(clusterId, host, access, "hive", null,
                 "select sum(x) from (select explode(array(1, 2, 3)) as x) t");
         assertEquals("6", summed.getString("result.data[0][0]"), summed.prettify());
+    }
+
+    // What Hue's file browser shows of path, for the client with token access, the path as Hue's API takes it, not
+    // encoded: encoded, s3a:// reaches Hue as s3a:///, which it refuses.
+    private static JsonPath view(String host, String access, String path) {
+        return hue(host).urlEncodingEnabled(false).header("Authorization", "Bearer " + access)
+                .get("/api/storage/view=" + path).then().statusCode(200).extract().jsonPath();
+    }
+
+    // That the folder Hue's file browser shows holds name; Hue answers a folder it cannot read with its error alone.
+    private static void assertListed(JsonPath folder, String name) {
+        List<String> names = folder.getList("files.name");
+        assertNotNull(names, folder.prettify());
+        assertTrue(names.contains(name), folder.prettify());
+    }
+
+    // That the file Hue's file browser shows holds contents.
+    private static void assertContents(JsonPath file, String contents) {
+        assertEquals(contents, file.getString("view.contents"), file.prettify());
     }
 
     // Runs a statement in Hue's editor as a snippet of that type, which its notebook's history keeps under the type,

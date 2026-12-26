@@ -1,9 +1,12 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.iam.model.SessionCreds;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,10 +100,11 @@ final class EmrHue {
      * {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server, for Hue's Spark notebook, its
      * Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor, on that node at {@code
      * livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To use the Hue Notebook for
-     * Spark, you must install Hue with Livy and Spark".
+     * Spark, you must install Hue with Livy and Spark"; and its S3 browser on Floci's S3 where {@code s3} is not null
+     * ({@link S3}).
      */
     static String flociIni(String host, String secret, boolean sparkHistory, int livyPort, int ooziePort,
-                           int hiveServerPort) {
+                           int hiveServerPort, S3 s3) {
         String yarn = "http://" + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         StringBuilder ini = new StringBuilder()
                 .append("[").append(DESKTOP).append("]\n")
@@ -133,7 +137,31 @@ final class EmrHue {
             ini.append("[beeswax]\nhive_server_host=").append(host).append("\nhive_server_port=").append(hiveServerPort)
                     .append('\n');
         }
+        if (s3 != null) {
+            URI floci = URI.create(s3.flociEndpoint());
+            SessionCreds credentials = s3.credentials();
+            ini.append("[aws]\n[[aws_accounts]]\n[[[default]]]\n")
+                    .append("host=s3.").append(s3.region()).append('.').append(AwsRegions.dnsSuffixFor(s3.region()))
+                    .append('\n')
+                    .append("proxy_address=").append(floci.getHost()).append('\n')
+                    .append("proxy_port=").append(floci.getPort() > 0 ? floci.getPort() : 80).append('\n')
+                    .append("is_secure=false\n")
+                    .append("access_key_id=").append(value(credentials.accessKeyId())).append('\n')
+                    .append("secret_access_key=").append(value(credentials.secretAccessKey())).append('\n')
+                    .append("security_token=").append(value(credentials.sessionToken())).append('\n');
+        }
         return ini.toString();
+    }
+
+    /**
+     * Where a cluster's Hue browses S3, as EMR's reaches it with "Amazon EMR IAM roles" (Release Guide, "Supported and
+     * unsupported features of Hue on Amazon EMR"): the cluster's Region, whose S3 host its client signs for, as it
+     * takes the signing Region from the host it reaches; Floci's endpoint as the primary node reaches it, which Hue
+     * takes as its HTTP proxy, so each of its requests goes to Floci and none to AWS; and the session it signs with,
+     * each of whose values Hue reads back as given, as a value of the cluster's {@code hue-ini}. Hue's own calling
+     * format stays: path-style, the default of Hue 4.10.0 and 4.11.0.
+     */
+    record S3(String region, String flociEndpoint, SessionCreds credentials) {
     }
 
     /**

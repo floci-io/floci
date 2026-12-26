@@ -4663,14 +4663,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return withHue(cluster) && !iamEnforced;
     }
 
-    // The primary node's Hue: the release's image, its container's memory, and the cluster's hue-ini, as a file and for
-    // the port it gives Hue.
+    // The primary node's Hue: the release's image, its container's memory, the cluster's hue-ini, as a file and for the
+    // port it gives Hue, the ports of the cluster's servers it reaches, and the instance profile's role, as EMR's Hue
+    // reaches S3 with "Amazon EMR IAM roles" (Release Guide, "Supported and unsupported features of Hue on Amazon
+    // EMR").
     private ClusterStorage.Hue hueOf(EmrCluster cluster) {
         EmrHue.Section ini = EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER);
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrHue.APPLICATION)
                 .orElseThrow();
         return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
-                EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster), hiveServerPort(cluster));
+                EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster), hiveServerPort(cluster),
+                instanceProfileRole(cluster, regionResolver.getAccountId()));
     }
 
     // Starts the servers of a cluster's applications, Livy's, Zeppelin's, Oozie's and HiveServer2, that it runs and

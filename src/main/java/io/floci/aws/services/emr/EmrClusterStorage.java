@@ -723,8 +723,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Object sharedNamespaceStarts = new Object();
     // One start at a time for each cluster's HDFS; a step coming while it starts waits, then finds it running.
     private final Map<String, Object> starting = new ConcurrentHashMap<>();
-    // The containers this process started that reach Floci's S3, metastore services, query engines and HBase's daemons
-    // on S3, by container name: the session each reaches S3 with, if any, and the address of Floci's it was given.
+    // The containers this process started that reach Floci's S3, metastore services, query engines, HBase's daemons on
+    // S3 and Hues, by container name: the session each reaches S3 with, if any, and the address of Floci's it was
+    // given.
     private final Map<String, MetastoreSession> sessions = new ConcurrentHashMap<>();
     // For each cluster, the session of its instance profile's role what its steps leave on its YARN reaches S3 with.
     private final Map<String, InstanceSession> instanceSessions = new ConcurrentHashMap<>();
@@ -1122,9 +1123,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 startQueryEngine(clusterId, accountId, region, containerId, host, engineImageId, hiveMetastore.role(),
                         queryEngine, queryEngine.workers(yarn), teardown, stopped);
             }
+            // The servers of its applications and its Hue run in the node's network namespace, as on that node on EMR,
+            // so they reach Floci as the node does: as the steps do where it is on their network too, else at Floci's
+            // address on the cluster's network, as its metastore and the executors YARN runs there do.
+            String nodeEndpoint = null;
+            if (yarn != null && (yarn.hue() != null || !yarn.serverPorts().isEmpty())) {
+                nodeEndpoint = primaryJoinsSteps(clusterId, network, hiveMetastore, yarn) ? awsEnv.flociEndpoint()
+                        : flociEndpointOn(name);
+            }
             if (yarn != null && yarn.hue() != null && hueImageId != null) {
                 try {
-                    startHue(clusterId, accountId, region, containerId, host, hueImageId, yarn, teardown, stopped);
+                    startHue(clusterId, accountId, region, containerId, host, hueImageId, yarn, nodeEndpoint, teardown,
+                            stopped);
                 } catch (ClusterStorage.Stopped e) {
                     throw e;
                 } catch (RuntimeException e) {
@@ -1133,13 +1143,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
             }
             SparkJobRunner.Storage storage = volumes(clusterId).withHdfs(host, address(clusterId, containerId), name);
-            // The servers of its applications run in the node's network namespace, as on that node on EMR, so they
-            // reach Floci as the node does: as the steps do where it is on their network too, else at Floci's address
-            // on the cluster's network, as its metastore and the executors YARN runs there do.
             if (yarn != null && !yarn.serverPorts().isEmpty()) {
-                storage = storage.withPrimaryNode(new SparkJobRunner.PrimaryNode(containerId,
-                        primaryJoinsSteps(clusterId, network, hiveMetastore, yarn) ? awsEnv.flociEndpoint()
-                                : flociEndpointOn(name)));
+                storage = storage.withPrimaryNode(new SparkJobRunner.PrimaryNode(containerId, nodeEndpoint));
             }
             if (hiveMetastore != null) {
                 storage = storage.withHiveMetastore("thrift://" + host + ":" + HIVE_METASTORE_PORT);
@@ -1701,8 +1706,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // not join the network has an address there that no join repairs: both start again, on the data their volume
     // keeps.
     private boolean sessionCurrent(String name, String network) {
+        return sessionAt(name, flociEndpointOn(network));
+    }
+
+    // Whether the container named so has a session this process holds, with which it reaches Floci's S3 at endpoint.
+    private boolean sessionAt(String name, String endpoint) {
         MetastoreSession session = sessions.get(name);
-        return session != null && session.endpoint().equals(flociEndpointOn(network));
+        return session != null && session.endpoint().equals(endpoint);
     }
 
     // Where a step reaches the cluster's HDFS: its container's address on the cluster's own Docker network.
@@ -2313,35 +2323,46 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // Hue beside cluster clusterId's primary node, the container primary, named host, in a container of its own that
     // shares that node's network, as a daemon of the node does, from imageId, with the Hue of yarn: one there is kept
-    // when this process started it on this primary node and it runs, or when Docker cannot tell, as its users and
-    // documents are in it; else another starts, with a session signing key of its own. Nothing waits for it, as no
-    // step uses it: its host reaches it once it runs (hueInterface).
+    // when this process started it on this primary node and it runs, reaching Floci at endpoint, or when Docker cannot
+    // tell, as its users and documents are in it; else another starts, with a session signing key of its own, and a
+    // session of the cluster's instance profile's role for its S3 browser, as the metastore service has, else its
+    // account's credentials, held until it goes. Nothing waits for it, as no step uses it: its host reaches it once it
+    // runs (hueInterface).
     private void startHue(String clusterId, String accountId, String region, String primary, String host,
-                          String imageId, Yarn yarn, long teardown, BooleanSupplier stopped) {
+                          String imageId, Yarn yarn, String endpoint, long teardown, BooleanSupplier stopped) {
         String name = hueName(clusterId);
         String network = CONTAINER_NETWORK_PREFIX
                 + lifecycleManager.getDockerClient().inspectContainerCmd(primary).exec().getId();
         ContainerLiveness liveness = runningHues.contains(name) ? lifecycleManager.probeContainer(name)
                 : ContainerLiveness.NOT_RUNNING;
-        if (liveness == ContainerLiveness.UNKNOWN
-                || liveness == ContainerLiveness.RUNNING && onNetwork(name, network)) {
+        if (liveness == ContainerLiveness.UNKNOWN || liveness == ContainerLiveness.RUNNING
+                && onNetwork(name, network) && sessionAt(name, endpoint)) {
             return;
         }
         removeHue(name);
         Hue hue = yarn.hue();
         // Known before it starts, so a teardown while it starts removes it.
         runningHues.add(name);
-        lifecycleManager.createAndStart(containerBuilder.newContainer(imageId)
-                .withName(name)
-                .withNetworkMode(network)
-                .withMemoryMb(hue.memoryMb())
-                .withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT))
-                .withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(host, newSecret(), yarn.sparkHistory(),
-                        hue.livyPort(), hue.ooziePort(), hue.hiveServerPort()))
-                .withEnv(EmrHue.CLUSTER_INI_VARIABLE, hue.clusterIni())
-                .withLogRotation()
-                .withLabels(labels(clusterId, accountId, region, EmrHue.COMPONENT))
-                .build());
+        SessionCreds credentials = newSession(name, hue.role(), accountId, endpoint)
+                .orElseGet(() -> awsEnv.fallbackCredentials(accountId));
+        try {
+            lifecycleManager.createAndStart(containerBuilder.newContainer(imageId)
+                    .withName(name)
+                    .withNetworkMode(network)
+                    .withMemoryMb(hue.memoryMb())
+                    .withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT))
+                    .withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(host, newSecret(), yarn.sparkHistory(),
+                            hue.livyPort(), hue.ooziePort(), hue.hiveServerPort(),
+                            new EmrHue.S3(region, endpoint, credentials)))
+                    .withEnv(EmrHue.CLUSTER_INI_VARIABLE, hue.clusterIni())
+                    .withLogRotation()
+                    .withLabels(labels(clusterId, accountId, region, EmrHue.COMPONENT))
+                    .build());
+        } catch (RuntimeException e) {
+            // A start that fails leaves no session.
+            releaseSession(name);
+            throw e;
+        }
         // A teardown that looked for it before Docker made it has passed it by: it goes now, with the HDFS.
         stopIfStopped(clusterId, teardown, stopped);
         LOG.infov("Started the Hue of EMR cluster {0}", clusterId);
@@ -2363,9 +2384,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // Removes the Hue container named so, a removal Docker refuses thrown.
+    // Removes the Hue container named so, and its session, a removal Docker refuses thrown.
     private void removeHue(String name) {
         lifecycleManager.removeIfExistsStrict(name);
+        releaseSession(name);
         runningHues.remove(name);
     }
 

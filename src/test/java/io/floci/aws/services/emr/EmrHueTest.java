@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.model.SessionCreds;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -35,15 +36,15 @@ class EmrHueTest {
                 proxy_api_url=http://ip-10-0-0-1.ec2.internal:8088
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
                 spark_history_server_url=http://ip-10-0-0-1.ec2.internal:18080
-                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", true, 0, 0, 0));
+                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", true, 0, 0, 0, null));
         // No Spark History Server where the cluster runs none.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0, null)
                 .endsWith("history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888\n"));
     }
 
     @Test
     void flocisIniPointsHuesNotebookAndOozieAndHiveEditorsAtTheClustersServersOnThePrimaryNode() {
-        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 11001, 10010);
+        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 11001, 10010, null);
         assertTrue(ini.endsWith("""
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
                 [spark]
@@ -55,12 +56,41 @@ class EmrHueTest {
                 hive_server_port=10010
                 """), ini);
         // Each only where the cluster runs its server.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 11001, 0)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 11001, 0, null)
                 .endsWith("19888\n[liboozie]\noozie_url=http://ip-10-0-0-1.ec2.internal:11001/oozie\n"));
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 0, 0)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 0, 0, null)
                 .endsWith("19888\n[spark]\nlivy_server_url=http://ip-10-0-0-1.ec2.internal:8999\n"));
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 10000)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 10000, null)
                 .endsWith("19888\n[beeswax]\nhive_server_host=ip-10-0-0-1.ec2.internal\nhive_server_port=10000\n"));
+    }
+
+    @Test
+    void flocisIniPointsHuesS3BrowserAtTheRegionsS3HostThroughFlociWithTheSessionItGets() {
+        SessionCreds session = new SessionCreds("ASIAFLOCIHUE", "s3cr3t/key+", "t0ken==");
+        // A Region Hue's own list of locations lacks: its client still signs for the Region its host names.
+        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0,
+                new EmrHue.S3("eu-south-2", "http://floci:4566", session));
+        assertTrue(ini.endsWith("""
+                history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
+                [aws]
+                [[aws_accounts]]
+                [[[default]]]
+                host=s3.eu-south-2.amazonaws.com
+                proxy_address=floci
+                proxy_port=4566
+                is_secure=false
+                access_key_id=ASIAFLOCIHUE
+                secret_access_key=s3cr3t/key+
+                security_token=t0ken==
+                """), ini);
+        // The Region's partition names its S3 host, as its client signs for the Region the host names.
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0,
+                new EmrHue.S3("cn-north-1", "http://172.17.0.1:4566", session))
+                .contains("host=s3.cn-north-1.amazonaws.com.cn\nproxy_address=172.17.0.1\nproxy_port=4566\n"));
+        // A value of Floci's own credentials that Hue would read as a list or a comment reaches it as given.
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0,
+                new EmrHue.S3("us-east-1", "http://floci:4566", new SessionCreds("AKIAHOST", "a,b#c", "t0ken")))
+                .contains("secret_access_key=\"a,b#c\"\n"));
     }
 
     @Test
