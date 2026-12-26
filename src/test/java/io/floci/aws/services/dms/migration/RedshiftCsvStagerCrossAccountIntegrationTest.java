@@ -1,10 +1,8 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.S3IamEnforcementProfile;
@@ -20,7 +18,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -50,16 +47,14 @@ class RedshiftCsvStagerCrossAccountIntegrationTest {
     @Inject
     RedshiftCsvStager stager;
 
-    @Inject
-    IamService iam;
-
     @Test
     void stagesIntoAnotherAccountsBucketOnlyWhatItsPolicyAllows() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "dms-stage-" + suffix;
         String roleName = "dms-stage-" + suffix;
-        String roleArn = "arn:aws:iam::" + TASK_ACCOUNT + ":role/" + roleName;
-        createRole(roleName);
+        String roleArn = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), TASK_ACCOUNT, "/", roleName,
+                EnforcementFixtures.trustPolicy("{\"Service\":\"dms.amazonaws.com\"}"),
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "s3:*", "*")));
         given().filter(OWNER).when().put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), OWNER, bucket));
         RedshiftEndpointOptions options = options(bucket, roleArn);
@@ -67,17 +62,17 @@ class RedshiftCsvStagerCrossAccountIntegrationTest {
         assertThrows(RuntimeException.class, () -> stage(options, "none"));
         given().filter(OWNER).when().get("/" + bucket + "/" + key("none")).then().statusCode(404);
 
-        putPolicy(bucket, "Allow", "s3:*", roleArn);
+        EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Allow", "s3:*", roleArn);
         stage(options, "allowed");
         given().filter(OWNER).when().get("/" + bucket + "/" + key("allowed")).then().statusCode(200);
 
-        putPolicy(bucket, "Deny", "s3:*", roleArn);
+        EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Deny", "s3:*", roleArn);
         assertThrows(RuntimeException.class, () -> stage(options, "denied"));
         given().filter(OWNER).when().get("/" + bucket + "/" + key("denied")).then().statusCode(404);
         stager.deleteStagedKeys(TASK_ACCOUNT, REGION, TASK_ARN, options, List.of(key("allowed")));
         given().filter(OWNER).when().get("/" + bucket + "/" + key("allowed")).then().statusCode(200);
 
-        putPolicy(bucket, "Allow", "s3:*", roleArn);
+        EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Allow", "s3:*", roleArn);
         stager.deleteStagedKeys(TASK_ACCOUNT, REGION, TASK_ARN, options, List.of(key("allowed")));
         given().filter(OWNER).when().get("/" + bucket + "/" + key("allowed")).then().statusCode(404);
     }
@@ -91,28 +86,6 @@ class RedshiftCsvStagerCrossAccountIntegrationTest {
 
     private static String key(String runId) {
         return "dms/" + runId + "/public/orders/LOAD00000001.csv";
-    }
-
-    private void createRole(String name) {
-        RequestScopes.runAs(TASK_ACCOUNT, () -> {
-            iam.createRole(name, "/", """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
-                    "Principal":{"Service":"dms.amazonaws.com"},"Action":"sts:AssumeRole"}]}""", null, 3600, Map.of());
-            iam.putRolePolicy(name, "access", """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""");
-        });
-        cleanup.register(() -> RequestScopes.runAs(TASK_ACCOUNT, () -> {
-            iam.deleteRolePolicy(name, "access");
-            iam.deleteRole(name);
-        }));
-    }
-
-    private void putPolicy(String bucket, String effect, String action, String roleArn) {
-        given().filter(OWNER).body("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},"Action":"%s",\
-                "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}"""
-                .formatted(effect, roleArn, action, bucket, bucket))
-                .when().put("/" + bucket + "?policy").then().statusCode(200);
     }
 
     private static RedshiftEndpointOptions options(String bucket, String roleArn) {

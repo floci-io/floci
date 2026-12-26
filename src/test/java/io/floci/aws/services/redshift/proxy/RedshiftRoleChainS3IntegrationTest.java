@@ -17,7 +17,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -57,8 +56,12 @@ class RedshiftRoleChainS3IntegrationTest {
         String lastName = "chain-last-" + suffix;
         String firstArn = "arn:aws:iam::" + OWNER_ACCOUNT + ":role/" + firstName;
         String lastArn = "arn:aws:iam::" + OTHER_ACCOUNT + ":role/" + lastName;
-        createRole(OWNER_ACCOUNT, firstName, "\"Service\":\"redshift.amazonaws.com\"", "sts:AssumeRole", lastArn);
-        createRole(OTHER_ACCOUNT, lastName, "\"AWS\":\"" + firstArn + "\"", "s3:GetObject", "*");
+        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), OWNER_ACCOUNT, "/", firstName,
+                EnforcementFixtures.trustPolicy("{\"Service\":\"redshift.amazonaws.com\"}"),
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "sts:AssumeRole", lastArn)));
+        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), OTHER_ACCOUNT, "/", lastName,
+                EnforcementFixtures.trustPolicy("{\"AWS\":\"" + firstArn + "\"}"),
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "s3:GetObject", "*")));
 
         given().filter(OWNER).when().put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), OWNER, bucket));
@@ -80,10 +83,12 @@ class RedshiftRoleChainS3IntegrationTest {
                 read(session, chain, bucket, "shared.csv");
                 assertRefused("42501", session, chain, bucket, "private.csv");
 
-                putPolicy(bucket, "Allow", lastArn);
+                EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Allow", "s3:GetObject",
+                        lastArn);
                 read(session, chain, bucket, "private.csv");
 
-                putPolicy(bucket, "Deny", lastArn);
+                EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Deny", "s3:GetObject",
+                        lastArn);
                 assertRefused("42501", session, chain, bucket, "shared.csv");
 
                 assertRefused("XX000", session, chain, "redshift-chain-missing-" + suffix, "shared.csv");
@@ -91,28 +96,6 @@ class RedshiftRoleChainS3IntegrationTest {
                 RedshiftRoleAccess.releaseRoleSession(session, chain, iam);
             }
         });
-    }
-
-    private void createRole(String account, String name, String trusted, String action, String resource) {
-        RequestScopes.runAs(account, () -> {
-            iam.createRole(name, "/", """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{%s},\
-                    "Action":"sts:AssumeRole"}]}""".formatted(trusted), null, 3600, Map.of());
-            iam.putRolePolicy(name, "access", """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
-                    .formatted(action, resource));
-        });
-        cleanup.register(() -> RequestScopes.runAs(account, () -> {
-            iam.deleteRolePolicy(name, "access");
-            iam.deleteRole(name);
-        }));
-    }
-
-    private void putPolicy(String bucket, String effect, String roleArn) {
-        given().filter(OWNER).body("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},\
-                "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""".formatted(effect, roleArn, bucket))
-                .when().put("/" + bucket + "?policy").then().statusCode(200);
     }
 
     private void read(RedshiftRoleAccess.RoleSession session, String chain, String bucket, String key) {
