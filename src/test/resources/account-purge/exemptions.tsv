@@ -99,6 +99,7 @@ services.marketplace.MarketplaceAgreementService	storage only
 services.marketplace.MarketplaceDeploymentService	storage only
 services.marketplace.MarketplaceDiscoveryService	storage only
 services.marketplace.MarketplaceEntitlementService	storage only
+services.marketplace.MarketplaceIntegrationCalls	storage only
 services.marketplace.MarketplaceMeteringService	storage only
 services.marketplace.MarketplaceService	storage only
 services.msk.MskBrokerAddresses	to do: broker relays

@@ -123,7 +123,8 @@ public final class IamAuthorizedActions {
      * policy grants Elastic Load Balancing for access logs, what an EventBridge V2 subscriber's delivery role is
      * checked for, what an EventBridge rule needs to reach its targets, what a scraper's managed exporter needs the
      * policy of what it reads to allow the scraper's service-linked role, keyed by the request member naming the
-     * exporter, and the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace.
+     * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, and
+     * the requests an operation's service makes as its caller while it runs, by namespace, operation and member.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -155,7 +156,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
                  Map<String, Map<String, String>> regionalServicePrincipals,
-                 Map<String, List<ServiceKeyUse>> serviceKeyUses) {
+                 Map<String, List<ServiceKeyUse>> serviceKeyUses,
+                 Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests) {
     }
 
     /**
@@ -222,6 +224,18 @@ public final class IamAuthorizedActions {
     public record DestinationAction(String action, List<String> arnFormats) {
 
         /** Whether {@code arn} is one of a resource this action is on ({@link RequestResources#describesOwn}). */
+        public boolean describes(String arn) {
+            return RequestResources.describesOwn(action.substring(0, action.indexOf(':')), arnFormats, arn);
+        }
+    }
+
+    /**
+     * A request an operation's service makes to another with the operation's caller's credentials while the operation
+     * runs, with the ARN formats of the resources the reference puts its action on.
+     */
+    public record RunRequest(String action, List<String> arnFormats) {
+
+        /** Whether {@code arn} is one of a resource this request is on ({@link RequestResources#describesOwn}). */
         public boolean describes(String arn) {
             return RequestResources.describesOwn(action.substring(0, action.indexOf(':')), arnFormats, arn);
         }
@@ -1210,6 +1224,9 @@ public final class IamAuthorizedActions {
         if (table.exporterGrants().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no exporterGrants");
         }
+        if (table.callerRunRequests().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no callerRunRequests");
+        }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
         }
@@ -1968,6 +1985,17 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation} of {@code namespace} has its service make to another with the operation's caller's
+     * credentials while it runs, on what the member {@code member} of its request names, in the order its guide lists
+     * them: for StartBulkPutItems's {@code InputS3Configuration}, the DynamoDB developer guide's "DynamoDB uses the
+     * caller's credentials to access Amazon S3" and the reads of the input it lists. None where the file gives none.
+     */
+    public static List<RunRequest> callerRunRequests(String namespace, String operation, String member) {
+        return Holder.TABLE.callerRunRequests().getOrDefault(namespace, Map.of())
+                .getOrDefault(operation, Map.of()).getOrDefault(member, List.of());
+    }
+
+    /**
      * What the managed exporter a scraper's request names in {@code member} ({@code kafkaConfiguration}) needs the
      * policy of what it reads to allow the scraper's service-linked role, in the order the AMP user guide lists it.
      * None where the file gives none.
@@ -2232,7 +2260,61 @@ public final class IamAuthorizedActions {
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
-                serviceKeyUses(document.path("serviceKeyUses")));
+                serviceKeyUses(document.path("serviceKeyUses")),
+                callerRunRequests(document.path("callerRunRequests")));
+    }
+
+    /**
+     * The requests each operation has its service make as its caller while it runs, by its namespace, the operation
+     * and the member of its request naming what they are on: each an action of another namespace, once, with the ARN
+     * formats of what it is on.
+     */
+    private static Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests(JsonNode section) {
+        String name = "callerRunRequests";
+        if (section.isMissingNode()) {
+            return Map.of();
+        }
+        if (!section.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + name + " as something other than a map");
+        }
+        Map<String, Map<String, Map<String, List<RunRequest>>>> found = new LinkedHashMap<>();
+        section.properties().forEach(namespace -> {
+            if (!namespace.getValue().isObject() || namespace.getValue().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey()
+                        + " no operations");
+            }
+            Map<String, Map<String, List<RunRequest>>> operations = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(operation -> {
+                Map<String, List<RunRequest>> members = new LinkedHashMap<>();
+                operation.getValue().properties().forEach(member -> {
+                    String where = name + "." + namespace.getKey() + "." + operation.getKey() + "." + member.getKey();
+                    List<RunRequest> requests = new ArrayList<>();
+                    member.getValue().forEach(entry -> {
+                        String action = JsonNodes.asText(entry.path("action"), "");
+                        List<String> formats = texts(entry.path("arnFormats"));
+                        int colon = action.indexOf(':');
+                        if (colon <= 0 || colon == action.length() - 1
+                                || action.substring(0, colon).equals(namespace.getKey()) || formats.isEmpty()
+                                || requests.stream().anyMatch(request -> request.action().equals(action))) {
+                            throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
+                                    + ", which is no action of another namespace, once, with ARN formats");
+                        }
+                        requests.add(new RunRequest(action, formats));
+                    });
+                    if (!member.getValue().isArray() || requests.isEmpty()) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
+                    }
+                    members.put(member.getKey(), List.copyOf(requests));
+                });
+                if (!operation.getValue().isObject() || members.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey() + "."
+                            + operation.getKey() + " no members");
+                }
+                operations.put(operation.getKey(), Map.copyOf(members));
+            });
+            found.put(namespace.getKey(), Map.copyOf(operations));
+        });
+        return Map.copyOf(found);
     }
 
     /**

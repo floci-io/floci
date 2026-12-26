@@ -425,8 +425,8 @@ public final class RedshiftRoleAccess {
      */
     public static void authorizeRoleList(S3Service s3, IamService iamService, RoleSession roleSession,
                                          String roleArn, String bucket, String prefix) {
-        authorizeRoleAction(s3, iamService, roleArn, "s3:ListBucket", bucketArn(roleArn, bucket),
-                S3ConditionKeys.listing(prefix));
+        authorizeRoleAction(s3, iamService, roleArn, IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
+                bucketArn(roleArn, bucket), S3ConditionKeys.listing(prefix));
         try {
             s3.authorizeSignedListBucket(roleSession.accessKeyId(), roleSession.sessionToken(), bucket, prefix);
         } catch (AwsException e) {
@@ -437,7 +437,8 @@ public final class RedshiftRoleAccess {
     /** {@code s3:GetObject} counterpart of {@link #authorizeRoleList}. */
     public static void authorizeRoleRead(S3Service s3, IamService iamService, RoleSession roleSession,
                                          String roleArn, String bucket, String key) {
-        authorizeRoleAction(s3, iamService, roleArn, "s3:GetObject", objectArn(roleArn, bucket, key));
+        authorizeRoleAction(s3, iamService, roleArn, IamAuthorizedActions.actionFor("s3", "GetObject"),
+                objectArn(roleArn, bucket, key));
         try {
             s3.authorizeSignedGetObject(roleSession.accessKeyId(), roleSession.sessionToken(), bucket, key);
         } catch (AwsException e) {

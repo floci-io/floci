@@ -5,16 +5,22 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,6 +32,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,13 +65,18 @@ class OpenSearchServiceTest {
     private OpenSearchService service;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
+    private EmulatorConfig config;
+    private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
     private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
+
+    @TempDir
+    Path tempDir;
 
     @BeforeEach
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
@@ -73,7 +85,7 @@ class OpenSearchServiceTest {
         fineGrainedAccessControl = mock(EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig.class);
         when(osConfig.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
-        RegionResolver regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
+        regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
     }
@@ -246,6 +258,155 @@ class OpenSearchServiceTest {
         create.get(10, TimeUnit.SECONDS);
         assertTrue(service.findDomain("deleted-while-starting", US_EAST_1).isEmpty());
         verify(domainManager).removeDomainContainers(any());
+    }
+
+    /**
+     * A create whose start shutdown overtook, and whose container Docker then gives up, leaves no domain behind. The
+     * caller is refused the create, so a record kept under that name would read as a domain coming up for a client
+     * that has none, and come back as one when Floci starts again.
+     */
+    @Test
+    void createWhoseStartShutdownOvertakesLeavesNoDomainBehind() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            throw new OpenSearchDomainManager.ShuttingDownException("interrupted-domain");
+        });
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "interrupted-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        assertTrue(service.findDomain("interrupted-domain", US_EAST_1).isEmpty(),
+                "a create the caller was refused from still names a domain");
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.describeDomain(
+                "interrupted-domain", US_EAST_1)).getErrorCode());
+        verify(domainManager).removeDomainContainers(any());
+        verify(domainManager).removeDomainStorage(any());
+    }
+
+    /**
+     * A create whose container Docker would not give up keeps its record, marked deleted. The record is the only thing
+     * naming that container and its volume, and a domain read as deleted is finished off by the next start rather than
+     * coming back up as though its caller had not been refused.
+     */
+    @Test
+    void createWhoseContainerWillNotGoKeepsItsRecordMarkedDeleted() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            throw new OpenSearchDomainManager.ShuttingDownException("stuck-domain");
+        });
+        Mockito.doThrow(new IllegalStateException("Docker kept the container"))
+                .when(domainManager).removeDomainContainers(any());
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "stuck-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        assertTrue(domainStore.getForAccount(ACCOUNT, US_EAST_1 + "::stuck-domain").orElseThrow().isDeleted(),
+                "the record naming the container Docker kept");
+        assertTrue(service.listDomainNames(null, US_EAST_1).isEmpty(),
+                "a create the caller was refused from is listed as a domain");
+        verify(domainManager, Mockito.never()).removeDomainStorage(any());
+    }
+
+    /**
+     * A create whose record went while shutdown refused it leaves that name alone. A container is named for its
+     * domain, not for the create that started it, so any domain created under the name since keeps its own: only a
+     * container this create holds the ID of can go.
+     */
+    @Test
+    void createWhoseRecordWentLeavesTheContainerNameToWhoeverHoldsIt() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            domainStore.deleteForAccount(ACCOUNT, US_EAST_1 + "::reclaimed-domain");
+            throw new OpenSearchDomainManager.ShuttingDownException("reclaimed-domain");
+        });
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "reclaimed-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        verify(domainManager, Mockito.never()).removeDomainContainers(any());
+        verify(domainManager).stopDomain(any());
+    }
+
+    /**
+     * The cleanup of a create shutdown interrupted is written while its store still takes writes.
+     * {@link OpenSearchShutdownHook} runs the shutdown as a step ahead of the lifecycle's storage shutdown, and the
+     * step waits on the create itself rather than on a poll: the create leaves the count it is waited for only once its
+     * record is gone, so the write is through before the WAL writer closes. Bean destruction, which is where this
+     * cleanup used to run, comes after that step: there the write is refused, the caller reads a storage failure
+     * instead of the shutdown refusal it was refused for, and the domain it was refused comes back as one at the next
+     * start.
+     */
+    @Test
+    void shutdownWritesTheCleanupOfAnInterruptedCreateBeforeTheStoreCloses() throws Exception {
+        when(osConfig.enabled()).thenReturn(true);
+        TypeReference<Map<String, Domain>> domains = new TypeReference<>() {};
+        StorageBackend<String, Domain> wal = StorageTestBackends.create("wal",
+                tempDir.resolve("opensearch-domains.json"), tempDir.resolve("opensearch-domains.wal"),
+                domains, 600_000);
+        wal.load();
+        AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
+        OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager);
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch refusing = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            refusing.countDown();
+            return null;
+        }).when(domainManager).markShuttingDown();
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            // As in startDomain, which takes the lock markShuttingDown holds once its container is up: the create is
+            // inside its start, with its record stored, while shutdown runs its steps.
+            starting.countDown();
+            assertTrue(refusing.await(10, TimeUnit.SECONDS), "shutdown never reached the domain manager");
+            throw new OpenSearchDomainManager.ShuttingDownException("wal-domain");
+        });
+        AtomicReference<Throwable> refusedWith = new AtomicReference<>();
+        Thread create = Thread.ofVirtual().start(() -> {
+            try {
+                walService.createDomain("wal-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+            } catch (Throwable failure) {
+                refusedWith.set(failure);
+            }
+        });
+        assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+        OpenSearchShutdownHook hook = new OpenSearchShutdownHook(config, walService);
+        assertTrue(hook.shutdownOrder() < ShutdownOrder.STORAGE_SHUTDOWN, "the step runs once storage is closed");
+
+        hook.onShutdown();
+        assertTrue(walStore.getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
+                "the step ended with the cleanup of the create it refused still to write");
+        StorageTestBackends.close(wal);
+        create.join(TimeUnit.SECONDS.toMillis(10));
+        assertTrue(refusedWith.get() instanceof OpenSearchDomainManager.ShuttingDownException,
+                "the caller read " + refusedWith.get() + " instead of the shutdown refusal");
+
+        StorageBackend<String, Domain> reopened = StorageTestBackends.create("wal",
+                tempDir.resolve("opensearch-domains.json"), tempDir.resolve("opensearch-domains.wal"),
+                domains, 600_000);
+        reopened.load();
+        try {
+            assertTrue(new AccountAwareStorageBackend<Domain>(reopened, null, ACCOUNT)
+                    .getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
+                    "the create the caller was refused from came back as a domain");
+        } finally {
+            StorageTestBackends.close(reopened);
+        }
+    }
+
+    /**
+     * The wait is for the creates whose caller waits for its container, not for every start in flight. A domain whose
+     * container comes up after its caller was answered owes that caller no cleanup, so shutdown is not held by it:
+     * waiting for it would cost every shutdown up to the bound, which is longer than a container stop takes.
+     */
+    @Test
+    void shutdownDoesNotWaitForAStartWhoseCallerWasAlreadyAnswered() throws Exception {
+        CountDownLatch downloading = new CountDownLatch(1);
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> downloading.await(30, TimeUnit.SECONDS));
+        service.createDomain("pulling-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        long startedAt = System.nanoTime();
+        service.shutdown();
+
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) < 2_000,
+                "shutdown waited for a start its caller had no part in");
+        downloading.countDown();
     }
 
     @Test

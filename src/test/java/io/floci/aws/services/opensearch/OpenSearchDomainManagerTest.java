@@ -1,7 +1,9 @@
 package io.floci.aws.services.opensearch;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
@@ -16,6 +18,7 @@ import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +36,7 @@ import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -166,8 +170,9 @@ class OpenSearchDomainManagerTest {
     }
 
     /**
-     * The 1.0 images ignore {@code DISABLE_SECURITY_PLUGIN} and take the plugin's own setting. The images since refuse
-     * to start on both, and those since 2.12 on the setting alone, so each image gets only the one it reads.
+     * The 1.0 images ignore {@code DISABLE_SECURITY_PLUGIN} and take the plugin's own setting. The 1.3.20
+     * image refuses to start on both, and those since 2.12 on the setting alone, so each image gets only the one it
+     * reads.
      */
     @ParameterizedTest
     @CsvSource({
@@ -199,14 +204,7 @@ class OpenSearchDomainManagerTest {
     void anOptedInDomainRunsTheSecurityPluginFromTheConfigurationPlacedBeforeItStarts() throws IOException {
         // The opt-in is off now: a domain created under it keeps the plugin, as AWS doesn't let it be disabled.
         when(fineGrainedAccessControl.enabled()).thenReturn(false);
-        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
-        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
-        when(lifecycleManager.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
-                .thenAnswer(invocation -> {
-                    invocation.<Consumer<String>>getArgument(1).accept("container-id");
-                    return new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
-                            9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200)));
-                });
+        DockerClient dockerClient = startsContainersThatHoldASecurityConfigInThePluginDirectory(false);
         Domain domain = fineGrainedDomain();
 
         manager.startDomain(domain);
@@ -227,6 +225,26 @@ class OpenSearchDomainManagerTest {
             }
         }
         assertEquals(List.of("config.yml 644", "internal_users.yml 644", "roles_mapping.yml 644"), placed);
+    }
+
+    /**
+     * The 1.x images have no {@code config/opensearch-security}: their plugin reads its own {@code securityconfig}
+     * directory. The image decides, not the engine version, as {@code default-image} runs one image for every version.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "true, /usr/share/opensearch/plugins/opensearch-security/securityconfig",
+            "false, /usr/share/opensearch/config/opensearch-security"
+    })
+    void theSecurityConfigurationGoesWhereTheImageReadsIt(boolean pluginDirectory, String directory) {
+        DockerClient dockerClient = startsContainersThatHoldASecurityConfigInThePluginDirectory(pluginDirectory);
+
+        manager.startDomain(fineGrainedDomain());
+
+        CopyArchiveToContainerCmd copy = dockerClient.copyArchiveToContainerCmd("container-id");
+        ArgumentCaptor<String> directories = ArgumentCaptor.forClass(String.class);
+        verify(copy, times(3)).withRemotePath(directories.capture());
+        assertEquals(List.of(directory, directory, directory), directories.getAllValues());
     }
 
     @Test
@@ -1220,6 +1238,31 @@ class OpenSearchDomainManagerTest {
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
                         9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200))));
         return domain;
+    }
+
+    /**
+     * Runs what a start does to a created container, from an image that holds, or not, a security configuration in its
+     * plugin's own directory. Returns the client those copies go through.
+     */
+    private DockerClient startsContainersThatHoldASecurityConfigInThePluginDirectory(boolean pluginDirectory) {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
+                .thenAnswer(invocation -> {
+                    invocation.<Consumer<String>>getArgument(1).accept("container-id");
+                    return new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
+                            9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200)));
+                });
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd("container-id",
+                "/usr/share/opensearch/plugins/opensearch-security/securityconfig/config.yml")).thenReturn(read);
+        if (pluginDirectory) {
+            when(read.exec()).thenReturn(new ByteArrayInputStream(
+                    RetryingTarCopier.singleFileTar("config.yml", new byte[0], 0644)));
+        } else {
+            when(read.exec()).thenThrow(new NotFoundException("Could not find the file"));
+        }
+        return dockerClient;
     }
 
     // An OpenSearch domain with fine-grained access control and an internal master user, created while it was opted in.

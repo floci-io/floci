@@ -138,12 +138,15 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
         }
     }
 
-    @Test
-    void anOptedInFineGrainedDomainEnforcesItsMasterUserAndKeepsItsRolesAcrossARestart() throws Exception {
+    /** On 1.x too, whose images keep the plugin's configuration in another directory. */
+    @ParameterizedTest
+    @CsvSource({OpenSearchVersions.DEFAULT_VERSION, "OpenSearch_1.3"})
+    void anOptedInFineGrainedDomainEnforcesItsMasterUserAndKeepsItsRolesAcrossARestart(String engineVersion)
+            throws Exception {
         String name = "fgac-" + UUID.randomUUID().toString().substring(0, 8);
         String master = basic(MASTER, MASTER_PASSWORD);
         try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
-            client.createDomain(request -> request.domainName(name).engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+            client.createDomain(request -> request.domainName(name).engineVersion(engineVersion)
                     .advancedSecurityOptions(options -> options.enabled(true).internalUserDatabaseEnabled(true)
                             .masterUserOptions(user -> user.masterUserName(MASTER)
                                     .masterUserPassword(MASTER_PASSWORD))));

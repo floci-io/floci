@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1831,6 +1832,9 @@ class IamAuthorizedActionsTest {
             "serviceKeyUses": {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace",
                 "request": {"EncryptionContext": {"aws:aps:arn": "${Arn}"}}}]}""";
 
+    /** A request a service makes as the caller, for a fixture that has to carry one. */
+    private static final String RUN_GET = "{\"action\": \"s3:GetObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}";
+
     /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
     private static final String REGIONAL_PRINCIPALS = """
             "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}}""";
@@ -1839,8 +1843,11 @@ class IamAuthorizedActionsTest {
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
-                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},""" + URL_INVOCATION
+                + "," + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + ","
+                + PACKAGE_ENDPOINTS
                 + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
@@ -1855,6 +1862,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
                 + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -1874,6 +1883,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -1957,6 +1968,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -1984,6 +1997,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
                 + STEP_FUNCTIONS_TASKS + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -2007,6 +2022,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
                 + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER;
@@ -2022,6 +2039,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
                 + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
@@ -2104,6 +2123,71 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }
 
+    @Test
+    void theVendoredFileMustGiveTheRequestsAnOperationsServiceMakesAsItsCaller() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"callerRunRequests\": {}}")));
+        String requests = "{\"dynamodb\": {\"StartBulkPutItems\": {\"InputS3Configuration\": [" + RUN_GET + "]}}}";
+        assertEquals(Map.of("dynamodb", Map.of("StartBulkPutItems", Map.of("InputS3Configuration", List.of(
+                        new IamAuthorizedActions.RunRequest("s3:GetObject", List.of("arn:aws:s3:::b/k")))))),
+                IamAuthorizedActions.vendored(json(actions + ", \"callerRunRequests\": " + requests + "}"))
+                        .callerRunRequests());
+    }
+
+    @Test
+    void aRequestAServiceMakesAsTheCallerIsAnActionOfAnotherNamespaceOnceWithItsTypes() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "callerRunRequests": %s}""";
+        for (String malformed : List.of("[]", "{\"dynamodb\": []}", "{\"dynamodb\": {}}",
+                "{\"dynamodb\": {\"StartBulkPutItems\": {}}}",
+                "{\"dynamodb\": {\"StartBulkPutItems\": {\"InputS3Configuration\": " + RUN_GET + "}}}",
+                runRequests(""), runRequests(RUN_GET + ", " + RUN_GET),
+                runRequests("{\"action\": \"dynamodb:BulkPutItems\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}"),
+                runRequests("{\"action\": \"GetObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}"),
+                runRequests("{\"action\": \"s3:GetObject\"}"),
+                runRequests("{\"action\": \"s3:GetObject\", \"arnFormats\": []}"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(), IamAuthorizedActions.parse(json(actions.formatted("{}"))).callerRunRequests());
+    }
+
+    /**
+     * The bulk put items page's lists: "s3:ListBucket on the bucket and s3:GetObject on the input prefix", and
+     * "s3:PutObject and s3:AbortMultipartUpload on the output prefix".
+     */
+    @Test
+    void theShippedFileGivesWhatABulkPutItemsOperationReadsAndWritesAsItsCaller() {
+        List<IamAuthorizedActions.RunRequest> input =
+                IamAuthorizedActions.callerRunRequests("dynamodb", "StartBulkPutItems", "InputS3Configuration");
+        assertEquals(List.of("s3:ListBucket", "s3:GetObject"),
+                input.stream().map(IamAuthorizedActions.RunRequest::action).toList());
+        assertTrue(input.getFirst().describes("arn:aws:s3:::input"));
+        assertFalse(input.getFirst().describes("arn:aws:s3:::input/in/part-1.json"));
+        assertTrue(input.getLast().describes("arn:aws:s3:::input/in/part-1.json"));
+        assertFalse(input.getLast().describes("arn:aws:s3:::input"));
+        List<IamAuthorizedActions.RunRequest> output =
+                IamAuthorizedActions.callerRunRequests("dynamodb", "StartBulkPutItems", "OutputS3Configuration");
+        assertEquals(List.of("s3:PutObject", "s3:AbortMultipartUpload"),
+                output.stream().map(IamAuthorizedActions.RunRequest::action).toList());
+        assertTrue(output.stream().allMatch(request -> request.describes("arn:aws:s3:::output/out/manifest.json")));
+        assertTrue(output.stream().noneMatch(request -> request.describes("arn:aws:s3:::output")));
+        assertEquals(List.of(), IamAuthorizedActions.callerRunRequests("dynamodb", "ImportTable", "S3BucketSource"));
+    }
+
+    /** The section giving StartBulkPutItems's {@code InputS3Configuration} the requests {@code entries}. */
+    private static String runRequests(String entries) {
+        return "{\"dynamodb\": {\"StartBulkPutItems\": {\"InputS3Configuration\": [" + entries + "]}}}";
+    }
+
     /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
     @Test
     void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
@@ -2117,6 +2201,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -2133,6 +2219,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -2149,6 +2237,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
                 + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -2171,6 +2261,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
                 + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
@@ -2277,7 +2369,8 @@ class IamAuthorizedActionsTest {
                         "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
                         "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"));
         paths.forEach((operation, named) -> {
-            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("logs:" + operation);
+            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("logs:" + operation).stream()
+                    .filter(companion -> !companion.on().isEmpty()).toList();
             assertEquals(named, companions.stream().flatMap(companion -> companion.on().stream()).toList());
             for (IamAuthorizedActions.Companion companion : companions) {
                 assertEquals("secretsmanager:GetSecretValue", companion.action());
@@ -2288,6 +2381,35 @@ class IamAuthorizedActionsTest {
                 assertEquals("SecretARN", companion.forwarded().use().context().key());
             }
         });
+    }
+
+    /**
+     * botocore's documentation of the account policy operations needs an action for each type of policy: "To create a
+     * data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions."
+     */
+    @Test
+    void anAccountPolicyNeedsTheActionOfItsType() {
+        Map<String, Map<String, String>> needed = Map.of(
+                "PutAccountPolicy", Map.of("DATA_PROTECTION_POLICY", "logs:PutDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:PutSubscriptionFilter",
+                        "FIELD_INDEX_POLICY", "logs:PutIndexPolicy",
+                        "TRANSFORMER_POLICY", "logs:PutTransformer",
+                        "METRIC_EXTRACTION_POLICY", "logs:PutMetricExtractionPolicy",
+                        "RETENTION_POLICY", "logs:PutRetentionPolicy"),
+                "DescribeAccountPolicies", Map.of("DATA_PROTECTION_POLICY", "logs:GetDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:DescribeSubscriptionFilters",
+                        "FIELD_INDEX_POLICY", "logs:DescribeIndexPolicies",
+                        "TRANSFORMER_POLICY", "logs:GetTransformer"),
+                "DeleteAccountPolicy", Map.of("DATA_PROTECTION_POLICY", "logs:DeleteDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:DeleteSubscriptionFilter",
+                        "FIELD_INDEX_POLICY", "logs:DeleteIndexPolicy",
+                        "TRANSFORMER_POLICY", "logs:DeleteTransformer",
+                        "RETENTION_POLICY", "logs:DeleteRetentionPolicy"));
+        needed.forEach((operation, byType) -> assertEquals(byType,
+                IamAuthorizedActions.companions("logs:" + operation).stream()
+                        .filter(companion -> "policyType".equals(companion.member()))
+                        .collect(Collectors.toMap(companion -> companion.values().getFirst(),
+                                IamAuthorizedActions.Companion::action))));
     }
 
     @Test
@@ -2313,6 +2435,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS + ","
                 + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES

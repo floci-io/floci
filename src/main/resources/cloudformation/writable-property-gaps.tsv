@@ -56,7 +56,6 @@ AWS::AppConfig::ConfigurationProfile	Tags	accepted and not stored, as the AppCon
 AWS::AppConfig::ConfigurationProfile	Validators	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::DeploymentStrategy	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::Environment	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
-AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneIds	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneImpairmentPolicy	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	Context	accepted and ignored
@@ -592,14 +591,7 @@ AWS::SNS::Subscription	ReplayPolicy	accepted and ignored
 AWS::SNS::Topic	ArchivePolicy	accepted and ignored
 AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored
 AWS::SNS::Topic	DeliveryStatusLogging	accepted and ignored
-AWS::SNS::Topic	SignatureVersion	accepted and ignored
 AWS::SNS::Topic	Tags	accepted and ignored
-AWS::SNS::Topic	TracingConfig	accepted and ignored
-AWS::SSM::Parameter	AllowedPattern	accepted and ignored
-AWS::SSM::Parameter	DataType	accepted and ignored
-AWS::SSM::Parameter	Description	accepted and ignored
-AWS::SSM::Parameter	Policies	accepted and ignored
-AWS::SSM::Parameter	Tier	accepted and ignored
 AWS::SecretsManager::Secret	ReplicaRegions	accepted and ignored
 AWS::SecretsManager::Secret	Type	accepted and ignored
 AWS::ServiceDiscovery::PrivateDnsNamespace	Properties	accepted and ignored

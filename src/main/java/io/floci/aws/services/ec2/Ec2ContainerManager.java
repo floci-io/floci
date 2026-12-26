@@ -546,6 +546,14 @@ public class Ec2ContainerManager {
     }
 
     /**
+     * Whether the work {@link #stop()} interrupted has ended. Until then a worker can still write an instance back
+     * to the store, as {@link #stop()} interrupts the work without waiting for it.
+     */
+    boolean workersStopped() {
+        return executor.isTerminated() && serviceNetworkRetryExecutor.isTerminated();
+    }
+
+    /**
      * Launches a Docker container for the given EC2 instance.
      * The instance starts in pending state; an async thread transitions it to running
      * and handles SSH key injection and UserData execution. With no Docker daemon

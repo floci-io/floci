@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.RedshiftTestCluster;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -14,9 +14,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.UUID;
 
-import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,7 +29,7 @@ class RedshiftVarbyteSuperDockerNightlyIntegrationTest {
     @Inject
     RedshiftService service;
 
-    private String clusterId;
+    private RedshiftTestCluster cluster;
 
     @BeforeAll
     static void requireDocker() throws InterruptedException {
@@ -41,15 +39,14 @@ class RedshiftVarbyteSuperDockerNightlyIntegrationTest {
 
     @AfterEach
     void cleanUp() {
-        if (clusterId != null) {
-            service.deleteCluster(clusterId);
+        if (cluster != null) {
+            cluster.close();
         }
     }
 
-    private Connection connect() throws Exception {
-        clusterId = "varbyte-" + UUID.randomUUID().toString().substring(0, 8);
-        Cluster cluster = service.createCluster(clusterId, "dc2.large", "admin", "Secret123");
-        return waitForConnection(cluster, "admin", "Secret123");
+    private Connection connect() throws SQLException {
+        cluster = RedshiftTestCluster.create(service, "varbyte");
+        return cluster.connect(RedshiftTestCluster.MASTER_USER);
     }
 
     private static boolean bool(Statement statement, String sql) throws SQLException {

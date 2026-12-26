@@ -4560,7 +4560,10 @@ is accepted on a canonical local group ARN. These compatibility forms are not a 
 them for these APIs, and authorization reads `resourceArn` as AWS does: a plain name names nothing the
 table reads, so the call is checked on `*`, and a group ARN with a trailing `:*` is checked as written.
 
-**CloudWatch Logs account policies.** `PutAccountPolicy` also needs the action for the type of
+**CloudWatch Logs account policies.** The action each type of policy needs is read from botocore's documentation
+of the three operations ("To create a data protection policy, you must have the logs:PutDataProtectionPolicy and
+logs:PutAccountPolicy permissions.") into the authorized-actions table's companions, each naming the `policyType` it
+is needed for. `PutAccountPolicy` also needs the action for the type of
 policy it creates, checked against `*` like `logs:PutAccountPolicy` itself: `logs:PutDataProtectionPolicy`
 for `DATA_PROTECTION_POLICY`, `logs:PutSubscriptionFilter` for `SUBSCRIPTION_FILTER_POLICY`,
 `logs:PutTransformer` for `TRANSFORMER_POLICY`, `logs:PutIndexPolicy` for `FIELD_INDEX_POLICY` and
@@ -4573,6 +4576,9 @@ iam:PassRole permission."
 `logs:GetDataProtectionPolicy`, `logs:DescribeSubscriptionFilters`, `logs:GetTransformer` or
 `logs:DescribeIndexPolicies`. Its reference names none for `METRIC_EXTRACTION_POLICY`, which needs only
 `logs:DescribeAccountPolicies`.
+`DeleteAccountPolicy` needs the delete action for the type it deletes: `logs:DeleteDataProtectionPolicy`,
+`logs:DeleteSubscriptionFilter`, `logs:DeleteTransformer` or `logs:DeleteIndexPolicy`, and none beside its own for
+`METRIC_EXTRACTION_POLICY`.
 
 **Secrets Manager secrets.** Secrets Manager is read from the generated request resources. A request
 that names a secret by its name, or by a partial ARN without the random suffix, is evaluated against

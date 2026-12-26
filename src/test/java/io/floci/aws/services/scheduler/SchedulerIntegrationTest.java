@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -100,7 +102,7 @@ class SchedulerIntegrationTest {
                 .then().statusCode(404)
                 .header("x-amzn-ErrorType",
                         equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
-                .body(equalTo("{\"Message\":\"Schedule not found: no-such-schedule\"}"));
+                .body(equalTo("{\"Message\":\"Schedule no-such-schedule does not exist.\"}"));
 
         given().contentType("application/json").body("""
                         {"ScheduleExpression":"rate(1 hour)",
@@ -123,7 +125,7 @@ class SchedulerIntegrationTest {
                 .then().statusCode(404)
                 .header("x-amzn-ErrorType",
                         equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
-                .body(equalTo("{\"Message\":\"ScheduleGroup not found: no-such-group\"}"));
+                .body(equalTo("{\"Message\":\"Schedule group no-such-group does not exist.\"}"));
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
@@ -179,19 +181,22 @@ class SchedulerIntegrationTest {
         .when()
             .post("/schedule-groups/my-group")
         .then()
-            .statusCode(409);
+            .statusCode(409)
+            .body("Message", equalTo("Schedule group my-group already exists."));
     }
 
     @Test
     @Order(4)
-    void createScheduleGroupReservedDefaultNameReturns409() {
+    void createScheduleGroupReservedDefaultNameReturns400() {
         given()
             .contentType("application/json")
             .body("{}")
         .when()
             .post("/schedule-groups/default")
         .then()
-            .statusCode(409);
+            .statusCode(400)
+            .header("x-amzn-ErrorType", startsWith("ValidationException:"))
+            .body("Message", equalTo("This operation cannot be performed on schedule group default."));
     }
 
     @Test
@@ -218,7 +223,10 @@ class SchedulerIntegrationTest {
         .then()
             .statusCode(200)
             .body("Name", equalTo("default"))
-            .body("State", equalTo("ACTIVE"));
+            .body("State", equalTo("ACTIVE"))
+            .body("$", not(hasKey("Arn")))
+            .body("$", not(hasKey("CreationDate")))
+            .body("$", not(hasKey("LastModificationDate")));
     }
 
     @Test
@@ -241,7 +249,11 @@ class SchedulerIntegrationTest {
             .statusCode(200)
             .body("ScheduleGroups.Name", hasItem("default"))
             .body("ScheduleGroups.Name", hasItem("my-group"))
-            .body("ScheduleGroups.Name", hasItem("tagged-group"));
+            .body("ScheduleGroups.Name", hasItem("tagged-group"))
+            .body("ScheduleGroups.find { it.Name == 'default' }.Arn", endsWith(":schedule-group/default"))
+            .body("ScheduleGroups.find { it.Name == 'default' }", not(hasKey("CreationDate")))
+            .body("ScheduleGroups.find { it.Name == 'default' }", not(hasKey("LastModificationDate")))
+            .body("ScheduleGroups.find { it.Name == 'my-group' }.CreationDate", notNullValue());
     }
 
     @Test
@@ -261,11 +273,7 @@ class SchedulerIntegrationTest {
     @Test
     @Order(10)
     void deleteScheduleGroup() {
-        given()
-        .when()
-            .delete("/schedule-groups/my-group")
-        .then()
-            .statusCode(200);
+        assertEmptyObject(given().when().delete("/schedule-groups/my-group").then());
 
         given()
         .when()
@@ -281,7 +289,8 @@ class SchedulerIntegrationTest {
         .when()
             .delete("/schedule-groups/default")
         .then()
-            .statusCode(400);
+            .statusCode(400)
+            .body("Message", equalTo("This operation cannot be performed on schedule group default."));
     }
 
     @Test
@@ -307,6 +316,12 @@ class SchedulerIntegrationTest {
         return "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
     }
 
+    private static void assertEmptyObject(ValidatableResponse response) {
+        response.statusCode(200)
+                .header("Content-Type", containsString("application/json"))
+                .body(equalTo("{}"));
+    }
+
     @Test
     @Order(13)
     void listTagsReturnsTagsFromCreate() {
@@ -329,7 +344,7 @@ class SchedulerIntegrationTest {
         // a system whose clock granularity collides with the test class's startup speed.
         Thread.sleep(2);
 
-        given().urlEncodingEnabled(false)
+        assertEmptyObject(given().urlEncodingEnabled(false)
             .contentType("application/json")
             .body("""
                 {
@@ -341,8 +356,7 @@ class SchedulerIntegrationTest {
                 """)
         .when()
             .post(tagsPath(TAGGED_GROUP_ARN))
-        .then()
-            .statusCode(204);
+        .then());
 
         given().urlEncodingEnabled(false)
         .when()
@@ -377,13 +391,12 @@ class SchedulerIntegrationTest {
     @Test
     @Order(15)
     void untagResourceRemovesKeys() {
-        given().urlEncodingEnabled(false)
+        assertEmptyObject(given().urlEncodingEnabled(false)
             .queryParam("TagKeys", "owner")
             .queryParam("TagKeys", "env")
         .when()
             .delete(tagsPath(TAGGED_GROUP_ARN))
-        .then()
-            .statusCode(204);
+        .then());
 
         given().urlEncodingEnabled(false)
         .when()
@@ -855,7 +868,8 @@ class SchedulerIntegrationTest {
         .when()
             .post("/schedules/my-schedule")
         .then()
-            .statusCode(409);
+            .statusCode(409)
+            .body("Message", equalTo("Schedule my-schedule already exists."));
     }
 
     @Test
@@ -1062,6 +1076,47 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(52)
+    void datesAreWrittenToTheMillisecond() {
+        try {
+            long before = Instant.now().toEpochMilli();
+            given()
+                .contentType("application/json")
+                .body("""
+                    {
+                        "ScheduleExpression": "rate(1 hour)",
+                        "FlexibleTimeWindow": {"Mode": "OFF"},
+                        "Target": {
+                            "Arn": "arn:aws:sqs:us-east-1:000000000000:millis-queue",
+                            "RoleArn": "arn:aws:iam::000000000000:role/r"
+                        }
+                    }
+                    """)
+            .when()
+                .post("/schedules/millis-schedule")
+            .then()
+                .statusCode(200);
+            long after = Instant.now().toEpochMilli();
+
+            String body = given()
+            .when()
+                .get("/schedules/millis-schedule")
+            .then()
+                .statusCode(200)
+                .body(matchesPattern(".*\"CreationDate\":1\\.\\d{1,12}E9[,}].*"))
+                .body(matchesPattern(".*\"LastModificationDate\":1\\.\\d{1,12}E9[,}].*"))
+                .extract().asString();
+            // A date cut to the second would fall before the request.
+            long created = Math.round(JacksonConfig.jsonMapper().readTree(body).get("CreationDate").asDouble() * 1000);
+            assertThat(created, allOf(greaterThanOrEqualTo(before), lessThanOrEqualTo(after)));
+        } finally {
+            given()
+            .when()
+                .delete("/schedules/millis-schedule");
+        }
+    }
+
+    @Test
     @Order(31)
     void createScheduleWithStartAndEndDate() {
         given()
@@ -1156,11 +1211,7 @@ class SchedulerIntegrationTest {
     @Test
     @Order(34)
     void deleteSchedule() {
-        given()
-        .when()
-            .delete("/schedules/my-schedule")
-        .then()
-            .statusCode(200);
+        assertEmptyObject(given().when().delete("/schedules/my-schedule").then());
 
         given()
         .when()

@@ -60,17 +60,36 @@ final class HueRequests {
      * something.
      */
     static Map<String, String> signIn(String host, String user, String password) {
-        Response page = hue(host).get("/hue/accounts/login/").then().statusCode(200).extract().response();
-        Matcher token = FORM_TOKEN.matcher(page.asString());
-        assertTrue(token.find(), page.asString());
-        Response signedIn = hue(host).cookies(page.cookies()).redirects().follow(false)
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("csrfmiddlewaretoken", token.group(1)).formParam("username", user)
-                .formParam("password", password).post("/hue/accounts/login/");
+        Response page = signInPage(host);
+        Response signedIn = postSignIn(host, page, user, password);
         assertEquals(302, signedIn.statusCode(), signedIn.asString());
         Map<String, String> session = new HashMap<>(page.cookies());
         session.putAll(signedIn.cookies());
         return session;
+    }
+
+    /**
+     * That the Hue whose host is {@code host} refuses {@code user}'s sign-in, as it does anyone but its users once its
+     * first sign-in has made its superuser: it shows its sign-in page again, where a sign-in it lets in moves on.
+     */
+    static void assertSignInRefused(String host, String user, String password) {
+        Response refused = postSignIn(host, signInPage(host), user, password);
+        assertEquals(200, refused.statusCode(), refused.asString());
+    }
+
+    // Hue's sign-in page, with its form token and cookie.
+    private static Response signInPage(String host) {
+        return hue(host).get("/hue/accounts/login/").then().statusCode(200).extract().response();
+    }
+
+    // The sign-in form of page sent for user, its answer not followed.
+    private static Response postSignIn(String host, Response page, String user, String password) {
+        Matcher token = FORM_TOKEN.matcher(page.asString());
+        assertTrue(token.find(), page.asString());
+        return hue(host).cookies(page.cookies()).redirects().follow(false)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("csrfmiddlewaretoken", token.group(1)).formParam("username", user)
+                .formParam("password", password).post("/hue/accounts/login/");
     }
 
     /**

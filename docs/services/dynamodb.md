@@ -59,6 +59,19 @@ table of that name, the one DynamoDB acts on.
   says the start call evaluates the target table's tags and resource-based policy: the check of
   `dynamodb:BulkPutItems` on the table is evaluated with them, while `dynamodb:StartBulkOperation` is checked on its
   own scope, which the Service Authorization Reference gives no condition key.
+- A bulk put items operation then reads its input and writes its output in Amazon S3 as its caller, as the bulk put
+  items page says ("DynamoDB uses the caller's credentials to access Amazon S3, so the caller's principal, not a
+  DynamoDB service principal, needs bucket access"). Each request needs what the page lists for it: `s3:ListBucket`
+  on the input bucket and `s3:GetObject` on each input object, for `InputS3Configuration`, and `s3:PutObject` and
+  `s3:AbortMultipartUpload` on each output object, for `OutputS3Configuration`. Each is decided when the request is
+  made, against the caller's policies and the bucket's own policy, with `aws:ViaAWSService` true. One the caller may
+  not make ends the operation `FAILED` with `S3AccessDenied`, as the page says, keeping the items already written.
+  Each of those requests is S3's own, so the requests S3 makes to AWS KMS as its caller for it are checked too, as the
+  page's `AllowKMSAccess` statement grants them "If you use AWS KMS encryption on the Amazon S3 objects": reading an
+  input object under a KMS key needs `kms:Decrypt` on the key, and writing a report under one (the output's
+  `S3SseKmsKeyId`, or the bucket's default) `kms:GenerateDataKey`, each through S3 (`kms:ViaService`) with the
+  encryption context S3 sends: the object's ARN, or the bucket's under an S3 Bucket Key. A refusal fails the operation
+  with `S3AccessDenied` the same way.
 - A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
   that key, as
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
@@ -889,17 +902,16 @@ operation stops before its next record and ends `CANCELLED` with `FailureCode` `
 operation that already ended returns the status it ended in. A missing input bucket fails the operation with
 `S3NoSuchBucket`, an empty prefix with `ValidationException`, and a table deleted (or deleted and created again under
 the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket another account owns, or an
-`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`: AWS reads and writes another account's
-bucket only when its bucket policy grants it, and Floci keeps no bucket policies. An emulator reset stops running
+`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`. An emulator reset stops running
 operations before it clears them.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
-size and total size quotas are not enforced, and global tables are not refused. With IAM enforcement on, the caller's
-own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked, as `ImportTable` does not check
-them. Reports are written once, when the
-operation ends, instead of while it runs.
+size and total size quotas are not enforced, and global tables are not refused. Another account's bucket is refused
+even when its bucket policy grants the caller, where AWS reads and writes it when the caller's policies and the
+bucket's both allow it. With IAM enforcement on, the caller's permissions on the table and its key are not checked
+again while the operation runs. Reports are written once, when the operation ends, instead of while it runs.
 
 ## Replica auto scaling
 

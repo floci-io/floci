@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.core.common.DomainNames;
+import io.floci.core.dns.DnsTarget;
 
 import java.util.List;
 import java.util.Locale;
@@ -16,17 +17,7 @@ import java.util.Locale;
  * name wins. The root domain, which AWS spells {@code "."}, matches every name and is the least
  * specific rule there is.
  */
-public record DnsForwardingRule(String domainName, List<Target> targets) {
-
-    /** A resolver a matching query is forwarded to. Route 53 Resolver defaults the port to 53. */
-    public record Target(String address, int port) {
-
-        public static final int DEFAULT_DNS_PORT = 53;
-
-        public Target(String address) {
-            this(address, DEFAULT_DNS_PORT);
-        }
-    }
+public record DnsForwardingRule(String domainName, List<DnsTarget> targets) {
 
     public DnsForwardingRule {
         domainName = normalize(domainName);
@@ -34,7 +25,7 @@ public record DnsForwardingRule(String domainName, List<Target> targets) {
     }
 
     /** A rule that forwards matching queries to {@code targets}. */
-    public static DnsForwardingRule forwardTo(String domainName, List<Target> targets) {
+    public static DnsForwardingRule forwardTo(String domainName, List<DnsTarget> targets) {
         return new DnsForwardingRule(domainName, targets);
     }
 

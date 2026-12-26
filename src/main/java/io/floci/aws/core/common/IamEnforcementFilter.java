@@ -78,6 +78,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -859,17 +860,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
 
-        // PutAccountPolicy also needs the action for the type of policy it creates, and
-        // DescribeAccountPolicies the one for the type it lists, as their API references say. An
-        // unknown type needs nothing more: the handler refuses it.
-        if ("logs:PutAccountPolicy".equals(action) || "logs:DescribeAccountPolicies".equals(action)) {
-            String typeAction = accountPolicyTypeAction(action, arnBuilder.readJsonBody(ctx));
-            if (typeAction != null && abortIfDenied(ctx, caller, principal, typeAction, action, credentialScope,
-                    checkedOn, targetContexts, region, accountId, akid)) {
-                return;
-            }
-        }
-
         // A request setting a precondition in a header compares against the object it replaces or
         // deletes, and needs the action the S3 user guide names for that read beside its own
         // (IamAuthorizedActions#headerPreconditionActions): a PutObject, CopyObject or CompleteMultipartUpload
@@ -930,31 +920,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
         }
-    }
-
-    private static String accountPolicyTypeAction(String action, JsonNode body) {
-        if (body == null) {
-            return null;
-        }
-        String policyType = JsonNodes.asText(body.path("policyType"));
-        if ("logs:DescribeAccountPolicies".equals(action)) {
-            // The reference names no read action for metric extraction policies.
-            return switch (policyType) {
-                case "DATA_PROTECTION_POLICY" -> "logs:GetDataProtectionPolicy";
-                case "SUBSCRIPTION_FILTER_POLICY" -> "logs:DescribeSubscriptionFilters";
-                case "TRANSFORMER_POLICY" -> "logs:GetTransformer";
-                case "FIELD_INDEX_POLICY" -> "logs:DescribeIndexPolicies";
-                default -> null;
-            };
-        }
-        return switch (policyType) {
-            case "DATA_PROTECTION_POLICY" -> "logs:PutDataProtectionPolicy";
-            case "SUBSCRIPTION_FILTER_POLICY" -> "logs:PutSubscriptionFilter";
-            case "TRANSFORMER_POLICY" -> "logs:PutTransformer";
-            case "FIELD_INDEX_POLICY" -> "logs:PutIndexPolicy";
-            case "METRIC_EXTRACTION_POLICY" -> "logs:PutMetricExtractionPolicy";
-            default -> null;
-        };
     }
 
     private boolean isScratchTransfer(ContainerRequestContext ctx, String credentialScope, String action,
@@ -2837,20 +2802,96 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * {@link #serviceRequestRefusal(String, String)} for the caller of the current request, to be asked on any thread
      * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
-     * request arrived on still gives the condition keys, its source address among them.
+     * request arrived on still gives the condition keys, its source address among them. A caller IAM no longer holds
+     * by then (a deleted user, key or role, an expired session), or whose access key is no longer active, is refused,
+     * as {@link #filter} refuses a request signed with such a key, and as no policy allows a principal that is gone
+     * anything: the IAM user guide's forward access sessions page says "The service that receives a subsequent FAS
+     * request also checks the permissions of the same IAM principal". The refusal names the caller as the request
+     * did.
      */
     public BiFunction<String, String, Optional<String>> serviceRequestCheck() {
         if (!enforces()) {
             return (action, resource) -> Optional.empty();
         }
+        DeferredCaller caller = deferredCaller();
+        return (action, resource) -> caller.call(() -> serviceRequestRefusal(
+                List.of(new RequestResources.StatementRequest(action, resource)), caller.connection(), Map.of(),
+                caller.callerArn()));
+    }
+
+    /**
+     * {@link #authorizeForwarded} for the caller of the current request, asked as {@link #serviceRequestCheck} asks
+     * its checks: on any thread, after the request was answered, a caller IAM no longer holds refused. A request the
+     * service of the caller's request makes to another as the caller on what that service holds by {@code name}, read
+     * in {@code account} (the caller's where null) and {@code region}, is decided against the policies IAM holds when
+     * asked and the resource's own, with the condition keys {@code use} gives it and those its body {@code request}
+     * carries ({@link IamConditionContextResolver#forwardedConditions}). Nothing is checked for a name its service
+     * holds nothing under, and one it holds but no longer acts on (a disabled key) is refused, as
+     * {@link #authorizeForwarded} decides them. It is decided on no connection, as {@link #authorizeForwarded} decides
+     * it: the service sends the request, not the caller over the connection its own request arrived on.
+     */
+    public ForwardedRequestCheck forwardedRequestCheck() {
+        if (!enforces()) {
+            return ForwardedRequestCheck.UNCHECKED;
+        }
+        DeferredCaller caller = deferredCaller();
+        return (use, name, account, region, request) -> caller.call(
+                () -> deferredForwardedRefusal(caller, use, name, account, region, request));
+    }
+
+    /** A check of a request a service makes to another as a caller taken earlier ({@link #forwardedRequestCheck}). */
+    @FunctionalInterface
+    public interface ForwardedRequestCheck {
+
+        /** Checks nothing, as with IAM enforcement off. */
+        ForwardedRequestCheck UNCHECKED = (use, name, account, region, request) -> Optional.empty();
+
+        /** The refusal of {@code use} on what its service holds by {@code name}; empty where it is allowed. */
+        Optional<String> refusal(IamAuthorizedActions.Forwarded use, String name, String account, String region,
+                                 JsonNode request);
+    }
+
+    /**
+     * What a check asked after the current request was answered acts as: the request's account, Region, partition,
+     * credentials and connection, and the caller's ARN as the request named it.
+     */
+    private record DeferredCaller(String accountId, String region, String partition, String accessKeyId,
+                                  String sessionToken, RequestConnection connection, String callerArn) {
+
+        /** {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}). */
+        <T> T call(Supplier<T> body) {
+            return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken, body);
+        }
+    }
+
+    private DeferredCaller deferredCaller() {
         String accountId = requestContext.getAccountId();
-        String region = requestRegion();
         String accessKeyId = requestContext.getAccessKeyId();
-        String sessionToken = requestContext.getSessionToken();
-        RequestConnection connection = requestConnection();
-        return (action, resource) -> RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
-                () -> serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
-                        connection));
+        return new DeferredCaller(accountId, requestRegion(), requestPartition(), accessKeyId,
+                requestContext.getSessionToken(), requestConnection(), accessKeyId == null ? null
+                        : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId));
+    }
+
+    private Optional<String> deferredForwardedRefusal(DeferredCaller caller, IamAuthorizedActions.Forwarded use,
+                                                      String name, String account, String region,
+                                                      JsonNode request) {
+        StoredResourceArns service = forwardedService(use);
+        if (service == null || name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<String> target = service.findInAccount(use.type(), List.of(name),
+                account != null ? account : caller.accountId(), region);
+        if (target.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!service.usable(target.get())) {
+            LOG.infov("IAM enforcement DENY: action={0} resource={1}, which its service does not act on",
+                    use.action(), loggable(target.get()));
+            return Optional.of("Access Denied");
+        }
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(use.action(), target.get())),
+                null, conditionContextResolver.forwardedConditions(use, target.get(), region,
+                        caller.partition(), caller.accountId(), request), caller.callerArn());
     }
 
     private String requestRegion() {
@@ -2869,6 +2910,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
                                                    RequestConnection connection,
                                                    Map<String, List<String>> requestKeys) {
+        return serviceRequestRefusal(requests, connection, requestKeys, null);
+    }
+
+    /**
+     * {@link #serviceRequestRefusal(List, RequestConnection, Map)}, refusing a caller IAM no longer holds, or whose
+     * access key is no longer active, as {@code unheldCallerArn} where it is given, for a check asked after the request
+     * was answered ({@link #serviceRequestCheck}); null lets one act unchecked, as on the request's own thread, where
+     * {@link #filter} has already refused an inactive key.
+     */
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
+                                                   RequestConnection connection,
+                                                   Map<String, List<String>> requestKeys, String unheldCallerArn) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
@@ -2882,9 +2935,21 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                             requestKeys))
                     .findFirst().map(request -> accessDeniedMessage(request.action()));
         }
-        Caller caller = callerOf(akid, accountId, clock.instant());
+        boolean deactivated = unheldCallerArn != null && !akid.equals(accountId)
+                && iamService.isInactiveAccessKey(akid);
+        Caller caller = deactivated ? null : callerOf(akid, accountId, clock.instant());
         if (caller == null) {
-            return Optional.empty();
+            if (unheldCallerArn == null || requests.isEmpty()) {
+                return Optional.empty();
+            }
+            RequestResources.StatementRequest request = requests.getFirst();
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, a caller IAM no longer holds "
+                    + "or whose key is inactive",
+                    loggable(akid), loggable(unheldCallerArn), loggable(request.action()),
+                    loggable(request.resource()));
+            return Optional.of(AccessDeniedMessages.notAuthorized(unheldCallerArn, request.action(),
+                    request.resource(), AccessDeniedMessages.PolicyType.IDENTITY_BASED_POLICY.noAllow(
+                            request.action())));
         }
         String region = requestRegion();
         for (RequestResources.StatementRequest request : requests) {

@@ -1,9 +1,11 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.DynamoDbEnforcementFixtures.User;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.S3TestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -11,7 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationDescription;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationStatus;
@@ -21,9 +27,13 @@ import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.SSEType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.Tag;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
@@ -31,15 +41,19 @@ import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.throughDynamoDb;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A StartBulkPutItems needs each action the bulk put items page's table lists, on its scope: StartBulkOperation on
  * {@code bulk-operation/*} and BulkPutItems on the target table, and no action of its own name; the start call
  * evaluates the target table's tags and resource-based policy through that table's check. A restore needs the
  * read and write actions the backup page's example policies allow beside it on its target table ("DynamoDB read and
- * write permissions on the target table are necessary for restore functionality").
+ * write permissions on the target table are necessary for restore functionality"). The operation then reads its input
+ * and writes its output as its caller ("DynamoDB uses the caller's credentials to access Amazon S3"), each request
+ * needing what the bulk put items page lists for it, and fails with S3AccessDenied for one the caller may not make.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -48,6 +62,9 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
     private static final String ANY_BULK_OPERATION = "arn:aws:dynamodb:us-east-1:000000000000:bulk-operation/*";
     private static final List<String> READ_AND_WRITE = List.of("dynamodb:PutItem", "dynamodb:UpdateItem",
             "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchWriteItem");
+    private static final List<String> INPUT_READS = List.of("s3:ListBucket", "s3:GetObject");
+    private static final List<String> OUTPUT_WRITES = List.of("s3:PutObject", "s3:AbortMultipartUpload");
+    private static final String THROUGH_S3 = "s3.us-east-1.amazonaws.com";
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -253,6 +270,280 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
 
     static List<String> readAndWrite() {
         return READ_AND_WRITE;
+    }
+
+    /**
+     * A caller allowed the page's reads of the input ("s3:ListBucket on the bucket and s3:GetObject on the input
+     * prefix") and writes of the output ("s3:PutObject and s3:AbortMultipartUpload on the output prefix") has its items
+     * written and its manifest delivered.
+     */
+    @Test
+    void aBulkOperationReadsItsInputAndWritesItsOutputAsItsCaller() {
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+
+        BulkOperationDescription done = runBulkPutItems(user, table);
+
+        assertEquals(BulkOperationStatus.COMPLETED, done.bulkOperationStatus(), done.failureMessage());
+        try (DynamoDbClient admin = admin(baseUri); S3Client s3 = adminS3()) {
+            assertEquals("a", admin.getItem(r -> r.tableName(table).key(Map.of("pk", AttributeValue.fromS("a"))))
+                    .item().get("pk").s());
+            assertTrue(s3.listObjectsV2(r -> r.bucket(table + "-output").prefix("out/")).contents().stream()
+                    .anyMatch(object -> object.key().endsWith("/manifest-files.json")));
+        }
+    }
+
+    /** A read of the input the caller may not make fails the operation: "the operation fails with S3AccessDenied". */
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:ListBucket", "s3:GetObject"})
+    void aCallerNotAllowedAReadOfTheInputHasTheOperationFailWithS3AccessDenied(String missing) {
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, allBut(INPUT_READS, missing)) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+
+        BulkOperationDescription done = runBulkPutItems(user, table);
+
+        assertEquals(BulkOperationStatus.FAILED, done.bulkOperationStatus());
+        assertEquals("S3AccessDenied", done.failureCode());
+        assertTrue(done.failureMessage().startsWith("User: arn:aws:iam::000000000000:user/" + user.name()
+                + " is not authorized to perform: " + missing + " on resource: arn:aws:s3:::" + table + "-input"),
+                done.failureMessage());
+    }
+
+    /** A write of the output the caller may not make fails the operation once its items are written. */
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:PutObject", "s3:AbortMultipartUpload"})
+    void aCallerNotAllowedAWriteOfTheOutputHasTheOperationFailWithS3AccessDenied(String missing) {
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, allBut(OUTPUT_WRITES, missing)));
+
+        BulkOperationDescription done = runBulkPutItems(user, table);
+
+        assertEquals(BulkOperationStatus.FAILED, done.bulkOperationStatus());
+        assertEquals("S3AccessDenied", done.failureCode());
+        assertTrue(done.failureMessage().startsWith("Manifest is not available. User: arn:aws:iam::000000000000:user/"
+                + user.name() + " is not authorized to perform: " + missing + " on resource: arn:aws:s3:::" + table
+                + "-output/out/"), done.failureMessage());
+        assertEquals(1L, done.processedItemCount());
+    }
+
+    /**
+     * "If another account owns a bucket, the caller's identity policy and the bucket policy must both allow the
+     * access": the bucket's own policy decides beside the caller's, and its Deny refuses the read.
+     */
+    @Test
+    void theInputBucketsPolicyDenyingTheCallerHasTheOperationFail() {
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+        try (S3Client s3 = adminS3()) {
+            createBuckets(s3, table);
+            s3.putBucketPolicy(r -> r.bucket(table + "-input").policy("{\"Version\":\"2012-10-17\",\"Statement\":["
+                    + "{\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:user/" + user.name()
+                    + "\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::" + table + "-input/*\"}]}"));
+        }
+
+        BulkOperationDescription done = runBulkPutItemsOnBuckets(user, table);
+
+        assertEquals(BulkOperationStatus.FAILED, done.bulkOperationStatus());
+        assertEquals("S3AccessDenied", done.failureCode());
+        assertTrue(done.failureMessage().contains("is not authorized to perform: s3:GetObject on resource: "
+                + "arn:aws:s3:::" + table + "-input/in/data.json"), done.failureMessage());
+    }
+
+    /**
+     * An input object under a customer managed key has S3 ask AWS KMS for {@code kms:Decrypt} on the key as the
+     * caller, through S3, as the page's {@code AllowKMSAccess} grants "If you use AWS KMS encryption on the Amazon S3
+     * objects": a caller without it has the operation fail with S3AccessDenied, one with it has its items written.
+     */
+    @Test
+    void anInputObjectUnderACustomerManagedKeyNeedsTheCallersDecryptOnTheKeyThroughS3() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+
+        BulkOperationDescription refused = runBulkPutItems(user, table, key, null);
+
+        assertEquals(BulkOperationStatus.FAILED, refused.bulkOperationStatus());
+        assertEquals("S3AccessDenied", refused.failureCode());
+        assertTrue(refused.failureMessage().startsWith("User: arn:aws:iam::000000000000:user/" + user.name()
+                + " is not authorized to perform: kms:Decrypt on resource: " + key), refused.failureMessage());
+
+        String decrypting = tableName();
+        User allowed = userWith(bulkStart(decrypting) + "," + inputReads(decrypting, INPUT_READS) + ","
+                + outputWrites(decrypting, OUTPUT_WRITES) + ","
+                + DynamoDbEnforcementFixtures.through(THROUGH_S3, key, "kms:Decrypt"));
+
+        BulkOperationDescription done = runBulkPutItems(allowed, decrypting, key, null);
+
+        assertEquals(BulkOperationStatus.COMPLETED, done.bulkOperationStatus(), done.failureMessage());
+    }
+
+    /**
+     * Reports written under a customer managed key have S3 ask AWS KMS for {@code kms:GenerateDataKey} on it as the
+     * caller, through S3: a caller without it has the operation fail with S3AccessDenied once its items are written,
+     * one with it has its manifest delivered.
+     */
+    @Test
+    void reportsUnderACustomerManagedKeyNeedTheCallersGenerateDataKeyOnTheKeyThroughS3() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+
+        BulkOperationDescription refused = runBulkPutItems(user, table, null, key);
+
+        assertEquals(BulkOperationStatus.FAILED, refused.bulkOperationStatus());
+        assertEquals("S3AccessDenied", refused.failureCode());
+        assertTrue(refused.failureMessage().startsWith("Manifest is not available. User: arn:aws:iam::000000000000:"
+                + "user/" + user.name() + " is not authorized to perform: kms:GenerateDataKey on resource: " + key),
+                refused.failureMessage());
+        assertEquals(1L, refused.processedItemCount());
+
+        String encrypting = tableName();
+        User allowed = userWith(bulkStart(encrypting) + "," + inputReads(encrypting, INPUT_READS) + ","
+                + outputWrites(encrypting, OUTPUT_WRITES) + ","
+                + DynamoDbEnforcementFixtures.through(THROUGH_S3, key, "kms:GenerateDataKey"));
+
+        BulkOperationDescription done = runBulkPutItems(allowed, encrypting, null, key);
+
+        assertEquals(BulkOperationStatus.COMPLETED, done.bulkOperationStatus(), done.failureMessage());
+        try (S3Client s3 = adminS3()) {
+            assertTrue(s3.listObjectsV2(r -> r.bucket(encrypting + "-output").prefix("out/")).contents().stream()
+                    .anyMatch(object -> object.key().endsWith("/manifest-files.json")));
+        }
+    }
+
+    /**
+     * Reports written under the output bucket's default key, with the S3 Bucket Key its default enables, have S3 ask
+     * for {@code kms:GenerateDataKey} on that key as the caller, with the bucket's ARN as the encryption context, as
+     * the write sends it under a Bucket Key: a caller without it has the operation fail with S3AccessDenied, one
+     * allowed it for that context alone has its manifest delivered.
+     */
+    @Test
+    void reportsUnderTheOutputBucketsDefaultKeyNeedTheCallersGenerateDataKeyForTheBucketUnderABucketKey() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = tableName();
+        User user = userWith(bulkStart(table) + "," + inputReads(table, INPUT_READS) + ","
+                + outputWrites(table, OUTPUT_WRITES));
+
+        BulkOperationDescription refused = runBulkPutItemsUnderOutputDefault(user, table, key);
+
+        assertEquals(BulkOperationStatus.FAILED, refused.bulkOperationStatus());
+        assertEquals("S3AccessDenied", refused.failureCode());
+        assertTrue(refused.failureMessage().startsWith("Manifest is not available. User: arn:aws:iam::000000000000:"
+                + "user/" + user.name() + " is not authorized to perform: kms:GenerateDataKey on resource: " + key),
+                refused.failureMessage());
+
+        String encrypting = tableName();
+        User allowed = userWith(bulkStart(encrypting) + "," + inputReads(encrypting, INPUT_READS) + ","
+                + outputWrites(encrypting, OUTPUT_WRITES) + ",{\"Effect\":\"Allow\",\"Action\":\"kms:GenerateDataKey\","
+                + "\"Resource\":\"" + key + "\",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"" + THROUGH_S3
+                + "\",\"kms:EncryptionContext:aws:s3:arn\":\"arn:aws:s3:::" + encrypting + "-output\"}}}");
+
+        BulkOperationDescription done = runBulkPutItemsUnderOutputDefault(allowed, encrypting, key);
+
+        assertEquals(BulkOperationStatus.COMPLETED, done.bulkOperationStatus(), done.failureMessage());
+    }
+
+    /**
+     * {@link #runBulkPutItems(User, String)}, the output bucket encrypting by default under the KMS key {@code key}
+     * with an S3 Bucket Key.
+     */
+    private BulkOperationDescription runBulkPutItemsUnderOutputDefault(User user, String table, String key) {
+        try (S3Client s3 = adminS3()) {
+            createBuckets(s3, table);
+            s3.putBucketEncryption(r -> r.bucket(table + "-output").serverSideEncryptionConfiguration(
+                    config -> config.rules(rule -> rule.bucketKeyEnabled(true).applyServerSideEncryptionByDefault(
+                            byDefault -> byDefault.sseAlgorithm(ServerSideEncryption.AWS_KMS).kmsMasterKeyID(key)))));
+        }
+        return runBulkPutItemsOnBuckets(user, table);
+    }
+
+    /** Starts a bulk put items operation as {@code user} on a new table and its buckets, and waits for it to end. */
+    private BulkOperationDescription runBulkPutItems(User user, String table) {
+        return runBulkPutItems(user, table, null, null);
+    }
+
+    /**
+     * {@link #runBulkPutItems(User, String)} with its input object under the KMS key {@code inputKey} and its reports
+     * under {@code outputKey}, where they are given.
+     */
+    private BulkOperationDescription runBulkPutItems(User user, String table, String inputKey, String outputKey) {
+        try (S3Client s3 = adminS3()) {
+            createBuckets(s3, table, inputKey);
+        }
+        return runBulkPutItemsOnBuckets(user, table, outputKey);
+    }
+
+    private BulkOperationDescription runBulkPutItemsOnBuckets(User user, String table) {
+        return runBulkPutItemsOnBuckets(user, table, null);
+    }
+
+    private BulkOperationDescription runBulkPutItemsOnBuckets(User user, String table, String outputKey) {
+        try (DynamoDbClient admin = admin(baseUri)) {
+            create(admin, table);
+            String arn = DynamoDbEnforcementFixtures.startBulkPutItems(user.client(), table, table, outputKey)
+                    .bulkOperationArn();
+            return await().alias("DescribeBulkOperation for " + arn)
+                    .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                    .until(() -> admin.describeBulkOperation(r -> r.bulkOperationArn(arn)).bulkOperationDescription(),
+                            done -> done.bulkOperationStatus() != BulkOperationStatus.IN_PROGRESS
+                                    && done.bulkOperationStatus() != BulkOperationStatus.CANCELLING);
+        }
+    }
+
+    /** The input and output buckets of {@code table}'s operation, the input holding one record. */
+    private void createBuckets(S3Client s3, String table) {
+        createBuckets(s3, table, null);
+    }
+
+    /** {@link #createBuckets(S3Client, String)}, the record encrypted under the KMS key {@code inputKey} if given. */
+    private void createBuckets(S3Client s3, String table, String inputKey) {
+        for (String bucket : List.of(table + "-input", table + "-output")) {
+            s3.createBucket(r -> r.bucket(bucket));
+            cleanup.register(() -> {
+                try (S3Client cleaning = adminS3()) {
+                    S3TestClients.deleteBucket(cleaning, bucket);
+                }
+            });
+        }
+        s3.putObject(r -> {
+            r.bucket(table + "-input").key("in/data.json");
+            if (inputKey != null) {
+                r.serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(inputKey);
+            }
+        }, RequestBody.fromString("{\"Item\":{\"pk\":{\"S\":\"a\"}}}\n"));
+    }
+
+    /** What starting a bulk put items operation on {@code table} needs, as the page's table lists it. */
+    private static String bulkStart(String table) {
+        return allow(List.of("dynamodb:StartBulkOperation"), ANY_BULK_OPERATION) + ","
+                + allow(List.of("dynamodb:BulkPutItems"), tableArn(table));
+    }
+
+    /** {@code actions} on the input bucket of {@code table}'s operation and on its objects. */
+    private static String inputReads(String table, List<String> actions) {
+        return allow(actions, "arn:aws:s3:::" + table + "-input") + "," + allow(actions, "arn:aws:s3:::" + table
+                + "-input/*");
+    }
+
+    /** {@code actions} on the objects of the output bucket of {@code table}'s operation. */
+    private static String outputWrites(String table, List<String> actions) {
+        return allow(actions, "arn:aws:s3:::" + table + "-output/*");
+    }
+
+    private static List<String> allBut(List<String> actions, String missing) {
+        return actions.stream().filter(action -> !action.equals(missing)).toList();
+    }
+
+    /** An S3 client signing as the account's root, which no policy refuses. */
+    private static S3Client adminS3() {
+        return AwsTestClients.create(S3Client.builder().forcePathStyle(true), DynamoDbEnforcementFixtures.ACCOUNT_ID,
+                Region.US_EAST_1, baseUri);
     }
 
     private static BulkOperationDescription startBulkPutItems(DynamoDbClient client, String table) {

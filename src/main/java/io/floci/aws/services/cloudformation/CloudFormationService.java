@@ -6189,11 +6189,10 @@ public class CloudFormationService implements ResourceProvider {
      * {@code UPDATE_FAILED}) means the resource loop failed and rolled back before Outputs were
      * ever computed: see {@link #executeTemplate}, which only reaches its Outputs block once the
      * whole resource loop has succeeded. This is deliberately an allow-list rather than a
-     * deny-list of failure strings: a nested stack's own {@code rollbackFailedExecution} settles
-     * it in one of the ROLLBACK_* statuses before this method ever inspects it, never in
-     * {@code CREATE_FAILED}/{@code UPDATE_FAILED}, so checking for the FAILED strings here can
-     * never match on a create and silently reports a stack that rolled back to nothing as
-     * CREATE_COMPLETE.
+     * deny-list of failure strings: a nested stack's own {@code rollbackFailedExecution} settles a
+     * failed create in {@code CREATE_FAILED} but a failed update in one of the
+     * {@code UPDATE_ROLLBACK_*} statuses, so checking for the FAILED strings here would set
+     * the parent's resource to {@code CREATE_COMPLETE} although the nested stack's update rolled back.
      */
     private static final Set<String> NESTED_STACK_SUCCESS_STATUSES = Set.of(
             "CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");

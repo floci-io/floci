@@ -2062,6 +2062,12 @@ def load_dynamodb_led_policies(source: Path = DYNAMODB_PERMISSIONS) -> list[dict
     return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]["examples"]
 
 
+def load_dynamodb_bulk_access(source: Path = DYNAMODB_PERMISSIONS) -> dict:
+    """The vendored DynamoDB developer guide's sections of the bulk put items page on access (`bulkAccess`). The file is
+    required: without it a bulk put items operation would read and write Amazon S3 needing nothing of its caller."""
+    return json.loads(source.read_text(encoding="utf-8"))["bulkAccess"]
+
+
 def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> dict:
     """The vendored DynamoDB developer guide's sentence on selecting a key, its key policies, the encryption context,
     the requests and AWS CloudTrail events of what DynamoDB sends AWS KMS, and the AWS CLI examples naming a key. The
@@ -2514,6 +2520,150 @@ def on_failure_destination_role_actions(documents: list[dict], source: dict | No
                              f"destination, which the reference puts on no resource")
         found[namespace] = [{"action": action, "arnFormats": formats[namespace][action]} for action in actions]
     return {namespace: actions for namespace, actions in sorted(found.items()) if actions}
+
+
+# The sentence of a guide saying an operation's service reaches another with its caller's credentials: "DynamoDB uses
+# the caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service principal, needs
+# bucket access."
+CALLER_CREDENTIALS_RE = re.compile(r"^(?P<service>.+?) uses the caller's credentials to access (?P<target>.+?), so\b")
+# A code a guide sets naming an IAM action: s3:GetObject.
+ACTION_CODE_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
+
+
+def caller_run_requests(documents: list[dict], source: dict, models=None) -> dict:
+    """The requests an operation's service makes to another with the operation's caller's credentials while the
+    operation runs, by the service's namespace, the operation and the member of its request naming what they are on,
+    from the DynamoDB developer guide's bulk put items page (`source`, `load_dynamodb_bulk_access`): "DynamoDB uses the
+    caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service principal, needs bucket
+    access." Each ordered list of that sentence's section ("To read input from another account:") names, as code, one
+    member of an operation's request in botocore's model of the service whose abbreviation or full name the sentence's
+    first name is (`InputS3Configuration`, of StartBulkPutItems alone; a code naming a member of its structure,
+    `S3BucketOwner`, is its), and the actions the caller needs ("grants the caller s3:ListBucket on the bucket and
+    s3:GetObject on the input prefix"), each an action of the service whose botocore model the sentence's second name
+    is, among the services whose actions the page names. A statement of the page's example policies a step names by its
+    Sid ("add the source bucket to AllowS3ReadInput") must give the list's actions. Each action carries, in the list's
+    order, the ARN formats of the resources the reference puts it on, which tell the bucket from an object. `models`
+    reads botocore's model of a service by its name, `_botocore_model` unless given. Nothing where the source gives no
+    such sentence, and no list of a service the reference does not hold, or whose actions' service it does not; one
+    whose names are no service's, a list naming no such member, several, or an action of another service, or a Sid whose
+    statement gives other actions, fails the generation: the sources no longer say one thing."""
+    models = models or _botocore_model
+    sections = source.get("sections") or []
+    statements = {statement["sid"]: set(statement["actions"]) for section in sections
+                  for example in section.get("examples") or [] for statement in example["statements"]
+                  if "sid" in statement}
+    by_namespace = {reference.get("Name"): reference for reference in documents}
+    # The services the page can mean are those whose actions it names, in its sentences, its lists or its policies.
+    named = {code.split(":", 1)[0] for section in sections for block in section["blocks"]
+             for each in [*(block.get("sentences") or []), *(block.get("lead") or []),
+                          *(sentence for step in block.get("steps") or [] for sentence in step)]
+             for code in each["code"] if ACTION_CODE_RE.match(code)}
+    named |= {action.split(":", 1)[0] for section in sections for example in section.get("examples") or []
+              for statement in example["statements"] for action in statement["actions"]}
+    candidates = sorted(named)
+    found = {}
+    for section in sections:
+        sentences = [each["text"] for block in section["blocks"] for each in block.get("sentences") or []]
+        said = [match for match in map(CALLER_CREDENTIALS_RE.match, sentences) if match]
+        if not said:
+            continue
+        if len(said) != 1:
+            raise ValueError(f"the bulk put items page says {len(said)} times in {section['heading']!r} whose "
+                             f"credentials its service uses, not once")
+        service, target = said[0].group("service"), said[0].group("target")
+        if not any("steps" in block for block in section["blocks"]):
+            raise ValueError(f"the bulk put items page lists nothing its caller needs in {section['heading']!r}, where "
+                             f"it says whose credentials its service uses")
+        for block in section["blocks"]:
+            if "steps" not in block:
+                continue
+            codes = [code for step in block["steps"] for each in step for code in each["code"]]
+            actions = list(dict.fromkeys(code for code in codes if ACTION_CODE_RE.match(code)))
+            namespaces = {action.split(":", 1)[0] for action in actions}
+            if len(namespaces) != 1:
+                raise ValueError(f"the bulk put items page lists actions of {sorted(namespaces)} under "
+                                 f"{text_of(block['lead'])!r}, not of one service")
+            namespace = next(iter(namespaces))
+            if target not in _service_names(models(namespace)):
+                raise ValueError(f"the bulk put items page lists actions of {namespace} under "
+                                 f"{text_of(block['lead'])!r}, which botocore does not name {target}")
+            owner, model = _named_service(models, service, candidates)
+            members = [(operation, code) for code in dict.fromkeys(codes)
+                       for operation in _operations_taking(model, code)]
+            # A code naming a member of a named member's structure is that structure's ("In InputS3Configuration,
+            # set S3BucketOwner"), whatever other request has a member of its name.
+            nested = {inner for operation, code in members for inner in _member_members(model, operation, code)}
+            members = [(operation, code) for operation, code in members if code not in nested]
+            if len(members) != 1:
+                raise ValueError(f"the bulk put items page names {members} of {owner}'s requests under "
+                                 f"{text_of(block['lead'])!r}, not one member of one operation")
+            for code in codes:
+                if code in statements and statements[code] != set(actions):
+                    raise ValueError(f"the bulk put items page names {code} under {text_of(block['lead'])!r}, whose "
+                                     f"statement gives {sorted(statements[code])}, not the list's {actions}")
+            if owner not in by_namespace or namespace not in by_namespace:
+                continue
+            formats = _action_arn_formats(by_namespace[namespace])
+            unlisted = [action for action in actions if not formats.get(action)]
+            if unlisted:
+                raise ValueError(f"the bulk put items page lists {unlisted} under {text_of(block['lead'])!r}, which "
+                                 f"the reference puts on no resource")
+            operation, member = members[0]
+            requests = found.setdefault(owner, {}).setdefault(operation, {})
+            if member in requests:
+                raise ValueError(f"the bulk put items page lists the requests on {member} of {operation} twice")
+            requests[member] = [{"action": action, "arnFormats": formats[action]} for action in actions]
+    return found
+
+
+def text_of(sentences: list[dict]) -> str:
+    """The sentences of a vendored paragraph, joined as the page gives them."""
+    return " ".join(each["text"] for each in sentences)
+
+
+def _service_names(model: dict) -> set[str]:
+    """What botocore's `model` calls its service: its abbreviation and its full name."""
+    metadata = model.get("metadata") or {}
+    return {name for name in (metadata.get("serviceAbbreviation"), metadata.get("serviceFullName")) if name}
+
+
+def _named_service(models, name: str, namespaces: list[str]) -> tuple[str, dict]:
+    """The one of `namespaces` whose botocore model calls its service `name`, and that model."""
+    named = []
+    for namespace in namespaces:
+        try:
+            model = models(namespace)
+        except (OSError, ValueError, KeyError):
+            # A namespace botocore has no model of names no service here.
+            continue
+        if name in _service_names(model):
+            named.append((namespace, model))
+    if len(named) != 1:
+        raise ValueError(f"botocore names {[namespace for namespace, _ in named]} {name}, not one service")
+    return named[0]
+
+
+def _operations_taking(model: dict, member: str) -> list[str]:
+    """The operations of botocore's `model` whose request has the member `member`."""
+    shapes = model.get("shapes") or {}
+    return [name for name, operation in (model.get("operations") or {}).items()
+            if member in (shapes.get((operation.get("input") or {}).get("shape"), {}).get("members") or {})]
+
+
+def _member_members(model: dict, operation: str, member: str) -> set[str]:
+    """The members of the structure the member `member` of `operation`'s request in botocore's `model` is."""
+    shapes = model.get("shapes") or {}
+    request = shapes.get(((model.get("operations") or {}).get(operation, {}).get("input") or {}).get("shape"), {})
+    target = ((request.get("members") or {}).get(member) or {}).get("shape")
+    return set((shapes.get(target, {}).get("members") or {}))
+
+
+def _action_arn_formats(reference: dict) -> dict[str, list[str]]:
+    """Each action of a namespace's reference, by its IAM name, with the ARN formats of the resources it is on."""
+    by_type = {resource.get("Name"): resource.get("ARNFormats") or [] for resource in reference.get("Resources") or []}
+    return {f"{reference.get('Name')}:{action.get('Name')}": sorted(
+        {arn_format for each in action.get("Resources") or [] for arn_format in by_type.get(each["Name"], [])})
+        for action in reference.get("Actions") or []}
 
 
 def exporter_grants(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
@@ -6438,7 +6588,8 @@ def companions(documents: list[dict], page: dict | None,
     `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
-    boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
+    boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
+    needs for the kind of thing a member's value says it acts on (`kind_companions`). Each request is read in
     botocore's model of its client (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
@@ -6465,7 +6616,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *destination_region_companions(documents, global_tables, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions):
+    for reading in (documented_companions, member_flag_companions, kind_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -6674,6 +6825,10 @@ REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is 
 REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
                              r"<ul>(?P<list>.*?)</ul>", re.S)
 REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
+# A sentence of the operation's saying what it does with a thing of a kind needs an action beside its own ("To create a
+# data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.").
+KIND_RE = re.compile(r"\bTo [a-z]+ (?:an? |the )?(?P<words>[a-z]+(?: [a-z]+)*), you must have the "
+                     r"(?P<first>[a-z0-9-]+:[A-Za-z]+) and (?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -6916,6 +7071,57 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                  "callerPolicyWhenChained": False})
         if not found.get(namespace):
             found.pop(namespace, None)
+    return found
+
+
+def kind_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                    given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own for the kind of
+    thing it acts on: a sentence needing the operation's own action and another of its namespace for a thing whose
+    words are a value of an enum one member of the request takes ("To create a data protection policy, you must have
+    the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.", `DATA_PROTECTION_POLICY` of
+    PutAccountPolicy's `policyType`). The action is needed where the request gives the member that value, where the
+    operation's own is. The reference need not list it for the operation: it lists none for DescribeAccountPolicies.
+    Words no enum of the request has ("facets for field index policies") name no kind, and are left unread; words two
+    members' enums have fail the generation. An action another reading gives the operation (`given`) gives none. Read
+    in botocore's model of each client the reference lists the operation for (`models` by client, botocore's own
+    unless given)."""
+    def kind(words: str) -> tuple[str, ...]:
+        parts = re.findall(r"[a-z0-9]+", words.lower())
+        return (*parts[:-1], re.sub(r"s$", "", re.sub(r"ies$", "y", parts[-1])))
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+            needed: set[tuple[str, str, str]] = set()
+            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
+                for sentence in KIND_RE.finditer(_plain(spec.get("documentation") or "")):
+                    both = {sentence["first"], sentence["second"]}
+                    others = both - {f"{namespace}:{name}"}
+                    if len(both) != 2 or len(others) != 1:
+                        continue
+                    action = others.pop()
+                    if action.split(":", 1)[0] != namespace or action in already:
+                        continue
+                    values = {(member, value)
+                              for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                              if held.get("location") is None
+                              for value in shapes[held["shape"]].get("enum") or []
+                              if kind(value) == kind(sentence["words"])}
+                    if len(values) > 1:
+                        raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for "
+                                         f"'{sentence['words']}', which more than one value of its request names: "
+                                         f"{sorted(values)}")
+                    needed |= {(member, value, action) for member, value in values}
+            if needed:
+                found.setdefault(namespace, {})[name] = [
+                    {"action": action, "member": member, "values": [value], "callerPolicyWhenChained": False}
+                    for member, value, action in sorted(needed)]
     return found
 
 
@@ -7359,6 +7565,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             documents, load_sqs_mapping_permissions(), load_managed_policy_documents()),
         "onFailureDestinationRoleActions": on_failure_destination_role_actions(
             documents, load_sqs_mapping_permissions()),
+        "callerRunRequests": caller_run_requests(documents, load_dynamodb_bulk_access()),
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
@@ -7920,6 +8127,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
                         "to the actions of its own the function's execution role needs, each once with its ARN "
                         "formats")
+    if not _caller_run_requests_hold(document.get("callerRunRequests")):
+        problems.append("callerRunRequests is not a map from each namespace to its operations, each to the members of "
+                        "its request, each to the actions of one other namespace the caller needs, each once with its "
+                        "ARN formats")
     if not _regional_service_principals_hold(document.get("regionalServicePrincipals")):
         problems.append("regionalServicePrincipals is not a sorted map from each service to a sorted map from each "
                         "Region to the principal naming it")
@@ -8080,6 +8291,27 @@ def _destination_role_actions_hold(roles: object) -> bool:
             for entry in entries)
         for entries in roles.values()) and _event_source_mapping_role_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
+
+
+def _caller_run_requests_hold(requests: object) -> bool:
+    """Whether the section gives each namespace's operations, each the members of its request, each the actions of one
+    other namespace its service makes as the caller, each once with the ARN formats of the resources it is on, as
+    `_destination_role_actions_hold` reads them."""
+    def made_of_another(namespace: str, entries: object) -> bool:
+        if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
+            return False
+        target = str(entries[0].get("action", "")).split(":", 1)[0]
+        return target != namespace and _destination_role_actions_hold({target: entries})
+
+    return isinstance(requests, dict) and all(
+        isinstance(operations, dict) and operations and all(
+            isinstance(operation, str) and re.match(r"^[A-Z][A-Za-z0-9]+$", operation)
+            and isinstance(members, dict) and members and all(
+                isinstance(member, str) and re.match(r"^[A-Z][A-Za-z0-9]+$", member)
+                and made_of_another(namespace, entries)
+                for member, entries in members.items())
+            for operation, members in operations.items())
+        for namespace, operations in requests.items())
 
 
 def _regional_service_principals_hold(principals: object) -> bool:
@@ -8999,6 +9231,7 @@ def main(argv: list[str] | None = None) -> int:
                         documents, sqs_mapping_permissions, load_managed_policy_documents()),
                     "onFailureDestinationRoleActions": on_failure_destination_role_actions(
                         documents, sqs_mapping_permissions),
+                    "callerRunRequests": caller_run_requests(documents, load_dynamodb_bulk_access()),
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),

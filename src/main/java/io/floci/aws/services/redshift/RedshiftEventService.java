@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.model.EventSubscription;
@@ -204,7 +205,8 @@ public class RedshiftEventService {
         String subscriptionArn = regionResolver.buildArn("redshift", region, accountId,
                 "eventsubscription:" + subscription.getCustSubscriptionId());
         // The topic's policy decides alone, as for any service publishing on its own behalf.
-        if (serviceCallAuthorizer.authorize("redshift", "sns:Publish", topicArn, subscriptionArn, accountId)
+        if (serviceCallAuthorizer.authorize("redshift", IamAuthorizedActions.actionFor("sns", "Publish"), topicArn,
+                subscriptionArn, accountId)
                 != Decision.ALLOW) {
             updateFailureStatus(delivery.stored(), topicArn, "no-permission", accountId, region);
             LOG.warnv("The policy of {0} does not let Redshift publish event {1}", topicArn, event.getEventId());

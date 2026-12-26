@@ -2847,7 +2847,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * The image Hue runs from, {@code %s} the Hue version of the cluster's release as the Release Guide gives it.
-         * One with no {@code %s} serves every release.
+         * One with no {@code %s} serves every release. Floci starts it as root and runs its {@code startup.sh} as its
+         * {@code hue} user with {@code runuser}, as the Hue project's images have both.
          *
          * Env var: FLOCI_SERVICES_EMR_HUE_IMAGE
          */

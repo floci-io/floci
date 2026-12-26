@@ -224,8 +224,10 @@ AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
 AWS::SNS::Topic	FifoTopic	create-only
 AWS::SNS::Topic	KmsMasterKeyId	clear	remove the attribute only when the stack drops the key on the same topic
 AWS::SNS::Topic	MaximumMessageSize	default:262144	only where the topic carried the attribute
+AWS::SNS::Topic	SignatureVersion	default:1	on the same topic
 AWS::SNS::Topic	Subscription	clear	the inline subscriptions the stack created are unsubscribed
 AWS::SNS::Topic	TopicName	create-only
+AWS::SNS::Topic	TracingConfig	default:PassThrough	on the same topic
 AWS::SecretsManager::Secret	Description	clear
 AWS::SecretsManager::Secret	GenerateSecretString	keep:a dropped configuration adds no version, so the stored value stays
 AWS::SecretsManager::Secret	KmsKeyId	keep:the update skips a null, so the stored key stays

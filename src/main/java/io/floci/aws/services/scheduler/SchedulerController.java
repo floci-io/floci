@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -96,7 +97,12 @@ public class SchedulerController {
                                      @PathParam("name") String name) {
         String region = regionResolver.resolveRegion(headers);
         ScheduleGroup group = schedulerService.getScheduleGroup(name, region);
-        return Response.ok(buildGroupResponse(group)).build();
+        Map<String, Object> response = buildGroupResponse(group);
+        if (SchedulerService.DEFAULT_GROUP.equals(group.getName())) {
+            // AWS lists the default group with its Arn and reads it with none.
+            response.remove("Arn");
+        }
+        return Response.ok(response).build();
     }
 
     // ──────────────────────────── DeleteScheduleGroup ────────────────────────────
@@ -107,7 +113,7 @@ public class SchedulerController {
                                         @PathParam("name") String name) {
         String region = regionResolver.resolveRegion(headers);
         schedulerService.deleteScheduleGroup(name, region);
-        return Response.ok().build();
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ──────────────────────────── ListScheduleGroups ────────────────────────────
@@ -199,7 +205,7 @@ public class SchedulerController {
                                    @QueryParam("groupName") String groupName) {
         String region = regionResolver.resolveRegion(headers);
         schedulerService.deleteSchedule(name, groupName, region);
-        return Response.ok().build();
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ──────────────────────────── ListSchedules ────────────────────────────
@@ -233,11 +239,13 @@ public class SchedulerController {
         response.put("Name", group.getName());
         response.put("Arn", group.getArn());
         response.put("State", group.getState());
-        if (group.getCreationDate() != null) {
-            response.put("CreationDate", toEpochDouble(group.getCreationDate()));
+        // AWS gives the default group no dates.
+        boolean dated = !SchedulerService.DEFAULT_GROUP.equals(group.getName());
+        if (dated && group.getCreationDate() != null) {
+            response.put("CreationDate", EpochSeconds.fromInstant(group.getCreationDate()));
         }
-        if (group.getLastModificationDate() != null) {
-            response.put("LastModificationDate", toEpochDouble(group.getLastModificationDate()));
+        if (dated && group.getLastModificationDate() != null) {
+            response.put("LastModificationDate", EpochSeconds.fromInstant(group.getLastModificationDate()));
         }
         return response;
     }
@@ -306,19 +314,19 @@ public class SchedulerController {
         }
         r.put("ActionAfterCompletion", Objects.requireNonNullElse(s.getActionAfterCompletion(), "NONE"));
         if (s.getStartDate() != null) {
-            r.put("StartDate", toEpochDouble(s.getStartDate()));
+            r.put("StartDate", EpochSeconds.fromInstant(s.getStartDate()));
         }
         if (s.getEndDate() != null) {
-            r.put("EndDate", toEpochDouble(s.getEndDate()));
+            r.put("EndDate", EpochSeconds.fromInstant(s.getEndDate()));
         }
         if (s.getKmsKeyArn() != null) {
             r.put("KmsKeyArn", s.getKmsKeyArn());
         }
         if (s.getCreationDate() != null) {
-            r.put("CreationDate", toEpochDouble(s.getCreationDate()));
+            r.put("CreationDate", EpochSeconds.fromInstant(s.getCreationDate()));
         }
         if (s.getLastModificationDate() != null) {
-            r.put("LastModificationDate", toEpochDouble(s.getLastModificationDate()));
+            r.put("LastModificationDate", EpochSeconds.fromInstant(s.getLastModificationDate()));
         }
         return r;
     }
@@ -330,10 +338,10 @@ public class SchedulerController {
         r.put("GroupName", s.getGroupName());
         r.put("State", s.getState());
         if (s.getCreationDate() != null) {
-            r.put("CreationDate", toEpochDouble(s.getCreationDate()));
+            r.put("CreationDate", EpochSeconds.fromInstant(s.getCreationDate()));
         }
         if (s.getLastModificationDate() != null) {
-            r.put("LastModificationDate", toEpochDouble(s.getLastModificationDate()));
+            r.put("LastModificationDate", EpochSeconds.fromInstant(s.getLastModificationDate()));
         }
         if (s.getTarget() != null) {
             Map<String, Object> t = new HashMap<>();
@@ -341,10 +349,6 @@ public class SchedulerController {
             r.put("Target", t);
         }
         return r;
-    }
-
-    private double toEpochDouble(Instant instant) {
-        return instant.getEpochSecond() + instant.getNano() / 1_000_000_000.0;
     }
 
     private String textField(JsonNode node, String field) {

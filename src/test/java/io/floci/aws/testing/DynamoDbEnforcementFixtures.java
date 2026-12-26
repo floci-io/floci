@@ -6,6 +6,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationDescription;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationInputFormat;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+import software.amazon.awssdk.services.dynamodb.model.S3SseAlgorithm;
 
 import java.net.URI;
 import java.util.stream.Collectors;
@@ -68,19 +69,37 @@ public final class DynamoDbEnforcementFixtures {
 
     /** A statement allowing {@code actions} on {@code key} asked through DynamoDB's endpoint. */
     public static String throughDynamoDb(String key, String... actions) {
+        return through(THROUGH_DYNAMODB, key, actions);
+    }
+
+    /** A statement allowing {@code actions} on {@code key} asked through the service endpoint {@code endpoint}. */
+    public static String through(String endpoint, String key, String... actions) {
         return "{\"Effect\":\"Allow\",\"Action\":["
                 + Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(","))
                 + "],\"Resource\":\"" + key + "\",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\""
-                + THROUGH_DYNAMODB + "\"}}}";
+                + endpoint + "\"}}}";
     }
 
     /** A StartBulkPutItems into {@code table}, reading and reporting under buckets named from {@code buckets}. */
     public static BulkOperationDescription startBulkPutItems(DynamoDbClient client, String table, String buckets) {
+        return startBulkPutItems(client, table, buckets, null);
+    }
+
+    /**
+     * {@link #startBulkPutItems(DynamoDbClient, String, String)}, writing its reports under the KMS key
+     * {@code outputKey} where it is given.
+     */
+    public static BulkOperationDescription startBulkPutItems(DynamoDbClient client, String table, String buckets,
+                                                             String outputKey) {
         return client.startBulkPutItems(r -> r.tableName(table)
                 .inputS3Configuration(in -> in.s3Bucket(buckets + "-input").s3KeyPrefix("in/")
                         .inputFormat(BulkOperationInputFormat.DYNAMODB_JSON))
-                .outputS3Configuration(out -> out.s3Bucket(buckets + "-output").s3KeyPrefix("out")
-                        .outputTypeWithStrings("ERROR"))).bulkOperationDescription();
+                .outputS3Configuration(out -> {
+                    out.s3Bucket(buckets + "-output").s3KeyPrefix("out").outputTypeWithStrings("ERROR");
+                    if (outputKey != null) {
+                        out.s3SseAlgorithm(S3SseAlgorithm.KMS).s3SseKmsKeyId(outputKey);
+                    }
+                })).bulkOperationDescription();
     }
 
     /** {@code call} refused because no identity-based policy allows {@code user} {@code action} on {@code resource}. */

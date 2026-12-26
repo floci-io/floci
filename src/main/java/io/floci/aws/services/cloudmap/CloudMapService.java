@@ -11,7 +11,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
+import io.floci.aws.core.common.dns.SrvRecord;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudmap.model.Instance;
@@ -20,6 +20,8 @@ import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.storage.StorageBackend;
 import io.netty.util.NetUtil;
 import jakarta.annotation.PreDestroy;
@@ -447,7 +449,7 @@ public class CloudMapService implements StoredResourceArns {
             Namespace namespace = requireNamespace(service.getNamespaceId());
             if (isDnsNamespace(namespace)) {
                 try {
-                    DnsRecord.encodeName(instanceId + "." + service.getName() + "." + namespace.getName());
+                    DnsPackets.encodeName(instanceId + "." + service.getName() + "." + namespace.getName());
                 } catch (IllegalArgumentException e) {
                     throw new AwsException("InvalidInput",
                             "The SRV target must have ASCII labels of 1 to 63 bytes and at most 253 characters.", 400);
@@ -755,7 +757,7 @@ public class CloudMapService implements StoredResourceArns {
                 case 5 -> attributes.get("AWS_INSTANCE_CNAME") != null
                         ? new DnsRecord.Cname(attributes.get("AWS_INSTANCE_CNAME")) : null;
                 case 33 -> attributes.get("AWS_INSTANCE_PORT") != null
-                        ? new DnsRecord.Srv(Integer.parseInt(attributes.get("AWS_INSTANCE_PORT")),
+                        ? new SrvRecord(Integer.parseInt(attributes.get("AWS_INSTANCE_PORT")),
                                 instance.getInstanceId() + "." + service.getName() + "." + namespace) : null;
                 default -> null;
             };

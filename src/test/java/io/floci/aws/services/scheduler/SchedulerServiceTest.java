@@ -240,13 +240,16 @@ class SchedulerServiceTest {
                 service.createScheduleGroup("dup", null, REGION));
         assertEquals("ConflictException", e.getErrorCode());
         assertEquals(409, e.getHttpStatus());
+        assertEquals("Schedule group dup already exists.", e.getMessage());
     }
 
     @Test
     void createScheduleGroupReservedDefaultNameThrows() {
         AwsException e = assertThrows(AwsException.class, () ->
                 service.createScheduleGroup("default", null, REGION));
-        assertEquals("ConflictException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("This operation cannot be performed on schedule group default.", e.getMessage());
     }
 
     @Test
@@ -324,6 +327,7 @@ class SchedulerServiceTest {
         AwsException e = assertThrows(AwsException.class, () ->
                 service.deleteScheduleGroup("missing", REGION));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
+        assertEquals("Schedule group missing does not exist.", e.getMessage());
     }
 
     @Test
@@ -379,7 +383,7 @@ class SchedulerServiceTest {
                     () -> service.createSchedule(invalid, REGION), expression);
             assertEquals("ValidationException", createError.getErrorCode());
             assertEquals(400, createError.getHttpStatus());
-            assertTrue(createError.getMessage().startsWith("Invalid ScheduleExpression: "));
+            assertEquals("Invalid Schedule Expression " + expression + ".", createError.getMessage());
         }
 
         ScheduleRequest valid = newRequest("existing", null, "rate(1 hour)", window, target);
@@ -389,9 +393,21 @@ class SchedulerServiceTest {
             AwsException updateError = assertThrows(AwsException.class,
                     () -> service.updateSchedule(invalidUpdate, REGION), expression);
             assertEquals("ValidationException", updateError.getErrorCode());
-            assertTrue(updateError.getMessage().startsWith("Invalid ScheduleExpression: "));
+            assertEquals("Invalid Schedule Expression " + expression + ".", updateError.getMessage());
             assertEquals("rate(1 hour)", service.getSchedule("existing", null, REGION).getScheduleExpression());
         }
+    }
+
+    @Test
+    void anUnknownTimezoneIsNamedBeforeABadExpression() {
+        ScheduleRequest request = newRequest("zoned", null, "nope", new FlexibleTimeWindow("OFF", null),
+                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+        request.setScheduleExpressionTimezone("Mars/Phobos");
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createSchedule(request, REGION));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Invalid timezone Mars/Phobos.", refused.getMessage());
     }
 
     @Test
@@ -554,7 +570,7 @@ class SchedulerServiceTest {
                 () -> schedulers.createSchedule(newRequest("fresh", null, "rate(0 days)", window, target), REGION),
                 () -> schedulers.updateSchedule(newRequest("existing", null, "rate(0 days)", window, target),
                         REGION))) {
-            assertTrue(assertThrows(AwsException.class, call).getMessage().startsWith("Invalid ScheduleExpression: "));
+            assertEquals("Invalid Schedule Expression rate(0 days).", assertThrows(AwsException.class, call).getMessage());
         }
     }
 
@@ -852,6 +868,7 @@ class SchedulerServiceTest {
         AwsException e = assertThrows(AwsException.class, () ->
                 service.getSchedule("missing", null, REGION));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
+        assertEquals("Schedule missing does not exist.", e.getMessage());
     }
 
     @Test

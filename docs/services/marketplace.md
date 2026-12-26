@@ -19,6 +19,7 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `ListEntities` | Lists catalog entities by entity type |
 | `ListTagsForResource` | Lists tags on a Marketplace Catalog resource |
 | `PutResourcePolicy` | Creates or replaces an entity resource policy |
+| `StartAssessment` | Runs a seller testing framework against a product |
 | `StartChangeSet` | Starts an idempotent Marketplace Catalog change set |
 | `TagResource` | Adds or replaces tags on a Marketplace Catalog resource |
 | `UntagResource` | Removes tag keys from a Marketplace Catalog resource |
@@ -69,8 +70,25 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 
 Catalog change sets use AWS states (`PREPARING`, `APPLYING`, `SUCCEEDED`, and `CANCELLED`). Floci applies supported entity mutations locally when a change set is observed and persists entities, change sets, tags, resource policies, and assessments through `StorageFactory`, isolated by AWS account.
 
+`StartAssessment` runs the seller testing frameworks. As on AWS, a check doesn't call your product: it looks for a successful call the account made for the product's code in the last 90 days.
+
+| Framework | Passes when |
+|---|---|
+| `SaaSResolveCustomerSellerTesting` | `ResolveCustomer` was called |
+| `SaaSEntitlementSellerTesting` | `GetEntitlements` was called |
+| `SaaSMeteringSellerTesting` | `BatchMeterUsage` sent a record for each `ExternallyMetered` dimension, and none in the last 24 hours for a dimension the product doesn't have |
+| `AMIMeteringSellerTesting`, `ContainerCustomMeteringSellerTesting` | the same, with `MeterUsage` |
+| `ContainerHourlyMeteringSellerTesting` | `RegisterUsage` was called |
+| `SelfAttestedSellerTesting` | every control you report is `PASS`; a control you leave out keeps its last result |
+
+The product's code is `Description.ProductCode` or `ProductCode` in its details, or its entity ID when they give none. Its dimensions come from `AddDimensions`, `UpdateDimensions` and `RestrictDimensions` changes.
+
 ### Known deviations
 
+- AWS doesn't publish the control IDs or error codes of the seller testing frameworks. Floci names each automatic control after the operation it looks for, and accepts any control ID in `SelfAttestedSellerTesting`, whose input is `"PASS"` or `"FAIL"`, alone or as `ControlAssessmentResult` in an object. A control listed without an input keeps its last result, or is `NOT_EXECUTED` when it has none. `Controls` has no effect on the other frameworks.
+- An assessment has its result as soon as it starts, and has no `ExpiresAt`, whose period AWS doesn't document.
+- `ContainerHourlyMeteringSellerTesting` doesn't check that `RegisterUsage` came within 6 hours of the container's launch.
+- `ResolveCustomer` answers for one product of the account, so with several products only that one passes `SaaSResolveCustomerSellerTesting`.
 - `ListEntities` rejects the `EntityTypeFilters` and `EntityTypeSort` request members with a `ValidationException`. AWS accepts these entity-type-specific filter and sort documents; Floci only supports the generic `FilterList` and `Sort` members.
 - Change sets do not progress asynchronously. A change set stays in `PREPARING` until it is next observed through `DescribeChangeSet` or `ListChangeSets`, at which point Floci applies it and moves it straight to `SUCCEEDED` in the same call. The `APPLYING` state is never returned, and change sets never reach `FAILED`; `CancelChangeSet` only succeeds while a change set is still unobserved.
 - The Marketplace Catalog API is served only in `us-east-1`, matching the single AWS endpoint. Requests signed for any other region are rejected with a `ValidationException` instead of being routed to a regional endpoint.

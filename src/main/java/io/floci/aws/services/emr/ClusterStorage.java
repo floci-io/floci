@@ -271,6 +271,11 @@ public interface ClusterStorage {
                     timelineServer, tezUi, hbase, flinkHistory, with, coreSite, serverPorts);
         }
 
+        /** The servers its primary node runs beside it, each in a container of its own: its Hue, where it has one. */
+        List<Sidecar> sidecars() {
+            return hue == null ? List.of() : List.of(hue);
+        }
+
         /**
          * The properties of a cluster's {@code core-site.xml} that let a server running as {@code user} act for any
          * user, from any host, as Hadoop's proxy users do: {@code hadoop.proxyuser.<user>.hosts} and {@code .groups}.
@@ -320,7 +325,60 @@ public interface ClusterStorage {
      * reaches Floci's S3 with, null where IAM holds none.
      */
     record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, int ooziePort,
-               int hiveServerPort, String role) {
+               int hiveServerPort, String role) implements Sidecar {
+
+        @Override
+        public EmrSidecar kind() {
+            return EmrHue.SIDECAR;
+        }
+
+        @Override
+        public List<String> entrypoint() {
+            return List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT);
+        }
+
+        /** Floci's {@code hue.ini}, pointing Hue at the cluster's servers and Floci's S3, and the cluster's. */
+        @Override
+        public Map<String, String> env(SidecarStart start) {
+            Map<String, String> env = new LinkedHashMap<>();
+            env.put(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(start.host(), start.yarn().sparkHistory(), livyPort,
+                    ooziePort, hiveServerPort, new EmrHue.S3(start.region(), start.endpoint(), start.credentials())));
+            env.put(EmrHue.CLUSTER_INI_VARIABLE, clusterIni);
+            return env;
+        }
+    }
+
+    /**
+     * A server a cluster's primary node runs beside it, in a container of its own that shares the node's network
+     * ({@link EmrSidecar}), as the cluster runs it: the image it runs from, the memory its container gets, the port it
+     * takes on that network, which the node publishes for Floci, and the role of the cluster's EC2 instance profile,
+     * whose session it reaches Floci's S3 with, null where IAM holds none; its container's entrypoint, which starts as
+     * root, gives the cluster's volume for it to the application's user and runs it as that user, and the variables
+     * that entrypoint reads, of where it starts.
+     */
+    interface Sidecar {
+
+        /** Which application it is. */
+        EmrSidecar kind();
+
+        String image();
+
+        int memoryMb();
+
+        int port();
+
+        String role();
+
+        List<String> entrypoint();
+
+        Map<String, String> env(SidecarStart start);
+    }
+
+    /**
+     * Where a sidecar starts: its primary node's {@code host} name, the cluster's {@code region}, Floci's
+     * {@code endpoint} as the node reaches it, the {@code credentials} of its session, and the cluster's {@code yarn}.
+     */
+    record SidecarStart(String host, String region, String endpoint, SessionCreds credentials, Yarn yarn) {
     }
 
     /**
@@ -398,10 +456,11 @@ public interface ClusterStorage {
     }
 
     /**
-     * Where Floci reaches {@code port}, its Hue's, on {@code clusterId}'s primary node: empty while Hue's container is
-     * not running ({@link Yarn#hue}), or where Floci cannot reach it.
+     * Where Floci reaches {@code port}, that of its server {@code kind}, on {@code clusterId}'s primary node: empty
+     * while that server's container is not running ({@link Yarn#sidecars}), or where Floci cannot reach it.
      */
-    default Optional<ContainerLifecycleManager.EndpointInfo> hueInterface(String clusterId, int port) {
+    default Optional<ContainerLifecycleManager.EndpointInfo> sidecarInterface(String clusterId, EmrSidecar kind,
+                                                                             int port) {
         return Optional.empty();
     }
 

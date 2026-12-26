@@ -149,6 +149,14 @@ public interface TagHandler {
         return 204;
     }
 
+    /**
+     * Whether a successful path-based TagResource or UntagResource answers with the body {@code {}} in place of
+     * none. EventBridge Scheduler does.
+     */
+    default boolean emptyObjectOnSuccess() {
+        return false;
+    }
+
     Map<String, String> listTags(String region, String arn);
 
     void tagResource(String region, String arn, Map<String, String> tags);

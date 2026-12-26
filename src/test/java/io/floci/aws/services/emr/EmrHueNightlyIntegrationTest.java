@@ -1,6 +1,9 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EmrRequests;
@@ -39,6 +42,7 @@ import static io.floci.aws.testing.EmrRequests.terminateClusterAndAwaitCleanup;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -62,9 +66,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 // Bounded waits: the cluster's start of up to ten minutes, with Livy's download, its primary node's images, HDFS and
 // YARN and Hue's image and start, ten, the two steps', five each, Livy's server, five, the notebook's session, three,
-// as Hue waits about two for it, its statement, five, the Hive query, five, and two more for the requests between
-// them; the Nightly checks job's timeout counts the 50.
-@Timeout(value = 50, unit = TimeUnit.MINUTES)
+// as Hue waits about two for it, its statement, five, the Hive query, five, the step that starts Hue again, two, and
+// Hue's start, three, and two more for the requests between them; the Nightly checks job's timeout counts the 55.
+@Timeout(value = 55, unit = TimeUnit.MINUTES)
 class EmrHueNightlyIntegrationTest {
 
     /** Clusters run in containers, and run Floci's Hue and Livy. */
@@ -95,6 +99,12 @@ class EmrHueNightlyIntegrationTest {
 
     @Inject
     EmrService emrService;
+
+    @Inject
+    ContainerLifecycleManager lifecycle;
+
+    @Inject
+    EmulatorConfig config;
 
     @BeforeAll
     static void configure() {
@@ -143,7 +153,8 @@ class EmrHueNightlyIntegrationTest {
         assertEquals("COMPLETED", awaitStep(clusterId, pi).jsonPath().getString("Step.Status.State"));
 
         // A browser, whose first sign-in makes Hue's superuser; Hue's job browser, on the cluster's YARN.
-        JsonPath jobs = HueRequests.jobs(host, HueRequests.signIn(host, USER, PASSWORD), "jobs", "[]");
+        Map<String, String> session = HueRequests.signIn(host, USER, PASSWORD);
+        JsonPath jobs = HueRequests.jobs(host, session, "jobs", "[]");
         List<String> names = jobs.getList("apps.name");
         assertNotNull(names, jobs.prettify());
         assertTrue(names.contains(APPLICATION), jobs.prettify());
@@ -192,6 +203,20 @@ class EmrHueNightlyIntegrationTest {
         JsonPath summed = run(clusterId, host, access, "hive", null,
                 "select sum(x) from (select explode(array(1, 2, 3)) as x) t");
         assertEquals("6", summed.getString("result.data[0][0]"), summed.prettify());
+
+        // Its users and their sessions stay while the cluster does, as EMR's are in a database on the primary node: its
+        // container stopped, the cluster's next step starts another on the cluster's volume, where the browser's
+        // session and the client's token still serve, and its superuser is its only user, so anyone else is refused.
+        String hueContainer = ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-hue");
+        String stopped = lifecycle.getDockerClient().inspectContainerCmd(hueContainer).exec().getId();
+        lifecycle.getDockerClient().stopContainerCmd(hueContainer).exec();
+        String again = EmrRequests.addStep(clusterId, "again", "command-runner.jar", "true");
+        assertEquals("COMPLETED", awaitStep(clusterId, again).jsonPath().getString("Step.Status.State"));
+        assertNotEquals(stopped, lifecycle.getDockerClient().inspectContainerCmd(hueContainer).exec().getId());
+        HueRequests.awaitHue(host, Duration.ofMinutes(3));
+        assertTrue(HueRequests.jobs(host, session, "jobs", "[]").getList("apps.name").contains(APPLICATION));
+        assertContents(view(host, access, FILE), "floci=ok\n");
+        HueRequests.assertSignInRefused(host, "someone-else", "Floci-Hue-Check-2");
     }
 
     // What Hue's file browser shows of path, for the client with token access, the path as Hue's API takes it, not

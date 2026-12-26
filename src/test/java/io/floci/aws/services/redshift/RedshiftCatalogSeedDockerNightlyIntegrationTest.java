@@ -1,8 +1,8 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.jdbc.JdbcConnections;
-import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.RedshiftTestCluster;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -15,9 +15,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.UUID;
 
-import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -30,7 +28,7 @@ class RedshiftCatalogSeedDockerNightlyIntegrationTest {
     @Inject
     RedshiftService service;
 
-    private String clusterId;
+    private RedshiftTestCluster cluster;
 
     @BeforeAll
     static void requireDocker() throws InterruptedException {
@@ -39,21 +37,16 @@ class RedshiftCatalogSeedDockerNightlyIntegrationTest {
 
     @AfterEach
     void cleanUp() {
-        if (clusterId != null) {
-            service.deleteCluster(clusterId);
+        if (cluster != null) {
+            cluster.close();
         }
-    }
-
-    private static String jdbcUrl(Cluster cluster) {
-        return "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().getPort() + "/dev";
     }
 
     @Test
     void catalogViewsIntrospection() throws Exception {
-        clusterId = "cat-seed-" + UUID.randomUUID().toString().substring(0, 8);
-        Cluster cluster = service.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        cluster = RedshiftTestCluster.create(service, "cat-seed");
 
-        try (Connection conn = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection conn = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement stmt = conn.createStatement()) {
 
             // Create sample table for metadata verification
@@ -208,8 +201,8 @@ class RedshiftCatalogSeedDockerNightlyIntegrationTest {
             stmt.execute("CREATE DATABASE test_clone_db");
         }
 
-        String cloneDbUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().getPort() + "/test_clone_db";
-        try (Connection cloneConn = JdbcConnections.open(cloneDbUrl, "admin", "Secret123");
+        try (Connection cloneConn = JdbcConnections.open(cluster.jdbcUrl("test_clone_db"),
+                RedshiftTestCluster.MASTER_USER, RedshiftTestCluster.PASSWORD);
              Statement cloneStmt = cloneConn.createStatement()) {
             try (ResultSet rs = cloneStmt.executeQuery("SELECT count(*) FROM pg_table_def")) {
                 assertTrue(rs.next(), "cloned database must have pg_table_def from template1");
@@ -225,10 +218,9 @@ class RedshiftCatalogSeedDockerNightlyIntegrationTest {
 
     @Test
     void allDocumentedRedshiftColumnsContract() throws Exception {
-        clusterId = "cat-contract-" + UUID.randomUUID().toString().substring(0, 8);
-        Cluster cluster = service.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        cluster = RedshiftTestCluster.create(service, "cat-contract");
 
-        try (Connection conn = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection conn = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement stmt = conn.createStatement()) {
 
             // Pre-seed a test table so metadata views have rows

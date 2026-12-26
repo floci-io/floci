@@ -1358,15 +1358,14 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Spark, its Spark History Server, the cluster's Livy and Oozie servers where Floci runs them (see **Livy** and
   **Oozie**), for Hue's Spark notebook, as "To use the Hue Notebook for Spark, you must install Hue with Livy and
   Spark", and its Oozie editor, and its HiveServer2 where it runs one (see **HiveServer2**), for Hue's Hive editor, in
-  `[beeswax]` `hive_server_host` and `hive_server_port`, all on the primary node, and gives each cluster's Hue a
-  session signing key of its own
-  in place of the one every container of the image shares, then the cluster's `hue-ini`, which "Change values in Hue's
-  ini file", a later setting winning. Each classification nested in `hue-ini` is a section of the file, one nested in it
-  a subsection, as the Release Guide nests `database` in `desktop` for Hue's `[desktop]` `[[database]]`. Each value
-  reaches Hue as given, quoted where Hue's ini format would read a comma as a list or a `#` as a comment. The nodes'
-  `core-site.xml` lets the `hue` user act for any user from any host, as Hue asks WebHDFS as the user signed in, and
-  so does HiveServer2's, which Hue's Hive editor opens its sessions on as `hue`, for the user signed in
-  (`hive.server2.proxy.user`, Hue 4.11.0's default with no `hive-site.xml` of its own to turn it off). It
+  `[beeswax]` `hive_server_host` and `hive_server_port`, all on the primary node, and gives each cluster's Hue a session
+  signing key of its own in place of the one every container of the image shares, then the cluster's `hue-ini`, which
+  "Change values in Hue's ini file", a later setting winning. Each classification nested in `hue-ini` is a section of
+  the file, one nested in it a subsection, as the Release Guide nests `database` in `desktop` for Hue's `[desktop]`
+  `[[database]]`. Each value reaches Hue as given, quoted where Hue's ini format would read a comma as a list or a `#`
+  as a comment. The nodes' `core-site.xml` lets the `hue` user act for any user from any host, as Hue asks WebHDFS as
+  the user signed in, and so does HiveServer2's, which Hue's Hive editor opens its sessions on as `hue`, for the user
+  signed in (`hive.server2.proxy.user`, Hue 4.11.0's default with no `hive-site.xml` of its own to turn it off). It
   listens on 8888, or the `http_port` the cluster's `hue-ini` sets in `desktop`, and a browser reaches it at
   `http://<cluster-id>.emr-hue.<floci-host>:<port>/`, which Floci's certificate covers with `*.emr-hue.localhost` and
   `*.emr-hue.localhost.floci.io`, as for HBase. Until its container runs, the host answers with a `503`, and starts the
@@ -1383,12 +1382,18 @@ holding the driver and its executors, or a command or a script. The cluster itse
   name the S3 host of the cluster's Region in Hue's `[aws]` `[[aws_accounts]]` `[[[default]]]`, as Hue signs for the
   Region its host names, and Floci as Hue's HTTP proxy there, at the address the primary node reaches Floci at, so
   each of its requests reaches Floci's S3 and none reaches AWS. As on EMR, a user Hue makes after its superuser reaches
-  the S3 browser only with the `filebrowser.s3_access` permission for their group. A nightly check signs in to an
-  `emr-7.5.0` cluster's Hue through the cluster's host, at the port the cluster's `hue-ini` sets, finds a step's Spark
-  application in Hue's job browser, reads a file a step put in the cluster's HDFS and lists and reads an object in
-  Floci's S3 through Hue's file browser with a token from Hue's API, runs a PySpark statement in Hue's Spark notebook
-  on the cluster's Livy, and runs a query in Hue's Hive editor, which the cluster's HiveServer2 runs with Tez on its
-  YARN.
+  the S3 browser only with the `filebrowser.s3_access` permission for their group. On EMR "Hue user information and
+  query histories are stored in a local MySQL database on the master node", so they last as long as the cluster. Floci
+  keeps Hue's own database, SQLite, and its session signing key in a volume of the cluster's, which Hue's container
+  mounts at `/var/lib/hue` and which goes when the cluster ends. A new container on a cluster still up, after Floci
+  restarts or after Hue's stops, finds its users, their documents and their sessions. A cluster's `hue-ini` that sets
+  `desktop` `database`, as the Release Guide does for a database in Amazon RDS, takes Hue's database off that volume. A
+  nightly check signs in to an `emr-7.5.0` cluster's Hue through the cluster's host, at the port the cluster's `hue-ini`
+  sets, finds a step's Spark application in Hue's job browser, reads a file a step put in the cluster's HDFS and lists
+  and reads an object in Floci's S3 through Hue's file browser with a token from Hue's API, runs a PySpark statement in
+  Hue's Spark notebook on the cluster's Livy, and runs a query in Hue's Hive editor, which the cluster's HiveServer2
+  runs with Tez on its YARN. It then stops Hue's container, and once the cluster's next step has started another, it
+  checks that the earlier session and token still work and that Hue refuses anyone else's sign-in.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1705,8 +1710,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   has them. The server serves plain HTTP, and a client reaches it over HTTPS only through Floci with its TLS on. An
   `emr-5.36.2` cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
 - **Hue runs from the Hue project's image, beside the primary node, and only with `hue.enabled`.** Its database is
-  SQLite in its container, where EMR's is MySQL on the primary node, so its users and saved documents go with the
-  container, at its cluster's end or Floci's. Its S3 browser signs with the credentials Floci writes into Hue's
+  SQLite, in a volume of the cluster's, where EMR's is MySQL on the primary node, so its users and saved documents
+  stay while the cluster does and go when it ends. Its container starts as root, to give that volume to the image's
+  `hue` user, then runs Hue as that user. Its S3 browser signs with the credentials Floci writes into Hue's
   settings as Hue starts, a session of the instance profile's role or else the account's credentials, and reaches
   Floci's S3 through Floci as its HTTP proxy. Hue reads no `hive-site.xml`, where EMR's reads the primary node's, so a
   cluster's `hive-site` that changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's
@@ -1965,7 +1971,7 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_OOZIE_CLIENT_URLS` | `https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm` | Where Floci downloads Bigtop's Oozie client package from, the first that answers |
 | `FLOCI_SERVICES_EMR_OOZIE_CLIENT_SHA512` | `47df2f0b4346bf5ab91749027f608112586a7bd12ca5bd1cdae238581a7fee14fb41e62e59ef802340fa023ddca96a55b35837b58b7ef2ebf7f3f719e566becc`, `oozie-client-5.2.1-2.el8.noarch.rpm`'s | The SHA-512 the client package must have; set it with another package |
 | `FLOCI_SERVICES_EMR_HUE_ENABLED` | `false` | Run Hue, from the Hue project's image, beside the primary node of a `docker` cluster whose `Applications` name Hue, its file and job browsers on the cluster's HDFS and YARN and its S3 browser on Floci's S3 (see [Running steps](#running-steps)); the image is about 600 MB |
-| `FLOCI_SERVICES_EMR_HUE_IMAGE` | `gethue/hue:%s` | The image Hue runs from, `%s` the Hue version of the cluster's release; one with no `%s` serves every release |
+| `FLOCI_SERVICES_EMR_HUE_IMAGE` | `gethue/hue:%s` | The image Hue runs from, `%s` the Hue version of the cluster's release; one with no `%s` serves every release. Floci starts it as root and runs its `startup.sh` as its `hue` user with `runuser`, as the Hue project's images have both |
 | `FLOCI_SERVICES_EMR_HUE_MEMORY_MB` | `1024` | The memory of Hue's container, in MiB |
 | `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
