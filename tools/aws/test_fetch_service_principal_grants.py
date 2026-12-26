@@ -98,10 +98,23 @@ scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_1234</code></
 }</code></pre>"""
 
 
+CHAINING = f.ROLE_CHAIN_PAGES["redshift"]
+ROLE_CHAIN = """<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "Stmt1487639602000", "Effect": "Allow", "Action": ["sts:AssumeRole"],
+   "Resource": "arn:aws:iam::111122223333:role/RoleB"}]}</code></pre>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": "sts:AssumeRole",
+   "Principal": {"AWS": "arn:aws:iam::111122223333:role/RoleA"}}]}</code></pre>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}}]}</code></pre>
+<pre class="programlisting"><code class="sql">copy venue from 's3://companyb/redshift/venue_pipe_'
+iam_role 'arn:aws:iam::123456789012:role/RoleA,arn:aws:iam::210987654321:role/RoleB';</code></pre>"""
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
-                 AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS,
+                 AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS, CHAINING: ROLE_CHAIN,
                  SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
@@ -153,6 +166,31 @@ def test_copies_every_statement_allowing_an_aws_principal_with_its_conditions():
     site = pages()
     site[COLLECTOR] = SCRAPER_TRUSTS.replace("role/Source", "role/Other")
     assert f.stale(document, site)
+
+
+def test_copies_the_policy_and_the_trust_of_a_hop_of_a_chain_of_roles():
+    document = f.build(pages().__getitem__)
+    assert document["roleChains"] == [{
+        "service": "redshift", "page": CHAINING,
+        "policies": [{"principals": [], "actions": ["sts:AssumeRole"],
+                      "resources": ["arn:aws:iam::111122223333:role/RoleB"], "conditions": {}}],
+        "trusts": [{"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": ["sts:AssumeRole"],
+                    "resources": [], "conditions": {}},
+                   {"principals": ["arn:aws:iam::123456789012:root"], "actions": ["sts:AssumeRole"],
+                    "resources": [], "conditions": {}}]}]
+    site = pages()
+    site[CHAINING] = ROLE_CHAIN.replace("role/RoleA\"", "role/Other\"")
+    assert f.stale(document, site)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ('"Sid": "Stmt1487639602000", "Effect": "Allow"', '"Sid": "Stmt1487639602000", "Effect": "Deny"'),
+    ('"AWS":', '"Service":')])
+def test_refuses_a_page_on_chains_of_roles_missing_either_half_of_a_hop(old, new):
+    site = pages()
+    site[CHAINING] = ROLE_CHAIN.replace(old, new)
+    with pytest.raises(ValueError, match="does not give both"):
+        f.build(site.__getitem__)
 
 
 def test_copies_the_role_policy_a_page_gives_beside_its_trust_with_the_source_the_trust_names():

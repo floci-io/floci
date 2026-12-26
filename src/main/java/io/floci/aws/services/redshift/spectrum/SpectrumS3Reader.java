@@ -55,12 +55,7 @@ public final class SpectrumS3Reader {
                 || !session.databaseName().equals(table.databaseName())) {
             throw new SpectrumReadException(SQLSTATE_AUTHORIZATION, "Spectrum session does not match external table");
         }
-        String roleArn = schema.iamRoleArn();
-        if (roleArn != null && !session.iamRoleArns().contains(roleArn)) {
-            throw new SpectrumReadException(SQLSTATE_AUTHORIZATION,
-                    "Spectrum IAM role is not associated with the Redshift cluster");
-        }
-        return read(schema, table, roleArn, session.iamRoleArns());
+        return read(schema, table, schema.iamRoleArn(), session.iamRoleArns());
     }
 
     /**

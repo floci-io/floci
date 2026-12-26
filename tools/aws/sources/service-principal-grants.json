@@ -10,11 +10,12 @@
       "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
       "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/<page>.md"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-23",
-    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it."
+    "retrieved": "2026-12-25",
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop."
   },
   "grants": [
     {
@@ -1314,6 +1315,46 @@
       "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
       "value": "account_id",
       "arn": "arn:aws:sns:region:account_id:"
+    }
+  ],
+  "roleChains": [
+    {
+      "service": "redshift",
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "policies": [
+        {
+          "principals": [],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [
+            "arn:aws:iam::111122223333:role/RoleB"
+          ],
+          "conditions": {}
+        }
+      ],
+      "trusts": [
+        {
+          "principals": [
+            "arn:aws:iam::111122223333:role/RoleA"
+          ],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [],
+          "conditions": {}
+        },
+        {
+          "principals": [
+            "arn:aws:iam::123456789012:root"
+          ],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [],
+          "conditions": {}
+        }
+      ]
     }
   ]
 }

@@ -526,6 +526,19 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Replaces {@code bucket}'s policy with a single statement for {@code principalArn} covering
+     * the bucket and its objects.
+     */
+    public static void putBucketPolicy(int port, Filter signer, String bucket, String effect,
+                                       String action, String principalArn) {
+        String body = policyOf("{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"" + principalArn
+                + "\"},\"Action\":\"" + action + "\",\"Resource\":[\"arn:aws:s3:::" + bucket
+                + "\",\"arn:aws:s3:::" + bucket + "/*\"]}");
+        given().port(port).filter(signer).body(body)
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /**
      * Creates a versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete
      * marker, registering its removal with {@code cleanup} as soon as it exists, and returns its name.
      * Both objects hold a two-line CSV body, so SelectObjectContent can read {@code present.txt}.
@@ -668,6 +681,11 @@ public final class EnforcementFixtures {
     /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
     public static String uniqueName(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** An assume-role trust policy allowing {@code principal} (a statement's Principal as JSON) to call {@code sts:AssumeRole}. */
+    public static String trustPolicy(String principal) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sts:AssumeRole\"}");
     }
 
     /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */

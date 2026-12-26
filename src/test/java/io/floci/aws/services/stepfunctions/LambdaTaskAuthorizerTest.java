@@ -757,6 +757,7 @@ class LambdaTaskAuthorizerTest {
         when(provider.effectiveScpLevels(SFN_ACCOUNT)).thenReturn(List.of(List.of(document)));
         when(scpProvider.isResolvable()).thenReturn(true);
         when(scpProvider.get()).thenReturn(provider);
+        when(iamService.effectiveScpLevels(SFN_ACCOUNT)).thenReturn(List.of(List.of(document)));
     }
 
     private void functionPolicy(String functionArn, String owner, String document) {
