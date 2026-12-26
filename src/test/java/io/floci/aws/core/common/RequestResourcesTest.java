@@ -76,6 +76,33 @@ class RequestResourcesTest {
         assertFalse(RequestResources.namedByMapKeys("dynamodb:NoSuchOperation"));
     }
 
+    /**
+     * The members the table fills an operation's resources from name what it acts on: the map whose keys name a
+     * batch's tables, the one member a request's every resource named by name is filled from (a query's index as well
+     * as its table, a new table beside the source its ARN names whole), and the one member of a transaction's part
+     * checked as an action, within the part. None where its resources share no such member, or are named by ARN alone,
+     * a statement's request included.
+     */
+    @Test
+    void theMembersAnOperationsResourcesAreFilledFromNameWhatItActsOn() {
+        assertEquals(Optional.of("RequestItems"), RequestResources.mapKeyedMember("dynamodb:BatchWriteItem"));
+        assertEquals(Optional.empty(), RequestResources.mapKeyedMember("dynamodb:GetItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:GetItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:Query"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:CreateTable"));
+        assertEquals(Optional.of("TableName"),
+                RequestResources.namingMember("dynamodb:EnableKinesisStreamingDestination"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:TagResource"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:BatchGetItem"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:ExecuteStatement"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:NoSuchOperation"));
+        assertEquals(Optional.of("TableName"), RequestResources.partNamingMember("dynamodb:TransactWriteItems",
+                "dynamodb:ConditionCheckItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.partNamingMember("dynamodb:TransactGetItems",
+                "dynamodb:GetItem"));
+        assertEquals(Optional.empty(), RequestResources.partNamingMember("dynamodb:GetItem", "dynamodb:GetItem"));
+    }
+
     /** A namespace gives the types the Service Reference gives it an ARN format for, and no other's. */
     @Test
     void aNamespaceGivesTheTypesItHasArnFormatsFor() {

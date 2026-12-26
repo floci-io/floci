@@ -3283,18 +3283,19 @@ public class IamConditionContextResolver {
         if (!isDynamoDbBatch(action)) {
             return null;
         }
-        return batchEntryContexts(bufferedJsonBody(ctx), resourceArn,
+        return batchEntryContexts(action, bufferedJsonBody(ctx), resourceArn,
                 (entry, reference) -> dynamoDbKeys(action, entry, describeTargetTable(reference), ctx));
     }
 
     /**
-     * The keys of each entry of a DynamoDB batch {@code body} for the table {@code resourceArn} names, or of every
-     * entry where it is null, as {@code keys} reads an entry's request for the table reference it is under.
+     * The keys of each entry of a DynamoDB batch {@code body} for {@code action} for the table {@code resourceArn}
+     * names, or of every entry where it is null, as {@code keys} reads an entry's request for the table reference it
+     * is under.
      */
-    private static List<Map<String, List<String>>> batchEntryContexts(
-            JsonNode body, String resourceArn, BiFunction<JsonNode, String, DynamoDbConditionKeys.Result> keys) {
-        JsonNode items = body == null || !body.isObject() ? null : body.get("RequestItems");
-        if (items == null || !items.isObject()) {
+    private static List<Map<String, List<String>>> batchEntryContexts(String action, JsonNode body, String resourceArn,
+            BiFunction<JsonNode, String, DynamoDbConditionKeys.Result> keys) {
+        JsonNode items = DynamoDbConditionKeys.batchTables(action, body);
+        if (items == null) {
             return List.of(Map.of());
         }
         List<Map<String, List<String>>> contexts = new ArrayList<>();
@@ -3305,7 +3306,8 @@ public class IamConditionContextResolver {
                 return;
             }
             contexts.add(new LinkedHashMap<>(keys.apply(
-                    DynamoDbConditionKeys.batchTableRequest(body, entry.getKey()), reference).conditionKeys()));
+                    DynamoDbConditionKeys.batchTableRequest(action, body, entry.getKey()), reference)
+                    .conditionKeys()));
         });
         return contexts.isEmpty() ? List.of(Map.of()) : contexts;
     }
@@ -3329,7 +3331,7 @@ public class IamConditionContextResolver {
         List<Map<String, List<String>>> own = List.of(Map.of());
         if (action.startsWith("dynamodb:") && body != null && body.isObject()) {
             own = isDynamoDbBatch(action)
-                    ? batchEntryContexts(body, AwsArnUtils.isArn(resource) ? resource : null,
+                    ? batchEntryContexts(action, body, AwsArnUtils.isArn(resource) ? resource : null,
                             (entry, reference) -> DynamoDbConditionKeys.extract(action, entry,
                                     describeTable(reference, region, accountId)))
                     : List.of(DynamoDbConditionKeys.extract(action, body,

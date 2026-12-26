@@ -441,9 +441,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             }
             return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
         }
-        if (RequestResources.namedByMapKeys(namedAs) && input.path("RequestItems").isObject()) {
+        if (DynamoDbConditionKeys.batchTables(namedAs, input) != null) {
             List<Permission> permissions = new ArrayList<>();
-            DynamoDbConditionKeys.batchTableRequests(input).forEach((reference, single) -> {
+            DynamoDbConditionKeys.batchTableRequests(namedAs, input).forEach((reference, single) -> {
                 Map<String, List<String>> context = Map.copyOf(DynamoDbConditionKeys.extract(namedAs, single,
                         dynamoDbTable(StringNode.valueOf(reference), owner.region(), lookups)).conditionKeys());
                 RequestResources.ofBody(namedAs, single, owner.partition(), owner.region(), owner.accountId(), null)
