@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -269,13 +270,7 @@ class SchedulerIntegrationTest {
     @Test
     @Order(10)
     void deleteScheduleGroup() {
-        given()
-        .when()
-            .delete("/schedule-groups/my-group")
-        .then()
-            .statusCode(200)
-            .header("Content-Type", containsString("application/json"))
-            .body(equalTo("{}"));
+        assertEmptyObject(given().when().delete("/schedule-groups/my-group").then());
 
         given()
         .when()
@@ -317,6 +312,12 @@ class SchedulerIntegrationTest {
         return "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
     }
 
+    private static void assertEmptyObject(ValidatableResponse response) {
+        response.statusCode(200)
+                .header("Content-Type", containsString("application/json"))
+                .body(equalTo("{}"));
+    }
+
     @Test
     @Order(13)
     void listTagsReturnsTagsFromCreate() {
@@ -339,7 +340,7 @@ class SchedulerIntegrationTest {
         // a system whose clock granularity collides with the test class's startup speed.
         Thread.sleep(2);
 
-        given().urlEncodingEnabled(false)
+        assertEmptyObject(given().urlEncodingEnabled(false)
             .contentType("application/json")
             .body("""
                 {
@@ -351,10 +352,7 @@ class SchedulerIntegrationTest {
                 """)
         .when()
             .post(tagsPath(TAGGED_GROUP_ARN))
-        .then()
-            .statusCode(200)
-            .header("Content-Type", containsString("application/json"))
-            .body(equalTo("{}"));
+        .then());
 
         given().urlEncodingEnabled(false)
         .when()
@@ -389,15 +387,12 @@ class SchedulerIntegrationTest {
     @Test
     @Order(15)
     void untagResourceRemovesKeys() {
-        given().urlEncodingEnabled(false)
+        assertEmptyObject(given().urlEncodingEnabled(false)
             .queryParam("TagKeys", "owner")
             .queryParam("TagKeys", "env")
         .when()
             .delete(tagsPath(TAGGED_GROUP_ARN))
-        .then()
-            .statusCode(200)
-            .header("Content-Type", containsString("application/json"))
-            .body(equalTo("{}"));
+        .then());
 
         given().urlEncodingEnabled(false)
         .when()
@@ -1211,13 +1206,7 @@ class SchedulerIntegrationTest {
     @Test
     @Order(34)
     void deleteSchedule() {
-        given()
-        .when()
-            .delete("/schedules/my-schedule")
-        .then()
-            .statusCode(200)
-            .header("Content-Type", containsString("application/json"))
-            .body(equalTo("{}"));
+        assertEmptyObject(given().when().delete("/schedules/my-schedule").then());
 
         given()
         .when()
