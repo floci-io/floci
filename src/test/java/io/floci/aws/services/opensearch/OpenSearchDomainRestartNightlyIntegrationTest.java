@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
@@ -51,13 +53,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * master user is enforced, and the roles and role mappings made through the plugin's API outlive the restart too. An
  * IAM master role's signed requests reach the plugin as that role, at an endpoint the restart keeps.
  *
+ * <p>An Elasticsearch domain and an OpenSearch 1.0 one also keep their documents across an upgrade to OpenSearch 1.3.
+ *
  * <p>A nightly check: it runs a real OpenSearch node, which the shared test configuration mocks, with the domain
  * records on disk, which it keeps in memory.
  */
 @QuarkusTest
 @TestProfile(OpenSearchDomainRestartNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits, for each test: the pulls of its images, two for the upgrade, then the node starting two or three times.
+// Bounded waits, for each test: the pulls of its images, two for an upgrade, then the node starting two or three times.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class OpenSearchDomainRestartNightlyIntegrationTest {
 
@@ -124,9 +128,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
 
                 String restored = awaitReady(client, name);
                 assertNotEquals(container, openSearchService.describeDomain(name, REGION).getContainerId());
-                HttpResponse<String> document = send(restored, "GET", DOCUMENT, null);
-                assertEquals(200, document.statusCode());
-                assertTrue(document.body().contains("\"kept\":true"), document.body());
+                assertDocumentKept(restored);
                 HttpResponse<String> settings = send(restored, "GET", "/_nodes/settings", null);
                 assertTrue(settings.body().contains("\"flood_stage\":\"100%\""),
                         "the node judges no domain by the Docker host's disk: " + settings.body());
@@ -220,35 +222,48 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
         }
     }
 
-    /** An Elasticsearch domain keeps its documents too, and an upgrade to OpenSearch opens them. */
-    @Test
-    void anElasticsearchDomainKeepsItsDocumentsAcrossARestartAndAnUpgrade() throws Exception {
-        String name = "es-" + UUID.randomUUID().toString().substring(0, 8);
+    /**
+     * An Elasticsearch domain keeps its documents too, as does an OpenSearch 1.0 one, whose image takes no
+     * {@code DISABLE_SECURITY_PLUGIN}, and an upgrade to OpenSearch 1.3 opens them.
+     */
+    @ParameterizedTest
+    @CsvSource({"Elasticsearch_7.10, 7.10.", "OpenSearch_1.0, 1.0."})
+    void aDomainKeepsItsDocumentsAcrossARestartAndAnUpgrade(String engineVersion, String nodeVersion)
+            throws Exception {
+        String name = "upgrade-" + UUID.randomUUID().toString().substring(0, 8);
         try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
-            client.createDomain(request -> request.domainName(name).engineVersion("Elasticsearch_7.10"));
+            client.createDomain(request -> request.domainName(name).engineVersion(engineVersion));
             try {
                 String endpoint = awaitReady(client, name);
+                assertNodeRuns(endpoint, nodeVersion);
                 assertEquals(201, send(endpoint, "PUT", DOCUMENT + "?refresh=true", "{\"kept\":true}").statusCode());
 
                 restart(name);
 
-                HttpResponse<String> kept = send(awaitReady(client, name), "GET", DOCUMENT, null);
-                assertEquals(200, kept.statusCode(), kept.body());
-                assertTrue(kept.body().contains("\"kept\":true"), kept.body());
+                assertDocumentKept(awaitReady(client, name));
 
                 client.upgradeDomain(request -> request.domainName(name).targetVersion("OpenSearch_1.3"));
                 restart(name);
 
                 String upgraded = awaitReady(client, name);
-                HttpResponse<String> node = send(upgraded, "GET", "/", null);
-                assertTrue(node.body().contains("\"opensearch\""), node.body());
-                HttpResponse<String> document = send(upgraded, "GET", DOCUMENT, null);
-                assertEquals(200, document.statusCode(), document.body());
-                assertTrue(document.body().contains("\"kept\":true"), document.body());
+                assertNodeRuns(upgraded, "1.3.");
+                assertDocumentKept(upgraded);
             } finally {
                 client.deleteDomain(request -> request.domainName(name));
             }
         }
+    }
+
+    private void assertNodeRuns(String endpoint, String versionPrefix) throws Exception {
+        HttpResponse<String> node = send(endpoint, "GET", "/", null);
+        assertEquals(200, node.statusCode(), node.body());
+        assertTrue(node.body().contains("\"number\" : \"" + versionPrefix), node.body());
+    }
+
+    private void assertDocumentKept(String endpoint) throws Exception {
+        HttpResponse<String> document = send(endpoint, "GET", DOCUMENT, null);
+        assertEquals(200, document.statusCode(), document.body());
+        assertTrue(document.body().contains("\"kept\":true"), document.body());
     }
 
     /** Removes the domain's container, reads the records back from disk and runs the restore, as a restart does. */

@@ -408,6 +408,42 @@ See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_ty
 [VARBYTE type](https://docs.aws.amazon.com/redshift/latest/dg/r_VARBYTE_type.html) and
 [JSON_PARSE](https://docs.aws.amazon.com/redshift/latest/dg/JSON_PARSE.html).
 
+## Date and time functions
+
+A cluster's database has the Amazon Redshift date and time functions that PostgreSQL does not have, beside the ones the
+two share, such as `DATE_TRUNC` and `EXTRACT`.
+
+| Function | Result |
+|---|---|
+| `GETDATE()` | The `TIMESTAMP` the current statement started at, in the session time zone and in whole seconds. Inside a transaction it moves on from one statement to the next, which `now()` does not. |
+| `CONVERT_TIMEZONE([source,] target, timestamp)` | The `TIMESTAMP` in the target time zone of a value in the source one, UTC when left out. A zone is a name (`US/Pacific`), which follows daylight saving time, an abbreviation (`PST`), which is a fixed offset, or a POSIX-style specification (`GMT+2`). A `TIMESTAMPTZ` converts to a `TIMESTAMP` in the session time zone first, as Amazon Redshift converts it implicitly, and that `TIMESTAMP` is the value in the source zone. |
+| `LAST_DAY(date or timestamp)` | The `DATE` of the last day of the value's month. |
+| `ADD_MONTHS(date or timestamp, integer)` | The `TIMESTAMP` that many months later, or earlier for a negative number. The last day of a month gives the last day of the result month (April 30 plus one month is May 31), and so does a day the result month does not have. |
+| `MONTHS_BETWEEN(date1, date2)` | The `FLOAT8` number of months from `date2` to `date1`, negative when `date1` is the earlier: whole months from the years and months, plus the days and the time of day over a 31-day month. The same day of the month, or the last day of both months, gives a whole number. |
+| `NEXT_DAY(date or timestamp, day)` | The `DATE` of the first such day of the week after the value. A day is `Sunday`, `Sun` or `Su`, and so on for the others as Amazon Redshift lists them, in any case. |
+| `DATE_PART_YEAR(date)` | The year, an `INTEGER`. |
+| `TRUNC(timestamp)` | The `DATE` of a timestamp. `TRUNC` of a number is unchanged. |
+
+```sql
+CREATE TABLE orders (id INT, created TIMESTAMP DEFAULT GETDATE());
+SELECT CONVERT_TIMEZONE('UTC', 'America/New_York', created), LAST_DAY(created), TRUNC(ADD_MONTHS(created, 1)) FROM orders;
+```
+
+Each is NULL for a NULL argument. They are PostgreSQL functions with a form for a `TIMESTAMP` and one for a `DATE`,
+both read as written, and one for a `TIMESTAMPTZ`, read in the session time zone, so some things differ from Amazon
+Redshift:
+
+- An untyped string literal is read as a `TIMESTAMPTZ` in the session time zone, so an offset written in it is applied
+  (`LAST_DAY('2024-01-31 23:00:00-05')` is `2024-02-29` in a UTC session). `CONVERT_TIMEZONE` reads it as a
+  `TIMESTAMP` instead, and ignores such an offset.
+- `TRUNC` of an untyped string literal is ambiguous with the numeric `TRUNC`: write `TRUNC('2011-07-21 10:32:38'::timestamp)`.
+- A `VARCHAR` column or expression converts to a timestamp by itself only in `CONVERT_TIMEZONE`: cast it in the others.
+- A time zone PostgreSQL does not know is an error (`time zone "..." not recognized`), and a day `NEXT_DAY` does not
+  know is one with SQLSTATE `22023`.
+- `SYSDATE`, `DATEADD` and `DATEDIFF` are not supported.
+
+See AWS's [date and time functions](https://docs.aws.amazon.com/redshift/latest/dg/Date_functions_header.html).
+
 ## Cross-region snapshot copy
 
 `EnableSnapshotCopy` makes a background sweep (`FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS`, 60 by default) copy the cluster's snapshots to the destination Region.

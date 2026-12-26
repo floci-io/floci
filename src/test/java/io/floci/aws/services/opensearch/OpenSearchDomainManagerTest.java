@@ -165,6 +165,36 @@ class OpenSearchDomainManagerTest {
         assertFalse(domain.getSecurityPluginEnabled());
     }
 
+    /**
+     * The 1.0 images ignore {@code DISABLE_SECURITY_PLUGIN} and take the plugin's own setting. The images since refuse
+     * to start on both, and those since 2.12 on the setting alone, so each image gets only the one it reads.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_1.0, , plugins.security.disabled",
+            "OpenSearch_1.1, , DISABLE_SECURITY_PLUGIN",
+            "OpenSearch_1.2, , DISABLE_SECURITY_PLUGIN",
+            "OpenSearch_1.3, , DISABLE_SECURITY_PLUGIN",
+            "OpenSearch_2.19, , DISABLE_SECURITY_PLUGIN",
+            "OpenSearch_3.0, , DISABLE_SECURITY_PLUGIN",
+            "OpenSearch_1.0, registry.example.com:5000/search/opensearch:1.0.1, plugins.security.disabled",
+            "OpenSearch_2.19, opensearchproject/opensearch:1.0.0, plugins.security.disabled",
+            "OpenSearch_1.0, opensearchproject/opensearch:2.19.5, DISABLE_SECURITY_PLUGIN"
+    })
+    void theSecurityPluginIsDisabledTheWayTheImageReads(String engineVersion, String configuredImage,
+                                                        String variable) {
+        when(opensearch.defaultImage()).thenReturn(Optional.ofNullable(configuredImage));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        String other = "DISABLE_SECURITY_PLUGIN".equals(variable)
+                ? "plugins.security.disabled" : "DISABLE_SECURITY_PLUGIN";
+        verify(builder).withEnv(variable, "true");
+        verify(builder, never()).withEnv(eq(other), anyString());
+    }
+
     @Test
     void anOptedInDomainRunsTheSecurityPluginFromTheConfigurationPlacedBeforeItStarts() throws IOException {
         // The opt-in is off now: a domain created under it keeps the plugin, as AWS doesn't let it be disabled.

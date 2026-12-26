@@ -176,6 +176,29 @@ class RedshiftDataOperationsTest {
     }
 
     @Test
+    @DisplayName("date and time functions PostgreSQL does not have answer as Amazon Redshift documents them")
+    void dateAndTimeFunctions() throws Exception {
+        String selectId = run("SELECT CONVERT_TIMEZONE('EST', 'PST', '20080305 12:25:29')::varchar, "
+                + "LAST_DAY(DATE '2014-01-15')::varchar, ADD_MONTHS('2008-04-30', 1)::varchar, "
+                + "MONTHS_BETWEEN('1969-01-18', '1969-03-18'), NEXT_DAY('2014-08-20', 'Tuesday')::varchar, "
+                + "DATE_PART_YEAR(DATE '20220502 04:05:06.789'), TRUNC(TIMESTAMP '2011-07-21 10:32:38')::varchar, "
+                + "GETDATE() = DATE_TRUNC('second', GETDATE())");
+        GetStatementResultResponse result = data.getStatementResult(GetStatementResultRequest.builder()
+                .id(selectId)
+                .build());
+
+        assertThat(result.records()).hasSize(1);
+        assertThat(result.records().get(0).get(0).stringValue()).isEqualTo("2008-03-05 09:25:29");
+        assertThat(result.records().get(0).get(1).stringValue()).isEqualTo("2014-01-31");
+        assertThat(result.records().get(0).get(2).stringValue()).isEqualTo("2008-05-31 00:00:00");
+        assertThat(result.records().get(0).get(3).doubleValue()).isEqualTo(-2.0);
+        assertThat(result.records().get(0).get(4).stringValue()).isEqualTo("2014-08-26");
+        assertThat(result.records().get(0).get(5).longValue()).isEqualTo(2022L);
+        assertThat(result.records().get(0).get(6).stringValue()).isEqualTo("2011-07-21");
+        assertThat(result.records().get(0).get(7).booleanValue()).isTrue();
+    }
+
+    @Test
     @DisplayName("named SQL parameters are bound through the SDK model")
     void parameterizedStatementBindsSqlParameters() throws Exception {
         String id = data.executeStatement(ExecuteStatementRequest.builder()

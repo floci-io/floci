@@ -1587,16 +1587,24 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 .toList();
     }
 
+    public ObjectNode describeServiceAction(String id) {
+        return requireServiceAction(id).deepCopy();
+    }
+
     public ObjectNode updateServiceAction(String id, JsonNode request) {
-        if (id == null || id.isBlank()) {
-            throw new AwsException("InvalidParametersException", "Id is required", 400);
-        }
-        ObjectNode action = associationStore.scan(key -> true).stream()
-                .filter(node -> "SERVICE_ACTION".equals(text(node, "Type")) && id.equals(text(node, "Id")))
-                .findFirst().orElseThrow(() -> notFound("service action", id));
+        ObjectNode action = requireServiceAction(id);
         copyIfPresent(request, action, "Name", "Description", "Definition");
         associationStore.put(id, action);
         return action.deepCopy();
+    }
+
+    private ObjectNode requireServiceAction(String id) {
+        if (id == null || id.isBlank()) {
+            throw new AwsException("InvalidParametersException", "Id is required", 400);
+        }
+        return associationStore.get(id)
+                .filter(node -> "SERVICE_ACTION".equals(text(node, "Type")) && id.equals(text(node, "Id")))
+                .orElseThrow(() -> notFound("service action", id));
     }
 
     public ObjectNode createProvisioningArtifact(JsonNode request, String region, String accountId) {

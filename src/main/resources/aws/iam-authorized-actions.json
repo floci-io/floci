@@ -5096,7 +5096,11 @@
           "viaService": "kms:ViaService",
           "endpoint": "dynamodb",
           "named": "SSESpecification.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          }
         },
         {
           "action": "kms:CreateGrant",
@@ -5123,7 +5127,11 @@
             ]
           },
           "named": "SSESpecification.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "unnamed": {
+            "when": "SSESpecification.Enabled",
+            "resource": "alias/aws/dynamodb"
+          }
         }
       ],
       "ImportTable": [
@@ -5133,7 +5141,11 @@
           "viaService": "kms:ViaService",
           "endpoint": "dynamodb",
           "named": "TableCreationParameters.SSESpecification.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          }
         },
         {
           "action": "kms:CreateGrant",
@@ -5160,7 +5172,11 @@
             ]
           },
           "named": "TableCreationParameters.SSESpecification.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "unnamed": {
+            "when": "TableCreationParameters.SSESpecification.Enabled",
+            "resource": "alias/aws/dynamodb"
+          }
         }
       ],
       "RestoreTableFromBackup": [
@@ -5170,7 +5186,11 @@
           "viaService": "kms:ViaService",
           "endpoint": "dynamodb",
           "named": "SSESpecificationOverride.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          }
         },
         {
           "action": "kms:CreateGrant",
@@ -5197,7 +5217,11 @@
             ]
           },
           "named": "SSESpecificationOverride.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "unnamed": {
+            "when": "SSESpecificationOverride.Enabled",
+            "resource": "alias/aws/dynamodb"
+          }
         }
       ],
       "RestoreTableToPointInTime": [
@@ -5207,7 +5231,11 @@
           "viaService": "kms:ViaService",
           "endpoint": "dynamodb",
           "named": "SSESpecificationOverride.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          }
         },
         {
           "action": "kms:CreateGrant",
@@ -5234,7 +5262,11 @@
             ]
           },
           "named": "SSESpecificationOverride.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "unnamed": {
+            "when": "SSESpecificationOverride.Enabled",
+            "resource": "alias/aws/dynamodb"
+          }
         }
       ],
       "UpdateTable": [
@@ -5244,7 +5276,11 @@
           "viaService": "kms:ViaService",
           "endpoint": "dynamodb",
           "named": "SSESpecification.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          }
         },
         {
           "action": "kms:CreateGrant",
@@ -5271,7 +5307,11 @@
             ]
           },
           "named": "SSESpecification.KMSMasterKeyId",
-          "of": "table"
+          "of": "table",
+          "unnamed": {
+            "when": "SSESpecification.Enabled",
+            "resource": "alias/aws/dynamodb"
+          }
         }
       ]
     }

@@ -208,7 +208,7 @@ public class OpenSearchDomainManager {
         boolean securityPlugin = OpenSearchSecurityPlugin.appliesTo(domain);
         ContainerInfo info;
         try {
-            applyEngineEnv(specBuilder, domain.getEngineVersion(), securityPlugin);
+            applyEngineEnv(specBuilder, domain.getEngineVersion(), image, securityPlugin);
 
             Optional<String> configuredDataVolume = config.services().opensearch().dataVolume()
                     .filter(dataVolume -> !dataVolume.isBlank());
@@ -556,7 +556,22 @@ public class OpenSearchDomainManager {
     }
 
     private static boolean isElasticsearch(String image) {
-        return image.substring(image.lastIndexOf('/') + 1).contains("elasticsearch");
+        return imageName(image).contains("elasticsearch");
+    }
+
+    /**
+     * Whether the image is an OpenSearch 1.0 one, whose entrypoint does not know {@code DISABLE_SECURITY_PLUGIN} and
+     * whose node then serves TLS and asks for credentials. It takes {@code plugins.security.disabled} instead. No
+     * other image may get that setting: with the variable too, a later one refuses to start on a setting given twice,
+     * and without the variable, one from 2.12 on exits for want of an admin password.
+     */
+    private static boolean ignoresDisableSecurityPlugin(String image) {
+        return imageName(image).startsWith("opensearch:1.0.");
+    }
+
+    /** The image's last path segment, with its tag. */
+    private static String imageName(String image) {
+        return image.substring(image.lastIndexOf('/') + 1);
     }
 
     /**
@@ -617,7 +632,8 @@ public class OpenSearchDomainManager {
      * are baked here rather than the call site so the {@link #startDomain}
      * builder chain stays linear.
      */
-    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion, boolean securityPlugin) {
+    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion, String image,
+                                boolean securityPlugin) {
         if (engineVersion != null && engineVersion.startsWith("Elasticsearch")) {
             // The OSS distribution of Elasticsearch ships without x-pack, so
             // any xpack.* setting is rejected as unknown and the node refuses
@@ -630,6 +646,8 @@ public class OpenSearchDomainManager {
             // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
             // an environment setting overrides the one the installer writes to opensearch.yml.
             specBuilder.withEnv("plugins.security.ssl.http.enabled", "false");
+        } else if (ignoresDisableSecurityPlugin(image)) {
+            specBuilder.withEnv("plugins.security.disabled", "true");
         } else {
             specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
         }

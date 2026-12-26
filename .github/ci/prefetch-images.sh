@@ -119,7 +119,8 @@ starts ContainerHostNetworkDockerIntegrationTest ContainerBindDirectoryDockerInt
     && [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
 # Bind-directory ownership uses the default OpenSearch image, whose cold pull can outlast a test, and the nightly
 # OpenSearchDomainRestartNightlyIntegrationTest and ApsScraperDockerNightlyIntegrationTest run a domain on it. The
-# restart check also takes an Elasticsearch 7.10 domain through an upgrade to OpenSearch 1.3, on those two images.
+# restart check also takes an Elasticsearch 7.10 domain and an OpenSearch 1.0 one through an upgrade to OpenSearch 1.3,
+# on those three images.
 OPENSEARCH_VERSIONS="$(find src/main/java -name OpenSearchVersions.java -print -quit)"
 # The image OpenSearchVersions maps an engine version to, or empty (and a log line) when it cannot be read.
 opensearch_image() {
@@ -131,7 +132,7 @@ OPENSEARCH_IMAGE="$(opensearch_image "$(grep -oE 'DEFAULT_VERSION = "[^"]+"' "${
 starts ContainerBindDirectoryDockerIntegrationTest OpenSearchDomainRestartNightlyIntegrationTest \
     ApsScraperDockerNightlyIntegrationTest && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
 if starts OpenSearchDomainRestartNightlyIntegrationTest; then
-    for version in Elasticsearch_7.10 OpenSearch_1.3; do
+    for version in Elasticsearch_7.10 OpenSearch_1.0 OpenSearch_1.3; do
         image="$(opensearch_image "$version")"
         [ -n "$image" ] && pull "$image"
     done

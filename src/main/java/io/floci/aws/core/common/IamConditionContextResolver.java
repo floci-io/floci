@@ -927,8 +927,10 @@ public class IamConditionContextResolver {
 
     /**
      * {@code context} with each key the request condition key table reads for {@code action} from the header
-     * {@code header} taking {@code value} ({@link #withCarriedMember}), for a value S3 holds for a request that does
-     * not send it: the encryption a part's upload recorded, as {@code s3:x-amz-server-side-encryption}.
+     * {@code header} taking {@code value} ({@link #withCarriedMember}), for a caller that already holds the header's
+     * value, wherever it came from: for example the encryption a part's upload recorded, as
+     * {@code s3:x-amz-server-side-encryption}, or the target model Redshift ML invokes a multi-model endpoint with,
+     * as {@code sagemaker:TargetModel}.
      */
     public static Map<String, List<String>> withHeader(Map<String, List<String>> context, String action,
                                                        String header, String value) {
