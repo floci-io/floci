@@ -237,6 +237,18 @@ public class CortexAdminClient {
         return deleted;
     }
 
+    /**
+     * Deletes the tenant's samples, its blocks, and nothing else of it: the data a workspace whose key AMP lost the use
+     * of loses for good. A refusal is logged.
+     */
+    void deleteSamples(String url, String tenant) {
+        try {
+            send(url, tenant, "POST", "/purger/delete_tenant", null, false);
+        } catch (AwsException e) {
+            LOG.warnv("Cortex did not delete tenant {0}''s samples: {1}", tenant, e.getMessage());
+        }
+    }
+
     /** What Cortex answered: its status and its body. */
     private record Answer(int status, String body) {
     }

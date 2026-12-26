@@ -4,6 +4,8 @@ import com.google.protobuf.CodedOutputStream;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -45,6 +47,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -88,6 +91,9 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     @Inject
     ApsVendedMetrics vendedMetrics;
+
+    @Inject
+    KmsService kms;
 
     @BeforeAll
     static void requireCortex() {
@@ -433,6 +439,66 @@ class ApsCortexDockerNightlyIntegrationTest {
                 .when().post("/workspaces/" + workspace + "/api/v1/remote_write")
                 .then().statusCode(400)
                 .body(containsString("received message larger than max"));
+    }
+
+    // Catches: a workspace whose key AMP cannot use still storing what is written to it or giving its samples; its
+    // samples not back once the key is enabled again; or back after AMP's grant on the key is revoked, which the AMP
+    // user guide says loses the workspace's data for good.
+    @Test
+    @Order(14)
+    void aWorkspaceGivesNoSamplesWhileItsKeyIsDisabledThenItsOwnAgainUntilAmpsGrantIsRevoked() throws IOException {
+        String key = kms.createKey("AMP nightly key", "us-east-1").getArn();
+        String encrypted = null;
+        try {
+            encrypted = ApsSignedRequests.createWorkspace(APS,
+                    "{\"alias\":\"cortex-nightly-key\",\"kmsKeyArn\":\"" + key + "\"}");
+            write(encrypted, 7, SAMPLE_MILLIS);
+            assertEquals(List.of("7"), keyedValues(encrypted, SAMPLE_MILLIS));
+
+            kms.disableKey(key, "us-east-1");
+            write(encrypted, 8, SAMPLE_MILLIS + 1000);
+            assertEquals(List.of(), keyedValues(encrypted, SAMPLE_MILLIS + 1000));
+
+            // What was written while the key was disabled was never stored.
+            kms.enableKey(key, "us-east-1");
+            assertEquals(List.of("7"), keyedValues(encrypted, SAMPLE_MILLIS + 1000));
+
+            for (KmsGrant grant : kms.findKeyGrants(key)) {
+                kms.revokeGrant(key, grant.getGrantId(), "us-east-1");
+            }
+            write(encrypted, 9, SAMPLE_MILLIS + 2000);
+            assertEquals(List.of(), keyedValues(encrypted, SAMPLE_MILLIS + 2000));
+        } finally {
+            if (encrypted != null) {
+                ApsSignedRequests.deleteWorkspace(APS, encrypted);
+            }
+            kms.scheduleKeyDeletion(key, 7, "us-east-1");
+        }
+    }
+
+    /** Writes one sample of the keyed series to {@code workspaceId}, which a workspace answers 200 to either way. */
+    private static void write(String workspaceId, double value, long timestampMillis) throws IOException {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("__name__", METRIC);
+        labels.put("job", "nightly-key");
+        given().header("Authorization", APS)
+                .header("Content-Encoding", "snappy")
+                .header("X-Prometheus-Remote-Write-Version", "0.1.0")
+                .contentType("application/x-protobuf")
+                .body(Snappy.compress(writeRequest(labels, value, timestampMillis)))
+                .when().post("/workspaces/" + workspaceId + "/api/v1/remote_write")
+                .then().statusCode(200);
+    }
+
+    /** The keyed series' values an instant query of {@code workspaceId} at {@code timeMillis} gives. */
+    private static List<String> keyedValues(String workspaceId, long timeMillis) {
+        return given().header("Authorization", APS)
+                .queryParam("query", METRIC + "{job=\"nightly-key\"}")
+                .queryParam("time", Double.toString(timeMillis / 1000.0))
+                .when().get("/workspaces/" + workspaceId + "/api/v1/query")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .extract().path("data.result.collect { it.value[1] }");
     }
 
     @FunctionalInterface
