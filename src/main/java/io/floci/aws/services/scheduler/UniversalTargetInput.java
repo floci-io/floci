@@ -10,6 +10,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
+import java.util.Optional;
 
 /** What CreateSchedule and UpdateSchedule check of a universal target {@code aws-sdk:<service>:<action>}. */
 final class UniversalTargetInput {
@@ -47,8 +48,9 @@ final class UniversalTargetInput {
             throw invalidRequest("Request payload is missing the following field(s): " + String.join(", ", missing)
                     + ".");
         }
-        if (AwsSdkActions.isRead(action)) {
-            throw invalidRequest(action + " API is not supported.");
+        Optional<String> refused = AwsSdkActions.refusedByScheduler(service, action);
+        if (refused.isPresent()) {
+            throw invalidRequest(refused.get() + " API is not supported.");
         }
         if ("lambda".equals(service) && "invoke".equals(action)
                 && !"Event".equals(request.path("InvocationType").stringValue(null))) {

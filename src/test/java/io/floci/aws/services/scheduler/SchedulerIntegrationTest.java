@@ -1348,4 +1348,39 @@ class SchedulerIntegrationTest {
             }
         }
     }
+
+    @Test
+    @Order(49)
+    void aUniversalTargetThatStartsASynchronousExecutionIsRefused() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)",
+                 "FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:scheduler:::aws-sdk:sfn:%s",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "Input":"{\\"StateMachineArn\\":\\"arn:aws:states:us-east-1:000000000000:stateMachine:m\\"}"}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted("startSyncExecution"))
+                    .when().post("/schedules/sync-execution")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo(
+                            "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
+            given().when().get("/schedules/sync-execution").then().statusCode(404);
+
+            given().contentType("application/json").body(body.formatted("startExecution"))
+                    .when().post("/schedules/sync-execution")
+                    .then().statusCode(200);
+            given().contentType("application/json").body(body.formatted("startSyncExecution"))
+                    .when().put("/schedules/sync-execution")
+                    .then().statusCode(400)
+                    .body("message", equalTo(
+                            "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
+            given().when().get("/schedules/sync-execution")
+                    .then().statusCode(200)
+                    .body("Target.Arn", equalTo("arn:aws:scheduler:::aws-sdk:sfn:startExecution"));
+        } finally {
+            given().when().delete("/schedules/sync-execution");
+        }
+    }
 }
