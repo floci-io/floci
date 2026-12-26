@@ -537,7 +537,7 @@ public class EmrAppUiService implements AppUiRoutes {
     private static List<String> typesOf(EmrCluster cluster) {
         String release = cluster.getReleaseLabel();
         List<String> types = new ArrayList<>();
-        if (EmrSparkSteps.names(cluster.getApplications(), EmrService.SNAPSHOT_MAPPER, "Spark")) {
+        if (EmrSparkSteps.hasSpark(cluster.getApplications(), EmrService.SNAPSHOT_MAPPER)) {
             types.add("SHS");
         }
         if (EmrService.releaseAtLeast(release, 5, 30, 1)

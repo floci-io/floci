@@ -2,7 +2,6 @@ package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.ConflictException;
-import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Image;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
@@ -29,7 +28,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,7 +59,6 @@ import java.util.concurrent.ConcurrentHashMap;
 public class EmrReleaseImages implements ReleaseImages {
 
     private static final Logger LOG = Logger.getLogger(EmrReleaseImages.class);
-    private static final String SERVICE = "emr";
     private static final String COMPONENT = "emr-release";
     // An image's kind: its release, the names of the two images it is made of, and what is copied. The image made after
     // a newer pull of either replaces the others of its kind.
@@ -211,27 +208,24 @@ public class EmrReleaseImages implements ReleaseImages {
                     + (engineId != null ? "\n" + engineId : "") + (flinkId != null ? "\n" + flinkId : ""))
                     .substring(0, 12);
             DockerClient docker = lifecycleManager.getDockerClient();
-            try {
-                return hold(docker.inspectImageCmd(repository + ":" + tag).exec().getId());
-            } catch (NotFoundException e) {
-                LOG.infov("Making {0}:{1} for EMR clusters {2}, from {3} and {4}", repository, tag,
-                        (contents.hive() ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
-                                + (sqoop != null ? ", with Sqoop" : "")
-                                + (hbase != null ? ", with HBase and ZooKeeper" : "")
-                                + (phoenix != null ? ", with Phoenix and its Query Server" : "")
-                                + (livy != null ? ", with Livy's server" : "")
-                                + (zeppelin != null ? ", with Zeppelin's server" : "")
-                                + (oozie != null ? ", with Oozie's server" : "")
-                                + (engine != null ? ", with " + queryEngine.application() + "'s CLI from " + engine
-                                        : "")
-                                + (flink != null ? ", with EMR's Flink from " + flink : ""),
-                        spark, hive);
+            String existing = EmrMadeImages.existing(docker, repository + ":" + tag);
+            if (existing != null) {
+                return hold(existing);
             }
-            String user = docker.inspectImageCmd(sparkId).exec().getConfig().getUser();
-            Map<String, String> labels = new LinkedHashMap<>();
-            labels.put(ContainerStorageHelper.SERVICE_LABEL, SERVICE);
-            labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            LOG.infov("Making {0}:{1} for EMR clusters {2}, from {3} and {4}", repository, tag,
+                    (contents.hive() ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
+                            + (sqoop != null ? ", with Sqoop" : "")
+                            + (hbase != null ? ", with HBase and ZooKeeper" : "")
+                            + (phoenix != null ? ", with Phoenix and its Query Server" : "")
+                            + (livy != null ? ", with Livy's server" : "")
+                            + (zeppelin != null ? ", with Zeppelin's server" : "")
+                            + (oozie != null ? ", with Oozie's server" : "")
+                            + (engine != null ? ", with " + queryEngine.application() + "'s CLI from " + engine
+                                    : "")
+                            + (flink != null ? ", with EMR's Flink from " + flink : ""),
+                    spark, hive);
+            String user = EmrMadeImages.user(docker, sparkId);
+            Map<String, String> labels = EmrMadeImages.labels(config, COMPONENT);
             labels.put(KIND_LABEL, kind);
             // Downloaded and checked before any container is made, but those converting Oozie's packages, and read
             // again by a copy Docker makes retry; each goes once the image is made, or a later download has failed.
@@ -347,8 +341,7 @@ public class EmrReleaseImages implements ReleaseImages {
                     RetryingTarCopier.copyBytes(docker, target, EmrFlink.DEFAULTS_FOLDER, EmrFlink.DEFAULTS_NAME,
                             EmrFlink.DEFAULTS.getBytes(StandardCharsets.UTF_8), 0644);
                 }
-                made = lifecycleManager.commit(target, repository, tag,
-                        user == null || user.isBlank() ? "root" : user, labels);
+                made = lifecycleManager.commit(target, repository, tag, user, labels);
             } finally {
                 for (String container : containers) {
                     try {
