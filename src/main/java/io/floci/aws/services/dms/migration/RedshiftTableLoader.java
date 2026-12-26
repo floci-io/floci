@@ -6,6 +6,7 @@ import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetColumn;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
@@ -106,10 +107,10 @@ public class RedshiftTableLoader {
         }
         String roleArn = options.serviceAccessRoleArn();
         RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                "s3:ListBucket", options.bucketName(), null, "list");
+                IamAuthorizedActions.actionFor("s3", "ListObjectsV2"), options.bucketName(), null, "list");
         for (String key : keys) {
             RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                    "s3:GetObject", options.bucketName(), key, "load");
+                    IamAuthorizedActions.actionFor("s3", "GetObject"), options.bucketName(), key, "load");
         }
         List<String> columns = table.columns().stream()
                 .filter(column -> column.sourceName() != null)

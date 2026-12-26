@@ -747,7 +747,7 @@ public class StsQueryHandler {
         }
         for (Map<String, List<String>> context : trustContexts) {
             if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
-                return trustRefusal(callerArn, "sts:AssumeRole", roleArn);
+                return trustRefusal(callerArn, IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn);
             }
         }
         // A session the request tags needs the trust policy's permission to carry them: "for roles
@@ -1266,7 +1266,7 @@ public class StsQueryHandler {
         if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
                 oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, roleTags)) {
             return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
-                    "sts:AssumeRoleWithWebIdentity", roleArn));
+                    IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity"), roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
@@ -1521,7 +1521,8 @@ public class StsQueryHandler {
         }
         if (!samlTrustEvaluator.allows(role.getAssumeRolePolicyDocument(), principalArn, assertionClaims,
                 verified.roleSessionName(), roleTags)) {
-            throw samlTrustRefusal(principalArn, verified.subject(), "sts:AssumeRoleWithSAML", roleArn);
+            throw samlTrustRefusal(principalArn, verified.subject(),
+                    IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML"), roleArn);
         }
         if (!verified.principalTags().isEmpty() && taggingKey != null
                 && !samlTrustEvaluator.allowsCompanion(taggingKey.action(), role.getAssumeRolePolicyDocument(),

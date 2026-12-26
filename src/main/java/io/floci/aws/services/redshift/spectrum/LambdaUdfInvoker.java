@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
@@ -50,7 +51,7 @@ import java.util.regex.Pattern;
 public class LambdaUdfInvoker {
 
     private static final Logger LOG = Logger.getLogger(LambdaUdfInvoker.class);
-    private static final String INVOKE_ACTION = "lambda:InvokeFunction";
+    private static final String INVOKE_ACTION = IamAuthorizedActions.actionFor("lambda", "Invoke");
     private static final String FUNCTION_ERROR = "XX000";
     private static final long FIRST_RETRY_DELAY_MILLIS = 50;
     private static final long MAX_RETRY_DELAY_MILLIS = 1_000;

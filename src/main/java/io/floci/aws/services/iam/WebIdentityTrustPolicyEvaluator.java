@@ -31,7 +31,7 @@ import java.util.Map;
 public class WebIdentityTrustPolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(WebIdentityTrustPolicyEvaluator.class);
-    private static final String WEB_IDENTITY_ACTION = "sts:assumerolewithwebidentity";
+    private static final String WEB_IDENTITY_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity");
     private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
 
     private final ObjectMapper objectMapper;

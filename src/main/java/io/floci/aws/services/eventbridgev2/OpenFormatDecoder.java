@@ -15,6 +15,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService.VersionWithSchema;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.avro.Schema;
@@ -55,7 +56,7 @@ public class OpenFormatDecoder {
     private static final byte VERSION = 3;
     private static final byte UNCOMPRESSED = 0;
     private static final byte ZLIB = 5;
-    private static final String ACCESS_ACTION = "glue:GetSchemaVersion";
+    private static final String ACCESS_ACTION = IamAuthorizedActions.actionFor("glue", "GetSchemaVersion");
     private static final String CONFLUENT_REGISTRY = "Confluent";
     private static final String CONFLUENT_ACCESS_ACTION = "events:RetrieveConnectionCredentials";
     private static final int CONFLUENT_HEADER_LENGTH = 5;
