@@ -2,6 +2,7 @@ package io.floci.aws.core.common.dns;
 
 import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.dns.DnsQuery;
 import io.floci.core.dns.DnsRecord;
 import io.floci.core.dns.DnsTarget;
@@ -24,6 +25,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class EmbeddedDnsServerTest {
 
     private EmbeddedDnsServer dns;
