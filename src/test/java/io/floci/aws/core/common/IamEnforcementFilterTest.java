@@ -3724,6 +3724,47 @@ class IamEnforcementFilterTest {
         assertEquals(asked, askedAfter);
     }
 
+    /**
+     * A caller IAM no longer holds when a check is asked after its request was answered has nothing a policy allows it:
+     * the IAM user guide's forward access sessions page has the service receiving such a request check "the
+     * permissions of the same IAM principal". The refusal names the caller as the request did.
+     */
+    @Test
+    void aCheckAskedAfterTheRequestRefusesACallerIamNoLongerHolds() {
+        signedForExecuteApi("ASIAROLEB");
+        requestContext.setAccessKeyId("ASIAROLEB");
+        requestContext.setAccountId("111122223333");
+        String sessionArn = "arn:aws:sts::111122223333:assumed-role/role-b/session";
+        when(iamService.resolveCallerArns("ASIAROLEB"))
+                .thenReturn(Optional.of(new CallerArns(sessionArn, "arn:aws:iam::111122223333:role/role-b")));
+        IamEnforcementFilter filter = newFilter();
+
+        BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck();
+        when(iamService.resolveCallerContext(eq("ASIAROLEB"), any())).thenReturn(null);
+
+        assertEquals(Optional.of("User: " + sessionArn + " is not authorized to perform: s3:GetObject on resource: "
+                        + "arn:aws:s3:::data/t/f because no identity-based policy allows the s3:GetObject action"),
+                check.apply("s3:GetObject", "arn:aws:s3:::data/t/f"));
+    }
+
+    /** A user whose access key is deactivated after its request was answered is refused as the filter refuses it. */
+    @Test
+    void aCheckAskedAfterTheRequestRefusesACallerWhoseKeyIsNoLongerActive() {
+        signedForExecuteApi("AKIAUSERB");
+        requestContext.setAccessKeyId("AKIAUSERB");
+        requestContext.setAccountId("111122223333");
+        String userArn = "arn:aws:iam::111122223333:user/user-b";
+        when(iamService.resolveCallerArns("AKIAUSERB")).thenReturn(Optional.of(new CallerArns(userArn, userArn)));
+        IamEnforcementFilter filter = newFilter();
+
+        BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck();
+        when(iamService.isInactiveAccessKey("AKIAUSERB")).thenReturn(true);
+
+        assertEquals(Optional.of("User: " + userArn + " is not authorized to perform: s3:PutObject on resource: "
+                        + "arn:aws:s3:::data/t/f because no identity-based policy allows the s3:PutObject action"),
+                check.apply("s3:PutObject", "arn:aws:s3:::data/t/f"));
+    }
+
     @Test
     void aSignedCallerAPolicyRefusesIsReturnedAsTheCallerAndThePolicyTypeThatRefusedIt() {
         String auth = signedForExecuteApi("ASIAROLEB");

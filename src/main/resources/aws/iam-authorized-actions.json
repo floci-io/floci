@@ -7517,6 +7517,44 @@
       }
     ]
   },
+  "callerRunRequests": {
+    "dynamodb": {
+      "StartBulkPutItems": {
+        "InputS3Configuration": [
+          {
+            "action": "s3:ListBucket",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ]
+          },
+          {
+            "action": "s3:GetObject",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          }
+        ],
+        "OutputS3Configuration": [
+          {
+            "action": "s3:PutObject",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:AbortMultipartUpload",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          }
+        ]
+      }
+    }
+  },
   "exporterGrants": {
     "kafkaConfiguration": [
       {

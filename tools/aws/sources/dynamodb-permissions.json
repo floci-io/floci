@@ -9,7 +9,7 @@
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
     "retrieved": "2026-12-26",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, and the Contributor Insights page's example policies with the sentence leading each, copied as they stand."
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, and the Contributor Insights page's example policies with the sentence leading each, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -94,6 +94,403 @@
         "action": "dynamodb:ListBulkOperations",
         "scope": "bulk-operation/*",
         "description": "Required to list operations."
+      }
+    ]
+  },
+  "bulkAccess": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+    "sections": [
+      {
+        "heading": "Cross-account access",
+        "blocks": [
+          {
+            "sentences": [
+              {
+                "text": "The caller must be in the table's account.",
+                "code": []
+              },
+              {
+                "text": "Cross-account callers are blocked on start, describe, and cancel.",
+                "code": []
+              },
+              {
+                "text": "For an Amazon S3 bucket in another account, set S3BucketOwner.",
+                "code": [
+                  "S3BucketOwner"
+                ]
+              },
+              {
+                "text": "DynamoDB sends x-amz-expected-bucket-owner, which defaults to the caller's account.",
+                "code": [
+                  "x-amz-expected-bucket-owner"
+                ]
+              },
+              {
+                "text": "DynamoDB uses the caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service principal, needs bucket access.",
+                "code": []
+              }
+            ]
+          },
+          {
+            "sentences": [
+              {
+                "text": "If another account owns a bucket, the caller's identity policy and the bucket policy must both allow the access.",
+                "code": []
+              }
+            ]
+          },
+          {
+            "lead": [
+              {
+                "text": "To read input from another account:",
+                "code": []
+              }
+            ],
+            "steps": [
+              [
+                {
+                  "text": "In the caller's identity policy, add the source bucket to AllowS3ReadInput.",
+                  "code": [
+                    "AllowS3ReadInput"
+                  ]
+                }
+              ],
+              [
+                {
+                  "text": "In the bucket owner's account, add a bucket policy that grants the caller s3:ListBucket on the bucket and s3:GetObject on the input prefix.",
+                  "code": [
+                    "s3:ListBucket",
+                    "s3:GetObject"
+                  ]
+                }
+              ],
+              [
+                {
+                  "text": "In InputS3Configuration, set S3BucketOwner to the bucket owner's account ID.",
+                  "code": [
+                    "InputS3Configuration",
+                    "S3BucketOwner"
+                  ]
+                }
+              ]
+            ]
+          },
+          {
+            "lead": [
+              {
+                "text": "To output results to another account:",
+                "code": []
+              }
+            ],
+            "steps": [
+              [
+                {
+                  "text": "In the output bucket, set Object Ownership to Bucket owner enforced.",
+                  "code": []
+                },
+                {
+                  "text": "The bucket owner then owns the report and manifest objects.",
+                  "code": []
+                }
+              ],
+              [
+                {
+                  "text": "In the caller's identity policy, allow s3:PutObject and s3:AbortMultipartUpload on the output prefix.",
+                  "code": [
+                    "s3:PutObject",
+                    "s3:AbortMultipartUpload"
+                  ]
+                }
+              ],
+              [
+                {
+                  "text": "In the bucket owner's account, add a bucket policy that grants the caller the same two actions on the same prefix.",
+                  "code": []
+                }
+              ],
+              [
+                {
+                  "text": "In OutputS3Configuration, set S3BucketOwner to the bucket owner's account ID.",
+                  "code": [
+                    "OutputS3Configuration",
+                    "S3BucketOwner"
+                  ]
+                }
+              ]
+            ]
+          },
+          {
+            "sentences": [
+              {
+                "text": "With this policy, the bucket owner can read the output and the caller cannot.",
+                "code": []
+              },
+              {
+                "text": "Condition-check report records contain the existing table item ( oldImage ), so the output bucket owner can read that data.",
+                "code": [
+                  "oldImage"
+                ]
+              }
+            ]
+          },
+          {
+            "sentences": [
+              {
+                "text": "If S3BucketOwner is wrong, StartBulkPutItems still returns an operation ARN.",
+                "code": [
+                  "S3BucketOwner",
+                  "StartBulkPutItems"
+                ]
+              },
+              {
+                "text": "DynamoDB can write items to the table before the operation fails with S3AccessDenied, and it outputs no report or manifest.",
+                "code": [
+                  "S3AccessDenied"
+                ]
+              }
+            ]
+          }
+        ],
+        "examples": [
+          {
+            "lead": [
+              {
+                "text": "The following example shows an output bucket policy.",
+                "code": []
+              },
+              {
+                "text": "Replace TABLE_ACCOUNT_ID, ROLE_NAME, OUTPUT_BUCKET, and OUTPUT_PREFIX with your own values.",
+                "code": []
+              }
+            ],
+            "statements": [
+              {
+                "principal": {
+                  "AWS": "arn:aws:iam::TABLE_ACCOUNT_ID:role/ROLE_NAME"
+                },
+                "effect": "Allow",
+                "actions": [
+                  "s3:PutObject",
+                  "s3:AbortMultipartUpload"
+                ],
+                "resources": [
+                  "arn:aws:s3:::OUTPUT_BUCKET/OUTPUT_PREFIX/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "heading": "AWS KMS encryption",
+        "blocks": [
+          {
+            "sentences": [
+              {
+                "text": "S3SseKmsKeyId is required when S3SseAlgorithm is KMS, and is rejected when S3SseAlgorithm is AES256.",
+                "code": [
+                  "KMS",
+                  "S3SseAlgorithm",
+                  "AES256"
+                ]
+              },
+              {
+                "text": "S3SseAlgorithm is required whenever you supply a key ID.",
+                "code": [
+                  "S3SseAlgorithm"
+                ]
+              },
+              {
+                "text": "For a table encrypted with a customer managed key, the caller needs kms:Decrypt on that key.",
+                "code": [
+                  "kms:Decrypt"
+                ]
+              },
+              {
+                "text": "If the caller does not have it, StartBulkPutItems returns an AccessDeniedException and no operation starts.",
+                "code": [
+                  "StartBulkPutItems",
+                  "AccessDeniedException"
+                ]
+              }
+            ]
+          }
+        ],
+        "examples": []
+      },
+      {
+        "heading": "IAM permissions",
+        "blocks": [
+          {
+            "sentences": [
+              {
+                "text": "Bulk put items requires the following IAM actions.",
+                "code": []
+              },
+              {
+                "text": "A minimum policy must include all five, because a policy that grants only the start actions can start an operation but cannot monitor or cancel it.",
+                "code": []
+              },
+              {
+                "text": "The following table lists these actions.",
+                "code": []
+              }
+            ]
+          },
+          {
+            "sentences": [
+              {
+                "text": "In addition to the DynamoDB actions, the IAM principal that calls StartBulkPutItems needs the Amazon S3 permissions in the example policy.",
+                "code": [
+                  "StartBulkPutItems"
+                ]
+              },
+              {
+                "text": "For buckets in another account, see Cross-account access.",
+                "code": []
+              },
+              {
+                "text": "The input bucket can also be in a different Region from the table.",
+                "code": []
+              }
+            ]
+          },
+          {
+            "sentences": [
+              {
+                "text": "DynamoDB checks the caller's permissions again while the operation runs.",
+                "code": []
+              },
+              {
+                "text": "If the caller loses dynamodb:BulkPutItems on the table, or AWS KMS access to the table's customer managed key, the operation ends FAILED with DynamoDBAccessDeniedException or KmsAccessDeniedException.",
+                "code": [
+                  "dynamodb:BulkPutItems",
+                  "FAILED",
+                  "DynamoDBAccessDeniedException",
+                  "KmsAccessDeniedException"
+                ]
+              },
+              {
+                "text": "Items already written stay in the table.",
+                "code": []
+              },
+              {
+                "text": "Keep the caller's permissions in place until the operation ends.",
+                "code": []
+              }
+            ]
+          },
+          {
+            "sentences": [
+              {
+                "text": "DynamoDB supports bulk operations on encrypted tables, and also supports reading from encrypted data sources and delivering the error output to encrypted Amazon S3 buckets.",
+                "code": []
+              }
+            ]
+          }
+        ],
+        "examples": [
+          {
+            "lead": [
+              {
+                "text": "The following IAM policy grants the minimum permissions required to run a bulk put items operation.",
+                "code": []
+              },
+              {
+                "text": "Replace the placeholder values with your account ID, Region, table name, and bucket names.",
+                "code": []
+              }
+            ],
+            "statements": [
+              {
+                "sid": "AllowStartBulkOperation",
+                "effect": "Allow",
+                "actions": [
+                  "dynamodb:StartBulkOperation"
+                ],
+                "resources": [
+                  "arn:aws:dynamodb:us-east-1:111122223333:bulk-operation/*"
+                ]
+              },
+              {
+                "sid": "AllowBulkPutItems",
+                "effect": "Allow",
+                "actions": [
+                  "dynamodb:BulkPutItems"
+                ],
+                "resources": [
+                  "arn:aws:dynamodb:us-east-1:111122223333:table/MyTable"
+                ]
+              },
+              {
+                "sid": "AllowManageBulkOperations",
+                "effect": "Allow",
+                "actions": [
+                  "dynamodb:DescribeBulkOperation",
+                  "dynamodb:CancelBulkOperation",
+                  "dynamodb:ListBulkOperations"
+                ],
+                "resources": [
+                  "arn:aws:dynamodb:us-east-1:111122223333:bulk-operation/*"
+                ]
+              },
+              {
+                "sid": "AllowS3ReadInput",
+                "effect": "Allow",
+                "actions": [
+                  "s3:GetObject",
+                  "s3:ListBucket"
+                ],
+                "resources": [
+                  "arn:aws:s3:::amzn-s3-demo-bucket",
+                  "arn:aws:s3:::amzn-s3-demo-bucket/*"
+                ]
+              },
+              {
+                "sid": "AllowS3WriteOutput",
+                "effect": "Allow",
+                "actions": [
+                  "s3:PutObject",
+                  "s3:AbortMultipartUpload"
+                ],
+                "resources": [
+                  "arn:aws:s3:::amzn-s3-demo-bucket1/*"
+                ]
+              }
+            ]
+          },
+          {
+            "lead": [
+              {
+                "text": "If you use AWS KMS encryption on the Amazon S3 objects or the DynamoDB table, add the following permissions to the policy.",
+                "code": []
+              },
+              {
+                "text": "For reading from or writing to an encrypted table, the caller needs the same AWS KMS permissions documented for PutItem on encrypted tables.",
+                "code": [
+                  "PutItem"
+                ]
+              },
+              {
+                "text": "Replace your-kms-key-id with the ID of your AWS KMS key:",
+                "code": []
+              }
+            ],
+            "statements": [
+              {
+                "sid": "AllowKMSAccess",
+                "effect": "Allow",
+                "actions": [
+                  "kms:Decrypt",
+                  "kms:GenerateDataKey"
+                ],
+                "resources": [
+                  "arn:aws:kms:us-east-1:111122223333:key/your-kms-key-id"
+                ]
+              }
+            ]
+          }
+        ]
       }
     ]
   },

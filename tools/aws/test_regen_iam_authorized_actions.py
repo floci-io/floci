@@ -2319,6 +2319,164 @@ def test_malformed_destination_role_actions_are_rejected(roles):
 
 
 # --------------------------------------------------------------------------- #
+# caller_run_requests: what an operation's service reads and writes as its caller while it runs
+# --------------------------------------------------------------------------- #
+CALLER_SERVICES = [
+    service("dynamodb", {}, ["BulkPutItems"]),
+    acting_on(with_resource(with_resource(
+        service("s3", {}, ["ListBucket", "GetObject", "PutObject", "AbortMultipartUpload", "ListAllMyBuckets"]),
+        "ListBucket", "bucket", BUCKET_FORMAT), "GetObject", "object", OBJECT_FORMAT),
+        ["PutObject", "AbortMultipartUpload"], "object")]
+S3_CONFIGURATION = {"type": "structure", "members": {"S3Bucket": {"shape": "S3Bucket"},
+                                                     "S3BucketOwner": {"shape": "S3BucketOwner"}}}
+CALLER_MODELS = {
+    "dynamodb": {
+        "metadata": {"serviceAbbreviation": "DynamoDB", "serviceFullName": "Amazon DynamoDB"},
+        "operations": {"StartBulkPutItems": {"input": {"shape": "StartBulkPutItemsInput"}},
+                       "ExportTableToPointInTime": {"input": {"shape": "ExportTableToPointInTimeInput"}}},
+        "shapes": {"StartBulkPutItemsInput": {"type": "structure", "members": {
+            "InputS3Configuration": {"shape": "InputS3Configuration"},
+            "OutputS3Configuration": {"shape": "OutputS3Configuration"}}},
+            "InputS3Configuration": S3_CONFIGURATION, "OutputS3Configuration": S3_CONFIGURATION,
+            # S3BucketOwner is a member of another request too, which the lists do not mean.
+            "ExportTableToPointInTimeInput": {"type": "structure", "members": {
+                "S3BucketOwner": {"shape": "S3BucketOwner"}}}}},
+    "s3": {"metadata": {"serviceAbbreviation": "Amazon S3", "serviceFullName": "Amazon Simple Storage Service"}},
+    "kms": {"metadata": {"serviceAbbreviation": "KMS", "serviceFullName": "AWS Key Management Service"}},
+}
+
+
+def caller_models(name: str) -> dict:
+    if name not in CALLER_MODELS:
+        raise OSError(f"botocore has no model of {name}")
+    return CALLER_MODELS[name]
+
+
+def said(text: str, *code: str) -> dict:
+    return {"text": text, "code": list(code)}
+
+
+CALLER_CREDENTIALS = ("DynamoDB uses the caller's credentials to access Amazon S3, so the caller's principal, not a "
+                      "DynamoDB service principal, needs bucket access.")
+READ_INPUT_LIST = {"lead": [said("To read input from another account:")], "steps": [
+    [said("In the caller's identity policy, add the source bucket to AllowS3ReadInput.", "AllowS3ReadInput")],
+    [said("In the bucket owner's account, add a bucket policy that grants the caller s3:ListBucket on the bucket and "
+          "s3:GetObject on the input prefix.", "s3:ListBucket", "s3:GetObject")],
+    [said("In InputS3Configuration, set S3BucketOwner to the bucket owner's account ID.", "InputS3Configuration",
+          "S3BucketOwner")]]}
+WRITE_OUTPUT_LIST = {"lead": [said("To output results to another account:")], "steps": [
+    [said("In the caller's identity policy, allow s3:PutObject and s3:AbortMultipartUpload on the output prefix.",
+          "s3:PutObject", "s3:AbortMultipartUpload")],
+    [said("In OutputS3Configuration, set S3BucketOwner to the bucket owner's account ID.", "OutputS3Configuration",
+          "S3BucketOwner")]]}
+READ_INPUT_STATEMENT = {"sid": "AllowS3ReadInput", "effect": "Allow", "actions": ["s3:GetObject", "s3:ListBucket"],
+                        "resources": ["arn:aws:s3:::amzn-s3-demo-bucket", "arn:aws:s3:::amzn-s3-demo-bucket/*"]}
+BULK_PUT_STATEMENT = {"sid": "AllowBulkPutItems", "effect": "Allow", "actions": ["dynamodb:BulkPutItems"],
+                      "resources": ["arn:aws:dynamodb:us-east-1:111122223333:table/MyTable"]}
+CALLER_READS = [{"action": "s3:ListBucket", "arnFormats": [BUCKET_FORMAT]},
+                {"action": "s3:GetObject", "arnFormats": [OBJECT_FORMAT]}]
+CALLER_WRITES = [{"action": "s3:PutObject", "arnFormats": [OBJECT_FORMAT]},
+                 {"action": "s3:AbortMultipartUpload", "arnFormats": [OBJECT_FORMAT]}]
+
+
+def bulk_access(*lists: dict, credentials: str = CALLER_CREDENTIALS,
+                statements: tuple = (READ_INPUT_STATEMENT, BULK_PUT_STATEMENT)) -> dict:
+    """The bulk put items page's sections on access, as the fetcher vendors them, with `lists` in the first."""
+    return {"page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+            "sections": [
+                {"heading": "Cross-account access", "blocks": [{"sentences": [said(credentials)]}, *lists],
+                 "examples": []},
+                {"heading": "IAM permissions",
+                 "blocks": [{"sentences": [said("Bulk put items requires the following IAM actions.")]}],
+                 "examples": [{"lead": [said("The following IAM policy grants the minimum permissions.")],
+                               "statements": list(statements)}]}]}
+
+
+def with_step(listed: dict, *step: dict) -> dict:
+    return {"lead": listed["lead"], "steps": [*listed["steps"], list(step)]}
+
+
+def test_an_operation_reading_and_writing_as_its_caller_needs_each_listed_action_on_what_its_member_names():
+    assert r.caller_run_requests(CALLER_SERVICES, bulk_access(READ_INPUT_LIST, WRITE_OUTPUT_LIST), caller_models) == {
+        "dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS,
+                                           "OutputS3Configuration": CALLER_WRITES}}}
+
+
+def test_a_page_not_saying_its_service_uses_the_callers_credentials_gives_no_requests():
+    source = bulk_access(READ_INPUT_LIST, credentials="DynamoDB uses a service principal to access Amazon S3.")
+    assert r.caller_run_requests(CALLER_SERVICES, source, caller_models) == {}
+
+
+def test_a_service_the_reference_does_not_hold_is_left_out():
+    assert r.caller_run_requests(CALLER_SERVICES[:1], bulk_access(READ_INPUT_LIST), caller_models) == {}
+    assert r.caller_run_requests(CALLER_SERVICES[1:], bulk_access(READ_INPUT_LIST), caller_models) == {}
+
+
+@pytest.mark.parametrize(("source", "message"), [
+    ({"sections": [{"heading": "Cross-account access", "examples": [], "blocks": [
+        {"sentences": [said(CALLER_CREDENTIALS)]}, {"sentences": [said(CALLER_CREDENTIALS)]}]}]}, "2 times"),
+    (bulk_access(), "lists nothing its caller needs in 'Cross-account access'"),
+    (bulk_access(with_step(READ_INPUT_LIST, said("Allow kms:Decrypt.", "kms:Decrypt"))),
+     r"actions of \['kms', 's3'\]"),
+    (bulk_access(READ_INPUT_LIST, credentials=CALLER_CREDENTIALS.replace("Amazon S3", "Amazon S4")),
+     "which botocore does not name Amazon S4"),
+    (bulk_access(READ_INPUT_LIST, credentials=CALLER_CREDENTIALS.replace("DynamoDB uses", "Dynamo uses")),
+     r"botocore names \[\] Dynamo, not one service"),
+    (bulk_access(READ_INPUT_LIST, statements=(READ_INPUT_STATEMENT,)), "not one service"),
+    (bulk_access({"lead": READ_INPUT_LIST["lead"], "steps": READ_INPUT_LIST["steps"][:2]}),
+     "not one member of one operation"),
+    (bulk_access(with_step(READ_INPUT_LIST, said("Or OutputS3Configuration.", "OutputS3Configuration"))),
+     "not one member of one operation"),
+    (bulk_access(READ_INPUT_LIST, statements=({**READ_INPUT_STATEMENT, "actions": ["s3:GetObject"]},
+                                              BULK_PUT_STATEMENT)),
+     r"names AllowS3ReadInput .* whose statement gives \['s3:GetObject'\]"),
+    (bulk_access(with_step(WRITE_OUTPUT_LIST, said("And s3:ListAllMyBuckets.", "s3:ListAllMyBuckets"))),
+     r"lists \['s3:ListAllMyBuckets'\] .* which the reference puts on no resource"),
+    (bulk_access(READ_INPUT_LIST, READ_INPUT_LIST), "lists the requests on InputS3Configuration of "
+                                                    "StartBulkPutItems twice"),
+])
+def test_caller_run_request_sources_that_no_longer_say_one_thing_fail_the_generation(source, message):
+    with pytest.raises(ValueError, match=message):
+        r.caller_run_requests(CALLER_SERVICES, source, caller_models)
+
+
+def test_the_vendored_bulk_page_gives_what_a_bulk_operation_reads_and_writes_as_its_caller():
+    # botocore's own models, as the generation reads them.
+    assert r.caller_run_requests(CALLER_SERVICES, r.load_dynamodb_bulk_access()) == {
+        "dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS,
+                                           "OutputS3Configuration": CALLER_WRITES}}}
+
+
+@pytest.mark.parametrize("requests", [
+    None,
+    [],
+    {"dynamodb": []},
+    {"dynamodb": {}},
+    {"dynamodb": {"StartBulkPutItems": {}}},
+    {"dynamodb": {"startBulkPutItems": {"InputS3Configuration": CALLER_READS}}},
+    {"dynamodb": {"StartBulkPutItems": {"inputS3Configuration": CALLER_READS}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": []}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS + CALLER_READS}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+        {"action": "dynamodb:GetItem", "arnFormats": [OBJECT_FORMAT]}]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS + QUEUE_SEND}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{"action": "s3:GetObject", "arnFormats": []}]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{"action": "s3:GetObject"}]}}},
+])
+def test_malformed_caller_run_requests_are_rejected(requests):
+    document = anchored()
+    document["callerRunRequests"] = requests
+    assert any(problem.startswith("callerRunRequests") for problem in r.validate(document, []))
+
+
+def test_well_formed_caller_run_requests_validate():
+    document = anchored()
+    document["callerRunRequests"] = {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS,
+                                                                        "OutputS3Configuration": CALLER_WRITES}}}
+    assert r.validate(document, []) == []
+
+
+# --------------------------------------------------------------------------- #
 # exporter_grants, cluster_policy_refusals: what a scraper's Kafka exporter needs from the cluster's policy
 # --------------------------------------------------------------------------- #
 KAFKA_CLUSTER_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"

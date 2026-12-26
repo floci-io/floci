@@ -100,6 +100,9 @@ ACTION_TABLE_LEAD = "requires the following IAM actions."
 ACTION_TABLE_COLUMNS = ["Action", "Scope", "Description"]
 ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 NOTE_RE = re.compile(r'<div class="awsdocs-note awsdocs-important">.*?<div class="awsdocs-note-text">(.*?)</div>', re.S)
+# The bulk put items page's sections on who reaches Amazon S3 and AWS KMS for an operation and what the caller needs,
+# by the end of their headings' ids.
+BULK_ACCESS_SECTIONS = ("CrossAccount", "KMS", "IAM")
 POLICY_RE = re.compile(r'<pre class="programlisting"[^>]*>(.*?)</pre>', re.S)
 
 
@@ -157,6 +160,77 @@ def read_action_table(page: str) -> dict:
                 "rows": [{"action": action, "scope": scope, "description": description}
                          for action, scope, description in rows]}
     raise ValueError(f"{BULK_PAGE} gives no table after a sentence ending '{ACTION_TABLE_LEAD}': its layout changed")
+
+
+def sentences_of(fragment: str) -> list[dict]:
+    """The sentences of a paragraph, each with the names it sets as code."""
+    return [sentence(part) for part in re.split(r"(?<=\.)\s+(?=[A-Z<])", fragment.strip()) if text(part)]
+
+
+def bulk_statements(policy: str) -> list[dict]:
+    """The statements of an example policy of the bulk put items page, a policy or the one statement the page adds to
+    it, each with its Sid where it has one, the principal a bucket policy's names, its effect, actions and resources."""
+    try:
+        document = json.loads(html.unescape(re.sub(r"<[^>]+>", "", policy)))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{BULK_PAGE} gives an example policy that is not JSON ({error})") from error
+    statements = document.get("Statement") if "Statement" in document else [document]
+    found = []
+    for statement in statements or []:
+        actions, resources = statement.get("Action"), statement.get("Resource")
+        if set(statement) - {"Sid", "Effect", "Principal", "Action", "Resource"} or not actions or not resources:
+            raise ValueError(f"{BULK_PAGE} gives a statement {statement} that is not an effect of actions on "
+                             f"resources")
+        found.append({**({"sid": statement["Sid"]} if "Sid" in statement else {}),
+                      **({"principal": statement["Principal"]} if "Principal" in statement else {}),
+                      "effect": statement.get("Effect"),
+                      "actions": [actions] if isinstance(actions, str) else list(actions),
+                      "resources": [resources] if isinstance(resources, str) else list(resources)})
+    if not found:
+        raise ValueError(f"{BULK_PAGE} gives an example policy with no statement: its layout changed")
+    return found
+
+
+def read_bulk_access(page: str) -> dict:
+    """The bulk put items page's sections on access (`BULK_ACCESS_SECTIONS`): each paragraph outside a list, sentence by
+    sentence, each ordered list with the paragraph leading it and each step's sentences, and each example policy with
+    the paragraph leading it and its statements, each with the names the page sets as code."""
+    # The article ends where the page's copyright notice starts, before the notices of its frame.
+    article = page.split("<awsdocs-copyright", 1)[0]
+    sections = []
+    for name in BULK_ACCESS_SECTIONS:
+        found = re.search(r'<h2 id="BulkPutItems\.Considerations\.' + re.escape(name)
+                          + r'">(.*?)</h2>(.*?)(?=<h2 id=|$)', article, re.S)
+        if found is None:
+            raise ValueError(f"{BULK_PAGE} gives no section {name}: its layout changed")
+        body = re.sub(r'<div class="code-btn-container">.*?</div></div>', "", found.group(2), flags=re.S)
+        blocks = []
+        examples = []
+        for block in re.finditer(r'<ol\b[^>]*>(.*?)</ol>|<pre class="programlisting"[^>]*>(.*?)</pre>'
+                                 r'|<p\b[^>]*>(.*?)</p>', body, re.S):
+            if block.group(1) is not None:
+                # A paragraph leading a list ends introducing it: "To read input from another account:".
+                if not blocks or "steps" in blocks[-1] or not blocks[-1]["sentences"][-1]["text"].endswith(":"):
+                    raise ValueError(f"{BULK_PAGE} gives a list in {name} with no paragraph leading it")
+                lead = blocks.pop()["sentences"]
+                steps = [[each for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", step, re.S)
+                          for each in sentences_of(paragraph)]
+                         for step in re.findall(r"<li\b[^>]*>(.*?)</li>", block.group(1), re.S)]
+                if not steps or not all(steps):
+                    raise ValueError(f"{BULK_PAGE} gives a list in {name} with a step it reads nothing of")
+                blocks.append({"lead": lead, "steps": steps})
+            elif block.group(2) is not None:
+                if not blocks or "steps" in blocks[-1]:
+                    raise ValueError(f"{BULK_PAGE} gives an example policy in {name} with no paragraph leading it")
+                examples.append({"lead": blocks.pop()["sentences"], "statements": bulk_statements(block.group(2))})
+            else:
+                blocks.append({"sentences": sentences_of(block.group(3))})
+        # A paragraph introducing what follows it ("To read input from another account:") leads a list or a policy.
+        if any("sentences" in each and each["sentences"] and each["sentences"][-1]["text"].endswith(":")
+               for each in blocks):
+            raise ValueError(f"{BULK_PAGE} gives a paragraph in {name} introducing a list or a policy it does not give")
+        sections.append({"heading": text(found.group(1)), "blocks": blocks, "examples": examples})
+    return {"page": BULK_PAGE, "sections": sections}
 
 
 def read_policy_notes(page: str) -> dict:
@@ -272,7 +346,8 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the "
                     "permissions of each kind of item, sentence by sentence, each with the names the page sets as "
-                    "code, the bulk put items page's table of IAM actions, the backup page's example policies with an "
+                    "code, the bulk put items page's table of IAM actions and its sections on access with their "
+                    "lists and example policies, the backup page's example policies with an "
                     "important note under them, the PartiQL and transactions pages' example policies with each "
                     "statement's condition, and the Contributor Insights page's example policies with the sentence "
                     "leading each, copied as they stand.",
@@ -280,6 +355,7 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
         "actionTable": read_action_table(bulk_page),
+        "bulkAccess": read_bulk_access(bulk_page),
         "policyNotes": read_policy_notes(backup_page),
         "examplePolicies": [read_examples(partiql_page, PARTIQL_PAGE),
                             read_examples(transactions_page, TRANSACTIONS_PAGE)],
@@ -326,7 +402,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['partiql']['items'])} PartiQL permissions, "
           f"{len(built['transactions']['sentences'])} transaction sentences, {len(built['actionTable']['rows'])} bulk "
-          f"put items actions, {len(built['policyNotes']['examples'])} noted example policies, "
+          f"put items actions, {len(built['bulkAccess']['sections'])} bulk put items sections on access, "
+          f"{len(built['policyNotes']['examples'])} noted example policies, "
           f"{sum(len(page['examples']) for page in built['examplePolicies'])} PartiQL and transaction example "
           f"policies, {len(built['ledPolicies']['examples'])} Contributor Insights example policies)")
     return 0

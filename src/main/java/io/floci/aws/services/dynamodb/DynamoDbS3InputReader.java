@@ -52,10 +52,12 @@ final class DynamoDbS3InputReader {
     }
 
     /**
-     * Whether the bucket belongs to the caller, and to {@code expectedOwner} when the request names one. AWS reads or
-     * writes another account's bucket only when its bucket policy grants it, and Floci keeps no bucket policies; a
-     * bucket name can resolve to another account's bucket with {@code global-bucket-namespace} on. A missing bucket
-     * throws {@code NoSuchBucket}.
+     * Whether the bucket belongs to the caller, and to {@code expectedOwner} when the request names one. Neither a bulk
+     * put items operation nor ImportTable reads or writes another account's bucket, which a bucket name resolves to
+     * with {@code global-bucket-namespace} on: IAM decides a request on an S3 ARN, which names no account, within the
+     * caller's account unless the bucket's policy names its owner, so one on a bucket without a policy would be
+     * allowed by the caller's own policies alone, where AWS needs the owner's grant too. A missing bucket throws
+     * {@code NoSuchBucket}.
      */
     boolean ownedByCaller(String bucket, String expectedOwner, String accountId) {
         // A named owner other than the caller fails before S3 is asked, as on AWS.

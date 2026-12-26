@@ -34,7 +34,43 @@ TRANSACTIONS = ('<html><body><p>You can use AWS Identity and Access Management (
                 '"Effect": "Allow", "Action": "dynamodb:ConditionCheckItem", "Resource": "arn:aws:dynamodb:*:*:'
                 'table/t", "Condition": { "ForAnyValue:StringEquals": { "dynamodb:EnclosingOperation": '
                 '[ "TransactWriteItems" ] } } } ] }</code></pre></body></html>')
-BULK = ('<html><body><h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h2> <p>Bulk put items requires the '
+COPY = ('<div class="code-btn-container"><div class="btn-copy-code" title="Copy"><awsui-icon name="copy"></awsui-icon>'
+        '</div></div>')
+BUCKET_POLICY = ('{ "Version": "2012-10-17", "Statement": [ { "Effect": "Allow", "Principal": { "AWS": '
+                 '"arn:aws:iam::TABLE_ACCOUNT_ID:role/ROLE_NAME" }, "Action": [ "s3:PutObject" ], "Resource": '
+                 '"arn:aws:s3:::OUTPUT_BUCKET/OUTPUT_PREFIX/*" } ] }')
+READ_INPUT = ('{ "Version": "2012-10-17", "Statement": [ { "Sid": "AllowS3ReadInput", "Effect": "Allow", "Action": '
+              '[ "s3:GetObject", "s3:ListBucket" ], "Resource": [ "arn:aws:s3:::amzn-s3-demo-bucket", '
+              '"arn:aws:s3:::amzn-s3-demo-bucket/*" ] } ] }')
+KMS_ACCESS = ('{ "Sid": "AllowKMSAccess", "Effect": "Allow", "Action": [ "kms:Decrypt", "kms:GenerateDataKey" ], '
+              '"Resource": "arn:aws:kms:us-east-1:111122223333:key/your-kms-key-id" }')
+
+
+def programlisting(policy: str) -> str:
+    return f'<pre class="programlisting">{COPY}<code class="json ">{policy}</code></pre>'
+
+
+CROSS_ACCOUNT = ('<h2 id="BulkPutItems.Considerations.CrossAccount">Cross-account access</h2> <p>DynamoDB uses the '
+                 "caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service "
+                 'principal, needs bucket access.</p> <p>To read input from another account:</p> <div '
+                 "class=\"procedure\"><ol><li> <p>In the caller's identity policy, add the source bucket to <code "
+                 'class="code">AllowS3ReadInput</code>.</p> </li><li> <p>In the bucket owner\'s account, add a bucket '
+                 'policy that grants the caller <code class="code">s3:ListBucket</code> on the bucket and <code '
+                 'class="code">s3:GetObject</code> on the input prefix.</p> </li><li> <p>In <code class="code">'
+                 'InputS3Configuration</code>, set <code class="code">S3BucketOwner</code> to the bucket owner\'s '
+                 'account ID.</p> </li></ol></div> <p>The following example shows an output bucket policy.</p> '
+                 + programlisting(BUCKET_POLICY) + ' <p>If S3BucketOwner is wrong, the operation fails with <code '
+                 'class="code">S3AccessDenied</code>.</p> ')
+KMS = ('<h2 id="BulkPutItems.Considerations.KMS">AWS KMS encryption</h2> <p>For a table encrypted with a customer '
+       'managed key, the caller needs <code class="code">kms:Decrypt</code> on that key.</p> ')
+IAM_EXAMPLES = ('<h3 id="BulkPutItems.Considerations.IAM.Example">Example IAM policy</h3> <p>The following IAM policy '
+                'grants the minimum permissions.</p> ' + programlisting(READ_INPUT) + ' <p>If you use AWS KMS '
+                'encryption on the Amazon S3 objects or the DynamoDB table, add the following permissions to the '
+                'policy:</p> ' + programlisting(KMS_ACCESS) + ' <awsdocs-copyright class="copyright-print">'
+                '</awsdocs-copyright></div><noscript><div id="js_error_message"><p>Javascript is disabled or is '
+                'unavailable in your browser.</p></div></noscript>')
+BULK = ('<html><body>' + CROSS_ACCOUNT + KMS + '<h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h2> '
+        '<p>Bulk put items requires the '
         'following IAM actions. A minimum policy must include all five. The following table lists these actions.</p> '
         '<div class="table-container"><div class="table-contents"><table id="d0e1"><thead> <tr> <th>Action</th> '
         '<th>Scope</th> <th>Description</th> </tr> </thead> <tr> <td tabindex="-1"><code class="code">'
@@ -43,7 +79,7 @@ BULK = ('<html><body><h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h
         '<code class="code">dynamodb:BulkPutItems</code></td> <td tabindex="-1">The target table</td> '
         '<td tabindex="-1">Required to write items to the target table during a bulk put items operation.</td> </tr> '
         '</table></div></div> <p>In addition to the DynamoDB actions, the caller needs Amazon S3 permissions.</p>'
-        '</body></html>')
+        + IAM_EXAMPLES + '</body></html>')
 
 
 def example(number: int, lead: str, policy: str, note: str = "") -> str:
@@ -121,6 +157,71 @@ def test_the_bulk_page_gives_each_action_with_its_scope_and_description():
                   "description": "Required to start a bulk put items operation."},
                  {"action": "dynamodb:BulkPutItems", "scope": "The target table",
                   "description": "Required to write items to the target table during a bulk put items operation."}]}
+
+
+def test_the_bulk_page_gives_its_sections_on_access_with_their_lists_and_example_policies():
+    access = f.read_bulk_access(BULK)
+    assert access["page"] == f.BULK_PAGE
+    assert [section["heading"] for section in access["sections"]] == [
+        "Cross-account access", "AWS KMS encryption", "IAM permissions"]
+    cross_account = access["sections"][0]
+    assert cross_account["blocks"][0] == {"sentences": [{
+        "text": "DynamoDB uses the caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB "
+                "service principal, needs bucket access.", "code": []}]}
+    assert cross_account["blocks"][1] == {
+        "lead": [{"text": "To read input from another account:", "code": []}],
+        "steps": [
+            [{"text": "In the caller's identity policy, add the source bucket to AllowS3ReadInput.",
+              "code": ["AllowS3ReadInput"]}],
+            [{"text": "In the bucket owner's account, add a bucket policy that grants the caller s3:ListBucket on the "
+                      "bucket and s3:GetObject on the input prefix.", "code": ["s3:ListBucket", "s3:GetObject"]}],
+            [{"text": "In InputS3Configuration, set S3BucketOwner to the bucket owner's account ID.",
+              "code": ["InputS3Configuration", "S3BucketOwner"]}]]}
+    assert cross_account["blocks"][2]["sentences"][-1]["code"] == ["S3AccessDenied"]
+    assert cross_account["examples"] == [{
+        "lead": [{"text": "The following example shows an output bucket policy.", "code": []}],
+        "statements": [{"principal": {"AWS": "arn:aws:iam::TABLE_ACCOUNT_ID:role/ROLE_NAME"}, "effect": "Allow",
+                        "actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::OUTPUT_BUCKET/OUTPUT_PREFIX/*"]}]}]
+    iam = access["sections"][2]
+    # The page's frame after the article is not its text.
+    assert all("Javascript" not in each["text"] for block in iam["blocks"] for each in block["sentences"])
+    assert [example["statements"] for example in iam["examples"]] == [
+        [{"sid": "AllowS3ReadInput", "effect": "Allow", "actions": ["s3:GetObject", "s3:ListBucket"],
+          "resources": ["arn:aws:s3:::amzn-s3-demo-bucket", "arn:aws:s3:::amzn-s3-demo-bucket/*"]}],
+        [{"sid": "AllowKMSAccess", "effect": "Allow", "actions": ["kms:Decrypt", "kms:GenerateDataKey"],
+          "resources": ["arn:aws:kms:us-east-1:111122223333:key/your-kms-key-id"]}]]
+
+
+def test_the_bulk_page_reads_the_same_with_attributes_on_its_lists_steps_and_paragraphs():
+    attributed = (BULK.replace("<ol>", '<ol class="orderedlist">').replace("<li>", '<li class="listitem">')
+                  .replace("<p>", '<p class="para">'))
+    assert f.read_bulk_access(attributed) == f.read_bulk_access(BULK)
+
+
+def without_list(page: str) -> str:
+    """`page` without the cross-account section's list, the paragraph leading it kept."""
+    start = page.index('<div class="procedure">')
+    return page[:start] + page[page.index("</ol></div>", start) + len("</ol></div>"):]
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (BULK.replace('id="BulkPutItems.Considerations.KMS"', 'id="BulkPutItems.Considerations.Keys"'), "no section KMS"),
+    (without_list(BULK), "paragraph in CrossAccount introducing a list or a policy it does not give"),
+    (BULK.replace("<li> <p>In the caller's identity policy", "<li> <span>In the caller's identity policy")
+     .replace("AllowS3ReadInput</code>.</p> </li>", "AllowS3ReadInput</code>.</span> </li>"),
+     "list in CrossAccount with a step it reads nothing of"),
+    (BULK.replace("<p>To read input from another account:</p> ", ""), "list in CrossAccount with no paragraph"),
+    (BULK.replace("<p>The following example shows an output bucket policy.</p> ", ""),
+     "example policy in CrossAccount with no paragraph"),
+    (BULK.replace('"Effect": "Allow", "Principal"', '"Effect": "Allow" "Principal"'), "not JSON"),
+    (BULK.replace('"Sid": "AllowKMSAccess",', '"Sid": "AllowKMSAccess", "Condition": {},'),
+     "not an effect of actions on resources"),
+    (BULK.replace('"Action": [ "s3:PutObject" ], ', ""), "not an effect of actions on resources"),
+    (BULK.replace(BUCKET_POLICY, '{ "Version": "2012-10-17", "Statement": [] }'), "no statement"),
+])
+def test_a_bulk_page_whose_sections_on_access_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_bulk_access(page)
 
 
 def test_the_backup_page_gives_each_example_policy_with_an_important_note_under_it():
@@ -250,6 +351,9 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
                    CONTRIBUTOR_INSIGHTS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP,
+                   CONTRIBUTOR_INSIGHTS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS,
+                   BULK.replace("s3:GetObject</code> on", "s3:GetObjectVersion</code> on"), BACKUP,
                    CONTRIBUTOR_INSIGHTS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
                    CONTRIBUTOR_INSIGHTS)

@@ -40,8 +40,10 @@ class DynamoDbBulkOperationServiceTest {
             table.setTableStatus("ACTIVE");
             return table;
         });
-        service = new DynamoDbBulkOperationService(tables, mock(S3Service.class), new RegionResolver(REGION, ACCOUNT),
-                MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);
+        DynamoDbBulkCallerAccess callerAccess = mock(DynamoDbBulkCallerAccess.class);
+        when(callerAccess.currentCaller()).thenReturn(DynamoDbBulkCallerAccess.Caller.UNCHECKED);
+        service = new DynamoDbBulkOperationService(tables, mock(S3Service.class), callerAccess,
+                new RegionResolver(REGION, ACCOUNT), MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);
         // The workers never run: these tests are about the operations' records, not their loads.
         service.useWorkers(work -> { });
     }
