@@ -388,8 +388,8 @@ public class AthenaService {
                             return null;
                         }
                         String duckQuery = outputLocation != null
-                                ? withColumnNames(id, statement, setupDdl, accountId)
-                                : TrinoSqlCompatibility.translateQuery(id,
+                                ? withColumnNames(statement, setupDdl, accountId)
+                                : TrinoSqlCompatibility.translate(
                                         icebergWrite != null ? icebergWrite.query() : statement);
                         if (outputLocation != null) {
                             ensureOutputBucket(outputLocation);
@@ -1614,9 +1614,9 @@ public class AthenaService {
     }
 
     /** {@code query}, one that returns rows, for the engine, its unnamed columns named as Athena names them. */
-    private String withColumnNames(String id, String query, String setupDdl, String accountId) {
+    private String withColumnNames(String query, String setupDdl, String accountId) {
         AthenaColumnNames.Named named = AthenaColumnNames.name(query);
-        String duckQuery = TrinoSqlCompatibility.translateQuery(id, named.sql());
+        String duckQuery = TrinoSqlCompatibility.translate(named.sql());
         if (named.placeholder() == null) {
             return duckQuery;
         }

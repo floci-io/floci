@@ -86,7 +86,7 @@ final class AthenaCreateTableAsExecutor {
         }
 
         AthenaColumnNames.Named named = AthenaColumnNames.marked(create.query());
-        String query = TrinoSqlCompatibility.translateQuery(target.queryId(), named.sql());
+        String query = TrinoSqlCompatibility.translate(named.sql());
         List<Column> columns = columns(query, named.placeholder(), setupDdl, accountId);
         int dataColumns = dataColumns(columns, create.properties().partitionedBy());
         requireWritable(create.properties().format(), columns.subList(0, dataColumns));
