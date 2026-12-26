@@ -119,6 +119,13 @@ class DynamoDbCfnProvisionerTest {
         return table;
     }
 
+    private TableDefinition keyedTable(boolean streamed) {
+        TableDefinition table = table(streamed);
+        table.setKeySchema(List.of(new KeySchemaElement("pk", "HASH")));
+        table.setAttributeDefinitions(List.of(new AttributeDefinition("pk", "S")));
+        return table;
+    }
+
     private JsonNode props(String json) throws Exception {
         return mapper.readTree(json);
     }
@@ -906,13 +913,9 @@ class DynamoDbCfnProvisionerTest {
 
     @Test
     void globalTableSingleReplicaRollbackRestoresOriginalStreamAndSkipsReplicaUpdates() throws Exception {
-        TableDefinition prior = table(true);
-        prior.setKeySchema(List.of(new KeySchemaElement("pk", "HASH")));
-        prior.setAttributeDefinitions(List.of(new AttributeDefinition("pk", "S")));
+        TableDefinition prior = keyedTable(true);
         existingTable(prior);
-        TableDefinition updatedStream = table(true);
-        updatedStream.setKeySchema(prior.getKeySchema());
-        updatedStream.setAttributeDefinitions(prior.getAttributeDefinitions());
+        TableDefinition updatedStream = keyedTable(true);
         updatedStream.setStreamArn(TABLE_ARN + "/stream/2026-02-01T00:00:00.000");
         updatedStream.setStreamViewType("KEYS_ONLY");
         when(dynamoDb.enableStream(TABLE_NAME, "KEYS_ONLY", "us-east-1")).thenReturn(updatedStream);
@@ -944,9 +947,7 @@ class DynamoDbCfnProvisionerTest {
 
     @Test
     void globalTableUpdateThatFailsDuringReplicaUpdateIsRetainedAndRolledBack() throws Exception {
-        TableDefinition prior = table(true);
-        prior.setKeySchema(List.of(new KeySchemaElement("pk", "HASH")));
-        prior.setAttributeDefinitions(List.of(new AttributeDefinition("pk", "S")));
+        TableDefinition prior = keyedTable(true);
         existingTable(prior);
         when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(prior);
         doThrow(new AwsException("InternalServerError", "replica add failed", 500))
@@ -983,8 +984,7 @@ class DynamoDbCfnProvisionerTest {
 
     @Test
     void provisionedGlobalTableWithGsiDoesNotSnapshotOrRestoreCapacity() throws Exception {
-        TableDefinition prior = table(false);
-        prior.setKeySchema(List.of(new KeySchemaElement("pk", "HASH")));
+        TableDefinition prior = keyedTable(false);
         prior.setAttributeDefinitions(List.of(
                 new AttributeDefinition("pk", "S"),
                 new AttributeDefinition("status", "S")));
@@ -1044,8 +1044,7 @@ class DynamoDbCfnProvisionerTest {
                 }
                 """), updateCtx(TABLE_NAME));
 
-        TableDefinition afterUpdate = table(false);
-        afterUpdate.setKeySchema(prior.getKeySchema());
+        TableDefinition afterUpdate = keyedTable(false);
         afterUpdate.setAttributeDefinitions(prior.getAttributeDefinitions());
         afterUpdate.setBillingMode("PROVISIONED");
         afterUpdate.setProvisionedThroughput(new ProvisionedThroughput(10L, 10L));

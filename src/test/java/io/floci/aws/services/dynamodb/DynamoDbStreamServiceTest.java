@@ -33,7 +33,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbStreamServiceTest {
 
@@ -122,7 +121,8 @@ class DynamoDbStreamServiceTest {
         whenRead.set(null);
 
         assertTrue(duringTheChange > 0 && written.size() > duringTheChange, "both changes were written into");
-        assertEquals(written, Stream.of(first, second).flatMap(stream -> recordedUsers(streams, stream).stream())
+        assertEquals(written, Stream.of(first, second)
+                .flatMap(stream -> userIdsIn(streams, stream.getStreamArn()).stream())
                 .sorted().toList(), "each write is in one of the streams, once");
     }
 
@@ -141,8 +141,8 @@ class DynamoDbStreamServiceTest {
         });
         insert(streams, "u1");
 
-        assertEquals(List.of(), recordedUsers(streams, first));
-        assertEquals(List.of("u1"), recordedUsers(streams, second.get()));
+        assertEquals(List.of(), userIdsIn(streams, first.getStreamArn()));
+        assertEquals(List.of("u1"), userIdsIn(streams, second.get().getStreamArn()));
     }
 
     /** CloudFormation can request this on an UpdateStack. */
@@ -438,9 +438,10 @@ class DynamoDbStreamServiceTest {
         return table;
     }
 
-    private List<String> userIdsIn(String streamArn) {
-        String iterator = service.getShardIterator(streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
-        return service.getRecords(iterator, 100).records().stream()
+    private static List<String> userIdsIn(DynamoDbStreamService streams, String streamArn) {
+        return streams.describeShards(streamArn, null, null).shards().stream()
+                .flatMap(shard -> streams.getRecords(streams.getShardIterator(streamArn, shard.shardId(),
+                        "TRIM_HORIZON", null), 1000).records().stream())
                 .map(record -> record.getKeys().path("userId").path("S").asString())
                 .toList();
     }
@@ -471,8 +472,8 @@ class DynamoDbStreamServiceTest {
                 streamArns(service.listStreams(SHARED_TABLE, ACCOUNT_A, "us-east-1")));
         assertEquals(List.of(streamB.getStreamArn()),
                 streamArns(service.listStreams(null, ACCOUNT_B, "us-east-1")));
-        assertEquals(List.of("a"), userIdsIn(streamA.getStreamArn()));
-        assertEquals(List.of("b"), userIdsIn(streamB.getStreamArn()));
+        assertEquals(List.of("a"), userIdsIn(service, streamA.getStreamArn()));
+        assertEquals(List.of("b"), userIdsIn(service, streamB.getStreamArn()));
     }
 
     @Test
@@ -627,13 +628,5 @@ class DynamoDbStreamServiceTest {
         ObjectNode item = mapper.createObjectNode();
         item.putObject("userId").put("S", userId);
         streams.captureEvent("INSERT", null, item, viewTypeTable(), "us-east-1");
-    }
-
-    private static List<String> recordedUsers(DynamoDbStreamService streams, StreamDescription stream) {
-        return streams.describeShards(stream.getStreamArn(), null, null).shards().stream()
-                .flatMap(shard -> streams.getRecords(streams.getShardIterator(stream.getStreamArn(), shard.shardId(),
-                        "TRIM_HORIZON", null), 1000).records().stream())
-                .map(record -> record.getKeys().path("userId").path("S").asString())
-                .toList();
     }
 }
