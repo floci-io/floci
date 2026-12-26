@@ -11,8 +11,10 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 import software.amazon.awssdk.services.sesv2.model.AlreadyExistsException;
 import software.amazon.awssdk.services.sesv2.model.BadRequestException;
+import software.amazon.awssdk.services.sesv2.model.Contact;
 import software.amazon.awssdk.services.sesv2.model.CreateContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.CreateContactRequest;
+import software.amazon.awssdk.services.sesv2.model.DefaultContactSubscriptionStatus;
 import software.amazon.awssdk.services.sesv2.model.DeleteContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.DeleteContactRequest;
 import software.amazon.awssdk.services.sesv2.model.GetContactRequest;
@@ -159,5 +161,34 @@ class SesContactTest {
         assertThatThrownBy(() -> sesV2.getContact(GetContactRequest.builder()
                 .contactListName(LIST).emailAddress(EMAIL).build()))
                 .isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    @Order(8)
+    void defaultSubscriptionStatus_roundTripsAndEmptiesTopicDefaults() {
+        String email = "quiet@example.com";
+        sesV2.createContact(r -> r.contactListName(LIST).emailAddress(email));
+        assertThat(sesV2.getContact(r -> r.contactListName(LIST).emailAddress(email)).defaultSubscriptionStatus())
+                .isEqualTo(DefaultContactSubscriptionStatus.INHERIT);
+        assertThat(sesV2.listContacts(r -> r.contactListName(LIST)).contacts())
+                .filteredOn(c -> email.equals(c.emailAddress()))
+                .extracting(Contact::defaultSubscriptionStatus)
+                .containsExactly(DefaultContactSubscriptionStatus.INHERIT);
+
+        sesV2.updateContact(r -> r.contactListName(LIST).emailAddress(email)
+                .defaultSubscriptionStatus(DefaultContactSubscriptionStatus.OPT_OUT));
+        sesV2.updateContact(r -> r.contactListName(LIST).emailAddress(email).unsubscribeAll(false));
+        GetContactResponse optedOut = sesV2.getContact(r -> r.contactListName(LIST).emailAddress(email));
+        assertThat(optedOut.defaultSubscriptionStatus()).isEqualTo(DefaultContactSubscriptionStatus.OPT_OUT);
+        assertThat(optedOut.topicDefaultPreferences()).isEmpty();
+        assertThat(sesV2.listContacts(r -> r.contactListName(LIST)).contacts())
+                .filteredOn(c -> email.equals(c.emailAddress()))
+                .extracting(Contact::defaultSubscriptionStatus)
+                .containsExactly(DefaultContactSubscriptionStatus.OPT_OUT);
+
+        assertThatThrownBy(() -> sesV2.updateContact(r -> r.contactListName(LIST).emailAddress(email)
+                .defaultSubscriptionStatus("OPT_IN")))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("[OPT_OUT, INHERIT]");
     }
 }

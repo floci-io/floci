@@ -68,6 +68,16 @@ class SesContactFilterServiceTest {
         assertEquals(List.of("c2", "c3", "c4", "c5", "c6"), names(topic(OUT, "tout", true)));
     }
 
+    // Documented by the SES model rather than probed.
+    @Test
+    void topicFilter_doesNotUseTheContactDefaultStatus() {
+        service.updateContact(LIST, "c3@example.com", null, false, false, null, "OPT_OUT", REGION);
+
+        assertEquals(List.of("c1", "c2", "c3", "c6", "c7"), names(new ContactFilter(IN, null)));
+        assertEquals(List.of("c2", "c3", "c7"), names(topic(IN, "tin", true)));
+        assertEquals(List.of("c1", "c4", "c5", "c6"), names(topic(OUT, "tin", true)));
+    }
+
     @Test
     void filteredPages_areExactAndTheTokenIsNotBoundToTheFilter() {
         PaginatedResult<Contact> first = page(new ContactFilter(IN, null), 2, null);
@@ -127,7 +137,7 @@ class SesContactFilterServiceTest {
     }
 
     private void contact(String name, boolean unsubscribeAll, TopicPreference... preferences) {
-        service.createContact(LIST, name + "@example.com", List.of(preferences), unsubscribeAll, null, REGION);
+        service.createContact(LIST, name + "@example.com", List.of(preferences), unsubscribeAll, null, null, REGION);
     }
 
     private static ContactFilter topic(String status, String topicName, boolean useDefault) {

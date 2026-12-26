@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ContactList;
 import io.floci.aws.services.ses.model.ListManagementOptions;
@@ -19,6 +20,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,7 +63,7 @@ class SesContactServiceTest {
         assertEquals(List.of(), service.deriveTopicDefaultPreferences(contact, list));
         assertNull(service.defaultTopicStatus(list, "Sports"));
         AwsException e = assertThrows(AwsException.class, () -> service.createContact(LIST, "b@example.com",
-                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, REGION));
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, null, REGION));
         assertEquals("List: news doesn't contain Topic: Sports", e.getMessage());
     }
 
@@ -117,13 +119,65 @@ class SesContactServiceTest {
 
     @Test
     void createContact_thenGet_roundTrips() {
-        service.createContact(LIST, "a@example.com", List.of(), false, null, REGION);
+        service.createContact(LIST, "a@example.com", List.of(), false, null, null, REGION);
         assertEquals("a@example.com", service.getContact(LIST, "a@example.com", REGION).contact().getEmailAddress());
     }
 
     @Test
+    void contactStoredWithoutADefaultStatus_readsAsInherit() {
+        Contact stored = JacksonConfig.jsonMapper().readValue(
+                "{\"EmailAddress\":\"a@example.com\",\"TopicPreferences\":[]}", Contact.class);
+
+        assertEquals("INHERIT", stored.effectiveDefaultSubscriptionStatus());
+        assertEquals(1, service.deriveTopicDefaultPreferences(stored, service.getContactList(LIST, REGION)).size());
+    }
+
+    @Test
+    void contactDefaultStatus_survivesTheStoredForm() {
+        Contact contact = service.createContact(LIST, "a@example.com", List.of(), false, null, "OPT_OUT", REGION);
+
+        Contact read = JacksonConfig.jsonMapper().readValue(
+                JacksonConfig.jsonMapper().writeValueAsString(contact), Contact.class);
+
+        assertTrue(read.optsOutByDefault());
+    }
+
+    // A send reads the stored contact without the lock, so it must never see half of an update.
+    @Test
+    void contactWrites_leaveTheContactAlreadyReadUnchanged() {
+        service.createContact(LIST, "a@example.com", List.of(new TopicPreference("Sports", "OPT_IN")), false, "{}",
+                "OPT_OUT", REGION);
+        Contact read = service.getContact(LIST, "a@example.com", REGION).contact();
+
+        service.updateContact(LIST, "a@example.com", List.of(new TopicPreference("Sports", "OPT_OUT")), true, true,
+                null, "INHERIT", REGION);
+        assertUnchanged(read);
+
+        service.replaceContact(LIST, "a@example.com", List.of(new TopicPreference("Sports", "OPT_IN")), false, "{}",
+                REGION);
+        Contact replaced = service.getContact(LIST, "a@example.com", REGION).contact();
+        service.unsubscribeContact(LIST, "a@example.com", "Sports", REGION);
+        service.unsubscribeContact(LIST, "a@example.com", null, REGION);
+        assertUnchanged(read);
+        assertEquals("OPT_IN", replaced.getTopicPreferences().getFirst().getSubscriptionStatus());
+        assertFalse(replaced.isUnsubscribeAll());
+
+        Contact stored = service.getContact(LIST, "a@example.com", REGION).contact();
+        assertEquals("OPT_OUT", stored.getTopicPreferences().getFirst().getSubscriptionStatus());
+        assertTrue(stored.isUnsubscribeAll());
+        assertEquals(read.getCreatedTimestamp(), stored.getCreatedTimestamp());
+    }
+
+    private static void assertUnchanged(Contact read) {
+        assertTrue(read.optsOutByDefault());
+        assertFalse(read.isUnsubscribeAll());
+        assertEquals("{}", read.getAttributesData());
+        assertEquals("OPT_IN", read.getTopicPreferences().getFirst().getSubscriptionStatus());
+    }
+
+    @Test
     void deleteContactList_purgesContacts() {
-        service.createContact(LIST, "a@example.com", List.of(), false, null, REGION);
+        service.createContact(LIST, "a@example.com", List.of(), false, null, null, REGION);
         service.deleteContactList(LIST, REGION);
         // The list — and its contacts — are gone.
         assertThrows(AwsException.class, () -> service.listContacts(LIST, REGION));
