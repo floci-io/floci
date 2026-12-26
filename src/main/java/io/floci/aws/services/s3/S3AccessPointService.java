@@ -328,11 +328,11 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * PutAccessPointPolicy: refuses a policy as S3 Control answered the policies AWS's evaluation suite recorded, an
+     * empty one as one that is not JSON ({@link S3BucketPolicyValidator#validateAccessPointPolicy}).
+     */
     public synchronized void putPolicy(String name, String accountId, String region, String policy) {
-        if (policy == null || policy.isBlank()) {
-            throw new AwsException("MalformedPolicy",
-                    "The access point policy is missing or empty.", 400);
-        }
         S3AccessPoint accessPoint = get(name, accountId, region);
         S3BucketPolicyValidator.validateAccessPointPolicy(policy, ResourcePolicyScope.of(
                 S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()), this::holdsPrincipal);

@@ -684,6 +684,12 @@ public class S3ControlController {
                 .start("Error")
                 .elem("Code", e.getErrorCode())
                 .elem("Message", e.getMessage());
+        // A policy refused for a statement carries the Detail locating it, as S3 Control sent it to the callers AWS's
+        // evaluation suite recorded (S3BucketPolicyValidator); it travels through AwsException.extendedData.
+        Object detail = e.getExtendedData() != null ? e.getExtendedData().get("Detail") : null;
+        if (detail != null) {
+            xml.elem("Detail", detail.toString());
+        }
         if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
                 && accessPointName != null && !accessPointName.isBlank()) {
             xml.elem("AccessPointName", accessPointName);
