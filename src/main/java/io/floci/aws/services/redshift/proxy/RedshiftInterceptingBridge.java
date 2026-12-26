@@ -271,6 +271,7 @@ public class RedshiftInterceptingBridge {
                         if (copyBackend.requiresCompletion()) {
                             finishCopyCycle(sync, backendOut);
                         }
+                        onOwnedExecuteFailed();
                         write(backendOut, msg.toPacketBytes());
                     }
                     default -> write(backendOut, msg.toPacketBytes());
@@ -304,6 +305,13 @@ public class RedshiftInterceptingBridge {
     private void onUdfResetRolledBack() {
         if (udfResetRevertible) {
             udfStateDirty = true;
+        }
+    }
+
+    /** A COPY or UNLOAD reads its own backend errors, so the pump never sees the rollback they cause. */
+    private void onOwnedExecuteFailed() {
+        if (coordinator.extendedCycleFailed()) {
+            onUdfResetRolledBack();
         }
     }
 
@@ -352,6 +360,9 @@ public class RedshiftInterceptingBridge {
                     return true;
                 });
             } catch (RuntimeException exception) {
+                if (usesUdf) {
+                    udfStateDirty = true;
+                }
                 writeSimpleSpectrumError(exception);
                 return;
             }
@@ -949,6 +960,7 @@ public class RedshiftInterceptingBridge {
                         S3CopySimulator.errorBody(e.sqlState(), e.getMessage())));
             }
             if (consumeSync) {
+                onOwnedExecuteFailed();
                 copyBackend.synchronize();
                 byte[] status = new byte[]{(byte) copyBackend.readyStatus()};
                 coordinator.onBackendFrame('Z', status);

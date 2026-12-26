@@ -1046,9 +1046,13 @@ class RedshiftInterceptingBridgeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
+    @CsvSource(delimiter = '|', value = {
+            "SELECT val FROM v|E|''|I",
+            "ROLLBACK TO SAVEPOINT s|C|ROLLBACK|T",
+            "UNLOAD (\"select id from t\") TO \"s3://b/out/\"|E|''|I"})
     @Timeout(20)
-    void repeatsAnExternalFunctionStateResetThatItsTransactionRolledBack(boolean byError) throws Exception {
+    void repeatsAnExternalFunctionStateResetThatItsTransactionRolledBack(String sql, char outcome, String body,
+                                                                         char status) throws Exception {
         String call = "SELECT predict(1)";
         SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
         SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
@@ -1062,11 +1066,7 @@ class RedshiftInterceptingBridgeTest {
         runExtendedCycle(call, 'C', "SELECT 1", 'I');
         verify(preparation, never()).resetUdfState(any());
 
-        if (byError) {
-            runExtendedCycle("SELECT val FROM v", 'E', "", 'I');
-        } else {
-            runExtendedCycle("ROLLBACK TO SAVEPOINT s", 'C', "ROLLBACK", 'T');
-        }
+        runExtendedCycle(sql.replace('"', '\''), outcome, body, status);
         verify(preparation, times(1)).resetUdfState(any());
 
         runExtendedCycle("SELECT 2", 'C', "SELECT 1", 'I');
@@ -1074,6 +1074,40 @@ class RedshiftInterceptingBridgeTest {
 
         runExtendedCycle("SELECT 3", 'C', "SELECT 1", 'I');
         verify(preparation, times(2)).resetUdfState(any());
+    }
+
+    @Test
+    @Timeout(20)
+    void resetsExternalFunctionStateAfterAFailedEvaluationInsideATransaction() throws Exception {
+        String call = "SELECT predict(1)";
+        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        when(preparation.referencesExternalFunction(eq(call), any())).thenReturn(true);
+        when(interceptor.intercept(anyString(), any(), any(Socket.class)))
+                .thenReturn(new SpectrumInterceptor.Decision.Forward());
+        when(interceptor.intercept(eq(call), any(), any(Socket.class)))
+                .thenThrow(new SpectrumSqlException("XX000", "ModelError"));
+        startBridge(interceptor);
+        testClientEnd.setSoTimeout(5000);
+        testBackendEnd.setSoTimeout(5000);
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("BEGIN"));
+        assertEquals('Q', nextForwarded().type());
+        writeBackendFrame('C', cString("BEGIN"));
+        writeBackendFrame('Z', new byte[]{'T'});
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery(call));
+        assertEquals('E', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+        verify(preparation, never()).resetUdfState(any());
+
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("SELECT 1"));
+        assertEquals('Q', nextForwarded().type());
+        verify(preparation, times(1)).resetUdfState(any());
     }
 
     /** Sends one unnamed Extended Query and answers its Execute with {@code outcome}, until ReadyForQuery. */
