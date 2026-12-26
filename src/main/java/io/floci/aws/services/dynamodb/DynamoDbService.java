@@ -37,6 +37,7 @@ import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import io.floci.aws.services.dynamodb.v1.DynamoDbMapItems;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -94,7 +95,6 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
@@ -520,7 +520,7 @@ public class DynamoDbService implements AccountPurgeable {
                     // Entry writes address items by their current key, so a store still holding
                     // older keys would keep an item that is later deleted under its new one.
                     aware.putForAccount(rawKey.substring(0, slash), rawKey.substring(slash + 1),
-                            new HashMap<>(rekeyed));
+                            itemsForStorage(rekeyed));
                 }
             });
             return;
@@ -543,25 +543,31 @@ public class DynamoDbService implements AccountPurgeable {
         return persistedTables;
     }
 
+    private static DynamoDbTableItems newTableItems() {
+        return new DynamoDbMapItems();
+    }
+
     private DynamoDbTableItems rekeyPersistedItems(
             TableDefinition table, Map<String, JsonNode> persistedItems) {
         if (table == null) {
-            return new DynamoDbTableItems(persistedItems);
+            DynamoDbTableItems unknown = newTableItems();
+            unknown.putAll(persistedItems);
+            return unknown;
         }
-        DynamoDbTableItems rekeyedItems = new DynamoDbTableItems();
+        DynamoDbTableItems rekeyedItems = newTableItems();
         for (JsonNode item : persistedItems.values()) {
             rekeyedItems.put(DynamoDbItemKey.of(table, item), item);
         }
         return rekeyedItems;
     }
 
-    private Map<String, JsonNode> itemsForStorage(Map<String, JsonNode> items) {
+    private Map<String, JsonNode> itemsForStorage(DynamoDbTableItems items) {
         // Memory storage can retain the live concurrent map; durable stores still need a snapshot.
         if (itemStore instanceof InMemoryStorage<?, ?>
                 || itemStore instanceof AccountAwareStorageBackend<?> aware && aware.isInMemory()) {
             return items;
         }
-        return new HashMap<>(items);
+        return items.snapshot();
     }
 
     private void persistItems(String storageKey) {
@@ -886,7 +892,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
             // The items go in before the table is visible, so a write another caller acknowledges
             // against it can never be dropped by this call replacing the map afterwards.
-            DynamoDbTableItems items = new DynamoDbTableItems();
+            DynamoDbTableItems items = newTableItems();
             items.updateIndexes(table);
             itemsByTable.put(scopedItemsKey(storageKey), items);
             table.setTableStatus(initialStatus);
@@ -1756,7 +1762,7 @@ public class DynamoDbService implements AccountPurgeable {
                                   String region, String returnValuesOnConditionCheckFailure,
                                   boolean shouldPersist,
                                   Consumer<Runnable> deferredStreamEvents,
-                                  Map<String, DynamoDbTableItems> stagedItems,
+                                  Map<String, Map<String, JsonNode>> stagedItems,
                                   Consumer<JsonNode> existingItemCheck,
                                   boolean singleItemWrite) {
         String canonicalTableName = canonicalTableName(region, tableName);
@@ -1774,7 +1780,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (singleItemWrite) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
-            DynamoDbTableItems tableItems = itemsFor(storageKey, stagedItems, true);
+            Map<String, JsonNode> tableItems = itemsFor(storageKey, stagedItems, true);
 
             JsonNode existing = tableItems.get(itemKey);
 
@@ -1884,7 +1890,7 @@ public class DynamoDbService implements AccountPurgeable {
                                          String region, String returnValuesOnConditionCheckFailure,
                                          boolean shouldPersist,
                                          Consumer<Runnable> deferredStreamEvents,
-                                         Map<String, DynamoDbTableItems> stagedItems,
+                                         Map<String, Map<String, JsonNode>> stagedItems,
                                          Consumer<JsonNode> existingItemCheck,
                                          boolean singleItemWrite) {
         String canonicalTableName = canonicalTableName(region, tableName);
@@ -1897,7 +1903,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (singleItemWrite) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
-            DynamoDbTableItems items = itemsFor(storageKey, stagedItems, false);
+            Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
             if (existingItemCheck != null) {
                 existingItemCheck.accept(items == null ? null : items.get(itemKey));
             }
@@ -1996,7 +2002,7 @@ public class DynamoDbService implements AccountPurgeable {
                                              String returnValuesOnConditionCheckFailure,
                                              boolean shouldPersist,
                                              Consumer<Runnable> deferredStreamEvents,
-                                             Map<String, DynamoDbTableItems> stagedItems,
+                                             Map<String, Map<String, JsonNode>> stagedItems,
                                              UpdateSizeRule sizeRule,
                                              Consumer<JsonNode> existingItemCheck,
                                              boolean singleItemWrite) {
@@ -2026,7 +2032,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (singleItemWrite) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
-            DynamoDbTableItems items = itemsFor(storageKey, stagedItems, true);
+            Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, true);
 
             // Get existing item or create new one from key
             JsonNode existing = items.get(itemKey);
@@ -2228,60 +2234,33 @@ public class DynamoDbService implements AccountPurgeable {
         DynamoDbAccessPath accessPath = DynamoDbAccessPath.resolve(table, indexName);
         DynamoDbAccessPathValidator.validateQuery(table, accessPath, keyConditions, keyConditionExpression,
                 filterExpression, null, exprAttrNames, expressionAttrValues);
-        validateExclusiveStartKeyWithinQuery(exclusiveStartKey, table, accessPath, keyConditions,
-                keyConditionExpression, expressionAttrValues, exprAttrNames, !Boolean.FALSE.equals(scanIndexForward));
+        DynamoDbQuery query = new DynamoDbQuery(accessPath, keyConditions, keyConditionExpression,
+                expressionAttrValues, exprAttrNames, !Boolean.FALSE.equals(scanIndexForward));
+        query.validateStartKey(exclusiveStartKey, table);
 
         DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
             return new QueryResult(List.of(), 0, 0, null, 0, fetchItems ? List.of(0L) : List.of());
         }
 
-        return queryInOrder(items, table, accessPath, keyConditions, keyConditionExpression, expressionAttrValues,
-                exprAttrNames, filterExpression, limit, !Boolean.FALSE.equals(scanIndexForward),
-                exclusiveStartKey, maxBytes, fetchItems);
+        return queryInOrder(items, table, query, filterExpression, limit, exclusiveStartKey, maxBytes, fetchItems);
     }
 
     /** Tables and indexes are kept in read order, so a Query reads a page and one row more. */
-    private QueryResult queryInOrder(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
-                                     JsonNode keyConditions, String keyConditionExpression,
-                                     JsonNode exprAttrValues, JsonNode exprAttrNames, String filterExpression,
-                                     Integer limit, boolean forward, JsonNode exclusiveStartKey, int maxBytes,
-                                     boolean fetchItems) {
-        ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
-                exprAttrNames, exprAttrValues);
-        KeyRangeStart start = keyRangeStart(partitionKey, accessPath, keyConditions, keyConditionExpression,
-                exprAttrNames, exprAttrValues, forward);
-        Predicate<JsonNode> matches =
-                keyConditionMatcher(keyConditions, keyConditionExpression, exprAttrNames, exprAttrValues);
-        ToIntFunction<JsonNode> entrySize = itemSizer(accessPath, table);
-        // With a fetch, DynamoDB counts the index entries per storage page, which no client can see.
-        // Floci counts each entry with its item.
-        ToIntFunction<JsonNode> sizeOf = !fetchItems ? entrySize
-                : item -> entrySize.applyAsInt(item) + DynamoDbItemSize.calculateItemSize(item);
+    private QueryResult queryInOrder(DynamoDbTableItems items, TableDefinition table, DynamoDbQuery query,
+                                     String filterExpression, Integer limit, JsonNode exclusiveStartKey,
+                                     int maxBytes, boolean fetchItems) {
+        DynamoDbAccessPath accessPath = query.accessPath();
         int maxRows = limit != null && limit > 0 ? limit : Integer.MAX_VALUE;
-        DynamoDbPage page;
-        if (accessPath.isIndex()) {
-            page = readIndex(items, table, accessPath, index -> DynamoDbPage.read(index.range(
-                    exclusiveStartKey == null ? index.position(start.key(), start.before())
-                            : index.after(exclusiveStartKey, forward),
-                    index.position(partitionKey, !forward), forward), matches, sizeOf, maxRows, maxBytes));
-        } else {
-            String partition = DynamoDbItemKey.partition(partitionKey, accessPath.partitionKeyName());
-            String sortKey = accessPath.sortKeyName();
-            page = DynamoDbPage.read(items.range(
-                    exclusiveStartKey == null ? tablePosition(partition, sortKey, start.key(), start.before())
-                            : tablePosition(partition, sortKey, exclusiveStartKey, !forward),
-                    tablePosition(partition, sortKey, partitionKey, !forward), forward), matches, sizeOf, maxRows,
-                    maxBytes);
-        }
+        DynamoDbPage page = items.read(table, query.range(exclusiveStartKey), query.matcher(),
+                readSizer(accessPath, table, fetchItems), maxRows, maxBytes);
 
-        List<JsonNode> read = page.rows().stream().map(DynamoDbScanRows.Row::item).toList();
+        List<JsonNode> read = page.rows().stream().map(DynamoDbPage.Row::item).toList();
         // A page that ends on the last match has no cursor when the partition holds a row after it, or when no
         // other item of the table can match.
         boolean full = maxRows <= read.size() || maxBytes <= page.bytes();
-        JsonNode lastEvaluatedKey = full && !read.isEmpty() && (page.next() == null || page.nextMatches())
-                && !endsAt(read.getLast(), accessPath, keyConditions, keyConditionExpression, exprAttrNames,
-                        exprAttrValues, forward)
+        JsonNode lastEvaluatedKey = full && !read.isEmpty() && (!page.hasNext() || page.nextMatches())
+                && !query.endsAt(read.getLast(), query.forward())
                 ? buildKeyNode(table, read.getLast(), accessPath) : null;
         List<Long> fetchedBytes = new ArrayList<>();
         int fetched = 0;
@@ -2295,14 +2274,8 @@ public class DynamoDbService implements AccountPurgeable {
         }
         long billedBytes = accessPath.isIndex() || table.getVectorIndexes().isEmpty() ? page.bytes() - fetched
                 : read.stream().mapToLong(item -> DynamoDbItemSize.billedItemSize(table, item)).sum();
-        return new QueryResult(filtered(read, filterExpression, exprAttrNames, exprAttrValues), read.size(),
+        return new QueryResult(filtered(read, filterExpression, query.names(), query.values()), read.size(),
                 billedBytes, lastEvaluatedKey, page.bytes(), fetchedBytes);
-    }
-
-    private static <T> T readIndex(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
-                                   Function<DynamoDbIndexRows, T> read) {
-        return items.readIndex(DynamoDbIndexRows.Key.of(accessPath), () -> new DynamoDbIndexRows(table, accessPath),
-                read);
     }
 
     // Parse only when there is an item to evaluate: an expression is still only read when an item reaches it.
@@ -2315,24 +2288,6 @@ public class DynamoDbService implements AccountPurgeable {
         return items.stream()
                 .filter(item -> ExpressionEvaluator.evaluate(filter, item, exprAttrNames, exprAttrValues))
                 .toList();
-    }
-
-    // Order by the full (possibly composite) sort key, comparing each attribute in key-schema
-    // order (floci-io/floci#1675). On an index, items whose index keys tie follow the hash of
-    // their table key, and the table key itself settles a tie of that hash.
-    private static Comparator<JsonNode> itemOrder(TableDefinition table, DynamoDbAccessPath accessPath) {
-        List<String> sortKeyNames = accessPath.sortKeyNames();
-        Comparator<JsonNode> sortKeyOrder = (a, b) -> compareKeyAttributes(a, b, sortKeyNames);
-        if (!accessPath.isIndex()) {
-            return sortKeyOrder;
-        }
-        List<String> orderKeyNames = new ArrayList<>(sortKeyNames);
-        orderKeyNames.add(table.getPartitionKeyName());
-        if (table.getSortKeyName() != null) {
-            orderKeyNames.add(table.getSortKeyName());
-        }
-        return sortKeyOrder.thenComparing(DynamoDbKeyHash.indexTieOrder(table, accessPath))
-                .thenComparing((a, b) -> compareKeyAttributes(a, b, orderKeyNames));
     }
 
     public ScanResult scan(String tableName, String filterExpression,
@@ -2396,16 +2351,13 @@ public class DynamoDbService implements AccountPurgeable {
 
         DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
-            items = new DynamoDbTableItems();
+            items = newTableItems();
         }
 
-        Comparator<JsonNode> order = itemOrder(table, accessPath);
         int maxRows = limit != null && limit > 0 ? limit : Integer.MAX_VALUE;
-        Iterator<DynamoDbScanRows.Row> rows = accessPath.isGlobalSecondaryIndex()
-                ? indexRows(items, table, accessPath, segmentStart, segmentEnd, exclusiveStartKey, maxRows)
-                : DynamoDbScanRows.of(items, accessPath, order, segmentStart, segmentEnd,
-                        exclusiveStartKey, exclusiveStartKey == null ? null
-                                : DynamoDbItemKey.of(table, exclusiveStartKey));
+        DynamoDbPage page = scanPage(items, table, accessPath, segmentStart, segmentEnd, exclusiveStartKey, fetchItems,
+                maxRows);
+        Iterator<DynamoDbPage.Row> rows = page.rows().iterator();
         Map<Integer, Long> bytesByPartition = new HashMap<>();
 
         // Parsed when the first item is evaluated, so a scan that evaluates no item doesn't read it.
@@ -2423,13 +2375,13 @@ public class DynamoDbService implements AccountPurgeable {
         // an item without one is never read, never counted, and can never anchor a cursor.
         UnaryOperator<JsonNode> indexEntry = indexEntries(accessPath, table);
         while (rows.hasNext()) {
-            DynamoDbScanRows.Row row = rows.next();
+            DynamoDbPage.Row row = rows.next();
             JsonNode item = row.item();
             // Without a fetch, Scan reads and filters only what the index holds, so non-projected attributes never match.
-            JsonNode entry = indexEntry.apply(item);
-            JsonNode filtered = fetchItems ? item : entry;
-            int sz = DynamoDbItemSize.calculateItemSize(entry);
-            accSize += sz;
+            JsonNode filtered = fetchItems || filterExpression == null && scanFilter == null
+                    ? item : indexEntry.apply(item);
+            int sz = row.size() - (fetchItems ? addFetch(fetchedBytes, table, item) : 0);
+            accSize += row.size();
             while (currentPartitionEnd.compareTo(row.hash()) < 0) {
                 currentPartition++;
                 currentPartitionEnd = DynamoDbKeyHash.rangeEnd(currentPartition, partitions);
@@ -2437,9 +2389,6 @@ public class DynamoDbService implements AccountPurgeable {
             bytesByPartition.merge(currentPartition,
                     billedReadSize(item, accessPath, table, sz), Long::sum);
             totalScanned++;
-            if (fetchItems) {
-                accSize += addFetch(fetchedBytes, table, item);
-            }
             if (filterExpression != null && filter == null) {
                 filter = ExpressionEvaluator.parse(filterExpression);
             }
@@ -2458,14 +2407,13 @@ public class DynamoDbService implements AccountPurgeable {
             if ((limit != null && limit > 0 && totalScanned >= limit) || MAX_RESPONSE_BYTES <= accSize) {
                 stoppedHash = row.hash();
                 boolean segmentEnded = false;
-                if (!rows.hasNext() && segmentIndex < segmentCount - 1) {
+                if (!rows.hasNext() && !page.hasNext() && segmentIndex < segmentCount - 1) {
                     String nextStart = DynamoDbKeyHash.rangeStart(segmentIndex + 1, segmentCount);
                     String partitionEnd = DynamoDbKeyHash.rangeEnd(
                             DynamoDbKeyHash.rangeOf(stoppedHash, partitions), partitions);
-                    segmentEnded = (accessPath.isGlobalSecondaryIndex()
-                            ? indexRows(items, table, accessPath, nextStart, partitionEnd, null, 1)
-                            : DynamoDbScanRows.of(items, accessPath, order, nextStart, partitionEnd, null, null))
-                            .hasNext();
+                    segmentEnded = nextStart.compareTo(partitionEnd) <= 0
+                            && !scanPage(items, table, accessPath, nextStart, partitionEnd, null, false, 1).rows()
+                            .isEmpty();
                 }
                 if (!segmentEnded) {
                     lastEvaluatedKey = buildKeyNode(table, item, accessPath);
@@ -2490,18 +2438,21 @@ public class DynamoDbService implements AccountPurgeable {
         return new ScanResult(results, totalScanned, readBytes, lastEvaluatedKey, fetchedBytes);
     }
 
-    /** The rows of one Scan page of a global secondary index and the row after them, read at one point in time. */
-    private Iterator<DynamoDbScanRows.Row> indexRows(DynamoDbTableItems items, TableDefinition table,
-                                                     DynamoDbAccessPath accessPath, String firstHash, String lastHash,
-                                                     JsonNode exclusiveStartKey, int maxRows) {
-        if (lastHash.compareTo(firstHash) < 0) {
-            return Collections.emptyIterator();
-        }
-        return DynamoDbScanRows.of(readIndex(items, table, accessPath, index -> DynamoDbPage.read(index.range(
-                exclusiveStartKey != null ? index.after(exclusiveStartKey, true)
-                        : DynamoDbIndexRows.position(firstHash, true),
-                DynamoDbIndexRows.position(lastHash, false), true), item -> true,
-                itemSizer(accessPath, table), maxRows, MAX_RESPONSE_BYTES)));
+    /** One Scan page of the rows whose partition keys have a hash from the first to the last. */
+    private static DynamoDbPage scanPage(DynamoDbTableItems items, TableDefinition table,
+                                         DynamoDbAccessPath accessPath, String firstHash, String lastHash,
+                                         JsonNode exclusiveStartKey, boolean fetchItems, int maxRows) {
+        return items.read(table, DynamoDbRange.ofHashes(accessPath, firstHash, lastHash, exclusiveStartKey),
+                item -> true, readSizer(accessPath, table, fetchItems), maxRows, MAX_RESPONSE_BYTES);
+    }
+
+    // With a fetch, DynamoDB counts the index entries per storage page, which no client can see.
+    // Floci counts each entry with its item.
+    private static ToIntFunction<JsonNode> readSizer(DynamoDbAccessPath accessPath, TableDefinition table,
+                                                     boolean fetchItems) {
+        ToIntFunction<JsonNode> entrySize = itemSizer(accessPath, table);
+        return !fetchItems ? entrySize
+                : item -> entrySize.applyAsInt(item) + DynamoDbItemSize.calculateItemSize(item);
     }
 
     // A read served by a KEYS_ONLY or INCLUDE index is sized on the projection the
@@ -2745,10 +2696,10 @@ public class DynamoDbService implements AccountPurgeable {
 
             List<Runnable> pendingStreamEvents = new ArrayList<>();
             Set<String> affectedStorageKeys = new LinkedHashSet<>();
-            Map<String, DynamoDbTableItems> staged = new HashMap<>();
+            Map<String, Map<String, JsonNode>> staged = new HashMap<>();
             for (TransactParticipant participant : toAcquire.keySet()) {
-                DynamoDbTableItems stagedTable =
-                        staged.computeIfAbsent(participant.storageKey(), ignored -> new DynamoDbTableItems());
+                Map<String, JsonNode> stagedTable =
+                        staged.computeIfAbsent(participant.storageKey(), ignored -> new HashMap<>());
                 DynamoDbTableItems live = itemsByTable.get(scopedItemsKey(participant.storageKey()));
                 if (live != null) {
                     JsonNode existing = live.get(participant.itemKey());
@@ -2808,6 +2759,13 @@ public class DynamoDbService implements AccountPurgeable {
                     affectedStorageKeys.add(storageKey);
                 }
             }
+            Set<TransactParticipant> written = new HashSet<>();
+            for (int i = 0; i < transactItems.size(); i++) {
+                JsonNode transactItem = transactItems.get(i);
+                if (transactItem.has("Put") || transactItem.has("Delete") || transactItem.has("Update")) {
+                    written.add(memberParticipants.get(i));
+                }
+            }
             List<JsonNode> newImages = stagedImages(memberParticipants, staged);
             List<TransactCost> costs =
                     transactCosts(transactItems, memberParticipants, oldImages, newImages, false);
@@ -2821,11 +2779,11 @@ public class DynamoDbService implements AccountPurgeable {
             // entries are committed, so concurrent writes to other items are never overwritten.
             for (TransactParticipant participant : toAcquire.keySet()) {
                 DynamoDbTableItems live = itemsByTable.computeIfAbsent(
-                        scopedItemsKey(participant.storageKey()), ignored -> new DynamoDbTableItems());
-                DynamoDbTableItems stagedTable = staged.get(participant.storageKey());
+                        scopedItemsKey(participant.storageKey()), ignored -> newTableItems());
+                Map<String, JsonNode> stagedTable = staged.get(participant.storageKey());
                 JsonNode value = stagedTable.get(participant.itemKey());
                 JsonNode before = live.get(participant.itemKey());
-                if (value != before) {
+                if (written.contains(participant) && (value != null || before != null)) {
                     tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.recordItem(
                             regionResolver.getAccountId(), participant.storageKey(), participantTable,
                             participant.itemKey(), before));
@@ -2892,7 +2850,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private static List<JsonNode> stagedImages(List<TransactParticipant> participants,
-                                               Map<String, DynamoDbTableItems> staged) {
+                                               Map<String, Map<String, JsonNode>> staged) {
         List<JsonNode> images = new ArrayList<>();
         for (TransactParticipant participant : participants) {
             images.add(participant == null ? null : staged.get(participant.storageKey()).get(participant.itemKey()));
@@ -2968,7 +2926,7 @@ public class DynamoDbService implements AccountPurgeable {
      * guide names just as an example of a reason to cancel.
      */
     private List<DynamoDbKeyCharge> cancelledCharges(List<JsonNode> transactItems,
-            List<TransactParticipant> participants, Map<String, DynamoDbTableItems> staged,
+            List<TransactParticipant> participants, Map<String, Map<String, JsonNode>> staged,
             List<TransactionCanceledException.CancellationReason> reasons) {
         if (reasons.stream().noneMatch(reason -> CONDITION_FAILED.equals(reason.code()))) {
             return List.of();
@@ -3161,7 +3119,7 @@ public class DynamoDbService implements AccountPurgeable {
 
     private TransactionCanceledException.CancellationReason transactItemValidationFailure(
             JsonNode transactItem, String region,
-            Map<String, DynamoDbTableItems> staged) {
+            Map<String, Map<String, JsonNode>> staged) {
         try {
             validateTransactItem(transactItem, region, staged);
             return null;
@@ -3173,7 +3131,7 @@ public class DynamoDbService implements AccountPurgeable {
 
     private TransactionCanceledException.CancellationReason evaluateTransactCondition(
             JsonNode transactItem, String region,
-            Map<String, DynamoDbTableItems> stagedItems) {
+            Map<String, Map<String, JsonNode>> stagedItems) {
         JsonNode target;
         if (transactItem.has("Put")) {
             target = transactItem.get("Put");
@@ -3205,7 +3163,7 @@ public class DynamoDbService implements AccountPurgeable {
         TableDefinition table = requireActiveTable(storageKey);
 
         String itemKey = buildItemKey(table, key);
-        DynamoDbTableItems tableItems = itemsFor(storageKey, stagedItems, false);
+        Map<String, JsonNode> tableItems = itemsFor(storageKey, stagedItems, false);
         JsonNode existing = tableItems != null ? tableItems.get(itemKey) : null;
 
         try {
@@ -3246,7 +3204,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private void validateTransactItem(JsonNode transactItem, String region,
-                                      Map<String, DynamoDbTableItems> stagedItems) {
+                                      Map<String, Map<String, JsonNode>> stagedItems) {
         if (transactItem.has("Put")) {
             JsonNode put = transactItem.get("Put");
             String tableName = canonicalTableName(region, JsonNodes.asText(put.path("TableName")));
@@ -3281,7 +3239,7 @@ public class DynamoDbService implements AccountPurgeable {
                 throw new AwsException("ValidationException", "Key is required for Update", 400);
             }
             String itemKey = buildItemKey(table, key, true);
-            DynamoDbTableItems items = itemsFor(storageKey, stagedItems, false);
+            Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
             JsonNode existing = items != null ? items.get(itemKey) : null;
             ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
 
@@ -4497,7 +4455,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     /** Like {@link #persistItems}, but for callers with no ambient request account to rely on. */
-    private void persistItemsForAccount(String accountId, String storageKey, Map<String, JsonNode> items) {
+    private void persistItemsForAccount(String accountId, String storageKey, DynamoDbTableItems items) {
         if (itemStore == null) return;
         if (accountId != null && itemStore instanceof AccountAwareStorageBackend<Map<String, JsonNode>> aware) {
             aware.putForAccount(accountId, storageKey, itemsForStorage(items));
@@ -5130,22 +5088,22 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private DynamoDbTableItems currentItems(String storageKey, boolean create) {
-        return itemsFor(storageKey, null, create);
+        return create
+                ? itemsByTable.computeIfAbsent(scopedItemsKey(storageKey), k -> newTableItems())
+                : itemsByTable.get(scopedItemsKey(storageKey));
     }
 
-    private DynamoDbTableItems itemsFor(
+    private Map<String, JsonNode> itemsFor(
             String storageKey,
-            Map<String, DynamoDbTableItems> stagedItems,
+            Map<String, Map<String, JsonNode>> stagedItems,
             boolean create) {
         if (stagedItems != null) {
             if (create) {
-                return stagedItems.computeIfAbsent(storageKey, ignored -> new DynamoDbTableItems());
+                return stagedItems.computeIfAbsent(storageKey, ignored -> new HashMap<>());
             }
             return stagedItems.get(storageKey);
         }
-        return create
-                ? itemsByTable.computeIfAbsent(scopedItemsKey(storageKey), k -> new DynamoDbTableItems())
-                : itemsByTable.get(scopedItemsKey(storageKey));
+        return currentItems(storageKey, create);
     }
 
     private DynamoDbTransactionConflicts.Item scopedItem(String storageKey, String itemKey) {
@@ -5475,168 +5433,6 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         return keyNode;
-    }
-
-    private static int compareKeyAttributes(JsonNode a, JsonNode b, List<String> keyNames) {
-        for (String name : keyNames) {
-            JsonNode aAttr = a.get(name);
-            JsonNode bAttr = b.get(name);
-            int cmp;
-            if (aAttr == null && bAttr == null) {
-                cmp = 0;
-            } else if (aAttr == null) {
-                cmp = -1;
-            } else if (bAttr == null) {
-                cmp = 1;
-            } else {
-                cmp = ExpressionEvaluator.compareAttributeValues(aAttr, bAttr);
-            }
-            if (cmp != 0) {
-                return cmp;
-            }
-        }
-        return 0;
-    }
-
-    private void validateExclusiveStartKeyWithinQuery(JsonNode exclusiveStartKey, TableDefinition table,
-                                                      DynamoDbAccessPath accessPath, JsonNode keyConditions,
-                                                      String keyConditionExpression, JsonNode expressionAttrValues,
-                                                      JsonNode expressionAttrNames, boolean forward) {
-        if (exclusiveStartKey == null || exclusiveStartKey.isNull()) {
-            return;
-        }
-        DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
-
-        String sortKey = accessPath.sortKeyName();
-        if (!accessPath.isIndex() && sortKey == null) {
-            throw unusableStartKey("The provided exclusive start key is invalid");
-        }
-        ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
-                expressionAttrNames, expressionAttrValues);
-        boolean inPartition = compareKeyAttributes(exclusiveStartKey, partitionKey,
-                accessPath.partitionKeyNames()) == 0;
-        boolean sortKeyCondition = accessPath.sortKeyNames().stream().anyMatch(name -> keyConditions != null
-                ? keyConditions.has(name)
-                : DynamoDbAccessPathValidator.hasSortKeyCondition(keyConditionExpression, expressionAttrNames, name));
-        if (!sortKeyCondition) {
-            if (!inPartition) {
-                throw unusableStartKey(
-                        "The provided starting key is outside query boundaries based on provided conditions");
-            }
-            return;
-        }
-        // AWS checks the sort key condition before the partition.
-        ObjectNode inQueriedPartition = ((ObjectNode) exclusiveStartKey).deepCopy();
-        inQueriedPartition.setAll(partitionKey);
-        if (!keyConditionMatcher(keyConditions, keyConditionExpression, expressionAttrNames, expressionAttrValues)
-                .test(inQueriedPartition)) {
-            throw outsideSortKeyCondition();
-        }
-        boolean first = endsAt(exclusiveStartKey, accessPath, keyConditions, keyConditionExpression,
-                expressionAttrNames, expressionAttrValues, !forward);
-        boolean last = endsAt(exclusiveStartKey, accessPath, keyConditions, keyConditionExpression,
-                expressionAttrNames, expressionAttrValues, forward);
-        if (last && !first) {
-            throw outsideSortKeyCondition();
-        }
-        if (!inPartition) {
-            throw unusableStartKey("The query can return at most one row and cannot be restarted");
-        }
-        if (last) {
-            throw unusableStartKey("The provided exclusive start key is invalid");
-        }
-    }
-
-    private static boolean endsAt(JsonNode key, DynamoDbAccessPath accessPath, JsonNode keyConditions,
-                                  String keyConditionExpression, JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                  boolean forward) {
-        if (!accessPath.isIndex() && accessPath.sortKeyName() == null) {
-            // One item in a partition, and none after it.
-            return true;
-        }
-        JsonNode end = keyRangeInclusiveEnd(accessPath, keyConditions, keyConditionExpression, exprAttrNames,
-                exprAttrValues, forward);
-        return end != null
-                && ExpressionEvaluator.compareAttributeValues(key.get(accessPath.sortKeyName()), end) == 0;
-    }
-
-    private static AwsException outsideSortKeyCondition() {
-        return unusableStartKey("The provided starting key does not match the range key predicate");
-    }
-
-    private static AwsException unusableStartKey(String message) {
-        return new AwsException("ValidationException", message, 400);
-    }
-
-    static ObjectNode queriedPartitionKey(DynamoDbAccessPath accessPath, JsonNode keyConditions,
-                                                  String keyConditionExpression, JsonNode exprAttrNames,
-                                                  JsonNode exprAttrValues) {
-        ObjectNode partitionKey = JsonNodeFactory.instance.objectNode();
-        for (String name : accessPath.partitionKeyNames()) {
-            partitionKey.set(name, keyConditionExpression != null
-                    ? DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
-                            keyConditionExpression, exprAttrNames, exprAttrValues, name)
-                    : DynamoDbLegacyCondition.operand(keyConditions.get(name)));
-        }
-        return partitionKey;
-    }
-
-    private Predicate<JsonNode> keyConditionMatcher(JsonNode keyConditions, String keyConditionExpression,
-                                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        if (keyConditionExpression != null) {
-            ExpressionEvaluator.Expr condition = ExpressionEvaluator.parse(keyConditionExpression);
-            return item -> ExpressionEvaluator.evaluate(condition, item, exprAttrNames, exprAttrValues);
-        }
-        return item -> keyConditions.properties().stream().allMatch(condition ->
-                DynamoDbLegacyCondition.matches(item.get(condition.getKey()), condition.getValue()));
-    }
-
-    /** The position before or after the items of a partition that have the sort key the key holds, or all of them. */
-    private static String tablePosition(String partition, String sortKeyName, JsonNode key, boolean before) {
-        DynamoDbSortableKey position = new DynamoDbSortableKey(partition);
-        if (sortKeyName != null && (before || key.has(sortKeyName))) {
-            // Earlier versions stored items without a sort key. They come before this position, so no Query reads them.
-            position.add(key.get(sortKeyName));
-        }
-        return position.position(before);
-    }
-
-    private static JsonNode keyRangeInclusiveEnd(DynamoDbAccessPath accessPath, JsonNode keyConditions,
-                                                 String keyConditionExpression, JsonNode exprAttrNames,
-                                                 JsonNode exprAttrValues, boolean forward) {
-        if (accessPath.isIndex()) {
-            return null;
-        }
-        String sortKey = accessPath.sortKeyName();
-        if (keyConditions == null) {
-            return keyConditionExpression == null ? null : DynamoDbAccessPathValidator.keyConditionInclusiveEnd(
-                    keyConditionExpression, exprAttrNames, exprAttrValues, sortKey, forward);
-        }
-        return DynamoDbLegacyCondition.inclusiveEnd(keyConditions.get(sortKey), forward);
-    }
-
-    /** The start of a Query lies before or after the rows with the key attributes this holds. */
-    private record KeyRangeStart(JsonNode key, boolean before) {
-    }
-
-    /** The position a Query reads from: its first match in read order comes next, if it has any. */
-    private static KeyRangeStart keyRangeStart(ObjectNode partitionKey, DynamoDbAccessPath accessPath,
-                                               JsonNode keyConditions, String keyConditionExpression,
-                                               JsonNode exprAttrNames, JsonNode exprAttrValues, boolean forward) {
-        ObjectNode key = partitionKey.deepCopy();
-        boolean inclusive = true;
-        for (String name : accessPath.sortKeyNames()) {
-            DynamoDbAccessPathValidator.KeyBound bound = keyConditionExpression != null
-                    ? DynamoDbAccessPathValidator.keyConditionStart(
-                            keyConditionExpression, exprAttrNames, exprAttrValues, name, forward)
-                    : DynamoDbLegacyCondition.start(keyConditions.get(name), forward);
-            if (bound == null) {
-                break;
-            }
-            key.set(name, bound.value());
-            inclusive = bound.inclusive();
-        }
-        return new KeyRangeStart(key, inclusive == forward);
     }
 
     static AwsException resourceNotFoundException(String tableName) {
@@ -6432,7 +6228,7 @@ public class DynamoDbService implements AccountPurgeable {
         String storageKey = regionKey(region, tableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(tableName));
-        DynamoDbTableItems restored = new DynamoDbTableItems();
+        DynamoDbTableItems restored = newTableItems();
         restored.updateIndexes(table);
         for (JsonNode item : items) {
             restored.put(buildItemKey(table, item), item.deepCopy());

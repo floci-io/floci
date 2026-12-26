@@ -1825,8 +1825,8 @@ public class NativeDynamoDbJsonHandler {
         addConsumedCapacity(response, request, tableName, units, fetchedUnits, queryAccessPath);
         TableDefinition counted = dynamoDbService.findTableWithCountedKeys(tableName, region).orElse(null);
         if (counted != null) {
-            JsonNode key = DynamoDbService.queriedPartitionKey(queryAccessPath, keyConditions, keyConditionExpr,
-                    exprAttrNames, exprAttrValues);
+            JsonNode key = new DynamoDbQuery(queryAccessPath, keyConditions, keyConditionExpr, exprAttrValues,
+                    exprAttrNames, true).partitionKey();
             dynamoDbService.keyUsage().count(List.of(DynamoDbKeyCharge.read(counted,
                     queryAccessPath.isGlobalSecondaryIndex() ? indexName : null, key, units + fetchedUnits)));
         }

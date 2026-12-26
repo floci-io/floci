@@ -7,13 +7,13 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 
 /** The text that names an item in its table and sorts it: the hash of the partition key, that key and the sort key. */
-final class DynamoDbItemKey {
+public final class DynamoDbItemKey {
 
     private DynamoDbItemKey() {
     }
 
     /** The key of an item, or of the item a request key names. Empty without a partition key. */
-    static String of(TableDefinition table, JsonNode item) {
+    public static String of(TableDefinition table, JsonNode item) {
         return item.get(table.getPartitionKeyName()) == null ? ""
                 : of(item, table.getPartitionKeyName(), table.getSortKeyName());
     }
@@ -30,8 +30,19 @@ final class DynamoDbItemKey {
     }
 
     /** What the keys of all items of a partition start with. */
-    static String partition(JsonNode item, String pkName) {
+    public static String partition(JsonNode item, String pkName) {
         return DynamoDbKeyHash.hex(item, List.of(pkName)) + encodeKeySegment(scalar(item.get(pkName)));
+    }
+
+    /** The position before or after the items of a partition that have the sort key this holds, or all of them. */
+    public static String position(TableDefinition table, JsonNode key, boolean before) {
+        String sortKeyName = table.getSortKeyName();
+        DynamoDbSortableKey position = new DynamoDbSortableKey(partition(key, table.getPartitionKeyName()));
+        if (sortKeyName != null && (before || key.has(sortKeyName))) {
+            // Earlier versions stored items without a sort key. They come before this position, so no Query reads them.
+            position.add(key.get(sortKeyName));
+        }
+        return position.position(before);
     }
 
     /** The key that versions before the hash gave an item. */
