@@ -233,13 +233,16 @@ class DynamoDbStreamSpecificationCfnProvisionerTest {
 
     /**
      * Changing StreamViewType on an update must reach the stream, not just the table metadata:
-     * the records a stream emits are built from its view type.
+     * the records a stream emits are built from its view type. The new stream has its own ARN.
      */
     @Test
-    void changingStreamViewTypeOnUpdateRetargetsTheStream() throws Exception {
+    void changingStreamViewTypeOnUpdatePublishesTheNewStreamsArn() throws Exception {
         existingStreamedTable();
+        String newStreamArn = TABLE_ARN + "/stream/2026-12-25T00:00:00.000";
+        TableDefinition table = streamed("KEYS_ONLY");
+        table.setStreamArn(newStreamArn);
         when(dynamoDbService.enableStream(eq(TABLE), eq("KEYS_ONLY"), eq("us-east-1")))
-                .thenReturn(streamed("KEYS_ONLY"));
+                .thenReturn(table);
 
         StackResource resource = reprovisionTable("""
                 {"TableName":"stream-repro","BillingMode":"PAY_PER_REQUEST",
@@ -250,7 +253,7 @@ class DynamoDbStreamSpecificationCfnProvisionerTest {
 
         verify(dynamoDbService).enableStream(TABLE, "KEYS_ONLY", "us-east-1");
         verify(dynamoDbService, never()).disableStream(anyString(), anyString());
-        assertEquals(STREAM_ARN, resource.getAttributes().get("StreamArn"));
+        assertEquals(newStreamArn, resource.getAttributes().get("StreamArn"));
     }
 
     private CloudFormationTemplateEngine engine() {

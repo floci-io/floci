@@ -453,6 +453,17 @@ class DynamoDbResourcePolicyTest {
     }
 
     @Test
+    void anotherViewTypeLeavesThePolicyToTheOldStream() throws Exception {
+        String oldArn = enableUsersStream();
+        String revision = put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        String newArn = service.enableStream("Users", "NEW_IMAGE", REGION).getStreamArn();
+
+        assertEquals(revision, revisionOf(oldArn));
+        assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + newArn);
+    }
+
+    @Test
     void aDeletedTablesStreamKeepsItsPolicyWhichCanBeDeletedButNotReplaced() throws Exception {
         String streamArn = enableUsersStream();
         String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);

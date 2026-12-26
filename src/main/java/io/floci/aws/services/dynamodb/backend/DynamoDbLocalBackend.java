@@ -600,10 +600,16 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             if (viewType == null || type.equals(current.getStreamViewType())) {
                 return current;
             }
-            // ponytail: Local cannot retarget a live stream, so a new view type starts a new stream ARN
+            // The view type of a live stream cannot change, so another one starts a new stream
             updateStream(scope, tableName, false, null);
         }
         return updateStream(scope, tableName, true, type);
+    }
+
+    /** DynamoDB Local cannot turn an earlier stream back on, so the table gets a live one of the same view type. */
+    @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return enableStream(scope, tableName, viewType);
     }
 
     @Override

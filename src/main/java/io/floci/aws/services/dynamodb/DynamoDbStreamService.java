@@ -27,7 +27,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -107,7 +106,7 @@ public class DynamoDbStreamService {
     /** What a shard iterator carries: the shard it reads, where, and when it was returned. */
     private record IteratorToken(String streamArn, String shardId, Cursor cursor, Instant issuedAt) {}
 
-    /** The latest stream of each table, by table ARN, which is unique per partition, region, account and table. */
+    /** The stream each table writes to, or last wrote to, by table ARN, which is unique per partition, region, account and table. */
     private final ConcurrentHashMap<String, StreamDescription> streams = new ConcurrentHashMap<>();
     /** Every stream by its ARN: a table's earlier streams and those of a deleted table stay readable, as on AWS. */
     private final ConcurrentHashMap<String, StreamDescription> history = new ConcurrentHashMap<>();
@@ -183,33 +182,22 @@ public class DynamoDbStreamService {
         String tableArn = table.getTableArn();
         dropExpiredStreams();
         StreamDescription existing = streams.get(tableArn);
-        if (existing != null && "ENABLED".equals(existing.getStreamStatus())) {
-            // Re-enabling a live stream with a different view type retargets it. The records this
-            // stream emits are built from the description's view type, so leaving it untouched
-            // would keep producing the old shape while the table reports the requested one.
-            if (viewType != null && !viewType.equals(existing.getStreamViewType())) {
-                existing.setStreamViewType(viewType);
-                LOG.infov("Stream view type for table {0} in region {1} is now {2}",
-                        tableName, region, viewType);
-            }
+        boolean live = existing != null && "ENABLED".equals(existing.getStreamStatus());
+        // "It is not possible to edit a StreamViewType once a stream has been setup", so another one takes a new
+        // stream: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html
+        if (live && viewType.equals(existing.getStreamViewType())) {
             return existing;
         }
 
         String streamArn = streamArnInput;
         Instant now = clock.instant();
-        if (existing != null && streamArn == null && existing.getCreationDateTime() != null) {
-            // A stream enabled again within the same millisecond must not take the old stream's label.
-            Instant next = existing.getCreationDateTime().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
-            if (now.isBefore(next)) {
-                now = next;
-            }
-        }
         String label;
-        if (streamArn == null){
+        if (streamArn == null) {
+            // Without a stream, or with all of them expired, there is none to come after: the history is not searched.
+            now = existing == null ? now : afterEveryStreamOf(tableArn, now);
             label = STREAM_LABEL_FORMAT.format(now);
             streamArn = tableArn + "/stream/" + label;
-        }
-        else {
+        } else {
             label = streamArn.split("/stream/", 2)[1];
         }
 
@@ -223,27 +211,82 @@ public class DynamoDbStreamService {
         sd.setStartingSequenceNumber(String.format("%021d", 1));
         sd.setKeySchema(table.getKeySchema() == null ? List.of() : List.copyOf(table.getKeySchema()));
 
-        int generation = 1;
-        StreamState previous = existing == null ? null : states.get(existing.getStreamArn());
-        if (previous != null) {
-            // The new stream's shards take ids none of the table's earlier shards had.
-            synchronized (previous) {
-                generation = previous.lastGeneration + 1;
-            }
-        }
         StreamState state = new StreamState(counter(streamArn));
-        synchronized (state) {
-            for (int slot = 0; slot < settings.shardCount(); slot++) {
-                state.open(generation, slot, null, now);
-            }
-        }
+        openShards(state, existing, now);
         // Shards first, so a write that already sees the stream has somewhere to land.
         states.put(streamArn, state);
         history.put(streamArn, sd);
         streams.put(tableArn, sd);
+        if (live) {
+            // Last, so a write that finds the old stream closed already has the new one to go to.
+            disable(existing, clock.instant());
+        }
         LOG.infov("Enabled stream for table {0} in region {1}: {2} ({3} shards)",
                 tableName, region, streamArn, settings.shardCount());
         return sd;
+    }
+
+    /**
+     * {@code now}, or the first millisecond after the table's newest stream when that is later: two streams can start
+     * within one millisecond, and a clock can step back. Streams are listed newest first by the label this becomes.
+     */
+    private Instant afterEveryStreamOf(String tableArn, Instant now) {
+        String prefix = tableArn + "/stream/";
+        return history.keySet().stream()
+                .filter(streamArn -> streamArn.startsWith(prefix))
+                .max(Comparator.naturalOrder())
+                .map(newest -> STREAM_LABEL_FORMAT.parse(newest.substring(prefix.length()), Instant::from).plusMillis(1))
+                .filter(next -> next.isAfter(now))
+                .orElse(now);
+    }
+
+    /**
+     * Opens one shard per slot of {@code state}, each the child of the slot's closed shard if there is one. Their ids
+     * are ones no earlier shard of the table had, so {@code previous} is the stream the table wrote to until now, or
+     * null.
+     */
+    private void openShards(StreamState state, StreamDescription previous, Instant now) {
+        StreamState previousState = previous == null ? null : states.get(previous.getStreamArn());
+        int used = 0;
+        if (previousState != null) {
+            synchronized (previousState) {
+                used = previousState.lastGeneration;
+            }
+        }
+        synchronized (state) {
+            int generation = Math.max(used, state.lastGeneration) + 1;
+            for (int slot = 0; slot < settings.shardCount(); slot++) {
+                Shard closed = state.newestShard(slot);
+                state.open(generation, slot, closed == null ? null : closed.id, now);
+            }
+            state.disabledAt = null;
+        }
+    }
+
+    /**
+     * Turns an earlier stream of the table back on and disables the current one, for the rollback of a stack update.
+     * That rollback puts a trigger back with the stream ARN it had, so only this stream reaches it. A user cannot ask
+     * for this: on AWS, a stream enabled again is a new stream. Returns null when the earlier stream is gone.
+     */
+    StreamDescription restoreStream(String tableArn, String streamArn) {
+        dropExpiredStreams();
+        StreamDescription current = streams.get(tableArn);
+        StreamDescription earlier = history.get(streamArn);
+        StreamState state = states.get(streamArn);
+        if (current == null || earlier == null || state == null) {
+            return null;
+        }
+        if (current == earlier && "ENABLED".equals(earlier.getStreamStatus())) {
+            return earlier;
+        }
+        openShards(state, current, clock.instant());
+        earlier.setStreamStatus("ENABLED");
+        streams.put(tableArn, earlier);
+        if (current != earlier) {
+            disable(current, clock.instant());
+        }
+        LOG.infov("Restored stream {0}", streamArn);
+        return earlier;
     }
 
     /**
@@ -256,9 +299,10 @@ public class DynamoDbStreamService {
 
     private Instant disableStream(String tableArn, Instant at) {
         StreamDescription sd = streams.get(tableArn);
-        if (sd == null) {
-            return null;
-        }
+        return sd == null ? null : disable(sd, at);
+    }
+
+    private Instant disable(StreamDescription sd, Instant at) {
         sd.setStreamStatus("DISABLED");
         StreamState state = states.get(sd.getStreamArn());
         Instant disabledAt = at;
@@ -271,7 +315,7 @@ public class DynamoDbStreamService {
                 disabledAt = state.disabledAt;
             }
         }
-        LOG.infov("Disabled stream for table {0}", tableArn);
+        LOG.infov("Disabled stream {0}", sd.getStreamArn());
         return disabledAt;
     }
 
@@ -291,8 +335,18 @@ public class DynamoDbStreamService {
     public void captureEvent(String eventName, JsonNode oldItem, JsonNode newItem,
                              TableDefinition table, String region, boolean ttlDeletion) {
         StreamDescription sd = streams.get(table.getTableArn());
-        if (sd == null || !"ENABLED".equals(sd.getStreamStatus())) {
-            return;
+        while (sd != null && !append(sd, eventName, oldItem, newItem, table, region, ttlDeletion)) {
+            StreamDescription latest = streams.get(table.getTableArn());
+            // Closed since it was looked up: the change goes to the stream that took its place, if one did.
+            sd = latest == sd ? null : latest;
+        }
+    }
+
+    /** Adds a change to {@code sd}, or returns false when that stream is closed. */
+    private boolean append(StreamDescription sd, String eventName, JsonNode oldItem, JsonNode newItem,
+                           TableDefinition table, String region, boolean ttlDeletion) {
+        if (!"ENABLED".equals(sd.getStreamStatus())) {
+            return false;
         }
 
         JsonNode sourceItem = newItem != null ? newItem : oldItem;
@@ -316,7 +370,7 @@ public class DynamoDbStreamService {
 
         StreamState state = states.get(sd.getStreamArn());
         if (state == null) {
-            return;
+            return false;
         }
         int slot = slotOf(keys, table);
         synchronized (state) {
@@ -326,7 +380,7 @@ public class DynamoDbStreamService {
             Shard shard = state.openShard(slot);
             if (shard == null) {
                 // Disabled since the status check above, which closed every shard.
-                return;
+                return false;
             }
             // Kept in order when the clock steps back, as AT_TIMESTAMP binary-searches them.
             shard.lastCreatedAtMillis = Math.max(shard.lastCreatedAtMillis, now.toEpochMilli());
@@ -338,6 +392,7 @@ public class DynamoDbStreamService {
             while (state.retained > settings.maxRecords()) {
                 state.trimOldest();
             }
+            return true;
         }
     }
 
@@ -835,6 +890,15 @@ public class DynamoDbStreamService {
         Shard openShard(int slot) {
             for (Shard shard : shards) {
                 if (shard.slot == slot && shard.open()) {
+                    return shard;
+                }
+            }
+            return null;
+        }
+
+        Shard newestShard(int slot) {
+            for (Shard shard : shards.reversed()) {
+                if (shard.slot == slot) {
                     return shard;
                 }
             }

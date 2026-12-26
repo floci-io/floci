@@ -528,10 +528,11 @@ public final class CfnRollback {
     public static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
 
     /**
-     * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an
-     * in-place update changed them, with the account and region that address it, so a failed
-     * stack update can put all three back. Written by {@code DynamoDbCfnProvisioner} before its
-     * first mutating call and spent by its {@code rollbackUpdate}.
+     * Holds the settings a DynamoDB table or global table carried before an in-place update
+     * changed them, including its replica regions for a global table, with the account and region
+     * that address it, so a failed stack update can put them back. Written by
+     * {@code DynamoDbCfnProvisioner} before its first mutating call and spent by its
+     * {@code rollbackUpdate}.
      */
     public static final String DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR = "__FlociDynamoDbTableUpdateSnapshot";
 

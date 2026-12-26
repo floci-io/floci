@@ -328,6 +328,23 @@ again, or deleting the table, leaves the stream it had `DISABLED` and readable, 
 lists the streams of a table newest first. Each stream keeps its own resource-based policy. After
 the table is deleted, that policy can still be read and deleted, but not replaced. While its stream
 is disabled, a table's description leaves out `StreamSpecification` and keeps `LatestStreamArn`.
+
+A stream keeps its `StreamViewType` for good, as on AWS. `UpdateTable` refuses to enable a stream on a
+table that has one, so disable it first. A CloudFormation update with another `StreamViewType` does both, for
+`AWS::DynamoDB::Table` and `AWS::DynamoDB::GlobalTable` (CDK's `TableV2`): the old stream ends `DISABLED` with
+its records, and `Fn::GetAtt` `StreamArn` answers the new stream's ARN. For a global table with
+multi-Region eventual consistency, the default, AWS allows it only while the table has one replica. Floci does not
+check that.
+A function that reads `NewImage` or `OldImage` must be changed together with the view type.
+
+If that update fails, the rollback turns the original stream back on, so its triggers keep receiving records.
+CloudFormation describes a rollback as the return to the previous working state, but AWS does not say what happens
+to the stream. Two Floci limits remain. A record written between the update and its rollback
+is only in the stream of the failed update. The table gets another stream when the rollback cannot turn the original
+one back on: with DynamoDB Local as the engine, or when a restart or retention has removed the original. Floci
+then logs a warning that triggers on the original stream receive nothing. A replica that comes back with a rollback
+has none of the settings `UpdateGlobalTableSettings` gave it.
+
 The 1,000-record limit is for the whole stream: the oldest record goes
 first, whichever shard holds it. AWS has no such limit, so if a consumer can fall more than 1,000
 records behind, for example one that starts at `LATEST` before a large seed, raise it with

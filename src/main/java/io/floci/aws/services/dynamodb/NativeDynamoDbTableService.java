@@ -601,7 +601,7 @@ public class NativeDynamoDbTableService {
         }
 
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's
-        // write, so without this a retargeted view type or SSE change is rebuilt from the stale
+        // write, so without this a new stream or SSE change is rebuilt from the stale
         // persisted value on restart. Must run before applyReplicaUpdates below, which re-fetches
         // the table from storage for its own persist. A persistent backend serializes on write
         // rather than holding the live object, so without this flush first, that re-fetch would

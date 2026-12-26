@@ -102,7 +102,7 @@ class DynamoDbStreamViewTypeDurabilityTest {
         handler.handle("UpdateTable", updateViewTypeRequest("KEYS_ONLY"), REGION);
 
         assertEquals("KEYS_ONLY", reloadFromDisk(file).getStreamViewType(),
-                "the retargeted view type must be on disk, not only in the live stream");
+                "the new view type must be on disk, not only in the live stream");
 
         // The restart itself: a fresh stream service rebuilds streams from the persisted table.
         StorageBackend<String, TableDefinition> reopened = diskStore(file);

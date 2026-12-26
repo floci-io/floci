@@ -8,6 +8,7 @@ import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.testing.ManualClock;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +29,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,15 +66,11 @@ class DynamoDbStreamServiceTest {
                 List.of(new AttributeDefinition("userId", "S")),
                 "us-east-1", "000000000000");
         tableDef.setStreamEnabled(true);
+        tableDef.setStreamViewType("NEW_IMAGE");
         tableDef.setStreamArn("arn:aws:dynamodb:us-west-2:000000000000:table/TestTable/stream/2026-04-08T15:24:10.801");
         return tableDef;
     }
 
-    /**
-     * Re-enabling a live stream with a different view type must retarget it. Records are built
-     * from the description's view type, so a stale one keeps emitting the old shape while the
-     * table reports the requested one — CloudFormation can request this on an UpdateStack.
-     */
     @Test
     void aStreamEnabledAgainInTheSameMillisecondTakesTheNextLabel() {
         Clock frozen = Clock.fixed(Instant.parse("2026-12-17T01:01:36.953Z"), ZoneOffset.UTC);
@@ -87,19 +87,82 @@ class DynamoDbStreamServiceTest {
     }
 
     @Test
-    void reEnablingALiveStreamRetargetsItsViewType() {
-        service.enableStream(viewTypeTable(), "NEW_AND_OLD_IMAGES", "us-east-1");
+    void aStreamStartedAfterTheClockStepsBackIsStillTheNewest() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-12-17T01:01:36.953Z"));
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storage,
+                DynamoDbStreamService.Settings.DEFAULTS, clock);
+        StreamDescription first = streams.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
+        StreamDescription second = streams.enableStream(viewTypeTable(), "NEW_IMAGE", "us-east-1");
+        streams.restoreStream(TABLE_ARN, first.getStreamArn());
+        clock.advance(Duration.ofSeconds(-5));
+
+        StreamDescription third = streams.enableStream(viewTypeTable(), "OLD_IMAGE", "us-east-1");
+
+        assertEquals(List.of(third, second, first),
+                streams.listStreams("ViewTypeTable", "000000000000", "us-east-1"));
+    }
+
+    /** Each time the service reads its clock while the table's stream changes, another item is written. */
+    @Test
+    void aWriteDuringAStreamChangeReachesAStream() {
+        AtomicReference<Runnable> whenRead = new AtomicReference<>();
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storage,
+                DynamoDbStreamService.Settings.DEFAULTS, clockThatRuns(whenRead));
+        StreamDescription first = streams.enableStream(viewTypeTable(), "NEW_AND_OLD_IMAGES", "us-east-1");
+        List<String> written = new ArrayList<>();
+
+        whenRead.set(() -> {
+            written.add("write-" + written.size());
+            insert(streams, written.getLast());
+        });
+        StreamDescription second = streams.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
+        int duringTheChange = written.size();
+        streams.restoreStream(TABLE_ARN, first.getStreamArn());
+        whenRead.set(null);
+
+        assertTrue(duringTheChange > 0 && written.size() > duringTheChange, "both changes were written into");
+        assertEquals(written, Stream.of(first, second)
+                .flatMap(stream -> userIdsIn(streams, stream.getStreamArn()).stream())
+                .sorted().toList(), "each write is in one of the streams, once");
+    }
+
+    @Test
+    void aWriteWhoseStreamIsReplacedMeanwhileReachesTheNewStream() {
+        AtomicReference<Runnable> whenRead = new AtomicReference<>();
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storage,
+                DynamoDbStreamService.Settings.DEFAULTS, clockThatRuns(whenRead));
+        StreamDescription first = streams.enableStream(viewTypeTable(), "NEW_AND_OLD_IMAGES", "us-east-1");
+        AtomicReference<StreamDescription> second = new AtomicReference<>();
+
+        whenRead.set(() -> {
+            if (second.get() == null) {
+                second.set(streams.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1"));
+            }
+        });
+        insert(streams, "u1");
+
+        assertEquals(List.of(), userIdsIn(streams, first.getStreamArn()));
+        assertEquals(List.of("u1"), userIdsIn(streams, second.get().getStreamArn()));
+    }
+
+    /** CloudFormation can request this on an UpdateStack. */
+    @Test
+    void reEnablingALiveStreamWithAnotherViewTypeStartsANewStream() {
+        StreamDescription first = service.enableStream(viewTypeTable(), "NEW_AND_OLD_IMAGES", "us-east-1");
 
         StreamDescription sd =
                 service.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
 
         assertEquals("KEYS_ONLY", sd.getStreamViewType());
         assertEquals("ENABLED", sd.getStreamStatus());
+        assertNotEquals(first.getStreamArn(), sd.getStreamArn());
+        assertEquals("NEW_AND_OLD_IMAGES", first.getStreamViewType());
+        assertEquals("DISABLED", first.getStreamStatus());
     }
 
-    /** The retarget must reach the records themselves, not just the reported configuration. */
+    /** The view type must reach the records themselves, not just the reported configuration. */
     @Test
-    void recordsEmittedAfterARetargetUseTheNewViewType() throws Exception {
+    void recordsOfTheNewStreamUseTheNewViewType() throws Exception {
         TableDefinition table = new TableDefinition("ViewTypeTable",
                 List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")),
@@ -113,14 +176,23 @@ class DynamoDbStreamServiceTest {
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"},\"name\":{\"S\":\"a\"}}");
         service.captureEvent("INSERT", null, item, table, "us-east-1");
 
+        String shardId = service.describeShards(sd.getStreamArn(), null, null).shards().getFirst().shardId();
         String iterator = service.getShardIterator(
-                sd.getStreamArn(), DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
+                sd.getStreamArn(), shardId, "TRIM_HORIZON", null);
         List<DynamoDbStreamRecord> records = service.getRecords(iterator, 10).records();
 
         assertEquals(1, records.size());
         assertEquals("KEYS_ONLY", records.get(0).getStreamViewType());
         // KEYS_ONLY carries keys only — a stale NEW_AND_OLD_IMAGES view would attach the image.
         assertNull(records.get(0).getNewImage());
+    }
+
+    @Test
+    void reEnablingALiveStreamWithItsOwnViewTypeKeepsIt() {
+        StreamDescription first = service.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
+
+        assertSame(first, service.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1"));
+        assertEquals("ENABLED", first.getStreamStatus());
     }
 
     @Test
@@ -153,7 +225,6 @@ class DynamoDbStreamServiceTest {
     @Test
     void rejectsAnIteratorWhenItsSequenceNumberHasBeenTrimmed() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("INSERT", null, item, table, "us-east-1");
@@ -248,7 +319,6 @@ class DynamoDbStreamServiceTest {
     @Test
     void appliesInclusiveAndExclusiveSequencePositions() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("INSERT", null, item, table, "us-east-1");
@@ -272,7 +342,6 @@ class DynamoDbStreamServiceTest {
     @Test
     void resumesAtTheRetainedSequenceAfterTheHeadIsTrimmed() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("EVENT_1", null, item, table, "us-east-1");
@@ -294,7 +363,6 @@ class DynamoDbStreamServiceTest {
     @Test
     void advancesToTheNextSequenceWithoutDuplicatingRecords() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("EVENT_1", null, item, table, "us-east-1");
@@ -313,7 +381,6 @@ class DynamoDbStreamServiceTest {
     @Test
     void concurrentCapturesKeepSequenceNumbersInPageOrder() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table, "KEYS_ONLY", "us-east-1");
         CountDownLatch firstBuildingKeys = new CountDownLatch(1);
         CountDownLatch resumeFirstCapture = new CountDownLatch(1);
         ObjectNode firstItem = new ObjectNode(mapper.getNodeFactory()) {
@@ -371,9 +438,10 @@ class DynamoDbStreamServiceTest {
         return table;
     }
 
-    private List<String> userIdsIn(String streamArn) {
-        String iterator = service.getShardIterator(streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
-        return service.getRecords(iterator, 100).records().stream()
+    private static List<String> userIdsIn(DynamoDbStreamService streams, String streamArn) {
+        return streams.describeShards(streamArn, null, null).shards().stream()
+                .flatMap(shard -> streams.getRecords(streams.getShardIterator(streamArn, shard.shardId(),
+                        "TRIM_HORIZON", null), 1000).records().stream())
                 .map(record -> record.getKeys().path("userId").path("S").asString())
                 .toList();
     }
@@ -404,8 +472,8 @@ class DynamoDbStreamServiceTest {
                 streamArns(service.listStreams(SHARED_TABLE, ACCOUNT_A, "us-east-1")));
         assertEquals(List.of(streamB.getStreamArn()),
                 streamArns(service.listStreams(null, ACCOUNT_B, "us-east-1")));
-        assertEquals(List.of("a"), userIdsIn(streamA.getStreamArn()));
-        assertEquals(List.of("b"), userIdsIn(streamB.getStreamArn()));
+        assertEquals(List.of("a"), userIdsIn(service, streamA.getStreamArn()));
+        assertEquals(List.of("b"), userIdsIn(service, streamB.getStreamArn()));
     }
 
     @Test
@@ -530,4 +598,35 @@ class DynamoDbStreamServiceTest {
         return records.get(0);
     }
 
+
+    /** A clock that runs {@code whenRead} each time it is read, but not again for the reads that causes. */
+    private static Clock clockThatRuns(AtomicReference<Runnable> whenRead) {
+        return new Clock() {
+            @Override
+            public Instant instant() {
+                Runnable action = whenRead.getAndSet(null);
+                if (action != null) {
+                    action.run();
+                    whenRead.set(action);
+                }
+                return Instant.parse("2026-12-26T00:00:00Z");
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        };
+    }
+
+    private void insert(DynamoDbStreamService streams, String userId) {
+        ObjectNode item = mapper.createObjectNode();
+        item.putObject("userId").put("S", userId);
+        streams.captureEvent("INSERT", null, item, viewTypeTable(), "us-east-1");
+    }
 }

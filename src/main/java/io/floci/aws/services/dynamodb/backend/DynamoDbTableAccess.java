@@ -78,6 +78,12 @@ public interface DynamoDbTableAccess {
 
     TableDefinition enableStream(Scope scope, String tableName, String viewType);
 
+    /**
+     * Puts back the stream a table had before a stack update that is rolled back. When that is not possible, another
+     * stream with {@code viewType} takes its place, so the caller compares the ARN.
+     */
+    TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType);
+
     TableDefinition disableStream(Scope scope, String tableName);
 
     TableDefinition enableKinesisStreamingDestination(Scope scope, String tableName, String streamArn,
