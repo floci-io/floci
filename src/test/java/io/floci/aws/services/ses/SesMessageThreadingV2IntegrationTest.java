@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.ses.SesV2Requests.getConfigurationSet;
 import static io.floci.aws.services.ses.SesV2Requests.post;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static org.hamcrest.Matchers.containsString;
@@ -70,7 +71,7 @@ class SesMessageThreadingV2IntegrationTest {
     void createConfigurationSet_storesMessageThreadingWithoutARedirectDomain() {
         create(threading(FULL)).statusCode(200);
 
-        getSet().body("TrackingOptions.MessageThreading", equalTo(STORED))
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(STORED))
                 .body("TrackingOptions.HttpsPolicy", equalTo("OPTIONAL"))
                 .body("TrackingOptions", hasEntry("CustomRedirectDomain", null));
     }
@@ -79,7 +80,7 @@ class SesMessageThreadingV2IntegrationTest {
     void createConfigurationSet_disabled_needsNoRuleSet() {
         create(threading("{\"Status\":\"DISABLED\"}")).statusCode(200);
 
-        getSet().body("TrackingOptions.MessageThreading", equalTo(stored("DISABLED", null)));
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(stored("DISABLED", null)));
     }
 
     @Test
@@ -87,7 +88,7 @@ class SesMessageThreadingV2IntegrationTest {
         create("{\"HttpsPolicy\":\"REQUIRE\",\"CustomRedirectDomain\":\"\",\"MessageThreading\":" + FULL + "}")
                 .statusCode(200);
 
-        getSet().body("TrackingOptions.HttpsPolicy", equalTo("REQUIRE"))
+        getConfigurationSet(SET).body("TrackingOptions.HttpsPolicy", equalTo("REQUIRE"))
                 .body("TrackingOptions.CustomRedirectDomain", equalTo(""));
     }
 
@@ -155,7 +156,8 @@ class SesMessageThreadingV2IntegrationTest {
     void displayName_acceptsWhatTheModelAllows(String name) {
         create(threading("{\"Status\":\"DISABLED\",\"ReplyToDisplayName\":\"" + name + "\"}")).statusCode(200);
 
-        getSet().body("TrackingOptions.MessageThreading.ReplyToDisplayName", equalTo(name.replace("\\t", "\t")));
+        getConfigurationSet(SET)
+                .body("TrackingOptions.MessageThreading.ReplyToDisplayName", equalTo(name.replace("\\t", "\t")));
     }
 
     @Test
@@ -189,12 +191,12 @@ class SesMessageThreadingV2IntegrationTest {
         update(threading("{\"Status\":\"DISABLED\",\"ReplyToLocalPartPrefix\":null,\"ReplyToDisplayName\":\"\"}"))
                 .statusCode(200);
 
-        getSet().body("TrackingOptions.MessageThreading", equalTo(Map.of("Status", "DISABLED",
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(Map.of("Status", "DISABLED",
                 "ReplyToLocalPartPrefix", "support", "ReplyToDisplayName", "", "ReplyRuleSetArn", ARN)));
 
         update(threading("{\"Status\":\"ENABLED\"}")).statusCode(200);
 
-        getSet().body("TrackingOptions.MessageThreading.Status", equalTo("ENABLED"));
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading.Status", equalTo("ENABLED"));
     }
 
     @Test
@@ -202,11 +204,11 @@ class SesMessageThreadingV2IntegrationTest {
         create(null).statusCode(200);
 
         update(threading("{}")).statusCode(200);
-        getSet().body("TrackingOptions.MessageThreading", equalTo(stored(null, null)));
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(stored(null, null)));
         update(threading("{\"ReplyToLocalPartPrefix\":\"a\"}")).statusCode(200);
         update(threading("{\"Status\":\"ENABLED\"}")).statusCode(400).body("message", equalTo(NO_RULE_SET));
 
-        getSet().body("TrackingOptions.MessageThreading", equalTo(stored(null, "a")));
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(stored(null, "a")));
     }
 
     @Test
@@ -216,7 +218,7 @@ class SesMessageThreadingV2IntegrationTest {
         update("{\"HttpsPolicy\":\"REQUIRE\",\"MessageThreading\":{}}").statusCode(200);
         update(threading("{\"ReplyToDisplayName\":\"Other\"}")).statusCode(200);
 
-        getSet().body("TrackingOptions.HttpsPolicy", equalTo("REQUIRE"))
+        getConfigurationSet(SET).body("TrackingOptions.HttpsPolicy", equalTo("REQUIRE"))
                 .body("TrackingOptions.MessageThreading.ReplyToDisplayName", equalTo("Other"));
     }
 
@@ -227,7 +229,7 @@ class SesMessageThreadingV2IntegrationTest {
 
         update("{\"CustomRedirectDomain\":\"" + DOMAIN + "\"}").statusCode(200);
 
-        getSet().body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
+        getConfigurationSet(SET).body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
                 .body("TrackingOptions.MessageThreading", equalTo(STORED));
     }
 
@@ -245,7 +247,7 @@ class SesMessageThreadingV2IntegrationTest {
 
         update("null").statusCode(200);
 
-        getSet().body("TrackingOptions.MessageThreading", equalTo(STORED));
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(STORED));
     }
 
     @Test
@@ -262,7 +264,7 @@ class SesMessageThreadingV2IntegrationTest {
         post(UPDATE, "{\"ConfigurationSetName\":\"" + SET + "\",\"TrackingOptions\":"
                 + threading("{\"ReplyToDisplayName\":\"Other\"}") + "," + missingList() + "}").statusCode(404);
 
-        getSet().body("TrackingOptions.MessageThreading", equalTo(STORED));
+        getConfigurationSet(SET).body("TrackingOptions.MessageThreading", equalTo(STORED));
     }
 
     // Probed with an empty body only; a redirect domain keeping MessageThreading is Floci's reading.
@@ -273,11 +275,11 @@ class SesMessageThreadingV2IntegrationTest {
 
         putTracking("{\"CustomRedirectDomain\":\"" + DOMAIN + "\",\"HttpsPolicy\":\"REQUIRE\","
                 + "\"MessageThreading\":{\"Status\":\"DISABLED\"}}").statusCode(200);
-        getSet().body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
+        getConfigurationSet(SET).body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
                 .body("TrackingOptions.MessageThreading", equalTo(STORED));
 
         putTracking("{}").statusCode(200);
-        getSet().body("TrackingOptions.CustomRedirectDomain", nullValue())
+        getConfigurationSet(SET).body("TrackingOptions.CustomRedirectDomain", nullValue())
                 .body("TrackingOptions.MessageThreading", equalTo(STORED));
         putTracking("{\"HttpsPolicy\":\"REQUIRE\"}").statusCode(400).body("message", equalTo(NO_DOMAIN));
     }
@@ -289,10 +291,10 @@ class SesMessageThreadingV2IntegrationTest {
         create(threading(FULL)).statusCode(200);
 
         v1("CreateConfigurationSetTrackingOptions");
-        getSet().body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
+        getConfigurationSet(SET).body("TrackingOptions.CustomRedirectDomain", equalTo(DOMAIN))
                 .body("TrackingOptions.MessageThreading", equalTo(STORED));
         v1("DeleteConfigurationSetTrackingOptions");
-        getSet().body("TrackingOptions.CustomRedirectDomain", nullValue())
+        getConfigurationSet(SET).body("TrackingOptions.CustomRedirectDomain", nullValue())
                 .body("TrackingOptions.MessageThreading", equalTo(STORED));
     }
 
@@ -327,10 +329,6 @@ class SesMessageThreadingV2IntegrationTest {
 
     private static ValidatableResponse putTracking(String body) {
         return v2().body(body).when().put(SETS + "/" + SET + "/tracking-options").then();
-    }
-
-    private static ValidatableResponse getSet() {
-        return v2().when().get(SETS + "/" + SET).then().statusCode(200);
     }
 
     /** What a read returns when the display name and the rule set are unset: every member, null included. */
