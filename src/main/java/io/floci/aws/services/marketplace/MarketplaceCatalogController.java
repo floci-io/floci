@@ -107,6 +107,12 @@ public class MarketplaceCatalogController {
     }
 
     @POST
+    @Path("/StartAssessment")
+    public Response startAssessment(String body) {
+        return ok(service.startAssessment(parse(body), region()));
+    }
+
+    @POST
     @Path("/StartChangeSet")
     public Response startChangeSet(String body) {
         return ok(service.startChangeSet(parse(body), region()));
