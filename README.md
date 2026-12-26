@@ -58,6 +58,16 @@ floci start
 Prefer not to use Docker? Each [release](https://github.com/floci-io/floci/releases) also ships a standalone `floci-aws`
 binary for Linux, macOS and Windows; see [Native binary](https://floci.io/floci/getting-started/installation/#native-binary).
 
+### Nix
+
+Floci supports installation through Nix flakes on Linux and macOS.
+
+```bash
+nix profile install github:floci-io/floci
+```
+
+See the [installation guide](https://floci.io/floci/getting-started/installation/#nix) for running without installation, pinning releases, and ARM64 baseline builds.
+
 Export the AWS environment variables:
 
 ```bash

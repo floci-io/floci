@@ -83,6 +83,36 @@ Add `~/.local/bin` to your `PATH` to start it as plain `floci-aws`.
 
 The binary is named `floci-aws` because `floci` is the [CLI](https://github.com/floci-io/floci-cli).
 
+## Nix
+
+Floci can also be installed or run using Nix flakes on supported Linux and macOS systems.
+
+### Install
+
+Install the default package:
+
+```bash
+nix profile install github:floci-io/floci
+```
+
+Run without installing:
+
+```bash
+nix run github:floci-io/floci
+```
+
+### ARM64 baseline build
+
+On Linux ARM64 systems that lack LSE support, a baseline CPU-compatible build is available:
+
+```bash
+nix profile install github:floci-io/floci#baseline
+```
+
+The baseline package is currently available only on Linux ARM64.
+
+For supported platforms and package details, see the [Nix flake](https://github.com/floci-io/floci/blob/main/flake.nix).
+
 ### Verifying a download
 
 Each asset has a keyless [cosign](https://docs.sigstore.dev/) bundle and a GitHub build-provenance attestation:
