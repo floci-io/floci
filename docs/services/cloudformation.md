@@ -774,8 +774,39 @@ update is expected to fail like the `Tags` change above, since
 nothing for a function whose code and configuration have not changed; this is not measured.
 
 Changes made to `$LATEST` outside the stack, including Lambda's reactive S3 sync, do not reach the
-alias until an update publishes a new version. Event sources and API integrations still invoke the
-function rather than the alias, so they run `$LATEST`.
+alias until an update publishes a new version. An `SNS` subscription or an `EventBridgeRule` or
+`CloudWatchEvent` rule invokes the alias (see [SAM push events](#sam-push-events)); an event source
+mapping and an API integration still invoke the function, so they run `$LATEST`.
+
+## SAM push events
+
+`AWS::Serverless::Function` events of `SNS`, `EventBridgeRule` and `CloudWatchEvent` expand as SAM's
+translator expands them. An `SNS` event becomes `AWS::SNS::Subscription` with logical id
+`<Function><Event>`, subscribing the function's ARN to the event's `Topic`, and its
+`AWS::Lambda::Permission` with id `<Function><Event>Permission`, scoped to that topic by its
+`SourceArn`. An `EventBridgeRule` or a `CloudWatchEvent` becomes `AWS::Events::Rule` with the same id
+as the event, whose one target is the function, plus that rule's permission, scoped to the rule.
+SAM's `Pattern` becomes `EventPattern` and `RuleName` the rule's `Name`, and its `State`, or, from
+`Enabled`, `ENABLED` or `DISABLED`, is the rule's `State`; an `Enabled` written as an `Fn::If` is
+mapped branch by branch rather than resolved early. The target carries the event's `Input`,
+`InputPath`, `InputTransformer` and `RetryPolicy` and is named `<Function><Event>LambdaTarget`, cut to
+the 64 characters a target id may be by shortening the rule id, unless `Target.Id` gives one. Every
+resource an event generates takes the function's `Condition`, `DeletionPolicy` and
+`UpdateReplacePolicy`, so a false condition leaves the event out of the stack with the function.
+
+A `DeadLetterConfig` that gives an `Arn` puts it on the target. One that gives `Type: SQS` has floci
+create the queue, under `QueueLogicalId` or else the rule's id plus `Queue`, with a queue policy that
+lets the rule send to it, and the target refers to that queue. As in SAM, an event that gives both
+`Arn` and `Type`, neither, or a `Type` other than `SQS` fails the transform, as does one that gives
+`State` with `Enabled`, an `SNS` event with no `Topic`, and a generated id that collides with a
+resource the template declares.
+
+With `AutoPublishAlias`, the subscription endpoint, the rule target and both permissions name the
+alias rather than the function, so the event invokes the published version. An alias ARN is what a
+`Ref` to the alias resource returns, which is why these nodes are references and not `Fn::GetAtt`.
+The rest of a function's events are as they were: a `Schedule` event still expands to nothing, an
+`SNS` event's `SqsSubscription`, which would route the topic through a queue, is not expanded, and the
+`SQS`, `Kinesis` and `DynamoDB` event source mappings invoke the function, not the alias.
 
 ## RDS Credential Dynamic References
 

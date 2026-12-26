@@ -1025,6 +1025,122 @@ class SamTransformIntegrationTest {
     }
 
     @Test
+    void samSnsAndEventBridgeEventsCreateSubscriptionAndRule() {
+        String stackName = "sam-push-events-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        String template = """
+            AWSTemplateFormatVersion: '2010-09-09'
+            Transform: AWS::Serverless-2016-10-31
+            Resources:
+              Topic:
+                Type: AWS::SNS::Topic
+                Properties:
+                  TopicName: %s-topic
+              Bus:
+                Type: AWS::Events::EventBus
+                Properties:
+                  Name: %s-bus
+              Worker:
+                Type: AWS::Serverless::Function
+                Properties:
+                  FunctionName: %s
+                  Runtime: nodejs22.x
+                  Handler: index.handler
+                  InlineCode: "exports.handler = async () => ({ ok: true });"
+                  AutoPublishAlias: live
+                  Events:
+                    FromSns:
+                      Type: SNS
+                      Properties:
+                        Topic: !Ref Topic
+                    FromBus:
+                      Type: EventBridgeRule
+                      Properties:
+                        EventBusName: !Ref Bus
+                        RuleName: %s-nightly
+                        Pattern:
+                          source: [repro]
+                        DeadLetterConfig:
+                          Type: SQS
+            Outputs:
+              TopicArn:
+                Value: !Ref Topic
+              AliasArn:
+                Value: !Ref Worker.Alias
+            """.formatted(stackName, stackName, functionName, stackName);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", template)
+            .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+        String stackXml = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStacks")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().asString();
+        String aliasArn = stackOutputValue(stackXml, "AliasArn");
+        assertThat(aliasArn, equalTo("arn:aws:lambda:us-east-1:000000000000:function:" + functionName + ":live"));
+
+        String resourcesXml = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResources")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().asString();
+        assertThat(resourcesXml, containsString("<ResourceType>AWS::SNS::Subscription</ResourceType>"));
+        assertThat(resourcesXml, containsString("<ResourceType>AWS::Events::Rule</ResourceType>"));
+        assertThat(resourcesXml, containsString("<ResourceType>AWS::SQS::QueuePolicy</ResourceType>"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "ListSubscriptionsByTopic")
+            .formParam("TopicArn", stackOutputValue(stackXml, "TopicArn"))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<Protocol>lambda</Protocol>"))
+            .body(containsString(aliasArn));
+
+        given()
+            .contentType("application/x-amz-json-1.1")
+            .header("X-Amz-Target", "AWSEvents.ListTargetsByRule")
+            .body("{\"Rule\":\"" + stackName + "-nightly\",\"EventBusName\":\"" + stackName + "-bus\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Targets[0].Id", equalTo("WorkerFromBusLambdaTarget"))
+            .body("Targets[0].Arn", equalTo(aliasArn))
+            .body("Targets[0].DeadLetterConfig.Arn", notNullValue());
+
+        given()
+            .when()
+            .get("/2015-03-31/functions/" + functionName + "/policy?Qualifier=live")
+        .then()
+            .statusCode(200)
+            .body("Policy", containsString("sns.amazonaws.com"))
+            .body("Policy", containsString("events.amazonaws.com"));
+    }
+
+    @Test
     void samApi_createsApiGatewayResources() {
         String stackName = "sam-api-stack";
         stacksToDelete.add(stackName);

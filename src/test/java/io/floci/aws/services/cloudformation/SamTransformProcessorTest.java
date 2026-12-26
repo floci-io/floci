@@ -1945,6 +1945,279 @@ class SamTransformProcessorTest {
         assertEquals(10, esmProps.path("BatchSize").asInt());
     }
 
+    /** The push events SAM expands into a subscription or a rule, each with its invoke permission. */
+    @Test
+    void expandSamTemplate_functionWithSnsAndEventBridgeEvents() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Topic": {"Type": "AWS::SNS::Topic"},
+                "Bus": {"Type": "AWS::Events::EventBus", "Properties": {"Name": "repro-bus"}},
+                "Worker": {
+                  "Type": "AWS::Serverless::Function",
+                  "Condition": "IsProd",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs20.x",
+                    "InlineCode": "code",
+                    "Events": {
+                      "FromSns": {
+                        "Type": "SNS",
+                        "Properties": {
+                          "Topic": {"Ref": "Topic"},
+                          "Region": "eu-west-1",
+                          "FilterPolicy": {"source": ["repro"]},
+                          "FilterPolicyScope": "MessageAttributes",
+                          "RedrivePolicy": {"deadLetterTargetArn": "arn:aws:sqs:eu-west-1:123456789012:redrive"}
+                        }
+                      },
+                      "FromBus": {
+                        "Type": "EventBridgeRule",
+                        "Properties": {
+                          "EventBusName": {"Ref": "Bus"},
+                          "RuleName": "repro-rule",
+                          "Pattern": {"source": ["repro"]},
+                          "Input": "{}",
+                          "InputPath": "$.detail",
+                          "RetryPolicy": {"MaximumEventAgeInSeconds": 3600},
+                          "DeadLetterConfig": {"Type": "SQS", "QueueLogicalId": "BusDlq"}
+                        }
+                      },
+                      "Nightly": {
+                        "Type": "CloudWatchEvent",
+                        "Properties": {"Pattern": {"source": ["nightly"]}, "Enabled": false}
+                      },
+                      "Paused": {
+                        "Type": "CloudWatchEvent",
+                        "Properties": {"Pattern": {"source": ["paused"]}, "State": "DISABLED"}
+                      },
+                      "Conditional": {
+                        "Type": "EventBridgeRule",
+                        "Properties": {
+                          "Pattern": {"source": ["maybe"]},
+                          "Enabled": {"Fn::If": ["IsProd", true, false]}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        // SAM names the subscription and the rule for the event, with no Subscription or Rule suffix,
+        // which is the id a template references.
+        JsonNode subscription = resources.path("WorkerFromSns");
+        assertEquals("AWS::SNS::Subscription", subscription.path("Type").asString());
+        JsonNode subProps = subscription.path("Properties");
+        assertEquals("Topic", subProps.path("TopicArn").path("Ref").asString());
+        assertEquals("lambda", subProps.path("Protocol").asString());
+        assertEquals("Worker", subProps.at("/Endpoint/Fn::GetAtt/0").asString());
+        assertEquals("Arn", subProps.at("/Endpoint/Fn::GetAtt/1").asString());
+        assertEquals("eu-west-1", subProps.path("Region").asString());
+        assertEquals("MessageAttributes", subProps.path("FilterPolicyScope").asString());
+        assertEquals("repro", subProps.at("/FilterPolicy/source/0").asString());
+        assertEquals("arn:aws:sqs:eu-west-1:123456789012:redrive",
+                subProps.at("/RedrivePolicy/deadLetterTargetArn").asString());
+        JsonNode snsPermission = resources.path("WorkerFromSnsPermission");
+        assertEquals("AWS::Lambda::Permission", snsPermission.path("Type").asString());
+        assertEquals("lambda:InvokeFunction", snsPermission.at("/Properties/Action").asString());
+        assertEquals("Worker", snsPermission.at("/Properties/FunctionName/Ref").asString());
+        assertEquals("sns.amazonaws.com", snsPermission.at("/Properties/Principal").asString());
+        assertEquals("Topic", snsPermission.at("/Properties/SourceArn/Ref").asString());
+
+        JsonNode rule = resources.path("WorkerFromBus");
+        assertEquals("AWS::Events::Rule", rule.path("Type").asString());
+        JsonNode ruleProps = rule.path("Properties");
+        assertEquals("Bus", ruleProps.path("EventBusName").path("Ref").asString());
+        assertEquals("repro", ruleProps.at("/EventPattern/source/0").asString());
+        assertEquals("repro-rule", ruleProps.path("Name").asString());
+        assertEquals("ENABLED", ruleProps.path("State").asString());
+        JsonNode target = ruleProps.path("Targets").path(0);
+        assertEquals("WorkerFromBusLambdaTarget", target.path("Id").asString());
+        assertEquals("Worker", target.at("/Arn/Fn::GetAtt/0").asString());
+        assertEquals("{}", target.path("Input").asString());
+        assertEquals("$.detail", target.path("InputPath").asString());
+        assertEquals(3600, target.path("RetryPolicy").path("MaximumEventAgeInSeconds").asInt());
+        JsonNode rulePermission = resources.path("WorkerFromBusPermission");
+        assertEquals("events.amazonaws.com", rulePermission.at("/Properties/Principal").asString());
+        assertEquals("WorkerFromBus", rulePermission.at("/Properties/SourceArn/Fn::GetAtt/0").asString());
+
+        // Everything the events generate carries the function's Condition: a false one leaves the function
+        // out of the stack, and a subscription or permission that still named it would not resolve.
+        for (String generated : List.of("WorkerFromSns", "WorkerFromSnsPermission", "WorkerFromBus",
+                "WorkerFromBusPermission", "BusDlq", "WorkerFromBusQueuePolicy", "WorkerNightly")) {
+            assertEquals("IsProd", resources.path(generated).path("Condition").asString(), generated);
+        }
+
+        // A dead-letter queue SAM creates: the queue, a policy that lets this rule and nothing else send to
+        // it, and the target pointing at the queue's ARN.
+        assertEquals("AWS::SQS::Queue", resources.path("BusDlq").path("Type").asString());
+        JsonNode queuePolicy = resources.path("WorkerFromBusQueuePolicy");
+        assertEquals("AWS::SQS::QueuePolicy", queuePolicy.path("Type").asString());
+        assertEquals("BusDlq", queuePolicy.at("/Properties/Queues/0/Ref").asString());
+        assertEquals("2012-10-17", queuePolicy.at("/Properties/PolicyDocument/Version").asString());
+        JsonNode statement = queuePolicy.at("/Properties/PolicyDocument/Statement/0");
+        assertEquals("sqs:SendMessage", statement.path("Action").asString());
+        assertEquals("Allow", statement.path("Effect").asString());
+        assertEquals("events.amazonaws.com", statement.at("/Principal/Service").asString());
+        assertEquals("BusDlq", statement.at("/Resource/Fn::GetAtt/0").asString());
+        assertEquals("WorkerFromBus", statement.at("/Condition/ArnEquals/aws:SourceArn/Fn::GetAtt/0").asString());
+        assertEquals("BusDlq", target.at("/DeadLetterConfig/Arn/Fn::GetAtt/0").asString());
+
+        assertEquals("DISABLED", resources.path("WorkerNightly").at("/Properties/State").asString());
+        assertEquals("DISABLED", resources.path("WorkerPaused").at("/Properties/State").asString());
+        // An intrinsic Enabled keeps both branches instead of collapsing to the default of ENABLED.
+        JsonNode conditionalState = resources.path("WorkerConditional").at("/Properties/State");
+        assertEquals("IsProd", conditionalState.at("/Fn::If/0").asString());
+        assertEquals("ENABLED", conditionalState.at("/Fn::If/1").asString());
+        assertEquals("DISABLED", conditionalState.at("/Fn::If/2").asString());
+    }
+
+    /** Without a given target id or queue id, SAM derives both from the rule's logical id. */
+    @Test
+    void expandSamTemplate_eventBridgeTargetsAndQueueAreNamedForTheRule() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Worker": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs20.x",
+                    "InlineCode": "code",
+                    "Events": {
+                      "Queued": {
+                        "Type": "EventBridgeRule",
+                        "Properties": {
+                          "Pattern": {"source": ["queued"]},
+                          "Target": {"Id": "given-target-id"},
+                          "DeadLetterConfig": {"Type": "SQS"}
+                        }
+                      },
+                      "LongRunningEventNameThatPushesTheRuleIdPastWhatEventBridgeTakes": {
+                        "Type": "EventBridgeRule",
+                        "Properties": {"Pattern": {"source": ["long"]}}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        JsonNode queued = resources.path("WorkerQueued").at("/Properties/Targets/0");
+        assertEquals("given-target-id", queued.path("Id").asString());
+        assertEquals("AWS::SQS::Queue", resources.path("WorkerQueuedQueue").path("Type").asString());
+        assertEquals("WorkerQueuedQueue", queued.at("/DeadLetterConfig/Arn/Fn::GetAtt/0").asString());
+
+        // A target id is 64 characters at most, and SAM trims the rule id rather than the suffix.
+        String longTargetId = resources.path("WorkerLongRunningEventNameThatPushesTheRuleIdPastWhatEventBridgeTakes")
+                .at("/Properties/Targets/0/Id").asString();
+        assertEquals(64, longTargetId.length());
+        assertTrue(longTargetId.endsWith("LambdaTarget"), longTargetId);
+    }
+
+    /** Without an {@code AutoPublishAlias} an event points at the function; with one, at the alias. */
+    @Test
+    void expandSamTemplate_snsAndEventBridgeEventsUseThePublishedAlias() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Topic": {"Type": "AWS::SNS::Topic"},
+                "Worker": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs20.x",
+                    "InlineCode": "code",
+                    "AutoPublishAlias": "live",
+                    "Events": {
+                      "FromSns": {"Type": "SNS", "Properties": {"Topic": {"Ref": "Topic"}}},
+                      "Nightly": {"Type": "CloudWatchEvent", "Properties": {"Pattern": {"source": ["nightly"]}}}
+                    }
+                  }
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals("AWS::Lambda::Alias", resources.path("WorkerAliasLive").path("Type").asString());
+
+        // SAM's alias has no name to reference, so every event node is its Ref, whose value is the alias ARN.
+        assertEquals("WorkerAliasLive", resources.at("/WorkerFromSns/Properties/Endpoint/Ref").asString());
+        assertEquals("WorkerAliasLive",
+                resources.at("/WorkerFromSnsPermission/Properties/FunctionName/Ref").asString());
+        assertEquals("WorkerAliasLive", resources.at("/WorkerNightly/Properties/Targets/0/Arn/Ref").asString());
+        assertEquals("WorkerAliasLive",
+                resources.at("/WorkerNightlyPermission/Properties/FunctionName/Ref").asString());
+    }
+
+    /** The rejections SAM's translator makes for these events, rather than picking a value or dropping one. */
+    @Test
+    void expandSamTemplate_snsAndEventBridgeEventsRejectInvalidProperties() throws Exception {
+        String template = """
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Worker": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs20.x",
+                    "InlineCode": "code",
+                    "Events": {"Nightly": {"Type": %s, "Properties": %s}}
+                  }
+                }
+              }
+            }
+            """;
+        // One property of the event, which each case below wraps into that event's Properties.
+        String pattern = "\"Pattern\": {\"source\": [\"x\"]}";
+
+        assertEquals("Resource with id [Worker] is invalid. Event with id [Nightly] is invalid. "
+                        + "State and Enabled Properties cannot both be specified.",
+                eventError(template.formatted("\"EventBridgeRule\"",
+                        "{" + pattern + ", \"State\": \"ENABLED\", \"Enabled\": true}")));
+        assertEquals("Resource with id [Worker] is invalid. Event with id [Nightly] is invalid. "
+                        + "You can either define 'Arn' or 'Type' property of DeadLetterConfig.",
+                eventError(template.formatted("\"EventBridgeRule\"",
+                        "{" + pattern + ", \"DeadLetterConfig\": {\"Arn\":"
+                                + " \"arn:aws:sqs:us-east-1:123456789012:q\", \"Type\": \"SQS\"}}")));
+        assertEquals("Resource with id [Worker] is invalid. Event with id [Nightly] is invalid. "
+                        + "The only valid value for 'Type' property of DeadLetterConfig is 'SQS'.",
+                eventError(template.formatted("\"EventBridgeRule\"",
+                        "{" + pattern + ", \"DeadLetterConfig\": {\"Type\": \"SNS\"}}")));
+        assertEquals("Resource with id [Worker] is invalid. Event with id [Nightly] is invalid. "
+                        + "No 'Arn' or 'Type' property provided for DeadLetterConfig.",
+                eventError(template.formatted("\"CloudWatchEvent\"",
+                        "{" + pattern + ", \"DeadLetterConfig\": {}}")));
+        assertEquals("Resource with id [Worker] is invalid. Event with id [Nightly] is invalid. "
+                        + "QueueLogicalId must be a string",
+                eventError(template.formatted("\"EventBridgeRule\"",
+                        "{" + pattern + ", \"DeadLetterConfig\": {\"Type\": \"SQS\","
+                                + " \"QueueLogicalId\": {\"Ref\": \"Q\"}}}")));
+        assertEquals("Resource with id [WorkerNightly] is invalid. Missing required property 'Topic'.",
+                eventError(template.formatted("\"SNS\"", "{\"FilterPolicy\": {\"x\": [\"y\"]}}")));
+    }
+
+    /** The message of the {@code ValidationError} expanding one bad event of {@code Worker} raises. */
+    private String eventError(String template) throws Exception {
+        AwsException error = assertThrows(AwsException.class,
+                () -> processor.expandSamTemplate(objectMapper.readTree(template)));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("ValidationError", error.getErrorCode());
+        return error.getMessage();
+    }
+
     @Test
     void expandSamTemplate_generatesImplicitApiFromApiEvents() throws Exception {
         // Functions with Api events and no explicit RestApiId must produce a full implicit REST API.
