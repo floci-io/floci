@@ -912,7 +912,7 @@ public class SesQueryHandler {
                .end("ReputationOptions");
         }
         if (attrs.contains("trackingOptions") && cs.getTrackingOptions() != null
-                && cs.getTrackingOptions().getCustomRedirectDomain() != null) {
+                && cs.getTrackingOptions().hasRedirectDomain()) {
             xml.start("TrackingOptions")
                 .elem("CustomRedirectDomain", cs.getTrackingOptions().getCustomRedirectDomain())
                .end("TrackingOptions");

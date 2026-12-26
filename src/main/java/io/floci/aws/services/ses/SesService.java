@@ -1295,9 +1295,11 @@ public class SesService {
     }
 
     public void updateConfigurationSet(String configSetName, MessageSecurityOptions messageSecurityOptions,
-                                       ContactListOptions contactListOptions, String region) {
+                                       ContactListOptions contactListOptions, TrackingOptions trackingOptions,
+                                       String region) {
         contactService.withContactListsLocked(() -> {
-            configSetService.update(configSetName, messageSecurityOptions, contactListOptions, region,
+            configSetService.update(configSetName, messageSecurityOptions, contactListOptions, trackingOptions, region,
+                    domain -> isVerifiedDomainIdentity(domain, region),
                     options -> contactService.requireUsableByConfigurationSet(options, region));
             return null;
         });
