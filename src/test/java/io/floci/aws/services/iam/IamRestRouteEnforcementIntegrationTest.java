@@ -42,6 +42,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -198,6 +199,17 @@ class IamRestRouteEnforcementIntegrationTest {
         String user = user("route-scheduler-scope");
         policy(user, allow("s3:*", "*"));
         refused(as(user, "s3").get("/schedules/route-schedule-" + suffix()).then(), "scheduler:GetSchedule");
+    }
+
+    @Test
+    void aRefusedScheduleRequestIsWrittenAsSchedulerWritesItsErrors() {
+        String user = user("route-scheduler-body");
+        policy(user, allow("s3:*", "*"));
+        as(user, "scheduler").get("/schedules/route-schedule-" + suffix()).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("$", hasKey("Context")).body("Context", nullValue())
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("scheduler:GetSchedule"));
     }
 
     @Test

@@ -34,6 +34,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class SchedulerEcsIntegrationTest {
@@ -147,8 +148,8 @@ class SchedulerEcsIntegrationTest {
         requestEcsSchedule(given(), uniqueName("ecs-bad-input"), fireAt, "arn:aws:ecs:us-east-1:000000000000:cluster/c",
                 "arn:aws:ecs:us-east-1:000000000000:task-definition/t", null, "{\"Cpu\":\"256\"}", ROLE_ARN)
                 .statusCode(400)
-                .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("Unable to convert target input to TaskOverride, JSON syntax error in input: "
+                .header("x-amzn-ErrorType", startsWith("ValidationException:"))
+                .body("Message", equalTo("Unable to convert target input to TaskOverride, JSON syntax error in input: "
                         + "[Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); "
                         + "line: 1, column: 9]"));
     }

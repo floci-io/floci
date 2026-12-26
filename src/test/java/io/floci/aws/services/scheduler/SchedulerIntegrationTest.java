@@ -33,7 +33,7 @@ class SchedulerIntegrationTest {
                 """.formatted(validTarget);
         given().contentType("application/json").body(invalidExpression)
                 .when().post("/schedules/invalid-expression")
-                .then().statusCode(400).body("__type", containsString("ValidationException"));
+                .then().statusCode(400).header("x-amzn-ErrorType", containsString("ValidationException"));
 
         String invalidRole = """
                 {"ScheduleExpression":"rate(1 hour)",
@@ -43,7 +43,7 @@ class SchedulerIntegrationTest {
                 """;
         given().contentType("application/json").body(invalidRole)
                 .when().post("/schedules/invalid-role")
-                .then().statusCode(400).body("__type", containsString("ValidationException"));
+                .then().statusCode(400).header("x-amzn-ErrorType", containsString("ValidationException"));
 
         String valid = """
                 {"ScheduleExpression":"rate(1 hour)",
@@ -54,7 +54,7 @@ class SchedulerIntegrationTest {
                 .then().statusCode(200);
         given().contentType("application/json").body(invalidExpression)
                 .when().put("/schedules/validation-update")
-                .then().statusCode(400).body("__type", containsString("ValidationException"));
+                .then().statusCode(400).header("x-amzn-ErrorType", containsString("ValidationException"));
         given().when().get("/schedules/validation-update")
                 .then().statusCode(200).body("ScheduleExpression", equalTo("rate(1 hour)"));
     }
@@ -72,8 +72,8 @@ class SchedulerIntegrationTest {
         given().contentType("application/json").body(otherRole)
                 .when().post("/schedules/cross-account-role")
                 .then().statusCode(403)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("Cross-account pass role is not allowed."));
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("Message", equalTo("Cross-account pass role is not allowed."));
         given().when().get("/schedules/cross-account-role").then().statusCode(404);
 
         given().contentType("application/json").body(ownRole)
@@ -83,14 +83,36 @@ class SchedulerIntegrationTest {
             given().contentType("application/json").body(otherRole)
                     .when().put("/schedules/cross-account-role")
                     .then().statusCode(403)
-                    .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", equalTo("Cross-account pass role is not allowed."));
+                    .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                    .body("Message", equalTo("Cross-account pass role is not allowed."));
             given().when().get("/schedules/cross-account-role")
                     .then().statusCode(200)
                     .body("Target.RoleArn", equalTo("arn:aws:iam::000000000000:role/scheduler-role"));
         } finally {
             given().when().delete("/schedules/cross-account-role");
         }
+    }
+
+    @Test
+    @Order(50)
+    void anErrorNamesItsTypeInAHeaderAndItsTextInMessage() {
+        given().when().get("/schedules/no-such-schedule")
+                .then().statusCode(404)
+                .header("x-amzn-ErrorType",
+                        equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
+                .body(equalTo("{\"Message\":\"Schedule not found: no-such-schedule\"}"));
+
+        given().contentType("application/json").body("""
+                        {"ScheduleExpression":"rate(1 hour)",
+                         "FlexibleTimeWindow":{"Mode":"OFF"},
+                         "Target":{"Arn":"arn:aws:sqs:us-east-1:000000000000:queue",
+                                   "RoleArn":"arn:aws:iam::111122223333:role/scheduler-role"}}
+                        """)
+                .when().post("/schedules/error-body")
+                .then().statusCode(403)
+                .header("x-amzn-ErrorType",
+                        equalTo("AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/"))
+                .body(equalTo("{\"Context\":null,\"Message\":\"Cross-account pass role is not allowed.\"}"));
     }
 
     @Test
@@ -686,7 +708,7 @@ class SchedulerIntegrationTest {
             .post("/schedules/lambda-text-input")
         .then()
             .statusCode(400)
-            .body("__type", containsString("ValidationException"));
+            .header("x-amzn-ErrorType", containsString("ValidationException"));
     }
 
     @Test
@@ -1231,7 +1253,7 @@ class SchedulerIntegrationTest {
                 .post("/schedules/ecs-scalar-subnet-" + element)
             .then()
                 .statusCode(400)
-                .body("__type", containsString("SerializationException"));
+                .header("x-amzn-ErrorType", containsString("SerializationException"));
         }
     }
 
@@ -1272,7 +1294,7 @@ class SchedulerIntegrationTest {
                 .post("/schedules/ecs-non-list-" + field.path())
             .then()
                 .statusCode(400)
-                .body("__type", containsString("SerializationException"));
+                .header("x-amzn-ErrorType", containsString("SerializationException"));
         }
     }
 
@@ -1338,13 +1360,13 @@ class SchedulerIntegrationTest {
                 given().queryParam("MaxResults", maxResults)
                         .when().get(path)
                         .then().statusCode(400)
-                        .body("__type", containsString("ValidationException"));
+                        .header("x-amzn-ErrorType", containsString("ValidationException"));
             }
             for (String nextToken : List.of("bogus-token", "")) {
                 given().queryParam("NextToken", nextToken)
                         .when().get(path)
                         .then().statusCode(400)
-                        .body("__type", containsString("ValidationException"));
+                        .header("x-amzn-ErrorType", containsString("ValidationException"));
             }
         }
     }
@@ -1363,8 +1385,8 @@ class SchedulerIntegrationTest {
             given().contentType("application/json").body(body.formatted("startSyncExecution"))
                     .when().post("/schedules/sync-execution")
                     .then().statusCode(400)
-                    .body("__type", equalTo("ValidationException"))
-                    .body("message", equalTo(
+                    .header("x-amzn-ErrorType", containsString("ValidationException"))
+                    .body("Message", equalTo(
                             "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
             given().when().get("/schedules/sync-execution").then().statusCode(404);
 
@@ -1374,7 +1396,7 @@ class SchedulerIntegrationTest {
             given().contentType("application/json").body(body.formatted("startSyncExecution"))
                     .when().put("/schedules/sync-execution")
                     .then().statusCode(400)
-                    .body("message", equalTo(
+                    .body("Message", equalTo(
                             "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
             given().when().get("/schedules/sync-execution")
                     .then().statusCode(200)
