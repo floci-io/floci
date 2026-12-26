@@ -5,10 +5,11 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.dynamodb.v1.DynamoDbMapItems;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
@@ -28,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What every implementation of {@link DynamoDbTableItems} promises, compared with a sorted list. */
+@ParameterizedClass
+@EnumSource(DynamoDbNativeEngine.class)
 class DynamoDbTableItemsTest {
 
     private static final String LOWEST = "0".repeat(DynamoDbKeyHash.HEX_LENGTH);
@@ -36,8 +39,12 @@ class DynamoDbTableItemsTest {
     private static final List<String> PARTITIONS = List.of("a", "ab", "#", "\\", "\uffff", "\ud83d\ude00", "0", "f");
 
     private final TableDefinition table = table();
-    private final DynamoDbTableItems items = new DynamoDbMapItems();
+    private final DynamoDbTableItems items;
     private final List<JsonNode> stored = new ArrayList<>();
+
+    DynamoDbTableItemsTest(DynamoDbNativeEngine engine) {
+        this.items = engine.newItems();
+    }
 
     @BeforeEach
     void setUp() {

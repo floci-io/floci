@@ -637,6 +637,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |
+| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT` | *(none)* | Base URL of DynamoDB Local, for example `http://dynamodb-local:8000`. Required when the backend is `local`. Must be `http` or `https` with a host. AWS endpoints (hosts under `amazonaws.com`, `amazonaws.com.cn` or `api.aws`) are rejected |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS` | `2` | Seconds to wait for a connection to DynamoDB Local |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS` | `10` | Seconds to wait for DynamoDB Local to answer a forwarded request |
@@ -649,9 +650,18 @@ For write-heavy workloads under persistent setups, configuring `FLOCI_STORAGE_SE
 - `wal`: Uses an append-only write-ahead log with background compaction.
 - `hybrid`: Keeps data in memory with periodic asynchronous disk flushes controlled by `FLOCI_STORAGE_SERVICES_DYNAMODB_FLUSH_INTERVAL_MS`.
 
+### Engines of the native backend
+
+The native backend can keep its items in memory in two ways. `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` selects one at startup:
+
+- `v1`, the default, keeps every item as a tree of objects in a sorted map, and every index in a map of its own.
+- `v2` is experimental. It keeps the bytes of the items in large blocks, and sorts the table and its indexes by their places in them, to save memory and time with large tables.
+
+Both answer the same, and each opens what the other saved, so the setting can be changed at any restart, in both directions.
+
 ### Item layout on disk
 
-In `memory` mode, item writes update the live concurrent table map without copying the table, with either layout.
+In `memory` mode, an item write changes only the table in memory, with either layout.
 
 With the default `single-file` layout and a durable storage mode, every table's items live in one `dynamodb-items.json`, and any item write saves all of them: `persistent` rewrites the file on the write, `hybrid` on the next flush, and `wal` appends the whole table to its log and rewrites the whole snapshot on compaction. A small table that changes often, such as a heartbeat table, then keeps rewriting every large table beside it.
 
@@ -740,8 +750,9 @@ aws dynamodb create-table \
 Deviations from AWS:
 
 - **An index holds no copy of the items.** A GSI or LSI keeps its keys in memory in read order, updated
-  with every write. After a restart it is built by the first read that needs it, or by the next change
-  of the indexes. The projection is applied on the way out.
+  with every write. After a restart the `v1` engine builds it by the first read that needs it, or by the
+  next change of the indexes, and `v2` builds it while it loads the table. The projection is applied on
+  the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which

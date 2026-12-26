@@ -9,6 +9,9 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -22,7 +25,12 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** A Query of a local secondary index answers what sorting the matching items of the partition would. */
+@ParameterizedClass
+@EnumSource(DynamoDbNativeEngine.class)
 class DynamoDbLocalIndexRowsTest {
+
+    @Parameter
+    private DynamoDbNativeEngine engine;
 
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Files";
@@ -34,8 +42,8 @@ class DynamoDbLocalIndexRowsTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), null, null);
+        service = new DynamoDbService(engine, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), null);
         table = service.createTable(TABLE,
                 List.of(new KeySchemaElement("pk", "HASH"), new KeySchemaElement("sk", "RANGE")),
                 List.of(new AttributeDefinition("pk", "S"), new AttributeDefinition("sk", "S"),

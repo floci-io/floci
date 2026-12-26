@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
@@ -97,8 +98,13 @@ class DynamoDbServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        service = newService();
         mapper = JacksonConfig.jsonMapper();
+    }
+
+    /** The service most tests call. {@link DynamoDbBlockEngineServiceTest} runs them again with the other engine. */
+    DynamoDbService newService() {
+        return new DynamoDbService(new InMemoryStorage<>());
     }
 
     private TableDefinition createUsersTable(String region) {
@@ -5440,6 +5446,39 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void aTransactionRecordsTheItemsItWritesAndNotThoseItChecks() throws Exception {
+        S3Service s3 = exportBucket();
+        DynamoDbService svc = incrementalExportService(s3);
+        Instant from = clock.instant();
+        svc.putItem("Users", item("userId", "written", "v", "same"), "us-east-1");
+        svc.putItem("Users", item("userId", "checked", "v", "same"), "us-east-1");
+        clock.advance(Duration.ofMinutes(1));
+        long transaction = ChronoUnit.MICROS.between(Instant.EPOCH, clock.instant());
+        svc.transactWriteItems(List.of(
+                mapper.readTree("""
+                        {"Put":{"TableName":"Users","Item":{"userId":{"S":"written"},"v":{"S":"same"}}},
+                         "ConditionCheck":null}"""),
+                mapper.readTree("""
+                        {"ConditionCheck":{"TableName":"Users","Key":{"userId":{"S":"checked"}},
+                         "ConditionExpression":"attribute_exists(userId)"}}""")), "us-east-1");
+        clock.advance(Duration.ofMinutes(15));
+
+        svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "ExportType", "INCREMENTAL_EXPORT"), null,
+                new DynamoDbService.IncrementalExportRequest(from, clock.instant(), null), "us-east-1",
+                UNCHECKED_CALLER);
+
+        byte[] dataFile = uploadedFiles(s3).entrySet().stream().filter(file -> file.getKey().endsWith(".json.gz"))
+                .findFirst().orElseThrow().getValue();
+        Map<String, Boolean> writtenByTheTransaction = new HashMap<>();
+        for (String line : gunzip(dataFile).split("\n")) {
+            JsonNode record = mapper.readTree(line);
+            writtenByTheTransaction.put(record.at("/Keys/userId/S").asString(),
+                    transaction <= record.at("/Metadata/WriteTimestampMicros/N").asLong());
+        }
+        assertEquals(Map.of("written", true, "checked", false), writtenByTheTransaction);
+    }
+
+    @Test
     void incrementalExportWritesARecordForEachChangedItem() throws Exception {
         S3Service s3 = exportBucket();
         DynamoDbService svc = incrementalExportService(s3);
@@ -6197,6 +6236,7 @@ class DynamoDbServiceTest {
     void constructor_readsTheTtlChangeIntervalFromConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().ttlChangeIntervalMs()).thenReturn(Duration.ofHours(1).toMillis());
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
                 invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));

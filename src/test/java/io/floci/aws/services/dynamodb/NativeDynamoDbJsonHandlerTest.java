@@ -50,9 +50,14 @@ class NativeDynamoDbJsonHandlerTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        service = newService();
         mapper = JacksonConfig.jsonMapper();
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+    }
+
+    /** The service most tests call. {@link DynamoDbBlockEngineServiceTest} runs them again with the other engine. */
+    DynamoDbService newService() {
+        return new DynamoDbService(new InMemoryStorage<>());
     }
 
     private TableDefinition createUsersTable(String region) {

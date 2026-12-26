@@ -21,9 +21,16 @@ public interface DynamoDbTableItems extends Map<String, JsonNode> {
     /** The items as they are now. Later writes do not change it. */
     Map<String, JsonNode> snapshot();
 
+    /** The same for a store that keeps every item until the next write of that item. */
+    default Map<String, JsonNode> snapshotToKeep() {
+        return snapshot();
+    }
+
     /**
      * Drops the indexes the table no longer has and prepares those it has now, so that each write from now on keeps
      * them up to date.
+     *
+     * @return whether the items were written anew, so that a store which holds them should get them again
      */
-    void updateIndexes(TableDefinition table);
+    boolean updateIndexes(TableDefinition table);
 }

@@ -203,6 +203,9 @@ public final class DynamoDbItemSize {
 
     public static int calculateItemSize(JsonNode item) {
         if (item == null || !item.isObject()) return 0;
+        if (item instanceof DynamoDbHeldItem held) {
+            return held.storedSize();
+        }
         int total = 0;
         Iterator<Map.Entry<String, JsonNode>> fields = item.properties().iterator();
         while (fields.hasNext()) {

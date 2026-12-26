@@ -151,7 +151,7 @@ public final class DynamoDbMapItems extends AbstractMap<String, JsonNode> implem
     }
 
     @Override
-    public void updateIndexes(TableDefinition table) {
+    public boolean updateIndexes(TableDefinition table) {
         Map<DynamoDbAccessPath.IndexKey, DynamoDbAccessPath> accessPaths = new HashMap<>();
         Stream.concat(table.getGlobalSecondaryIndexes().stream().map(GlobalSecondaryIndex::getKeySchema),
                 table.getLocalSecondaryIndexes().stream().map(LocalSecondaryIndex::getKeySchema)).forEach(keySchema -> {
@@ -165,6 +165,7 @@ public final class DynamoDbMapItems extends AbstractMap<String, JsonNode> implem
         } finally {
             lock.writeLock().unlock();
         }
+        return false;
     }
 
     private DynamoDbIndexRows index(DynamoDbAccessPath.IndexKey key, Supplier<DynamoDbIndexRows> newIndex) {

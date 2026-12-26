@@ -12,6 +12,9 @@ import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -37,7 +40,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Index reads answer what sorting the matching items of the whole table would. */
+@ParameterizedClass
+@EnumSource(DynamoDbNativeEngine.class)
 class DynamoDbGsiRowsTest {
+
+    @Parameter
+    private DynamoDbNativeEngine engine;
 
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Orders";
@@ -48,8 +56,8 @@ class DynamoDbGsiRowsTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), null, null);
+        service = new DynamoDbService(engine, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), null);
         createTable();
     }
 
@@ -273,7 +281,7 @@ class DynamoDbGsiRowsTest {
         stored.put("none", withoutTableKey);
         InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         items.put(REGION + "::Blobs", stored);
-        DynamoDbService loaded = new DynamoDbService(tables, items, resolver, null, null);
+        DynamoDbService loaded = new DynamoDbService(engine, tables, items, resolver, null);
         JsonNode group = mapper.readTree("{\":g\": {\"S\": \"g0\"}}");
 
         assertEquals(4, loaded.query("Blobs", null, group, "g = :g", null, null, null, INDEX, null, null, REGION)
@@ -312,7 +320,7 @@ class DynamoDbGsiRowsTest {
         }
         InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         items.put(REGION + "::Blobs", stored);
-        DynamoDbService loaded = new DynamoDbService(tables, items, resolver, null, null);
+        DynamoDbService loaded = new DynamoDbService(engine, tables, items, resolver, null);
         JsonNode values = mapper.readTree("{\":g\": {\"B\": \"ISEh\"}, \":b\": {\"B\": \"ISEh\"}}");
 
         for (boolean forward : List.of(true, false)) {
@@ -362,7 +370,7 @@ class DynamoDbGsiRowsTest {
                 directory.resolve("items.json"), new TypeReference<Map<String, Map<String, JsonNode>>>() { });
         tables.load();
         items.load();
-        return new DynamoDbService(tables, items, new RegionResolver(REGION, "000000000000"), null, null);
+        return new DynamoDbService(engine, tables, items, new RegionResolver(REGION, "000000000000"), null);
     }
 
     private void randomWrite(Random random) {

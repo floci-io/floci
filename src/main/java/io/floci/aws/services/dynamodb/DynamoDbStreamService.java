@@ -419,9 +419,9 @@ public class DynamoDbStreamService {
         }
         return switch (viewType) {
             case "KEYS_ONLY" -> null;
-            case "NEW_IMAGE" -> isNewImage ? item : null;
-            case "OLD_IMAGE" -> !isNewImage ? item : null;
-            case "NEW_AND_OLD_IMAGES" -> item;
+            case "NEW_IMAGE" -> isNewImage ? DynamoDbHeldItem.toKeep(item) : null;
+            case "OLD_IMAGE" -> !isNewImage ? DynamoDbHeldItem.toKeep(item) : null;
+            case "NEW_AND_OLD_IMAGES" -> DynamoDbHeldItem.toKeep(item);
             default -> null;
         };
     }

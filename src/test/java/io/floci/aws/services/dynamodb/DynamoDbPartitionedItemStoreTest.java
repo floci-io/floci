@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.dynamodb.v2.DynamoDbStoredItem;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -89,6 +90,21 @@ class DynamoDbPartitionedItemStoreTest {
         assertEquals("beat-2", value(restarted.getItem("Nodes", key("node-1"), REGION)));
         assertNull(restarted.getItem("Nodes", key("node-2"), REGION));
         assertEquals("payload", value(restarted.getItem("Logs", key("entry-49"), REGION)));
+    }
+
+    @Test
+    void theStoreDoesNotKeepTheBlocksOfTheTable() {
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Nodes", Map.of("an-older-key", item("loaded", "old")));
+        DynamoDbService writing = new DynamoDbService(DynamoDbNativeEngine.V2, tableStore, itemStore, resolver, null);
+        writing.putItem("Nodes", item("written", "new"), REGION);
+
+        Map<String, JsonNode> kept = itemStore.get(REGION + "::Nodes").orElseThrow();
+
+        assertEquals(2, kept.size());
+        for (JsonNode item : kept.values()) {
+            assertTrue(!(item instanceof DynamoDbStoredItem stored) || stored.heldBytes() < 1_000);
+        }
     }
 
     @Test
