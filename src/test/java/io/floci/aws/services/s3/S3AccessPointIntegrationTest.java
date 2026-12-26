@@ -854,8 +854,9 @@ class S3AccessPointIntegrationTest {
     }
 
     /**
-     * PutAccessPointPolicy refuses, through S3 Control's API with MalformedPolicy and S3's message, a policy naming an
-     * action S3 does not list, another access point's objects or a role IAM does not hold, and stores none of them.
+     * PutAccessPointPolicy refuses, through S3 Control's API with MalformedPolicy, S3's message and the detail locating
+     * the value refused, a policy naming an action S3 does not list, another access point's objects or a role IAM does
+     * not hold, and stores none of them.
      */
     @Test
     void anAccessPointPolicyNamingAnUnlistedActionAnotherAccessPointOrAMissingRoleIsRefused() {
@@ -874,15 +875,19 @@ class S3AccessPointIntegrationTest {
             putAccessPointPolicy(apName, root, "s3:GetObjects", objects)
                     .statusCode(400)
                     .body(containsString("<Code>MalformedPolicy</Code>"))
-                    .body(containsString("<Message>Policy has invalid action</Message>"));
+                    .body(containsString("<Message>Policy has invalid action</Message>"))
+                    .body("ErrorResponse.Error.Detail", equalTo("s3:GetObjects"));
             putAccessPointPolicy(apName, root, "s3:GetObject", objects.replace(apName, apName + "-other"))
                     .statusCode(400)
                     .body(containsString("<Code>MalformedPolicy</Code>"))
-                    .body(containsString("<Message>Policy has invalid resource</Message>"));
+                    .body(containsString("<Message>Policy has invalid resource</Message>"))
+                    .body("ErrorResponse.Error.Detail", equalTo(objects.replace(apName, apName + "-other")));
             putAccessPointPolicy(apName, missingRole, "s3:GetObject", objects)
                     .statusCode(400)
                     .body(containsString("<Code>MalformedPolicy</Code>"))
-                    .body(containsString("<Message>Invalid principal in policy</Message>"));
+                    .body(containsString("<Message>Invalid principal in policy</Message>"))
+                    .body("ErrorResponse.Error.Detail",
+                            equalTo("\"AWS\" : \"arn:aws:iam::" + ACCOUNT + ":role/missing-" + suffix + "\""));
             given().header("x-amz-account-id", ACCOUNT)
                     .when().get("/v20180820/accesspoint/" + apName + "/policy")
                     .then().statusCode(404).body(containsString("<Code>NoSuchAccessPointPolicy</Code>"));
