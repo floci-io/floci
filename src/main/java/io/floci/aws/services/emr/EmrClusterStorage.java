@@ -2324,10 +2324,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Hue beside cluster clusterId's primary node, the container primary, named host, in a container of its own that
     // shares that node's network, as a daemon of the node does, from imageId, with the Hue of yarn: one there is kept
     // when this process started it on this primary node and it runs, reaching Floci at endpoint, or when Docker cannot
-    // tell, as its users and documents are in it; else another starts, with a session signing key of its own, and a
-    // session of the cluster's instance profile's role for its S3 browser, as the metastore service has, else its
-    // account's credentials, held until it goes. Nothing waits for it, as no step uses it: its host reaches it once it
-    // runs (hueInterface).
+    // tell; else another starts, on the cluster's volume for Hue, which keeps its database and session signing key
+    // while the cluster lasts, with a session of the cluster's instance profile's role for its S3 browser, as the
+    // metastore service has, else its account's credentials, held until it goes. Nothing waits for it, as no step uses
+    // it: its host reaches it once it runs (hueInterface).
     private void startHue(String clusterId, String accountId, String region, String primary, String host,
                           String imageId, Yarn yarn, String endpoint, long teardown, BooleanSupplier stopped) {
         String name = hueName(clusterId);
@@ -2341,6 +2341,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         removeHue(name);
         Hue hue = yarn.hue();
+        String data = hueDataName(clusterId);
+        lifecycleManager.ensureVolume(data, labels(clusterId, accountId, region, COMPONENT));
         // Known before it starts, so a teardown while it starts removes it.
         runningHues.add(name);
         SessionCreds credentials = newSession(name, hue.role(), accountId, endpoint)
@@ -2350,10 +2352,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .withName(name)
                     .withNetworkMode(network)
                     .withMemoryMb(hue.memoryMb())
+                    // Root, to give the volume to Hue's user, which runs Hue (EmrHue.ENTRYPOINT).
+                    .withUser("root")
+                    .withNamedVolume(data, EmrHue.DATA)
                     .withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT))
-                    .withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(host, newSecret(), yarn.sparkHistory(),
-                            hue.livyPort(), hue.ooziePort(), hue.hiveServerPort(),
-                            new EmrHue.S3(region, endpoint, credentials)))
+                    .withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(host, yarn.sparkHistory(), hue.livyPort(),
+                            hue.ooziePort(), hue.hiveServerPort(), new EmrHue.S3(region, endpoint, credentials)))
                     .withEnv(EmrHue.CLUSTER_INI_VARIABLE, hue.clusterIni())
                     .withLogRotation()
                     .withLabels(labels(clusterId, accountId, region, EmrHue.COMPONENT))
@@ -2399,6 +2403,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The container of cluster clusterId's Hue.
     private String hueName(String clusterId) {
         return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-hue");
+    }
+
+    // The volume of cluster clusterId's Hue, its database and session signing key, which goes with the cluster.
+    private String hueDataName(String clusterId) {
+        return ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-hue-data");
     }
 
     // Removes the query engine's container named so, a removal Docker refuses logged and the container kept known, so
@@ -3340,8 +3349,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         boolean homeGone = lifecycleManager.removeVolume(storage.home());
         boolean mntGone = lifecycleManager.removeVolume(storage.mnt());
         boolean metricsGone = lifecycleManager.removeVolume(storage.metricsCollector());
+        boolean hueDataGone = lifecycleManager.removeVolume(hueDataName(clusterId));
         return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
-                && containerGone && engineGone && hueGone && nodesGone && relayGone;
+                && containerGone && engineGone && hueGone && hueDataGone && nodesGone && relayGone;
     }
 
     /**

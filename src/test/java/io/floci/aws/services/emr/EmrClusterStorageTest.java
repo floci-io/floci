@@ -3446,11 +3446,13 @@ class EmrClusterStorageTest {
     @Test
     void aClusterWithFlocisHueRunsItBesideItsPrimaryNodeOnItsNetworkAndRemovesItBeforeTheNode() {
         String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
+        String hueData = ContainerStorageHelper.dockerName(config, "emr-j-1-hue-data");
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()));
         ContainerBuilder.Builder hueSpec = hueBesidePrimary();
         List<String> removed = new ArrayList<>();
         doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeIfExistsStrict(anyString());
+        doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeVolume(anyString());
 
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withSparkHistory(true).withHue(HUE), NOT_STOPPED);
@@ -3460,21 +3462,27 @@ class EmrClusterStorageTest {
         verify(hueSpec).withNetworkMode("container:c6c6c6");
         verify(hueSpec).withMemoryMb(1024);
         verify(hueSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT));
-        // Floci's settings, the cluster's HDFS, YARN, Livy, Oozie and HiveServer2 on the primary node, a signing key of
-        // its own and S3 through Floci at the address the node reaches it at, with the account's credentials where IAM
-        // holds no such role, then the cluster's.
-        verify(hueSpec).withEnv(eq(EmrHue.FLOCI_INI_VARIABLE), argThat(ini -> withSecret(EmrHue.flociIni(HOST,
-                "SECRET", true, 8998, 11000, 10000, new EmrHue.S3("us-east-1", "http://floci:4566",
-                        ACCOUNT_CREDENTIALS)), ini)));
+        // Its database and signing key on a volume of the cluster's, which its start, as root, gives Hue's user.
+        verify(lifecycle).ensureVolume(eq(hueData), argThat(labels ->
+                "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+                        && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
+        verify(hueSpec).withNamedVolume(hueData, EmrHue.DATA);
+        verify(hueSpec).withUser("root");
+        // Floci's settings, the cluster's HDFS, YARN, Livy, Oozie and HiveServer2 on the primary node, the key and the
+        // database on the volume, and S3 through Floci at the address the node reaches it at, with the account's
+        // credentials where IAM holds no such role, then the cluster's.
+        verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, true, 8998, 11000, 10000,
+                new EmrHue.S3("us-east-1", "http://floci:4566", ACCOUNT_CREDENTIALS)));
         verify(hueSpec).withEnv(EmrHue.CLUSTER_INI_VARIABLE, HUE.clusterIni());
         verify(hueSpec).withLabels(argThat(labels ->
                 EmrHue.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
 
         storage.remove("j-1");
 
-        // It goes before the primary node, whose network it shares.
+        // It goes before the primary node, whose network it shares, and its volume goes with the cluster, after it.
         int hueGone = removed.lastIndexOf(hueName);
         assertTrue(hueGone >= 0 && hueGone < removed.lastIndexOf(hdfsName), removed::toString);
+        assertTrue(removed.lastIndexOf(hueData) > hueGone, removed::toString);
     }
 
     @Test
@@ -3566,8 +3574,8 @@ class EmrClusterStorageTest {
 
         storage.hdfs("j-1", "123456789012", "eu-west-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
 
-        verify(hueSpec).withEnv(eq(EmrHue.FLOCI_INI_VARIABLE), argThat(ini -> withSecret(EmrHue.flociIni(HOST,
-                "SECRET", false, 8998, 11000, 10000, new EmrHue.S3("eu-west-1", "http://floci:4566", session)), ini)));
+        verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, false, 8998, 11000, 10000,
+                new EmrHue.S3("eu-west-1", "http://floci:4566", session)));
         verify(roleCredentials, never()).unregister(anyString(), anyString());
 
         storage.remove("j-1");

@@ -81,7 +81,7 @@ jobs:
     # eighteen-minute methods and 21-minute image pull, and EmrTrinoNightlyIntegrationTest's six seven-minute methods
     # and ten-minute image pull, 222 minutes. emr-apps holds the checks of the servers a cluster runs for its
     # applications, EmrZeppelinNightlyIntegrationTest's thirty-minute method, EmrOozieNightlyIntegrationTest's
-    # 66-minute method and EmrHueNightlyIntegrationTest's 50-minute method, 146 minutes. docker-e2e
+    # 66-minute method and EmrHueNightlyIntegrationTest's 55-minute method, 151 minutes. docker-e2e
     # holds the *DockerNightlyIntegrationTest classes, about 62 minutes for all 142 of them (730 tests) on 2026-12-22.
     # The timeouts are set by hand in select-nightly-checks.sh: a change that adds a check, or raises a bound, raises
     # its group's timeout there too, so a slow check fails with its own message.

@@ -20,9 +20,10 @@ import java.util.Map;
  * image's, then Floci's, which points it at the cluster's HDFS and YARN ({@link #flociIni}), then the cluster's
  * {@code hue-ini}, which "Change values in Hue's ini file" ({@link #clusterIni}): Hue reads every {@code .ini} file of
  * its configuration folder in the order of their names, a later one's settings winning. It keeps its users and
- * queries in the database its image sets, SQLite in the container, which goes with it. It starts as the cluster
- * becomes ready, with the primary node, and clients outside the cluster reach it through Floci on a host of the
- * cluster's own ({@link EmrHueRoutes}).
+ * queries in its image's database, SQLite, in a volume of the cluster's ({@link #DATA}), as on EMR "Hue user
+ * information and query histories are stored in a local MySQL database on the master node", so they stay while the
+ * cluster does, through a new container of Hue's. It starts as the cluster becomes ready, with the primary node, and
+ * clients outside the cluster reach it through Floci on a host of the cluster's own ({@link EmrHueRoutes}).
  */
 final class EmrHue {
 
@@ -66,14 +67,28 @@ final class EmrHue {
     static final String FLOCI_INI = "zy-floci.ini";
     static final String CLUSTER_INI = "zz-cluster.ini";
     /**
-     * What the container runs, as the image's user, in the image's folder: the two files written, then the image's own
-     * start, which migrates Hue's database and runs its server.
+     * Where the container keeps Hue's database and its session signing key, the cluster's volume for Hue: a folder
+     * the image does not have, which its user gets as the container starts.
+     */
+    static final String DATA = "/var/lib/hue";
+    /** Hue's database, SQLite, its image's engine, in {@link #DATA}. */
+    static final String DATABASE = DATA + "/desktop.db";
+    /** Hue's session signing key, made at the first start on the cluster's volume, in {@link #DATA}. */
+    static final String SECRET_KEY = DATA + "/secret_key";
+    /**
+     * What the container runs, as root, in the image's folder: the session signing key made where the volume has none,
+     * readable by the image's user alone, everything on the volume given to that user, whatever user an earlier image
+     * wrote it as, the two files written, then the image's own start, as that user, which migrates Hue's database and
+     * runs its server. {@code runuser}, of util-linux, is in the images of Hue 4.10.0 and 4.11.0, where {@code setpriv}
+     * is only in the later.
      */
     static final String ENTRYPOINT = String.format("""
+            [ -s %8$s ] || (umask 077 && head -c 48 /dev/urandom | base64 -w 0 > %8$s.new && mv %8$s.new %8$s) || exit
+            chown -R %6$s:%6$s %7$s || exit
             printf '%%s\\n' "$%1$s" > %3$s/%4$s || exit
             printf '%%s\\n' "$%2$s" > %3$s/%5$s || exit
-            exec ./startup.sh
-            """, FLOCI_INI_VARIABLE, CLUSTER_INI_VARIABLE, CONF, FLOCI_INI, CLUSTER_INI);
+            exec runuser -u %6$s -- ./startup.sh
+            """, FLOCI_INI_VARIABLE, CLUSTER_INI_VARIABLE, CONF, FLOCI_INI, CLUSTER_INI, USER, DATA, SECRET_KEY);
     /**
      * Why the host of a cluster's Hue refuses with IAM enforcement on: the cluster's id. Floci's: no AWS API serves
      * Hue.
@@ -93,24 +108,28 @@ final class EmrHue {
     }
 
     /**
-     * Floci's settings of a cluster's Hue, as an {@code .ini} file: its session signing key, {@code secret}, of the
-     * cluster's own, in place of the one every container of Hue's image shares; its server on every address of the
-     * primary node at {@link #DEFAULT_PORT}; and the cluster's HDFS, its NameNode and WebHDFS, and YARN, its
-     * ResourceManager and JobHistory server, on the primary node, {@code host}, and its Spark History Server where
-     * {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server, for Hue's Spark notebook, its
-     * Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor, on that node at {@code
-     * livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To use the Hue Notebook for
-     * Spark, you must install Hue with Livy and Spark"; and its S3 browser on Floci's S3 where {@code s3} is not null
-     * ({@link S3}).
+     * Floci's settings of a cluster's Hue, as an {@code .ini} file: its session signing key, the cluster's own, read
+     * from {@link #SECRET_KEY} in place of the one every container of Hue's image shares; its server on every address
+     * of the primary node at {@link #DEFAULT_PORT}; its database at {@link #DATABASE}; and the cluster's HDFS, its
+     * NameNode and WebHDFS, and YARN, its ResourceManager and JobHistory server, on the primary node, {@code host}, and
+     * its Spark History Server where {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server,
+     * for Hue's Spark notebook, its Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor,
+     * on that node at {@code livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To
+     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark"; and its S3 browser on Floci's S3 where
+     * {@code s3} is not null ({@link S3}).
      */
-    static String flociIni(String host, String secret, boolean sparkHistory, int livyPort, int ooziePort,
-                           int hiveServerPort, S3 s3) {
+    static String flociIni(String host, boolean sparkHistory, int livyPort, int ooziePort, int hiveServerPort,
+                           S3 s3) {
         String yarn = "http://" + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
+        // The image's key emptied, as Hue reads the script's only where no key is set.
         StringBuilder ini = new StringBuilder()
                 .append("[").append(DESKTOP).append("]\n")
-                .append("secret_key=").append(secret).append('\n')
+                .append("secret_key=\n")
+                .append("secret_key_script=cat ").append(SECRET_KEY).append('\n')
                 .append("http_host=0.0.0.0\n")
                 .append(HTTP_PORT).append('=').append(DEFAULT_PORT).append('\n')
+                .append("[[database]]\n")
+                .append("name=").append(DATABASE).append('\n')
                 .append("[hadoop]\n")
                 .append("[[hdfs_clusters]]\n")
                 .append("[[[default]]]\n")

@@ -18,12 +18,15 @@ class EmrHueTest {
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @Test
-    void flocisIniPointsHueAtTheClustersHdfsAndYarnOnThePrimaryNodeWithASigningKeyOfItsOwn() {
+    void flocisIniPointsHueAtTheClustersHdfsAndYarnOnThePrimaryNodeWithItsKeyAndDatabaseOnTheClustersVolume() {
         assertEquals("""
                 [desktop]
-                secret_key=k3y
+                secret_key=
+                secret_key_script=cat /var/lib/hue/secret_key
                 http_host=0.0.0.0
                 http_port=8888
+                [[database]]
+                name=/var/lib/hue/desktop.db
                 [hadoop]
                 [[hdfs_clusters]]
                 [[[default]]]
@@ -36,15 +39,15 @@ class EmrHueTest {
                 proxy_api_url=http://ip-10-0-0-1.ec2.internal:8088
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
                 spark_history_server_url=http://ip-10-0-0-1.ec2.internal:18080
-                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", true, 0, 0, 0, null));
+                """, EmrHue.flociIni("ip-10-0-0-1.ec2.internal", true, 0, 0, 0, null));
         // No Spark History Server where the cluster runs none.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0, null)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 0, 0, 0, null)
                 .endsWith("history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888\n"));
     }
 
     @Test
     void flocisIniPointsHuesNotebookAndOozieAndHiveEditorsAtTheClustersServersOnThePrimaryNode() {
-        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 11001, 10010, null);
+        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 8999, 11001, 10010, null);
         assertTrue(ini.endsWith("""
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
                 [spark]
@@ -56,11 +59,11 @@ class EmrHueTest {
                 hive_server_port=10010
                 """), ini);
         // Each only where the cluster runs its server.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 11001, 0, null)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 0, 11001, 0, null)
                 .endsWith("19888\n[liboozie]\noozie_url=http://ip-10-0-0-1.ec2.internal:11001/oozie\n"));
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 8999, 0, 0, null)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 8999, 0, 0, null)
                 .endsWith("19888\n[spark]\nlivy_server_url=http://ip-10-0-0-1.ec2.internal:8999\n"));
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 10000, null)
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 0, 0, 10000, null)
                 .endsWith("19888\n[beeswax]\nhive_server_host=ip-10-0-0-1.ec2.internal\nhive_server_port=10000\n"));
     }
 
@@ -68,7 +71,7 @@ class EmrHueTest {
     void flocisIniPointsHuesS3BrowserAtTheRegionsS3HostThroughFlociWithTheSessionItGets() {
         SessionCreds session = new SessionCreds("ASIAFLOCIHUE", "s3cr3t/key+", "t0ken==");
         // A Region Hue's own list of locations lacks: its client still signs for the Region its host names.
-        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0,
+        String ini = EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 0, 0, 0,
                 new EmrHue.S3("eu-south-2", "http://floci:4566", session));
         assertTrue(ini.endsWith("""
                 history_server_api_url=http://ip-10-0-0-1.ec2.internal:19888
@@ -84,11 +87,11 @@ class EmrHueTest {
                 security_token=t0ken==
                 """), ini);
         // The Region's partition names its S3 host, as its client signs for the Region the host names.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0,
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 0, 0, 0,
                 new EmrHue.S3("cn-north-1", "http://172.17.0.1:4566", session))
                 .contains("host=s3.cn-north-1.amazonaws.com.cn\nproxy_address=172.17.0.1\nproxy_port=4566\n"));
         // A value of Floci's own credentials that Hue would read as a list or a comment reaches it as given.
-        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", "k3y", false, 0, 0, 0,
+        assertTrue(EmrHue.flociIni("ip-10-0-0-1.ec2.internal", false, 0, 0, 0,
                 new EmrHue.S3("us-east-1", "http://floci:4566", new SessionCreds("AKIAHOST", "a,b#c", "t0ken")))
                 .contains("secret_access_key=\"a,b#c\"\n"));
     }
@@ -212,10 +215,15 @@ class EmrHueTest {
                 "z-hue-overrides.ini"));
         files.sort(null);
         assertEquals(List.of("hue.ini", "z-hue-overrides.ini", EmrHue.FLOCI_INI, EmrHue.CLUSTER_INI), files);
+        // As root: the key, readable by Hue's user alone, and all the volume holds given to that user, whatever user
+        // an earlier image wrote it as, then Hue's own start as that user.
         assertEquals("""
+                [ -s /var/lib/hue/secret_key ] || (umask 077 && head -c 48 /dev/urandom | base64 -w 0 \
+                > /var/lib/hue/secret_key.new && mv /var/lib/hue/secret_key.new /var/lib/hue/secret_key) || exit
+                chown -R hue:hue /var/lib/hue || exit
                 printf '%s\\n' "$FLOCI_HUE_INI" > /usr/share/hue/desktop/conf/zy-floci.ini || exit
                 printf '%s\\n' "$FLOCI_HUE_CLUSTER_INI" > /usr/share/hue/desktop/conf/zz-cluster.ini || exit
-                exec ./startup.sh
+                exec runuser -u hue -- ./startup.sh
                 """, EmrHue.ENTRYPOINT);
     }
 
