@@ -331,6 +331,40 @@ class DynamoDbCfnProvisionerTest {
         verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("us-west-2", "eu-west-1"), "us-east-1");
     }
 
+    /**
+     * The same conversion, dropping the stream with the consistency. The table is still the strong one it was
+     * created as, and the reference lets it change its stream at any time. CDK's {@code TableV2} emits exactly
+     * this, since it renders its default stream only while replicas are left to need one.
+     */
+    @Test
+    void globalTableUpdateBackToOneRegionThatDropsItsStreamIsAllowed() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\"," + STREAM
+                        + ",\"Replicas\":[" + replica("us-east-1") + "," + replica("us-west-2") + ","
+                        + replica("eu-west-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("us-west-2", "eu-west-1"), "us-east-1");
+        verify(dynamoDb, never()).enableStream(anyString(), anyString(), anyString());
+    }
+
+    /** The other stream rule weighs the same mode, so a strong table that needs no stream is not asked for one. */
+    @Test
+    void globalTableUpdateToSeveralReplicasWithoutAStreamWeighsThePriorConsistency() throws Exception {
+        stubGlobalTable();
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + ","
+                        + replica("us-west-2") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2"), List.of(), "us-east-1");
+        verify(dynamoDb, never()).enableStream(anyString(), anyString(), anyString());
+    }
+
     /** The exemption is that conversion, not the mode, so a strong table of several replicas moves one. */
     @Test
     void globalTableStrongUpdateOfTwoReplicasAtOnceIsRefused() throws Exception {

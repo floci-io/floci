@@ -1127,11 +1127,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * deploys to, a table of more than one replica declares {@code StreamSpecification}, the streams
      * settings change only while the table the update starts from has one replica, and one update moves a
      * single replica. Both stream rules are dropped for a {@code STRONG} table, which needs no stream and
-     * may change one at any time. The two update rules weigh the table the update keeps: an update under
-     * another {@code TableName} creates a new table and moves nothing of the old one, and a strong table
-     * lifts the replica limit for either direction of the conversion between one Region and a global table,
-     * which the reference allows in a single update and lets carry three replicas, weighed against the
-     * consistency either template names. The limit is lifted as well for the update that sets
+     * may change one at any time, and {@code STRONG} is the mode either template names, since a template can
+     * stop declaring the consistency the table was created with. The two update rules weigh the table the
+     * update keeps: an update under another {@code TableName} creates a new table and moves nothing of the
+     * old one, and a strong table lifts the replica limit for either direction of the conversion between one
+     * Region and a global table, which the reference allows in a single update and lets carry three
+     * replicas. The limit is lifted as well for the update that sets
      * {@code TableType} to {@code Regional}, which drops every other replica on purpose, and for no other
      * {@code Regional} template: naming a second Region there describes a global table, which the reference
      * rejects. Floci checks {@code MultiRegionConsistency} and {@code TableType} and applies neither, so a
@@ -1144,8 +1145,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " Replicas must include the stack Region "
                     + region, 400);
         }
-        // The stream rules are the ones the reference lifts outright for a strong table.
-        boolean strong = isMultiRegionStrong(props, ctx.engine());
+        // The stream rules are the ones the reference lifts outright for a strong table, which is the table
+        // either template names strong: the physical table keeps the mode it was created with, so one that
+        // stops declaring it is still the strong table whose streams AWS may change at any time.
+        boolean strong = isMultiRegionStrong(props, ctx.engine())
+                || isMultiRegionStrong(ctx.priorProperties(), ctx.priorEngine());
         JsonNode stream = props != null ? ctx.engine().resolveNode(props.get("StreamSpecification")) : null;
         if (!strong && declared.size() > 1 && (stream == null || stream.isNull())) {
             throw new AwsException("ValidationError", GLOBAL_TABLE + " requires StreamSpecification for a table"
@@ -1163,10 +1167,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean disassociates = "Regional".equals(ctx.resolveOptional(props, "TableType")) && declared.size() == 1;
         // The reference lets a strong table convert between one Region and a global table in a single
         // update, in either direction, so only a strong table that stays multi-Region moves one replica.
-        // A table strong under either template is one here, since the update that ends at a single Region
-        // can stop naming the consistency it was created with.
-        boolean converts = (strong || isMultiRegionStrong(ctx.priorProperties(), ctx.priorEngine()))
-                && (prior.size() <= 1 || declared.size() == 1);
+        boolean converts = strong && (prior.size() <= 1 || declared.size() == 1);
         // A previous template that declared no replicas leaves nothing this update moved, so the
         // limit is weighed only against a list it did declare.
         if (!disassociates && !converts && ctx.previouslyDeclared("Replicas")
