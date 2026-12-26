@@ -8,6 +8,8 @@ import software.amazon.awssdk.services.dynamodb.model.BulkOperationInputFormat;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 
 import java.net.URI;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -21,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public final class DynamoDbEnforcementFixtures {
 
     public static final String ACCOUNT_ID = "000000000000";
+
+    /** DynamoDB's endpoint in {@code us-east-1}, which {@code kms:ViaService} names in a request DynamoDB makes. */
+    public static final String THROUGH_DYNAMODB = "dynamodb.us-east-1.amazonaws.com";
 
     /** A user, and a DynamoDB client signing as it. */
     public record User(String name, DynamoDbClient client) {
@@ -53,6 +58,20 @@ public final class DynamoDbEnforcementFixtures {
     /** The ARN of {@code table} in {@code us-east-1}. */
     public static String tableArn(String table) {
         return tableArn("us-east-1", table);
+    }
+
+    /** A customer managed KMS key of the account, by its ARN, named by a new alias. */
+    public static String customerManagedKey(URI baseUri) {
+        return EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ACCOUNT_ID, "kms"),
+                "alias/" + EnforcementFixtures.uniqueName("table-key"));
+    }
+
+    /** A statement allowing {@code actions} on {@code key} asked through DynamoDB's endpoint. */
+    public static String throughDynamoDb(String key, String... actions) {
+        return "{\"Effect\":\"Allow\",\"Action\":["
+                + Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(","))
+                + "],\"Resource\":\"" + key + "\",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\""
+                + THROUGH_DYNAMODB + "\"}}}";
     }
 
     /** A StartBulkPutItems into {@code table}, reading and reporting under buckets named from {@code buckets}. */

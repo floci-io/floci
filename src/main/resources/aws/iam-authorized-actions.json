@@ -5087,6 +5087,193 @@
           }
         }
       ]
+    },
+    "dynamodb": {
+      "CreateTable": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "named": "SSESpecification.KMSMasterKeyId",
+          "of": "table"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Constraints": {
+              "EncryptionContextSubset": {
+                "aws:dynamodb:tableName": "${TableName}",
+                "aws:dynamodb:subscriberId": "${Account}"
+              }
+            },
+            "GranteePrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          },
+          "named": "SSESpecification.KMSMasterKeyId",
+          "of": "table"
+        }
+      ],
+      "ImportTable": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "named": "TableCreationParameters.SSESpecification.KMSMasterKeyId",
+          "of": "table"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Constraints": {
+              "EncryptionContextSubset": {
+                "aws:dynamodb:tableName": "${TableName}",
+                "aws:dynamodb:subscriberId": "${Account}"
+              }
+            },
+            "GranteePrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          },
+          "named": "TableCreationParameters.SSESpecification.KMSMasterKeyId",
+          "of": "table"
+        }
+      ],
+      "RestoreTableFromBackup": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "named": "SSESpecificationOverride.KMSMasterKeyId",
+          "of": "table"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Constraints": {
+              "EncryptionContextSubset": {
+                "aws:dynamodb:tableName": "${TableName}",
+                "aws:dynamodb:subscriberId": "${Account}"
+              }
+            },
+            "GranteePrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          },
+          "named": "SSESpecificationOverride.KMSMasterKeyId",
+          "of": "table"
+        }
+      ],
+      "RestoreTableToPointInTime": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "named": "SSESpecificationOverride.KMSMasterKeyId",
+          "of": "table"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Constraints": {
+              "EncryptionContextSubset": {
+                "aws:dynamodb:tableName": "${TableName}",
+                "aws:dynamodb:subscriberId": "${Account}"
+              }
+            },
+            "GranteePrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          },
+          "named": "SSESpecificationOverride.KMSMasterKeyId",
+          "of": "table"
+        }
+      ],
+      "UpdateTable": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "named": "SSESpecification.KMSMasterKeyId",
+          "of": "table"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Constraints": {
+              "EncryptionContextSubset": {
+                "aws:dynamodb:tableName": "${TableName}",
+                "aws:dynamodb:subscriberId": "${Account}"
+              }
+            },
+            "GranteePrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          },
+          "named": "SSESpecification.KMSMasterKeyId",
+          "of": "table"
+        }
+      ]
     }
   },
   "heldForwarded": {

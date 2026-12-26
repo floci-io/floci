@@ -77,6 +77,22 @@ table of that name, the one DynamoDB acts on.
   the key's ARN however `KMSMasterKeyId` named it, so pointing an alias at another key later leaves the table on its
   key. A customer managed key KMS no longer uses (disabled, or pending deletion) refuses the call whatever the
   policies allow.
+- A `CreateTable`, `UpdateTable`, `RestoreTableFromBackup`, `RestoreTableToPointInTime` or `ImportTable` whose
+  `SSESpecification` (`SSESpecificationOverride` for a restore, `TableCreationParameters.SSESpecification` for an
+  import) names a customer managed key also needs `kms:DescribeKey` and then `kms:CreateGrant` on that key, as the
+  [encryption at rest usage notes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html)
+  say ("When you select a customer managed key to protect a DynamoDB table, DynamoDB gets permission to use the KMS
+  key on behalf of the principal who makes the selection", and "The principal in the CreateGrant request is the user
+  who created the table"). Both come through DynamoDB's endpoint in the Region (`kms:ViaService`). The grant is
+  checked as the page's example event gives it: for DynamoDB's principal in the Region, which also retires it
+  (`kms:GranteePrincipal`, `kms:RetiringPrincipal`), constrained to the table's encryption context
+  (`kms:GrantConstraintType` `EncryptionContextSubset`), for an AWS resource (`kms:GrantIsForAWSResource`), with
+  `kms:GrantOperations` `DescribeKey`, `GenerateDataKey`, `Decrypt`, `Encrypt`, `ReEncryptFrom`, `ReEncryptTo` and
+  `RetireGrant`. A key is decided by its own policy too: a table naming the AWS managed key (`alias/aws/dynamodb`)
+  needs no KMS permission of the caller's own, as that key's policy lets the account's principals make both requests
+  through DynamoDB, but an explicit deny of either in the caller's policies refuses it. Nothing of AWS KMS is checked
+  for a table taking the AWS managed key without naming it, for a key KMS does not hold, or for a restore that keeps
+  the source table's key, of which the guide says nothing.
 - A `RestoreTableFromBackup` or `RestoreTableToPointInTime` is also checked on the table its `TargetTableName` names
   as each read and write action the
   [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)

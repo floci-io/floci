@@ -1327,6 +1327,44 @@ class IamAuthorizedActionsTest {
         assertEquals("airflow.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
     }
 
+    /**
+     * A table selecting a customer managed key has DynamoDB make, as the caller, DescribeKey and then the CreateGrant
+     * the DynamoDB developer guide's event gives, each read from the member of the operation's own request naming the
+     * key: the grant for DynamoDB in the Region, constrained to the table's encryption context, whose pairs the table
+     * writes as the variables of the table's ARN.
+     */
+    @Test
+    void aTableSelectingACustomerManagedKeyHasDynamoDbMakeTheGuidesKmsRequestsAsTheCaller() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("dynamodb:CreateTable");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("SSESpecification.KMSMasterKeyId", use.named());
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals("dynamodb", use.endpoint());
+        }
+        assertEquals("TableCreationParameters.SSESpecification.KMSMasterKeyId",
+                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(0).named());
+        assertEquals("SSESpecificationOverride.KMSMasterKeyId",
+                IamAuthorizedActions.forwarded("dynamodb:RestoreTableFromBackup").get(0).named());
+
+        JsonNode subset = uses.get(1).request().path("Constraints").path("EncryptionContextSubset");
+        assertEquals("${TableName}", subset.path("aws:dynamodb:tableName").asString());
+        assertEquals("${Account}", subset.path("aws:dynamodb:subscriberId").asString());
+
+        JsonNode sent = uses.get(1).requestSentBy("dynamodb.eu-west-1.amazonaws.com", null);
+
+        assertEquals("dynamodb.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
+        assertEquals("dynamodb.eu-west-1.amazonaws.com", sent.path("RetiringPrincipal").asString());
+        assertEquals(List.of("DescribeKey", "GenerateDataKey", "Decrypt", "Encrypt", "ReEncryptFrom", "ReEncryptTo",
+                "RetireGrant"), sent.path("Operations").valueStream().map(JsonNode::asString).toList());
+        // Sent with no request of its own, a variable the principal does not fill is left empty.
+        assertEquals("", sent.path("Constraints").path("EncryptionContextSubset").path("aws:dynamodb:tableName")
+                .asString());
+        assertNull(IamAuthorizedActions.forwarded("aps:CreateWorkspace").get(0).named());
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("dynamodb:DescribeTable"));
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({

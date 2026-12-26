@@ -448,6 +448,7 @@ MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
 # items, as tools/aws/fetch_dynamodb_request_keys.py copies it beside the keys those calls give.
 DYNAMODB_REQUEST_KEYS = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 DYNAMODB_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
+DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissions.json"
 # The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
 # regen_cfn_handler_permissions.py vendors.
 CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
@@ -2059,6 +2060,14 @@ def load_dynamodb_led_policies(source: Path = DYNAMODB_PERMISSIONS) -> list[dict
     is required: without it an UpdateContributorInsights on a table encrypted under a customer managed key would need
     nothing beside its own action."""
     return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]["examples"]
+
+
+def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> dict:
+    """The vendored DynamoDB developer guide's sentence on selecting a key, its key policies, the encryption context,
+    the requests and AWS CloudTrail events of what DynamoDB sends AWS KMS, and the AWS CLI examples naming a key. The
+    file is required: without it a table created under a customer managed key would need nothing beside its operation's
+    own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
 
 
 def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
@@ -5085,6 +5094,202 @@ def _snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
 
 
+# A path of members of a request, each a member's name: SSESpecification.KMSMasterKeyId.
+MEMBER_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$")
+# The sentence of a DynamoDB event's lead saying whom the request is made as: the principal who created the table.
+DYNAMODB_CREATOR_RE = re.compile(r"^The principal in the (?P<operation>[A-Z][A-Za-z]+) request is the user who created "
+                                 r"the table\.$")
+# What a request the DynamoDB guide names without an event is sent for, when it is for the key the caller selected.
+DYNAMODB_SELECTED_RE = re.compile(r"\bthe KMS key you selected\b")
+
+
+def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                       kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a DynamoDB operation selecting a customer managed key for a table has DynamoDB make as the
+    caller, from the DynamoDB developer guide (`source`, `load_dynamodb_kms_permissions`): "When you select a customer
+    managed key to protect a DynamoDB table, DynamoDB gets permission to use the KMS key on behalf of the principal who
+    makes the selection". Its AWS CloudTrail events say whom each request is made as: one whose lead says "The principal
+    in the CreateGrant request is the user who created the table" is made as the caller, as the event's identity must
+    agree; GenerateDataKey is made as DynamoDB (`AWSService`), and Decrypt, made as "the principal in your AWS account
+    who is accessing the table", is a read's (`dynamodb_held_forwarded`). A request the guide names without an event,
+    for "the KMS key you selected" (DescribeKey), is made as the caller too where the guide's example policy for a
+    customer managed key, which "provides only the required permissions", gives it through `kms:ViaService` and lets
+    DynamoDB's service principal make it in no statement. Each such request must be an action of that statement and of
+    the permissions DynamoDB requires, and is taken in that statement's order.
+
+    The operations are those of botocore's model whose request reaches the structure holding the member the guide's AWS
+    CLI examples name the key with (`--sse-specification ...KMSMasterKeyId=...` of `create-table` and `update-table`):
+    those creating or updating a table, restoring one and importing one, each with the path of members naming the key
+    (`named`) and the resource type whose ARN's variables its request carries (`of`). Each request carries, as
+    `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService` key and the
+    model's endpoint prefix;
+    `kms:ViaService` names DynamoDB's endpoint ("dynamodb.*.amazonaws.com" in the statement). Where the event gives the
+    request's parameters, the use carries them as `request`, under the members botocore's AWS KMS model gives them, the
+    service's principal in the event's Region as `${ServicePrincipal}` and each encryption context pair as the variable
+    of the ARN format of the operations' resource whose words its value names ("name of the table": `${TableName}`,
+    "account ID": `${Account}`).
+
+    A statement naming another endpoint, an event invoked by another service or whose lead and identity disagree, a
+    caller's request that is not an action of the statement or of the required permissions, that DynamoDB's principal
+    may make itself or that the reference does not give a key alone, a parameter or constraint botocore's AWS KMS
+    request has no member for, a context value naming no one variable, or no operation reaching the member, fails
+    rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "dynamodb" not in by_name or "kms" not in by_name:
+        return {}
+    from fnmatch import fnmatchcase
+
+    from botocore import xform_name
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "dynamodb"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    page = "the DynamoDB developer guide"
+    policy = source["keyPolicies"]["customerManaged"]
+    vias = [value for keys in policy["condition"].values() for key, value in keys.items() if key == "kms:ViaService"]
+    if vias != [f"{endpoint}.*.amazonaws.com"]:
+        raise ValueError(f"{page} conditions DynamoDB's use of a customer managed key on kms:ViaService {vias}, not "
+                         f"the {endpoint} endpoint in any Region")
+    operations = _dynamodb_key_operations(model, source["keyMembers"], xform_name, page)
+    callers = {}
+    for event in source["events"]:
+        if event["invokedBy"] != f"{endpoint}.amazonaws.com":
+            raise ValueError(f"{page} gives {event['eventName']} invoked by {event['invokedBy']}, not DynamoDB")
+        creators = [match.group("operation") for sentence in event["lead"]
+                    for match in [DYNAMODB_CREATOR_RE.match(sentence)] if match]
+        if creators and (creators != [event["eventName"]] or event["userIdentity"] == "AWSService"):
+            raise ValueError(f"{page} says the principal who created the table makes {creators}, under the event of "
+                             f"{event['eventName']} made as {event['userIdentity']}")
+        if creators:
+            callers[f"kms:{event['eventName']}"] = event
+    service = f"{endpoint}.amazonaws.com"
+    for request in source["requests"]:
+        if DYNAMODB_SELECTED_RE.search(request["purpose"]):
+            action = f"kms:{request['operation']}"
+            if any(each["service"] == service and each["effect"] == "Allow"
+                   and any(fnmatchcase(action, allowed) for allowed in each["actions"])
+                   for each in policy["servicePrincipals"]):
+                raise ValueError(f"{page} lets DynamoDB's service principal make {action} on a customer managed key "
+                                 f"itself, so it says not whom the request for the key you selected is made as")
+            callers.setdefault(action, None)
+    required = {permission["action"] for permission in source["minimum"]["permissions"]}
+    unknown = sorted(action for action in callers if action not in policy["actions"] or action not in required)
+    if unknown or not callers:
+        raise ValueError(f"{page} has DynamoDB make {sorted(callers)} as the caller, not actions of its key policy "
+                         f"statement {policy['actions']} and of the permissions it requires {sorted(required)}")
+    of, variables = _dynamodb_context_variables(by_name, list(operations), source["context"], page)
+    uses = []
+    for action in (action for action in policy["actions"] if action in callers):
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"{page} has DynamoDB make {action} as the caller, an action the Service Reference does "
+                             f"not give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        if "viaService" not in use:
+            raise ValueError(f"{page} conditions {action} on kms:ViaService, which the Service Reference does not give "
+                             f"it")
+        event = callers[action]
+        request = _dynamodb_kms_request(kms_model, action, event, endpoint, variables, page) if event else None
+        uses.append({**use, **({"request": request} if request else {})})
+    return {"dynamodb": {name: [{**use, "named": named, "of": of} for use in uses]
+                         for name, named in operations.items()}}
+
+
+def _dynamodb_key_operations(model: dict, members: list[dict], xform_name, page: str) -> dict[str, str]:
+    """The operations of botocore's DynamoDB model whose request reaches the structure holding the member the guide's
+    AWS CLI examples name the key with, each with the path of members to the key: the option of each example's command
+    names a member of its operation's request, whose structure has the member."""
+    shapes = model["shapes"]
+    holders = set()
+    for example in members:
+        named = [name for name in model["operations"] if xform_name(name, "-") == example["command"]]
+        request = shapes.get(((model["operations"].get(named[0]) or {}).get("input") or {}).get("shape")) \
+            if len(named) == 1 else None
+        found = [member for member in (request or {}).get("members") or {}
+                 if xform_name(member, "-") == example["option"].removeprefix("--")]
+        holder = request["members"][found[0]]["shape"] if len(found) == 1 else None
+        if holder is None or example["member"] not in (shapes.get(holder, {}).get("members") or {}):
+            raise ValueError(f"{page} names the key with aws dynamodb {example['command']} {example['option']} "
+                             f"{example['member']}, which botocore's model has no member of")
+        holders.add(holder)
+
+    def paths(shape: str, seen: frozenset) -> list[list[str]]:
+        """Each path of members from `shape` to a holder's key member; a list or map on the way reaches none."""
+        if shape in holders:
+            return [[key] for key in {example["member"] for example in members}
+                    if key in (shapes[shape].get("members") or {})]
+        if shape in seen:
+            return []
+        return [[name, *rest] for name, member in (shapes.get(shape, {}).get("members") or {}).items()
+                for rest in paths(member["shape"], seen | {shape})]
+
+    operations = {}
+    for name, operation in sorted(model["operations"].items()):
+        found = paths(operation["input"]["shape"], frozenset()) if "input" in operation else []
+        if len(found) > 1:
+            raise ValueError(f"{page} names the key with {sorted(holders)}, which botocore's {name} request reaches "
+                             f"at {['.'.join(path) for path in found]}, not at one member")
+        if found:
+            operations[name] = ".".join(found[0])
+    if not operations:
+        raise ValueError(f"{page} names the key with {sorted(holders)}, which no operation of botocore's model reaches")
+    return operations
+
+
+def _dynamodb_context_variables(by_name: dict, operations: list[str], context: list[dict],
+                                page: str) -> tuple[str, dict]:
+    """The one resource type every operation is authorized on (a restore from a backup is on the backup too), and each
+    encryption context key as the variable of the type's ARN format whose words its value names: "name of the table"
+    names `TableName`."""
+    types = set.intersection(*({*(_action_and_types(by_name, f"dynamodb:{operation}")[1] or [])}
+                               for operation in operations))
+    formats = [arn for resource in by_name["dynamodb"].get("Resources") or [] if resource.get("Name") in types
+               for arn in resource.get("ARNFormats") or []]
+    if len(types) != 1 or len(formats) != 1:
+        raise ValueError(f"{page} gives the operations {operations} the shared resource types {sorted(types)}, not "
+                         f"one with one ARN format")
+    names = re.findall(r"\$\{(\w+)}", formats[0])
+    variables = {}
+    for pair in context:
+        words = set(pair["value"].lower().split())
+        matched = [name for name in names
+                   if {word.lower() for word in re.findall(r"[A-Z][a-z]*", name)} <= words]
+        if len(matched) != 1:
+            raise ValueError(f"{page} gives the encryption context {pair['key']} the {pair['value']}, which names "
+                             f"{matched} of the variables of {formats[0]}, not one")
+        variables[pair["key"]] = "${" + matched[0] + "}"
+    return next(iter(types)), variables
+
+
+def _dynamodb_kms_request(kms_model: dict, action: str, event: dict, endpoint: str, variables: dict,
+                          page: str) -> dict:
+    """The parameters of the request DynamoDB sends for `action`, under the member botocore's AWS KMS model gives
+    each, a value naming DynamoDB's endpoint in the event's Region written `${ServicePrincipal}`, and each pair of an
+    encryption context constraint as its variable."""
+    operation = kms_model["operations"].get(action.split(":", 1)[1])
+    members = kms_model["shapes"].get(((operation or {}).get("input") or {}).get("shape"), {}).get("members") or {}
+    by_lower = {member.lower(): member for member in members}
+    principal = f"{endpoint}.{event['awsRegion']}.amazonaws.com"
+    request = {}
+    for name, value in event["request"].items():
+        if name == "encryptionContext" or name.lower() not in by_lower:
+            raise ValueError(f"{page} has DynamoDB send {action} with {name}, which botocore's AWS KMS request has "
+                             f"no member for or which no caller's request carries")
+        member = by_lower[name.lower()]
+        if isinstance(value, dict):
+            inner = {each.lower(): each for each in
+                     kms_model["shapes"].get(members[member]["shape"], {}).get("members") or {}}
+            unknown = [each for each in value if each.lower() not in inner]
+            if unknown:
+                raise ValueError(f"{page} has DynamoDB send {action} with {name} {unknown}, which botocore's AWS KMS "
+                                 f"model has no member for")
+            value = {inner[each.lower()]: {key: variables[key] for key in pairs} for each, pairs in value.items()}
+        request[member] = "${ServicePrincipal}" if value == principal else value
+    return request
+
+
 def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                             kms_model: dict | None = None,
                             led: list[dict] | None = None) -> dict[str, dict[str, list[dict]]]:
@@ -6997,7 +7202,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
-                      **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
+                      **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
+                      **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
         "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
@@ -7088,11 +7294,17 @@ def _companion_forwarded_holds(action: str, use) -> bool:
 
 
 def _forwarded_request_holds(request) -> bool:
-    """Whether the members a forwarded request sends are each a member's name with a name or a list of names."""
+    """Whether the members a forwarded request sends are each a member's name with a name, a list of names, or a
+    structure whose members each hold pairs of names (a grant's encryption context constraint)."""
     return isinstance(request, dict) and bool(request) and all(
         NAME_RE.match(str(member)) is not None
         and (isinstance(value, str) and value or isinstance(value, list) and value
-             and all(isinstance(each, str) and each for each in value))
+             and all(isinstance(each, str) and each for each in value)
+             or isinstance(value, dict) and value and all(
+                 NAME_RE.match(str(inner)) is not None and isinstance(pairs, dict) and pairs
+                 and all(isinstance(key, str) and key and isinstance(each, str) and each
+                         for key, each in pairs.items())
+                 for inner, pairs in value.items()))
         for member, value in request.items())
 
 
@@ -7287,7 +7499,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
                         or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
-                                       "context", "request"} \
+                                       "context", "request", "named", "of"} \
+                        or ("named" in use) != ("of" in use) \
+                        or "named" in use and not MEMBER_PATH_RE.match(str(use["named"])) \
+                        or "of" in use and not HEADER_NAME_RE.match(str(use["of"])) \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "request" in use and not _forwarded_request_holds(use["request"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
@@ -7302,7 +7517,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
                                     f"it acts on a copy's source, the request it is left out for or made for alone, "
-                                    f"the context it sends and the members it sends")
+                                    f"the context it sends, the members it sends, and the member naming its resource "
+                                    f"with the type whose variables it sends")
     for namespace, operations in (document.get("heldForwarded") or {}).items():
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -8322,6 +8538,7 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_stepfunctions_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_dynamodb_kms_permissions
                 import fetch_mwaa_kms_permissions
                 import fetch_rds_data_secret_permissions
                 import fetch_secretsmanager_kms_permissions
@@ -8337,7 +8554,9 @@ def main(argv: list[str] | None = None) -> int:
                         (load_secretsmanager_kms_permissions(), fetch_secretsmanager_kms_permissions,
                          SECRETSMANAGER_KMS_PERMISSIONS, "Secrets Manager user guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
-                         "MWAA user guide and the AWS KMS developer guide")):
+                         "MWAA user guide and the AWS KMS developer guide"),
+                        (load_dynamodb_kms_permissions(), fetch_dynamodb_kms_permissions, DYNAMODB_KMS_PERMISSIONS,
+                         "DynamoDB developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -8608,7 +8827,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions),
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **aps_forwarded(documents, aps_permissions),
-                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
+                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
+                                  **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
                     "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(),
                                                              led=load_dynamodb_led_policies()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

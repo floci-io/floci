@@ -445,10 +445,19 @@ public final class IamAuthorizedActions {
      * it, {@code request} holds the members the request sends beside the resource it names, the service's principal in
      * the Region written {@code ${ServicePrincipal}} and a member of the operation's own as {@code ${<member>}}: the
      * grant AMP creates on a workspace's customer managed key, its operations and the principal it is for, and those
-     * Amazon MWAA attaches to an environment's, named after it.
+     * Amazon MWAA attaches to an environment's, named after it. Where the file gives it, {@code named} is the path of
+     * members of the operation's request naming the resource: {@code SSESpecification.KMSMasterKeyId}, the key a
+     * DynamoDB table selects.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request,
+                            String named) {
+
+        /** A request whose resource no member of the operation's request names. */
+        public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
+                         ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
+            this(action, type, viaService, endpoint, source, unless, when, context, request, null);
+        }
 
         /** Where {@link #request} writes the service sending it, as a grant names it. */
         private static final String SERVICE_PRINCIPAL = "ServicePrincipal";
@@ -464,11 +473,11 @@ public final class IamAuthorizedActions {
          * The members {@link #request} gives, the regional principal {@code principal} of the service sending it in
          * each place the file writes {@code ${ServicePrincipal}}, and the member of the operation's own request
          * {@code own} in each it writes
-         * {@code ${<member>}}; null where the file gives none.
+         * {@code ${<member>}}, empty where {@code own} is null or lacks it; null where the file gives none.
          */
         public JsonNode requestSentBy(String principal, JsonNode own) {
             return request == null ? null : filled(request, variable -> SERVICE_PRINCIPAL.equals(variable) ? principal
-                    : JsonNodes.asText(own == null ? null : own.path(variable), ""));
+                    : own == null ? "" : JsonNodes.asText(own.path(variable), ""));
         }
 
         static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
@@ -2755,17 +2764,18 @@ public final class IamAuthorizedActions {
         String endpoint = JsonNodes.asText(use.path("endpoint"), null);
         int colon = action.indexOf(':');
         JsonNode request = use.path("request");
+        String named = JsonNodes.asText(use.path("named"), null);
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
                 || type == null || endpoint == null
                 || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
                 || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
                     + " a forwarded request " + use + " that is not another service's action on a type, sent from an "
-                    + "endpoint with the members it sends");
+                    + "endpoint with the members it sends and the member naming its resource");
         }
         return new Forwarded(action, type, viaService, endpoint, JsonNodes.asBoolean(use.path("source"), false),
                 forwardedUnless(use.path("unless")), forwardedWhen(use.path("when")),
-                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null);
+                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null, named);
     }
 
     /**

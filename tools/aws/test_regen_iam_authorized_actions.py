@@ -7231,3 +7231,202 @@ def test_a_malformed_held_forwarded_request_is_refused(use):
     document = anchored()
     document["heldForwarded"] = {"dynamodb": {"GetItem": [use]}}
     assert any("heldForwarded dynamodb:GetItem" in problem for problem in r.validate(document, []))
+
+
+# The DynamoDB developer guide's encryption at rest pages, as tools/aws/fetch_dynamodb_kms_permissions.py copies them,
+# and the models and reference documents they are read against.
+DYNAMODB_KMS_ACTIONS = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey",
+                        "kms:CreateGrant"]
+DYNAMODB_CONTEXT = {"aws:dynamodb:tableName": "name of the table", "aws:dynamodb:subscriberId": "account ID"}
+DYNAMODB_KMS = {
+    "minimum": {"permissions": [{"action": action, "covers": []} for action in DYNAMODB_KMS_ACTIONS]},
+    "keyPolicies": {"customerManaged": {
+        "actions": DYNAMODB_KMS_ACTIONS, "servicePrincipals": [],
+        "condition": {"StringLike": {"kms:ViaService": "dynamodb.*.amazonaws.com"}}}},
+    "context": [{"key": key, "value": value} for key, value in DYNAMODB_CONTEXT.items()],
+    "requests": [{"operation": "DescribeKey",
+                  "purpose": "determine whether the KMS key you selected exists in the account and region"},
+                 {"operation": "RetireGrant", "purpose": "remove a grant when you delete a table"}],
+    "events": [
+        {"eventName": "GenerateDataKey", "lead": ["The user is the DynamoDB service account."],
+         "userIdentity": "AWSService", "invokedBy": "dynamodb.amazonaws.com", "awsRegion": "us-west-2",
+         "request": {"encryptionContext": DYNAMODB_CONTEXT, "keySpec": "AES_256"}},
+        {"eventName": "CreateGrant", "lead": ["The grants that DynamoDB creates are specific to a table.",
+                                              "The principal in the CreateGrant request is the user who created the "
+                                              "table."],
+         "userIdentity": "AssumedRole", "invokedBy": "dynamodb.amazonaws.com", "awsRegion": "us-west-2",
+         "request": {"retiringPrincipal": "dynamodb.us-west-2.amazonaws.com",
+                     "constraints": {"encryptionContextSubset": DYNAMODB_CONTEXT},
+                     "granteePrincipal": "dynamodb.us-west-2.amazonaws.com",
+                     "operations": ["DescribeKey", "GenerateDataKey", "Decrypt"]}}],
+    "keyMembers": [{"command": "create-table", "option": "--sse-specification", "member": "KMSMasterKeyId"},
+                   {"command": "update-table", "option": "--sse-specification", "member": "KMSMasterKeyId"}]}
+DYNAMODB_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "dynamodb"},
+    "operations": {"CreateTable": {"input": {"shape": "CreateTableInput"}},
+                   "UpdateTable": {"input": {"shape": "UpdateTableInput"}},
+                   "RestoreTableFromBackup": {"input": {"shape": "RestoreTableFromBackupInput"}},
+                   "ImportTable": {"input": {"shape": "ImportTableInput"}},
+                   "ListTables": {"input": {"shape": "ListTablesInput"}}, "DescribeLimits": {}},
+    "shapes": {
+        "CreateTableInput": {"type": "structure", "members": {
+            "TableName": {"shape": "S"}, "SSESpecification": {"shape": "SSESpecification"}}},
+        "UpdateTableInput": {"type": "structure", "members": {
+            "TableName": {"shape": "S"}, "SSESpecification": {"shape": "SSESpecification"},
+            "ReplicaUpdates": {"shape": "ReplicaUpdates"}}},
+        "RestoreTableFromBackupInput": {"type": "structure", "members": {
+            "BackupArn": {"shape": "S"}, "SSESpecificationOverride": {"shape": "SSESpecification"}}},
+        "ImportTableInput": {"type": "structure", "members": {
+            "TableCreationParameters": {"shape": "TableCreationParameters"}}},
+        "TableCreationParameters": {"type": "structure", "members": {
+            "TableName": {"shape": "S"}, "SSESpecification": {"shape": "SSESpecification"}}},
+        "ReplicaUpdates": {"type": "list", "member": {"shape": "ReplicaUpdate"}},
+        "ReplicaUpdate": {"type": "structure", "members": {"KMSMasterKeyId": {"shape": "S"}}},
+        "ListTablesInput": {"type": "structure", "members": {"Limit": {"shape": "S"}}},
+        "SSESpecification": {"type": "structure", "members": {
+            "Enabled": {"shape": "S"}, "KMSMasterKeyId": {"shape": "S"}}},
+        "S": {"type": "string"}}}
+DYNAMODB_KEY_KMS_MODEL = {
+    "operations": {"CreateGrant": {"input": {"shape": "CreateGrantRequest"}},
+                   "DescribeKey": {"input": {"shape": "DescribeKeyRequest"}}},
+    "shapes": {"CreateGrantRequest": {"members": {
+                   "KeyId": {"shape": "S"}, "GranteePrincipal": {"shape": "S"}, "RetiringPrincipal": {"shape": "S"},
+                   "Operations": {"shape": "S"}, "Constraints": {"shape": "GrantConstraints"}}},
+               "GrantConstraints": {"members": {"EncryptionContextSubset": {"shape": "M"},
+                                                "EncryptionContextEquals": {"shape": "M"}}},
+               "DescribeKeyRequest": {"members": {"KeyId": {"shape": "S"}}}, "M": {"type": "map"},
+               "S": {"type": "string"}}}
+DYNAMODB_KEY_REFERENCE = [
+    {"Name": "dynamodb", "Operations": [], "Actions": [
+        {"Name": "CreateTable", "Resources": [{"Name": "table"}]},
+        {"Name": "UpdateTable", "Resources": [{"Name": "table"}]},
+        {"Name": "RestoreTableFromBackup", "Resources": [{"Name": "backup"}, {"Name": "table"}]},
+        {"Name": "ImportTable", "Resources": [{"Name": "table"}]}], "Resources": [
+        {"Name": "table", "ARNFormats": ["arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"]},
+        {"Name": "backup", "ARNFormats": [
+            "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/backup/${BackupName}"]}]},
+    {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+        for name in ("CreateGrant", "DescribeKey", "Decrypt", "Encrypt")]}]
+DYNAMODB_DESCRIBE = {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService",
+                     "endpoint": "dynamodb"}
+DYNAMODB_GRANT = {
+    "action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "dynamodb",
+    "request": {"RetiringPrincipal": "${ServicePrincipal}",
+                "Constraints": {"EncryptionContextSubset": {"aws:dynamodb:tableName": "${TableName}",
+                                                            "aws:dynamodb:subscriberId": "${Account}"}},
+                "GranteePrincipal": "${ServicePrincipal}", "Operations": ["DescribeKey", "GenerateDataKey", "Decrypt"]}}
+
+
+def dynamodb_forwarded(source=DYNAMODB_KMS, documents=DYNAMODB_KEY_REFERENCE, model=DYNAMODB_KEY_MODEL,
+                       kms_model=DYNAMODB_KEY_KMS_MODEL):
+    return r.dynamodb_forwarded(documents, source, model, kms_model)
+
+
+def test_a_table_selecting_a_customer_managed_key_has_dynamodb_make_the_callers_requests_the_guide_gives():
+    found = dynamodb_forwarded()
+    named = {"CreateTable": "SSESpecification.KMSMasterKeyId", "UpdateTable": "SSESpecification.KMSMasterKeyId",
+             "RestoreTableFromBackup": "SSESpecificationOverride.KMSMasterKeyId",
+             "ImportTable": "TableCreationParameters.SSESpecification.KMSMasterKeyId"}
+    # The statement's order, the caller's requests alone: DynamoDB makes GenerateDataKey as itself.
+    assert found == {"dynamodb": {operation: [{**DYNAMODB_DESCRIBE, "named": path, "of": "table"},
+                                              {**DYNAMODB_GRANT, "named": path, "of": "table"}]
+                                  for operation, path in sorted(named.items())}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert dynamodb_forwarded(documents=DYNAMODB_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_file_has_each_table_selecting_a_key_make_the_callers_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["dynamodb"]
+    assert set(vendored) == {"CreateTable", "UpdateTable", "RestoreTableFromBackup", "RestoreTableToPointInTime",
+                             "ImportTable"}
+    assert [use["action"] for use in vendored["CreateTable"]] == ["kms:DescribeKey", "kms:CreateGrant"]
+    assert vendored["CreateTable"][1]["request"]["Constraints"] == DYNAMODB_GRANT["request"]["Constraints"]
+    assert {use["named"] for use in vendored["RestoreTableToPointInTime"]} == {
+        "SSESpecificationOverride.KMSMasterKeyId"}
+
+
+def test_the_vendored_dynamodb_kms_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dynamodb_kms_permissions(tmp_path / "dynamodb-kms-permissions.json")
+
+
+def _dynamodb_events(index, **changed):
+    return {**DYNAMODB_KMS, "events": [{**event, **changed} if position == index else event
+                                       for position, event in enumerate(DYNAMODB_KMS["events"])]}
+
+
+def _dynamodb_policy(**changed):
+    policies = DYNAMODB_KMS["keyPolicies"]
+    return {**DYNAMODB_KMS, "keyPolicies": {**policies, "customerManaged": {**policies["customerManaged"], **changed}}}
+
+
+def _dynamodb_grant_request(**changed):
+    return _dynamodb_events(1, request={**DYNAMODB_KMS["events"][1]["request"], **changed})
+
+
+@pytest.mark.parametrize("changed, message", [
+    # The statement naming another endpoint, an event another service invokes, and a creator's event made as DynamoDB.
+    ({"source": _dynamodb_policy(condition={"StringLike": {"kms:ViaService": "dax.*.amazonaws.com"}})},
+     "dax.*.amazonaws.com"),
+    ({"source": _dynamodb_events(1, invokedBy="dax.amazonaws.com")}, "invoked by dax.amazonaws.com"),
+    ({"source": _dynamodb_events(1, userIdentity="AWSService")}, "made as AWSService"),
+    ({"source": _dynamodb_events(0, lead=DYNAMODB_KMS["events"][1]["lead"])}, "under the event of GenerateDataKey"),
+    # A caller's request the statement or the required permissions do not give, and one DynamoDB may make itself.
+    ({"source": _dynamodb_policy(actions=["kms:Encrypt", "kms:CreateGrant"])}, "not actions of its key policy"),
+    ({"source": {**DYNAMODB_KMS, "minimum": {"permissions": [{"action": "kms:CreateGrant", "covers": []}]}}},
+     "not actions of its key policy"),
+    ({"source": _dynamodb_policy(servicePrincipals=[{"service": "dynamodb.amazonaws.com", "effect": "Allow",
+                                                     "actions": ["kms:Describe*"]}])},
+     "lets DynamoDB's service principal make kms:DescribeKey"),
+    # An action the reference does not give a key alone, or without the ViaService key.
+    ({"documents": [DYNAMODB_KEY_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}, {"Name": "alias"}],
+         "ActionConditionKeys": ["kms:ViaService"]},
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}]},
+     "key alone"),
+    ({"documents": [DYNAMODB_KEY_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}]} for name in ("DescribeKey", "CreateGrant")]}]},
+     "which the Service Reference does not give it"),
+    # A parameter or constraint botocore's request has no member for, and an encryption context in a caller's request.
+    ({"source": _dynamodb_grant_request(grantName="x")}, "with grantName"),
+    ({"source": _dynamodb_grant_request(constraints={"encryptionContextAll": DYNAMODB_CONTEXT})},
+     r"with constraints \['encryptionContextAll'\]"),
+    ({"source": _dynamodb_grant_request(encryptionContext=DYNAMODB_CONTEXT)}, "with encryptionContext"),
+    # A context value naming no variable of the table's ARN, and operations sharing no one resource type.
+    ({"source": {**DYNAMODB_KMS, "context": [{"key": "aws:dynamodb:tableName", "value": "ARN of the table"}]}},
+     "names \\[\\] of the variables"),
+    ({"documents": [{**DYNAMODB_KEY_REFERENCE[0], "Actions": [
+        {"Name": "CreateTable", "Resources": [{"Name": "table"}]},
+        {"Name": "UpdateTable", "Resources": [{"Name": "backup"}]},
+        {"Name": "RestoreTableFromBackup", "Resources": [{"Name": "table"}]},
+        {"Name": "ImportTable", "Resources": [{"Name": "table"}]}]}, DYNAMODB_KEY_REFERENCE[1]]},
+     "shared resource types \\[\\]"),
+    # An example naming the key with what botocore's model has not, and a request reaching the key at two members.
+    ({"source": {**DYNAMODB_KMS, "keyMembers": [{**DYNAMODB_KMS["keyMembers"][0], "member": "KmsKeyId"}]}},
+     "which botocore's model has no member of"),
+    ({"model": {**DYNAMODB_KEY_MODEL, "shapes": {**DYNAMODB_KEY_MODEL["shapes"], "CreateTableInput": {
+        "type": "structure", "members": {"SSESpecification": {"shape": "SSESpecification"},
+                                         "SSESpecificationOverride": {"shape": "SSESpecification"}}}}}},
+     "not at one member"),
+])
+def test_a_dynamodb_page_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        dynamodb_forwarded(**changed)
+
+
+@pytest.mark.parametrize("use", [
+    {**DYNAMODB_GRANT, "named": "SSESpecification.KMSMasterKeyId"},
+    {**DYNAMODB_GRANT, "of": "table"},
+    {**DYNAMODB_GRANT, "named": "SSESpecification..KMSMasterKeyId", "of": "table"},
+    {**DYNAMODB_GRANT, "named": "SSESpecification.KMSMasterKeyId", "of": "a table"},
+    {**DYNAMODB_GRANT, "request": {"Constraints": {"EncryptionContextSubset": {}}}},
+    {**DYNAMODB_GRANT, "request": {"Constraints": {"EncryptionContextSubset": {"aws:dynamodb:tableName": ""}}}},
+    {**DYNAMODB_GRANT, "request": {"Constraints": {"EncryptionContextSubset": ["aws:dynamodb:tableName"]}}},
+])
+def test_a_malformed_dynamodb_forwarded_request_is_refused(use):
+    document = anchored()
+    document["forwarded"] = {"dynamodb": {"CreateTable": [use]}}
+    assert any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
