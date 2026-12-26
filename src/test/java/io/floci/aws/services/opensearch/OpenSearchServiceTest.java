@@ -10,8 +10,8 @@ import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
-import io.floci.core.storage.WalDialect;
-import io.floci.core.storage.WalStorage;
+import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -326,17 +326,22 @@ class OpenSearchServiceTest {
 
     /**
      * The cleanup of a create shutdown interrupted is written while its store still takes writes.
-     * {@link OpenSearchShutdownHook} runs the shutdown as a step ahead of the lifecycle's storage shutdown and waits
-     * for the start it refused to end, so the record is gone before the WAL writer closes. Bean destruction, which is
-     * where this cleanup used to run, comes after that step: there the write is refused, the caller reads a storage
-     * failure instead of the shutdown refusal it was refused for, and the domain it was refused comes back as one at
-     * the next start.
+     * {@link OpenSearchShutdownHook} runs the shutdown as a step ahead of the lifecycle's storage shutdown, and the
+     * step waits on the create itself rather than on a poll: the create leaves the count it is waited for only once its
+     * record is gone, so the write is through before the WAL writer closes. Bean destruction, which is where this
+     * cleanup used to run, comes after that step: there the write is refused, the caller reads a storage failure
+     * instead of the shutdown refusal it was refused for, and the domain it was refused comes back as one at the next
+     * start.
      */
     @Test
     void shutdownWritesTheCleanupOfAnInterruptedCreateBeforeTheStoreCloses() throws Exception {
         when(osConfig.enabled()).thenReturn(true);
-        WalStorage<String, Domain> raw = openWalStore();
-        AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
+        TypeReference<Map<String, Domain>> domains = new TypeReference<>() {};
+        StorageBackend<String, Domain> wal = StorageTestBackends.create("wal",
+                tempDir.resolve("opensearch-domains.json"), tempDir.resolve("opensearch-domains.wal"),
+                domains, 600_000);
+        wal.load();
+        AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager);
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
@@ -364,27 +369,44 @@ class OpenSearchServiceTest {
         assertTrue(hook.shutdownOrder() < ShutdownOrder.STORAGE_SHUTDOWN, "the step runs once storage is closed");
 
         hook.onShutdown();
-        // No join here: the store closes with whatever cleanup the step left outstanding.
-        raw.shutdown();
+        assertTrue(walStore.getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
+                "the step ended with the cleanup of the create it refused still to write");
+        StorageTestBackends.close(wal);
         create.join(TimeUnit.SECONDS.toMillis(10));
         assertTrue(refusedWith.get() instanceof OpenSearchDomainManager.ShuttingDownException,
                 "the caller read " + refusedWith.get() + " instead of the shutdown refusal");
 
-        raw = openWalStore();
+        StorageBackend<String, Domain> reopened = StorageTestBackends.create("wal",
+                tempDir.resolve("opensearch-domains.json"), tempDir.resolve("opensearch-domains.wal"),
+                domains, 600_000);
+        reopened.load();
         try {
-            assertTrue(new AccountAwareStorageBackend<Domain>(raw, null, ACCOUNT)
+            assertTrue(new AccountAwareStorageBackend<Domain>(reopened, null, ACCOUNT)
                     .getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
                     "the create the caller was refused from came back as a domain");
         } finally {
-            raw.shutdown();
+            StorageTestBackends.close(reopened);
         }
     }
 
-    private WalStorage<String, Domain> openWalStore() {
-        WalStorage<String, Domain> raw = new WalStorage<>(tempDir.resolve("opensearch-domains.json"),
-                tempDir.resolve("opensearch-domains.wal"), new TypeReference<>() {}, 600_000, WalDialect.AWS_CBOR);
-        raw.load();
-        return raw;
+    /**
+     * The wait is for the creates whose caller waits for its container, not for every start in flight. A domain whose
+     * container comes up after its caller was answered owes that caller no cleanup, so shutdown is not held by it:
+     * waiting for it would cost every shutdown up to the bound, which is longer than a container stop takes.
+     */
+    @Test
+    void shutdownDoesNotWaitForAStartWhoseCallerWasAlreadyAnswered() throws Exception {
+        CountDownLatch downloading = new CountDownLatch(1);
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> downloading.await(30, TimeUnit.SECONDS));
+        service.createDomain("pulling-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        long startedAt = System.nanoTime();
+        service.shutdown();
+
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) < 2_000,
+                "shutdown waited for a start its caller had no part in");
+        downloading.countDown();
     }
 
     @Test
