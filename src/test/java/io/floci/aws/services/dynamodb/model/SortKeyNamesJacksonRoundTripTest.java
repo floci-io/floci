@@ -18,10 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * immutable, so the append throws {@code UnsupportedOperationException} for every RANGE-keyed
  * schema and is swallowed as {@code []} only when there is no sort key to append.
  *
- * <p>{@code getSortKeyNames()} was added to all three classes in the same commit (#2114), so the
- * trap is identical on {@link GlobalSecondaryIndex}, {@link LocalSecondaryIndex} and
- * {@link TableDefinition} itself (a table with its own composite primary key), even though the
- * issue only reports the GSI case.
+ * <p>#2114 added {@code getSortKeyNames()} to {@link GlobalSecondaryIndex}, {@link LocalSecondaryIndex}
+ * and {@link TableDefinition}. Only the local index still has it, because only that one is used. The
+ * other two stay covered here, so that a new getter of this kind cannot bring the bug back.
  */
 class SortKeyNamesJacksonRoundTripTest {
 
@@ -44,7 +43,7 @@ class SortKeyNamesJacksonRoundTripTest {
         GlobalSecondaryIndex reloaded =
                 assertDoesNotThrow(() -> mapper.readValue(json, GlobalSecondaryIndex.class));
 
-        assertEquals(List.of("GSI1SK"), reloaded.getSortKeyNames());
+        assertEquals("GSI1SK", reloaded.getSortKeyName());
     }
 
     @Test
@@ -69,6 +68,6 @@ class SortKeyNamesJacksonRoundTripTest {
         TableDefinition reloaded =
                 assertDoesNotThrow(() -> mapper.readValue(json, TableDefinition.class));
 
-        assertEquals(List.of("SK"), reloaded.getSortKeyNames());
+        assertEquals("SK", reloaded.getSortKeyName());
     }
 }
