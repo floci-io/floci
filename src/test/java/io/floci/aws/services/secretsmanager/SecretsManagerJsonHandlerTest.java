@@ -1224,16 +1224,16 @@ class SecretsManagerJsonHandlerTest {
         assertThat(list.get("SecretList").get(2).get("Name").asString(), is("secret-c"));
     }
 
+    /** The whole message is fixed by {@code SmithyValidationErrors}, so it is pinned exactly. */
     @Test
     void listSecretsRejectsUnknownSortBy() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortBy", "sideways");
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
         assertThat(ex.getErrorCode(), is("ValidationException"));
-        assertThat(ex.getMessage(),
-                containsString("Value 'sideways' at 'sortBy' failed to satisfy constraint: "
-                        + "Member must satisfy enum value set: [created-date, last-accessed-date, "
-                        + "last-changed-date, name]"));
+        assertThat(ex.getMessage(), is("1 validation error detected: Value 'sideways' at 'sortBy' failed to "
+                + "satisfy constraint: Member must satisfy enum value set: [created-date, last-accessed-date, "
+                + "last-changed-date, name]"));
     }
 
     @Test
@@ -1242,9 +1242,8 @@ class SecretsManagerJsonHandlerTest {
         req.put("SortOrder", "sideways");
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
         assertThat(ex.getErrorCode(), is("ValidationException"));
-        assertThat(ex.getMessage(),
-                containsString("Value 'sideways' at 'sortOrder' failed to satisfy constraint: "
-                        + "Member must satisfy enum value set: [asc, desc]"));
+        assertThat(ex.getMessage(), is("1 validation error detected: Value 'sideways' at 'sortOrder' failed to "
+                + "satisfy constraint: Member must satisfy enum value set: [asc, desc]"));
     }
 
     /**
