@@ -1004,8 +1004,6 @@ Deviations from AWS:
   unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
   pattern, such as an S3 ARN or a dotted name, fails when the resource is provisioned. AWS refuses
   it in property validation, even with `DisableValidation`.
-- `DisableRollback` and `OnFailure` are ignored: a failed create rolls back and puts back the policy
-  it overwrote. AWS keeps the new policy, and a later `DeleteStack` deletes it.
 - A short function name as `ResourceArn` fails the create, as on AWS, but the stack ends
   `ROLLBACK_COMPLETE`. AWS ends `ROLLBACK_FAILED`, since its rollback fails the same way.
 - An alias ARN longer than 140 characters is refused with `ValidationException`, as Floci's other
@@ -1557,6 +1555,25 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 - an entity an earlier update removed from the template and failed to delete
 - another stack
 
+## Failed creates
+
+A create whose resource fails rolls back to `ROLLBACK_COMPLETE` unless `CreateStack` says otherwise:
+
+- `DisableRollback=true`, or `OnFailure=DO_NOTHING`, leaves the stack `CREATE_FAILED` and keeps the
+  resources it created, and `DescribeStacks` reports `DisableRollback: true`. `DeleteStack` removes them.
+- `OnFailure=DELETE` deletes the stack and its resources after the failure. A stack with termination
+  protection stays `CREATE_FAILED`.
+
+An update of a stack kept this way creates the resources that failed again, also when the template is
+the same. It rolls back when it fails.
+
+A create that fails because another stack already uses an export name is the exception: by default too,
+the stack stays `CREATE_FAILED` with its resources. This was not read against AWS.
+
+Passing both `DisableRollback` and `OnFailure` is a `ValidationError`. `UpdateStack` and
+`ExecuteChangeSet` ignore `DisableRollback`, so they accept a `CREATE_FAILED` stack without it, which AWS
+documents as required. `CreateChangeSet` ignores `OnStackFailure`, and `RollbackStack` is not served.
+
 ## Failed update rollbacks
 
 When an update fails, Floci rolls back the resources it changed. A resource whose rollback fails
@@ -1648,11 +1665,13 @@ resource's progress sends nothing, a parent's record of a nested stack included.
 once. When a caller creates, updates or deletes a stack, its own start event reports
 `User Initiated` in both `DescribeStackEvents` and the EventBridge status detail.
 
-A failed create or update ends as it does on AWS. A root whose nested stack fails goes from
+A failed create or update ends as it does on AWS. By default, a root whose nested stack fails goes from
 `CREATE_IN_PROGRESS` to `ROLLBACK_IN_PROGRESS` and `ROLLBACK_COMPLETE`, or from `UPDATE_IN_PROGRESS`
 through `UPDATE_ROLLBACK_IN_PROGRESS` and `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` to
 `UPDATE_ROLLBACK_COMPLETE`, with no `CREATE_FAILED` or `UPDATE_FAILED`. A nested stack whose create
 fails sends `CREATE_FAILED`, and its rollback shows as `DELETE_IN_PROGRESS` and `DELETE_COMPLETE`.
+A root created with `DisableRollback=true`, or with `OnFailure` `DO_NOTHING` or `DELETE`, sends
+`CREATE_FAILED` instead of rolling back (see [Failed creates](#failed-creates)).
 A failure in a root's own resource with its nested stack healthy, and a delete that fails, send the
 statuses CloudFormation documents from the same code; neither was read against AWS.
 

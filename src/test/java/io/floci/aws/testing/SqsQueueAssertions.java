@@ -5,10 +5,22 @@ import io.restassured.specification.RequestSpecification;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 
-/** Checks that a queue does not exist, as a test does after a stack, a rollback or a condition was to create none. */
+/** Checks whether a queue exists, as a test does after a stack, a rollback or a condition was to create one or none. */
 public final class SqsQueueAssertions {
 
     private SqsQueueAssertions() {
+    }
+
+    /** Asserts that the default account has a queue named {@code queueName} and returns its URL. */
+    public static String queueUrl(String queueName) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetQueueUrl")
+            .formParam("QueueName", queueName)
+        .when().post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl");
     }
 
     /** Asserts that the default account has no queue named {@code queueName}. */

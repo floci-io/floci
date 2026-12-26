@@ -341,7 +341,8 @@ public final class CfnRollback {
      * What a create overwrote on an entity that existed before the stack took it over, so deleting
      * the resource as the rollback of that create can put it back instead of removing it.
      * {@link #commitCreate} drops it when the stack create or update, or the Cloud Control create,
-     * that created the resource commits, so a later delete deletes. Written by
+     * that created the resource commits, or when a stack create fails and its {@code OnFailure} does
+     * not roll it back, so a later delete deletes. Written by
      * {@code LambdaResourcePolicyCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
@@ -356,8 +357,9 @@ public final class CfnRollback {
     public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
 
     /**
-     * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
-     * create or update that completed, or a Cloud Control create that succeeded. A delete after
+     * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes will not be rolled back: a
+     * stack create or update that completed, a stack create that failed with {@code OnFailure}
+     * {@code DO_NOTHING} or {@code DELETE}, or a Cloud Control create that succeeded. A delete after
      * that is a delete, not the rollback of the create.
      */
     public static void commitCreate(StackResource resource) {

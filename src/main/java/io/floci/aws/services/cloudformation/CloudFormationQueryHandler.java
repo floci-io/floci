@@ -40,6 +40,7 @@ public class CloudFormationQueryHandler {
     private static final Logger LOG = Logger.getLogger(CloudFormationQueryHandler.class);
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_INSTANT;
     private static final String CF_NS = "http://cloudformation.amazonaws.com/doc/2010-05-15/";
+    private static final List<String> ON_FAILURE_VALUES = List.of("ROLLBACK", "DELETE", "DO_NOTHING");
 
     private final CloudFormationService cfnService;
     /** Reads the delegation a caller holds, for the cap a stack's roles have to carry. */
@@ -162,10 +163,12 @@ public class CloudFormationQueryHandler {
                 params.getFirst("StackPolicyURL"), " to be applied after stack creation");
 
         boolean terminationProtection = Boolean.parseBoolean(params.getFirst("EnableTerminationProtection"));
+        String onFailure = onFailure(params.getFirst("OnFailure"), params.getFirst("DisableRollback"));
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
                 templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
                 terminationProtection, stackPolicy);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
+        cfnService.recordOnFailure(initial.getStackId(), region, onFailure);
         try {
             cfnService.executeChangeSetWithToken(initial.getStackId(), initial.getChangeSetId(), region,
                     params.getFirst("ClientRequestToken"), callerPrincipal());
@@ -185,6 +188,22 @@ public class CloudFormationQueryHandler {
                 .end("CreateStackResponse")
                 .build();
         return Response.ok(xml).type("text/xml").build();
+    }
+
+    /** The request's {@code OnFailure}, with {@code DisableRollback=true} read as {@code DO_NOTHING}. */
+    private static String onFailure(String onFailure, String disableRollback) {
+        if (onFailure == null) {
+            return Boolean.parseBoolean(disableRollback) ? "DO_NOTHING" : null;
+        }
+        if (disableRollback != null) {
+            throw new AwsException("ValidationError",
+                    "You can specify either DisableRollback or OnFailure, but not both.", 400);
+        }
+        if (!ON_FAILURE_VALUES.contains(onFailure)) {
+            throw SmithyValidationErrors.validationError(
+                    SmithyValidationErrors.notInEnum(onFailure, "onFailure", ON_FAILURE_VALUES));
+        }
+        return onFailure;
     }
 
     // ── UpdateStack ───────────────────────────────────────────────────────────
@@ -797,6 +816,7 @@ public class CloudFormationQueryHandler {
                 .elem("StackName", s.getStackName())
                 .elem("StackStatus", status)
                 .elem("EnableTerminationProtection", String.valueOf(s.isEnableTerminationProtection()))
+                .elem("DisableRollback", String.valueOf("DO_NOTHING".equals(s.getOnFailure())))
                 .elem("CreationTime", ISO.format(s.getCreationTime()));
         if (s.getLastUpdatedTime() != null) {
             xml.elem("LastUpdatedTime", ISO.format(s.getLastUpdatedTime()));
