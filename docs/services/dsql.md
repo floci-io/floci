@@ -159,6 +159,10 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   one refuses a `TRUNCATE` that a function's body runs. Disabling them changes nothing, and dropping one
   is refused as for a trigger that does not exist. Creating or renaming a trigger under one of their
   names is refused with `0A000`.
+- DSQL checks primary and unique keys at the end of the statement and foreign keys after its `AFTER`
+  triggers, so an `AFTER` trigger that raises hides the `23505` or `23503`. Floci keeps PostgreSQL's
+  order: a duplicate key fails with `23505` before any `AFTER` trigger runs, and a foreign key is
+  checked among the row's `AFTER` triggers, in name order, usually before a client's own.
 - DSQL refuses parts of PL/pgSQL that Floci runs: `EXCEPTION` blocks, explicit cursors, `RAISE LOG` and
   `RAISE DEBUG`, and system error codes in `RAISE`. DSQL accepts `DO` blocks, which Floci still refuses.
 - Floci checks the statements a client sends, not what a SQL function's body runs. In one, `SET`,

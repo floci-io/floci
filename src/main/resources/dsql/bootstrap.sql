@@ -307,9 +307,10 @@ END
 $$;
 
 -- Whether the statement running was issued by the sys function named, a pattern for its name and
--- arguments. The call stack says, which a client cannot change as it could a setting. PostgreSQL
+-- arguments. The call stack says, which a client cannot simply set as it could a setting. PostgreSQL
 -- names a function there without its schema when the search path finds it, so once a client has a
--- function of the same name, only the schema-qualified name is taken for Floci's.
+-- function of the same name, only the schema-qualified name is taken for Floci's. The stack is read as
+-- text, so this guards against a name clash, not against a client that sets out to forge a sys. line.
 CREATE OR REPLACE FUNCTION sys._issued_by(function_pattern text) RETURNS boolean
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
