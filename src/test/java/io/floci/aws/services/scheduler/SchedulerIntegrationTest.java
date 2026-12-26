@@ -273,7 +273,9 @@ class SchedulerIntegrationTest {
         .when()
             .delete("/schedule-groups/my-group")
         .then()
-            .statusCode(200);
+            .statusCode(200)
+            .header("Content-Type", containsString("application/json"))
+            .body(equalTo("{}"));
 
         given()
         .when()
@@ -1209,7 +1211,9 @@ class SchedulerIntegrationTest {
         .when()
             .delete("/schedules/my-schedule")
         .then()
-            .statusCode(200);
+            .statusCode(200)
+            .header("Content-Type", containsString("application/json"))
+            .body(equalTo("{}"));
 
         given()
         .when()

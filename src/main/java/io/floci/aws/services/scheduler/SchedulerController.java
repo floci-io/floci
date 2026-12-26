@@ -113,7 +113,7 @@ public class SchedulerController {
                                         @PathParam("name") String name) {
         String region = regionResolver.resolveRegion(headers);
         schedulerService.deleteScheduleGroup(name, region);
-        return Response.ok().build();
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ──────────────────────────── ListScheduleGroups ────────────────────────────
@@ -205,7 +205,7 @@ public class SchedulerController {
                                    @QueryParam("groupName") String groupName) {
         String region = regionResolver.resolveRegion(headers);
         schedulerService.deleteSchedule(name, groupName, region);
-        return Response.ok().build();
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ──────────────────────────── ListSchedules ────────────────────────────
