@@ -47,6 +47,8 @@ An error names its type in the `x-amzn-ErrorType` header, such as
 `ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/`, and gives its text in the
 `Message` member of the body.
 The body of an `AccessDeniedException` also holds a null `Context`.
+An authentication error such as `InvalidSignatureException` is not written this way. Its header names the type
+alone, and its body holds `__type` and `message`.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
 window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`
