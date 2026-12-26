@@ -116,6 +116,26 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(50)
+    void aTagRequestWritesItsErrorTheSameWay() {
+        given().urlEncodingEnabled(false)
+                .when().get(tagsPath("arn:aws:scheduler:us-east-1:000000000000:schedule-group/no-such-group"))
+                .then().statusCode(404)
+                .header("x-amzn-ErrorType",
+                        equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
+                .body(equalTo("{\"Message\":\"ScheduleGroup not found: no-such-group\"}"));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+                .when().post(tagsPath("arn:aws:scheduler:us-east-1:000000000000:schedule/default/some-schedule"))
+                .then().statusCode(400)
+                .header("x-amzn-ErrorType",
+                        equalTo("ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("schedule groups"));
+    }
+
+    @Test
     @Order(1)
     void createScheduleGroup() {
         given()

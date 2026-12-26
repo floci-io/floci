@@ -1,8 +1,10 @@
 package io.floci.aws.services.scheduler;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsRestJsonErrorHeaderFilter;
 import io.floci.aws.core.common.RoutedResource;
+import io.floci.aws.core.common.SharedTagsController;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
@@ -35,8 +37,7 @@ public class SchedulerErrorBodyFilter implements ContainerResponseFilter {
 
     @Override
     public void filter(ContainerRequestContext request, ContainerResponseContext response) {
-        if (RoutedResource.resourceClass(resourceInfo) != SchedulerController.class
-                || !(response.getEntity() instanceof AwsErrorResponse error)) {
+        if (!(response.getEntity() instanceof AwsErrorResponse error) || !reachedScheduler(request)) {
             return;
         }
         boolean ofScheduler = SCHEDULER_ERRORS.contains(error.type());
@@ -51,5 +52,13 @@ public class SchedulerErrorBodyFilter implements ContainerResponseFilter {
         response.getHeaders().putSingle(AwsRestJsonErrorHeaderFilter.ERROR_TYPE_HEADER,
                 error.type() + (ofScheduler ? SCHEDULER_NAMESPACE : SHARED_NAMESPACE));
         response.setEntity(body);
+    }
+
+    /** The tag operations are served by the controller every service with a {@code /tags/{ResourceArn}} shares. */
+    private boolean reachedScheduler(ContainerRequestContext request) {
+        Class<?> resource = RoutedResource.resourceClass(resourceInfo);
+        return resource == SchedulerController.class
+                || resource == SharedTagsController.class
+                && AwsArnUtils.isArnFor(request.getUriInfo().getPathParameters().getFirst("arn"), "scheduler");
     }
 }

@@ -210,6 +210,12 @@ class IamRestRouteEnforcementIntegrationTest {
                 .body("$", hasKey("Context")).body("Context", nullValue())
                 .body("$", not(hasKey("__type")))
                 .body("Message", containsString("scheduler:GetSchedule"));
+        as(user, "scheduler").urlEncodingEnabled(false)
+                .get("/tags/" + encoded(scheduleGroup("route-group-" + suffix()))).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("$", hasKey("Context")).body("Context", nullValue())
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("scheduler:ListTagsForResource"));
     }
 
     @Test
