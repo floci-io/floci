@@ -252,8 +252,9 @@ messages, Lambda records, and the JSON envelope SQS subscriptions receive withou
   for `Message`, `MessageId`, `Subject` (only when present), `Timestamp`, `TopicArn` and `Type` on a
   notification, and `Message`, `MessageId`, `SubscribeURL`, `Timestamp`, `Token`, `TopicArn` and
   `Type` on a confirmation.
-- `SignatureVersion` follows the topic attribute of the same name: `1` (default) is SHA1withRSA,
-  `2` is SHA256withRSA.
+- `SignatureVersion` follows the topic attribute of the same name, which `AWS::SNS::Topic` sets too:
+  `1` (default) is SHA1withRSA, `2` is SHA256withRSA. Any other value is refused with
+  `InvalidParameter`, and so is a `TracingConfig` other than `PassThrough` or `Active`.
 - `SigningCertURL` (`SigningCertUrl` in Lambda records) points at a self-signed RSA 2048
   certificate Floci serves itself:
   `{base-url}/_aws/sns/SimpleNotificationService-<fingerprint>.pem`.

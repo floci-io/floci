@@ -14,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -36,6 +37,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
+    /** Attributes with the default that a drop, or the rollback of an update that added them, writes. */
+    private static final Map<String, String> DELIVERY_DEFAULTS =
+            Map.of("SignatureVersion", "1", "TracingConfig", "PassThrough");
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -174,6 +178,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (maximumMessageSize != null && !maximumMessageSize.isBlank()) {
             attributes.put("MaximumMessageSize", maximumMessageSize);
         }
+        for (String name : DELIVERY_DEFAULTS.keySet()) {
+            String value = ctx.resolveOptionalWritten(props, name);
+            if (value != null) {
+                attributes.put(name, value);
+            }
+        }
         String kmsMasterKeyId = ctx.resolveOptionalWritten(props, "KmsMasterKeyId");
         if (kmsMasterKeyId != null) {
             attributes.put("KmsMasterKeyId", kmsMasterKeyId);
@@ -227,16 +237,26 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             if (dropped.contains("KmsMasterKeyId") && !replaces) {
                 desired.put("KmsMasterKeyId", null);
             }
+            DELIVERY_DEFAULTS.forEach((name, value) -> {
+                if (dropped.contains(name) && !replaces) {
+                    desired.put(name, value);
+                }
+            });
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
             }
         }
-        // Keep the live values, including an absent key, for both adoption and in-place key updates.
+        // Keep the live values, including an absent one, for both adoption and in-place updates.
         boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn()) || desired.containsKey("KmsMasterKeyId"));
+                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
+                        || desired.containsKey("KmsMasterKeyId")
+                        || !Collections.disjoint(desired.keySet(), DELIVERY_DEFAULTS.keySet()));
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
-            desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
+            desired.keySet().forEach(name -> {
+                String live = topic.getAttributes().get(name);
+                priorAttributes.put(name, live == null ? DELIVERY_DEFAULTS.get(name) : live);
+            });
         }
         // Ref returns the topic ARN, which is why the physical id is the ARN and not the name.
         r.setPhysicalId(topic.getTopicArn());

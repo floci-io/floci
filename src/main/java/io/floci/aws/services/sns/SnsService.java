@@ -171,6 +171,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
+    /** The topic attributes that take one of a fixed set of values. */
+    private static final Map<String, List<String>> TOPIC_ATTRIBUTE_VALUES = Map.of(
+            "SignatureVersion", List.of("1", "2"),
+            "TracingConfig", List.of("PassThrough", "Active"));
     private static final int PUSH_CAPTURE_LIMIT = 1000;
     private static final String CONTROL_TOWER_AGGREGATE_SECURITY_TOPIC =
             "aws-controltower-AggregateSecurityNotifications";
@@ -728,6 +732,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             validateMaximumMessageSize(attributes.get(MAXIMUM_MESSAGE_SIZE), true);
         }
         if (attributes != null) {
+            attributes.forEach((attribute, value) -> requireSupportedValue(attribute, value, true));
             requireSnsPolicyActions(attributes.get("Policy"));
         }
         String topicArn = regionResolver.buildArn("sns", region, name);
@@ -876,6 +881,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 && validateMaximumMessageSize(attributeValue, false) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadSubscriptions(topicArn, region);
         }
+        requireSupportedValue(attributeName, attributeValue, false);
         if ("Policy".equals(attributeName)) {
             requireSnsPolicyActions(attributeValue);
         }
@@ -1041,6 +1047,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** What AWS answers {@code AddPermission} and {@code RemovePermission} for a missing topic. */
     private static AwsException permissionTopicNotFound() {
         return new AwsException("NotFound", "Topic does not exist", 404);
+    }
+
+    /** Refuses a value outside {@link #TOPIC_ATTRIBUTE_VALUES}; AWS reports an empty one as {@code null}. */
+    private static void requireSupportedValue(String attribute, String value, boolean onCreate) {
+        List<String> supported = attribute == null ? null : TOPIC_ATTRIBUTE_VALUES.get(attribute);
+        String given = value == null || value.isEmpty() ? "null" : value;
+        if (supported != null && !supported.contains(given)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: " + (onCreate ? "Attributes Reason: " : "") + attribute
+                            + ": Invalid value '[" + given + "]'. Must be " + String.join(" or ", supported) + ".",
+                    400);
+        }
     }
 
     /**
