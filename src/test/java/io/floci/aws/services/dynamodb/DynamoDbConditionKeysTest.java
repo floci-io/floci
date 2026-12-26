@@ -346,6 +346,25 @@ class DynamoDbConditionKeysTest {
         assertTrue(result.attributes().contains("PK"), result.attributes().toString());
     }
 
+    /**
+     * A legacy key condition map pins the partition as AWS's emulator reads an entry of it: by the partition key's
+     * entry whose comparison is the one comparing equal, to its first operand.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"PK\":{\"ComparisonOperator\":\"EQ\",\"AttributeValueList\":[{\"S\":\"me\"},{\"S\":\"x\"}]}} | me",
+            "{\"PK\":{\"ComparisonOperator\":\"BEGINS_WITH\",\"AttributeValueList\":[{\"S\":\"mine\"}]}} | ''",
+            "{\"PK\":{\"ComparisonOperator\":\"EQ\",\"AttributeValueList\":[]}} | ''",
+            "{\"PK\":{\"ComparisonOperator\":\"EQ\"}} | ''",
+            "{\"SK\":{\"ComparisonOperator\":\"EQ\",\"AttributeValueList\":[{\"S\":\"a\"}]}} | ''"
+    })
+    void aLegacyKeyConditionPinsThePartitionByItsEqualEntry(String conditions, String expected) {
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract("dynamodb:Query",
+                mapper.createObjectNode().put("TableName", "FgacTable").set("KeyConditions", json(conditions)), table);
+
+        assertEquals(expected.isEmpty() ? List.of() : List.of(expected), result.leadingKeys());
+    }
+
     @Test
     void attributesToGetAreExposed() {
         DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract(
@@ -379,6 +398,32 @@ class DynamoDbConditionKeysTest {
 
         assertEquals(List.of("alice@example.com"), result.leadingKeys());
         assertTrue(result.attributes().contains("GSI_PK"), result.attributes().toString());
+    }
+
+    /** A legacy key condition on an index pins that index's partition key, as a key condition expression does. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "GSI_PK | alice@example.com",
+            "PK | ''"
+    })
+    void aLegacyKeyConditionOnAGsiPinsTheIndexPartitionKey(String attribute, String expected) {
+        GlobalSecondaryIndex gsi = new GlobalSecondaryIndex();
+        gsi.setIndexName("EmailGSI");
+        gsi.setKeySchema(List.of(
+                new KeySchemaElement("GSI_PK", "HASH"),
+                new KeySchemaElement("GSI_SK", "RANGE")));
+        table.setGlobalSecondaryIndexes(List.of(gsi));
+
+        DynamoDbConditionKeys.Result result = DynamoDbConditionKeys.extract(
+                "dynamodb:Query",
+                json("""
+                    {"TableName":"FgacTable",
+                     "IndexName":"EmailGSI",
+                     "KeyConditions":{"%s":{"ComparisonOperator":"EQ",
+                        "AttributeValueList":[{"S":"alice@example.com"}]}}}""".formatted(attribute)),
+                table);
+
+        assertEquals(expected.isEmpty() ? List.of() : List.of(expected), result.leadingKeys());
     }
 
     @Test
@@ -598,6 +643,8 @@ class DynamoDbConditionKeysTest {
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 'mine' AND PK = 'other' | mine",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 'mine' OR PK = 'other' | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = true | ''",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 1.50 | 1.5",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 1e999999 | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK IN ['mine', 'other'] | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE payload = 'mine' | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable | ''",

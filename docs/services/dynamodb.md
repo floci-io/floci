@@ -238,8 +238,8 @@ key table records it:
 - A `GetItem`, `PutItem`, `UpdateItem` or `DeleteItem` gives the partition attribute of its `Key` or `Item`, each
   table of a `BatchGetItem` or `BatchWriteItem` that of each key and item it names, and each item of a transaction
   that of its own key or item, as the request of its own action does.
-- A `Query` gives the value its key condition compares the partition key equal to: the table's, or that of the
-  index it names.
+- A `Query` gives the value its key condition compares the partition key equal to, or the first value of the
+  legacy `KeyConditions` entry comparing it `EQ`: the table's partition key, or that of the index it names.
 - A PartiQL `INSERT` gives the partition attribute of the item it stores. A `SELECT`, `UPDATE`, `DELETE` or `EXISTS`
   gives the value the top-level `AND` of its `WHERE` clause compares the partition key of its table or index equal
   to, the first where it compares it twice. A clause pinning it by `OR`, `IN` or a range pins none. A statement

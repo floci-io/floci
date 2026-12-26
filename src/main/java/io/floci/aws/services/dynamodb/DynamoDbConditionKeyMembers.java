@@ -61,6 +61,7 @@ final class DynamoDbConditionKeyMembers {
                         || !document.path("leadingKeys").path("actions").isObject()
                         || document.path("leadingKeys").path("actions").isEmpty()
                         || !readTexts(document.path("leadingKeys").path("texts"))
+                        || !document.path("partitionKeyType").isString()
                         || !document.path("exampleKeys").isObject()
                         || !document.path("parts").isObject() || document.path("parts").isEmpty()
                         || !readScans(document.path("fullTableScan"))
@@ -330,6 +331,10 @@ final class DynamoDbConditionKeyMembers {
      * or the members of a statement with what each kind of statement addresses ({@code statement}); missing for an
      * action addressing none of its own.
      */
+    static String partitionKeyType() {
+        return JsonNodes.asText(TABLE.path("partitionKeyType"));
+    }
+
     static JsonNode addressing(String action) {
         return TABLE.path("leadingKeys").path("actions").path(action == null ? "" : action);
     }
