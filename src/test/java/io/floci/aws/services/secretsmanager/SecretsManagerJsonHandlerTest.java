@@ -1229,7 +1229,7 @@ class SecretsManagerJsonHandlerTest {
     void listSecretsRejectsUnknownSortBy() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortBy", "sideways");
-        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        AwsException ex = expectAwsException("ListSecrets", req);
         assertThat(ex.getErrorCode(), is("ValidationException"));
         assertThat(ex.getMessage(), is("1 validation error detected: Value 'sideways' at 'sortBy' failed to "
                 + "satisfy constraint: Member must satisfy enum value set: [created-date, last-accessed-date, "
@@ -1240,16 +1240,13 @@ class SecretsManagerJsonHandlerTest {
     void listSecretsRejectsUnknownSortOrder() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortOrder", "sideways");
-        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        AwsException ex = expectAwsException("ListSecrets", req);
         assertThat(ex.getErrorCode(), is("ValidationException"));
         assertThat(ex.getMessage(), is("1 validation error detected: Value 'sideways' at 'sortOrder' failed to "
                 + "satisfy constraint: Member must satisfy enum value set: [asc, desc]"));
     }
 
-    /**
-     * A null sort member leaves the request without a value, and both members have a documented default,
-     * so unlike a filter key it is not a violation at all.
-     */
+    /** A null sort member leaves the request without a value, so unlike a filter key it is no violation. */
     @Test
     void listSecretsTreatsANullSortMemberAsUnspecified() {
         createSecret("sort-default-secret");

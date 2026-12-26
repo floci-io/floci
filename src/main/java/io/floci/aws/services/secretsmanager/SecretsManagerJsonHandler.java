@@ -585,8 +585,9 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
 
-        // Both members are optional and carry a documented default, so an absent one is not a
-        // violation. Only a value the request actually sends can break the Valid Values constraint.
+        // Neither member is required, so leaving one out is not a violation: SortBy falls back to the
+        // created-date listing the reference documents, and SortOrder to ascending, which is our own
+        // choice. Only a value the request actually sends can break the Valid Values constraint.
         String sortBy = request.hasNonNull("SortBy") ? JsonNodes.asText(request.path("SortBy")) : SORT_BY_CREATED_DATE;
         if (!SORT_BY_VALUES.contains(sortBy)) {
             throw SmithyValidationErrors.validationException(
