@@ -1,8 +1,11 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
 
 import java.util.Arrays;
@@ -29,6 +32,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class LambdaUdfEvaluatorTest {
     private static final String ACCOUNT = "000000000000";
     private static final String CLUSTER = ACCOUNT + ":c";
