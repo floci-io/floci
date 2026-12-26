@@ -91,7 +91,12 @@ public class ApplyGuardrailService {
         Optional<GuardrailSemanticVerdict> verdict = semanticChecks.assess(guardrail, source, content);
         GuardrailTextMatcher matcher = new GuardrailTextMatcher(guardrail.getWordPolicy(),
                 guardrail.getSensitiveInformationPolicy(), source, full, nanoTime.getAsLong() + regexBudgetNanos);
-        verdict.ifPresent(checked -> matcher.addContextPii(checked.piiMatches()));
+        matcher.matchWords(guarded);
+        if (matcher.blocked() || verdict.map(GuardrailSemanticVerdict::topicBlocked).orElse(false)) {
+            matcher.skipPii();
+        } else {
+            verdict.ifPresent(checked -> matcher.addContextPii(checked.piiMatches()));
+        }
         for (String text : guarded) {
             masked.add(matcher.match(text));
         }

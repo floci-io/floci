@@ -47,6 +47,8 @@ final class GuardrailTextMatcher {
     private boolean anonymized;
     private boolean regexDetected;
     private boolean piiApplies;
+    private boolean piiSkipped;
+    private boolean anyMatched;
 
     /**
      * One word, regex or PII entity, compiled once per request; {@code label} is the word, the regex's name or the
@@ -194,16 +196,34 @@ final class GuardrailTextMatcher {
                 && value.equals(entity.path("action").stringValue(null));
     }
 
-    /** Matches one text block and answers it with each anonymized match replaced by its name or type. */
-    String match(String text) {
-        for (Rule word : words) {
-            Matcher matcher = word.pattern().matcher(text);
-            while (matcher.find()) {
-                detect(word);
-                customWords.addObject().put("match", matcher.group()).put("action", word.action())
-                        .put("detected", true);
+    /** Finds the custom words in every text block, before {@link #match}. */
+    void matchWords(List<String> texts) {
+        for (String text : texts) {
+            for (Rule word : words) {
+                Matcher matcher = word.pattern().matcher(text);
+                while (matcher.find()) {
+                    detect(word);
+                    customWords.addObject().put("match", matcher.group()).put("action", word.action())
+                            .put("detected", true);
+                }
             }
         }
+    }
+
+    /**
+     * Leaves PII entities unevaluated and unbilled, as AWS does for a request a denied topic or a custom word
+     * already blocks; regexes are still evaluated.
+     */
+    void skipPii() {
+        piiSkipped = true;
+    }
+
+    /**
+     * Matches one text block's regexes and PII entities and answers it with each anonymized match replaced by its
+     * name or type.
+     */
+    String match(String text) {
+        anyMatched = true;
         List<Mask> masks = new ArrayList<>();
         CharSequence bounded = new DeadlineCharSequence(text, deadline, TIMEOUT);
         for (Rule regex : regexes) {
@@ -213,7 +233,7 @@ final class GuardrailTextMatcher {
                         .put("action", regex.action()).put("detected", true);
             });
         }
-        for (Rule entity : piiEntities) {
+        for (Rule entity : piiSkipped ? List.<Rule>of() : piiEntities) {
             CharSequence subject = entity.literal() ? bounded : text;
             scan(entity, subject, masks, match -> piiHits.addObject().put("match", match).put("type", entity.label())
                     .put("action", entity.action()).put("detected", true));
@@ -225,18 +245,22 @@ final class GuardrailTextMatcher {
     /**
      * Reports each match of {@code rule} in {@code text}, adding a mask for each one it anonymizes. The search goes on
      * match after match, and right after the part {@code accepted} keeps only when it trims or rejects a candidate;
-     * a literal rule goes on from the next character, so texts that overlap are all masked.
+     * a literal rule goes on from the next character, so texts that overlap are all masked, and skips a match that
+     * lies within one it found before.
      */
     private void scan(Rule rule, CharSequence text, List<Mask> masks, Consumer<String> report) {
         Matcher matcher = rule.pattern().matcher(text);
         boolean found = find(matcher, -1);
         int reported = 0;
+        int covered = 0;
         while (found) {
             int start = matcher.start();
             int length = rule.accepted().applyAsInt(matcher.group());
             int end = start + Math.max(length, 0);
             boolean whole = start + length == matcher.end();
-            if (length >= 0 && !(end == start && "ANONYMIZED".equals(rule.action()))) {
+            boolean inside = rule.literal() && end <= covered;
+            if (length >= 0 && !inside && !(end == start && "ANONYMIZED".equals(rule.action()))) {
+                covered = end;
                 if ("ANONYMIZED".equals(rule.action())) {
                     masks.add(new Mask(start, end, rule.label()));
                 }
@@ -276,9 +300,12 @@ final class GuardrailTextMatcher {
         return anonymized;
     }
 
-    /** Whether a PII entity applies to the source: AWS bills its units whether or not one matched. */
+    /**
+     * Whether PII units are billed: a PII entity applies to the source, matched or not, and no custom word or denied
+     * topic already blocked the request.
+     */
     boolean piiApplies() {
-        return piiApplies;
+        return piiApplies && !piiSkipped;
     }
 
     /** AWS bills a regex's free units only when one matched (guardrail-version-applies-word-and-regex-policies). */
@@ -311,9 +338,12 @@ final class GuardrailTextMatcher {
                     .put("name", regex.label()).put("regex", regex.regex()).put("action", "NONE")
                     .put("detected", false));
         }
-        if (full) {
+        if (full && !piiSkipped) {
             Set<String> found = new HashSet<>();
             piiHits.forEach(hit -> found.add(hit.path("type").stringValue()));
+            piiEntities.stream().filter(entity -> anyMatched && !entity.literal() && !detected.contains(entity))
+                    .forEach(entity -> piiHits.addObject().put("match", "").put("type", entity.label())
+                            .put("action", "NONE").put("detected", false));
             contextAsked.stream().filter(type -> !found.contains(type)).forEach(type -> piiHits.addObject()
                     .put("match", "").put("type", type).put("action", "NONE").put("detected", false));
         }

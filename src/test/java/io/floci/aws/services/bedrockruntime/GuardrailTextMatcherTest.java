@@ -125,6 +125,36 @@ class GuardrailTextMatcherTest {
         matcher.addContextPii(Map.of("NAME", List.of("Ann Marie", "Marie Claire")));
 
         assertEquals("Hi {NAME}.", matcher.match("Hi Ann Marie Claire."));
+        assertEquals(List.of("Ann Marie", "Marie Claire"), matches(matcher));
+    }
+
+    @Test
+    void aLiteralPiiMatchInsideAnotherIsReportedOnce() {
+        GuardrailTextMatcher matcher = contextMatcher("OUTPUT", false,
+                policy(entity("NAME", "action", "ANONYMIZE")));
+        matcher.addContextPii(Map.of("NAME", List.of("Jane Doe", "Doe")));
+
+        assertEquals("{NAME} met {NAME}.", matcher.match("Jane Doe met Doe."));
+        assertEquals(List.of("Jane Doe", "Doe"), matches(matcher));
+    }
+
+    @Test
+    void fullListsAFormatCheckedEntityNotFoundWithAnEmptyMatch() {
+        GuardrailTextMatcher matcher = contextMatcher("OUTPUT", true,
+                policy(entity("EMAIL", "action", "BLOCK"), entity("PHONE", "action", "BLOCK")));
+        matcher.addContextPii(Map.of("PHONE", List.of()));
+
+        matcher.match("Nothing personal here.");
+
+        JsonNode hits = report(matcher).path("sensitiveInformationPolicy").path("piiEntities");
+        assertEquals(List.of("EMAIL", "PHONE"), hits.valueStream().map(hit -> hit.path("type").stringValue()).toList());
+        assertTrue(hits.valueStream().allMatch(hit -> hit.path("match").stringValue().isEmpty()
+                && "NONE".equals(hit.path("action").stringValue()) && !hit.path("detected").asBoolean(true)));
+    }
+
+    private List<String> matches(GuardrailTextMatcher matcher) {
+        return report(matcher).path("sensitiveInformationPolicy").path("piiEntities").valueStream()
+                .map(hit -> hit.path("match").stringValue()).toList();
     }
 
     @Test

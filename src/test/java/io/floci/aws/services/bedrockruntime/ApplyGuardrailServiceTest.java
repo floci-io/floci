@@ -640,7 +640,9 @@ class ApplyGuardrailServiceTest {
 
         assertEquals("NONE", response.path("action").stringValue());
         assertEquals(1, piiUnits(response));
-        assertFalse(response.path("assessments").path(0).has("sensitiveInformationPolicy"));
+        assertEquals(1, piiHits(response).size());
+        assertEquals("EMAIL", piiHits(response).get(0).path("type").stringValue());
+        assertFalse(piiHits(response).get(0).path("detected").asBoolean(true));
     }
 
     /** A caller regex is searched match after match, so a {@code \\G} alternative keeps its meaning. */
@@ -1062,5 +1064,57 @@ class ApplyGuardrailServiceTest {
 
         assertEquals(1, classifierRequests.size());
         assertEquals(List.of("{NAME} bakes."), outputs(response));
+    }
+
+    @Test
+    void aCustomWordBlockInAnyBlockSkipsPiiButNotRegexes() {
+        ObjectNode sensitive = piiPolicy(entity("EMAIL", "ANONYMIZE"));
+        sensitive.putArray("regexes").addObject().put("name", "digits").put("pattern", "[0-9]+").put("action", "BLOCK");
+        String id = stored(guardrail -> {
+            guardrail.setWordPolicy(mapper.createObjectNode().set("words",
+                    mapper.createArrayNode().add(mapper.createObjectNode().put("text", "secret"))));
+            guardrail.setSensitiveInformationPolicy(sensitive);
+        });
+
+        JsonNode response = service.apply(REGION, id, "DRAFT",
+                request("OUTPUT", "Mail jane@example.com.", "The secret is 42."));
+
+        assertEquals(List.of("out"), outputs(response));
+        assertTrue(piiHits(response).isEmpty());
+        assertEquals("42", response.path("assessments").get(0).path("sensitiveInformationPolicy").path("regexes")
+                .get(0).path("match").stringValue());
+        assertEquals(0, piiUnits(response));
+        assertEquals(2, response.path("usage").path("sensitiveInformationPolicyFreeUnits").asInt());
+    }
+
+    @Test
+    void aDeniedTopicBlockSkipsPii() {
+        String id = stored(guardrail -> {
+            guardrail.setTopicPolicy(mapper.createObjectNode().set("topics",
+                    mapper.createArrayNode().add(topic("Cooking", "BLOCK"))));
+            guardrail.setSensitiveInformationPolicy(piiPolicy(entity("NAME", "ANONYMIZE"),
+                    entity("EMAIL", "ANONYMIZE")));
+        });
+        ApplyGuardrailService semantic = semanticService("{\"topics\":[{\"name\":\"Cooking\","
+                + "\"detected\":true}],\"pii\":[{\"type\":\"NAME\",\"matches\":[\"Jane\"]}]}");
+        ObjectNode request = request("OUTPUT", "Jane bakes, mail jane@example.com.").put("outputScope", "FULL");
+
+        JsonNode response = semantic.apply(REGION, id, "DRAFT", request);
+
+        assertEquals(List.of("out"), outputs(response));
+        assertTrue(response.path("assessments").get(0).path("sensitiveInformationPolicy").isMissingNode());
+        assertEquals(0, piiUnits(response));
+    }
+
+    @Test
+    void fullListsNoPiiEntityWhenNoTextIsGuarded() {
+        String id = guardrailWith(piiPolicy(entity("EMAIL", "BLOCK")));
+        ObjectNode request = mapper.createObjectNode().put("source", "OUTPUT").put("outputScope", "FULL");
+        request.putArray("content").addObject().putObject("text").put("text", "Mail jane@example.com.")
+                .putArray("qualifiers").add("grounding_source");
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request);
+
+        assertTrue(response.path("assessments").get(0).path("sensitiveInformationPolicy").isMissingNode());
     }
 }
