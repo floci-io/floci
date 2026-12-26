@@ -641,10 +641,45 @@ class ApsIamIntegrationTest {
         }
     }
 
+    @Test
+    void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsTheRegionalPrincipalAmpsGuideLists()
+            throws Exception {
+        AwsRequestSigner capeTown = admin.inRegion("af-south-1");
+        Response created = send(capeTown, "POST", "/workspaces", "{}").then().statusCode(202).extract().response();
+        String workspaceId = created.path("workspaceId");
+        try {
+            String arn = created.path("arn");
+            String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
+                    .then().statusCode(200)
+                    .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+            try {
+                Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+                ServicePrincipalKeys.Key key = keys.issue("aps", arn, AwsArnUtils.parse(arn).accountId());
+                AwsRequestSigner amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+                // "To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
+                // af-south-1), you need to use the Regional service principal format."
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn,
+                        ampMayPublish("af-south-1.aps.amazonaws.com", topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+            } finally {
+                sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
+            }
+        } finally {
+            send(capeTown, "DELETE", "/workspaces/" + workspaceId, null).then().statusCode(202);
+        }
+    }
+
     /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
     private static String ampMayPublish(String topicArn, String actions, String workspaceArn) {
+        return ampMayPublish("aps.amazonaws.com", topicArn, actions, workspaceArn);
+    }
+
+    /** As {@link #ampMayPublish(String, String, String)}, allowing them to {@code principal}. */
+    private static String ampMayPublish(String principal, String topicArn, String actions, String workspaceArn) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Allow_Publish_Alarms\",\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":" + actions + ","
+                + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":" + actions + ","
                 + "\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + workspaceArn + "\"},"
                 + "\"StringEquals\":{\"AWS:SourceAccount\":\"" + workspaceArn.split(":")[4] + "\"}},"
                 + "\"Resource\":\"" + topicArn + "\"}]}";

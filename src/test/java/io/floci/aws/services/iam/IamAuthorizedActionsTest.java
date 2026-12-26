@@ -799,6 +799,15 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.topicKeyGrantedTo("sqs"));
     }
 
+    /** The principal AMP calls another Region as from af-south-1, as its alert manager page's table lists it. */
+    @Test
+    void theFileGivesTheRegionalServicePrincipalAGuidesTableListsForAnOptInRegion() {
+        assertEquals(Optional.of("af-south-1.aps.amazonaws.com"),
+                IamAuthorizedActions.regionalServicePrincipal("aps", "af-south-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.regionalServicePrincipal("aps", "us-east-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.regionalServicePrincipal("ses", "af-south-1"));
+    }
+
     /**
      * What a role SES assumes needs on a resource, by what its trust names SES assuming it for and the resource's type,
      * as the SES guide gives the role's policy.
@@ -1693,6 +1702,10 @@ class IamAuthorizedActionsTest {
                 {"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka-cluster"}]}""".formatted(
             "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}");
 
+    /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
+    private static final String REGIONAL_PRINCIPALS = """
+            "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
@@ -1700,7 +1713,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
                 + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
                 + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1715,7 +1728,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
                 + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1734,7 +1747,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
@@ -1817,7 +1830,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         for (String incomplete : List.of(DESTINATION_ROLE, DESTINATION_ROLE + ", \"eventSourceMappingRoleActions\": {}",
                 QUEUE_ROLE, QUEUE_ROLE + ", \"onFailureDestinationRoleActions\": {}")) {
             assertThrows(IllegalStateException.class,
@@ -1838,7 +1851,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
-                + STEP_FUNCTIONS_TASKS;
+                + STEP_FUNCTIONS_TASKS + "," + REGIONAL_PRINCIPALS;
         String grants = SCRAPER_EXPORTER.substring(0, SCRAPER_EXPORTER.indexOf(",\n\"clusterPolicyRefusals\""));
         String refusals = SCRAPER_EXPORTER.substring(SCRAPER_EXPORTER.indexOf("\"clusterPolicyRefusals\""));
         for (String incomplete : List.of(grants, refusals, grants + ", \"clusterPolicyRefusals\": {}",
@@ -1850,6 +1863,23 @@ class IamAuthorizedActionsTest {
         assertEquals(2, table.exporterGrants().get("kafkaConfiguration").size());
         assertEquals(List.of(new IamAuthorizedActions.ClusterPolicyRefusal("ClusterType", "SERVERLESS",
                 "kafka-cluster")), table.clusterPolicyRefusals().get("kafka"));
+    }
+
+    // Catches: a table without the Regional service principals loaded, which would decide AMP's alert manager in an
+    // opt-in Region as aps.amazonaws.com on a topic in another Region.
+    @Test
+    void theVendoredFileMustGiveTheRegionalServicePrincipals() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"regionalServicePrincipals\": {}}")));
+        assertEquals(Map.of("aps", Map.of("af-south-1", "af-south-1.aps.amazonaws.com")), IamAuthorizedActions.vendored(
+                json(actions + "," + REGIONAL_PRINCIPALS + "}")).regionalServicePrincipals());
     }
 
     @Test
@@ -1915,7 +1945,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1931,7 +1961,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1947,7 +1977,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
-                + "," + SCRAPER_EXPORTER;
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1969,7 +1999,7 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
-                + SCRAPER_EXPORTER;
+                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
@@ -2111,7 +2141,8 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS + ","
-                + SCRAPER_EXPORTER + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
+                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS
+                + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());
         List<String> documents = new ArrayList<>();

@@ -2631,8 +2631,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (serviceKey.isPresent()) {
                 return serviceAllowed(serviceKey.get(), action, resource,
                         requestConditions == null ? Map.of() : requestConditions) ? Optional.empty()
-                        : Optional.of(new CallerRefusal(ServicePrincipals.of(serviceKey.get().service()), null,
-                                accessDeniedMessage(action)));
+                        : Optional.of(new CallerRefusal(ServiceCallAuthorizer.principalOf(serviceKey.get().service(),
+                                serviceKey.get().sourceArn(), resource), null, accessDeniedMessage(action)));
             }
             Caller caller = callerOf(akid, accountId, now);
             if (caller == null) {

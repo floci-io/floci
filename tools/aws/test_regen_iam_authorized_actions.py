@@ -3896,6 +3896,75 @@ def test_what_a_topic_key_must_allow_a_service_is_the_sns_guides_statement_narro
     assert r.topic_key_grants(GRANT_DOCUMENTS, {"grants": []}) == {}
 
 
+REGIONAL_PAGE = "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html"
+REGIONAL_PARTITIONS = {"partitions": [
+    {"dnsSuffix": "amazonaws.com", "regions": [{"id": "af-south-1", "optIn": True}, {"id": "eu-south-1", "optIn": True},
+                                               {"id": "us-east-1", "optIn": False}]},
+    {"dnsSuffix": "amazonaws.com.cn", "regions": [{"id": "cn-north-1", "optIn": False}]}]}
+
+
+def regional(region: str, principal: str) -> dict:
+    return {"regionalPrincipals": [{"page": REGIONAL_PAGE, "region": region, "principal": principal}]}
+
+
+def test_a_service_calls_another_region_from_an_opt_in_region_as_the_principal_its_guides_table_gives():
+    source = {"regionalPrincipals": regional("eu-south-1", "eu-south-1.aps.amazonaws.com")["regionalPrincipals"]
+              + regional("af-south-1", "af-south-1.aps.amazonaws.com")["regionalPrincipals"]
+              + regional("af-south-1", "af-south-1.aps.amazonaws.com")["regionalPrincipals"]}
+    assert r.regional_service_principals(source, REGIONAL_PARTITIONS) == {
+        "aps": {"af-south-1": "af-south-1.aps.amazonaws.com", "eu-south-1": "eu-south-1.aps.amazonaws.com"}}
+    # The Region's label is taken out wherever the principal holds it.
+    assert r.regional_service_principals(regional("af-south-1", "aps.af-south-1.amazonaws.com"),
+                                         REGIONAL_PARTITIONS) == {"aps": {"af-south-1": "aps.af-south-1.amazonaws.com"}}
+    assert r.regional_service_principals(None, REGIONAL_PARTITIONS) == {}
+
+
+@pytest.mark.parametrize("region, principal, refusal", [
+    ("us-east-1", "us-east-1.aps.amazonaws.com", "not hold as an opt-in Region"),
+    ("ap-east-9", "ap-east-9.aps.amazonaws.com", "not hold as an opt-in Region"),
+    ("af-south-1", "af-south-1.aps.amazonaws.com.cn", "no principal of that Region"),
+    ("af-south-1", "eu-south-1.aps.amazonaws.com", "no principal of that Region"),
+])
+def test_regional_service_principals_the_generator_cannot_place_are_refused(region, principal, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        r.regional_service_principals(regional(region, principal), REGIONAL_PARTITIONS)
+
+
+@pytest.mark.parametrize("source", [{}, {"regionalPrincipals": []}])
+def test_a_vendored_file_giving_no_regional_principals_fails_the_generation(source):
+    with pytest.raises(ValueError, match="gives no regionalPrincipals"):
+        r.regional_service_principals(source, REGIONAL_PARTITIONS)
+
+
+@pytest.mark.parametrize("section", [
+    None, {}, {"aps": {}}, {"aps": {"af-south-1": "eu-south-1.aps.amazonaws.com"}},
+    {"aps": {"eu-south-1": "eu-south-1.aps.amazonaws.com", "af-south-1": "af-south-1.aps.amazonaws.com"}},
+    {"ses": {"af-south-1": "af-south-1.ses.amazonaws.com"}, "aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}},
+])
+def test_a_document_whose_regional_principals_are_missing_or_malformed_does_not_validate(section):
+    document = anchored()
+    if section is None:
+        del document["regionalServicePrincipals"]
+    else:
+        document["regionalServicePrincipals"] = section
+    assert any(problem.startswith("regionalServicePrincipals") for problem in r.validate(document, []))
+
+
+def test_two_principals_for_one_service_and_region_are_refused():
+    source = {"regionalPrincipals": regional("af-south-1", "af-south-1.aps.amazonaws.com")["regionalPrincipals"]
+              + regional("af-south-1", "aps.af-south-1.amazonaws.com")["regionalPrincipals"]}
+    with pytest.raises(ValueError, match="another than the one it gives elsewhere"):
+        r.regional_service_principals(source, REGIONAL_PARTITIONS)
+
+
+def test_the_vendored_grants_give_amp_a_regional_principal_in_each_opt_in_region_its_table_lists():
+    regional_principals = r.regional_service_principals(r.load_service_principal_grants(), r.load_partitions())
+    assert regional_principals["aps"]["af-south-1"] == "af-south-1.aps.amazonaws.com"
+    opt_in = {region["id"] for partition in r.load_partitions()["partitions"] for region in partition["regions"]
+              if region.get("optIn")}
+    assert set(regional_principals["aps"]) <= opt_in
+
+
 def test_the_vendored_sns_guide_has_ses_need_generate_data_key_and_decrypt_on_a_topic_key():
     assert r.topic_key_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())["ses"] == [
         "kms:GenerateDataKey", "kms:Decrypt"]

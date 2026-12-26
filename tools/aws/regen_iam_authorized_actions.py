@@ -1874,6 +1874,43 @@ def topic_key_grants(documents: list[dict], source: dict | None) -> dict[str, li
     return dict(sorted(found.items()))
 
 
+def regional_service_principals(source: dict | None, partitions: dict) -> dict[str, dict[str, str]]:
+    """The principal a service calls a resource in another Region as from an opt-in Region, by the service and the
+    Region, from the tables of Regional service principals its guide gives (`source`'s `regionalPrincipals`,
+    `load_service_principal_grants`), as AMP's alert manager page does for its SNS topic ("You can use aps.amazonaws.com
+    to configure an Amazon SNS topic in the same AWS Region as your ... workspace. To use an SNS topic from a non-opt-in
+    Region (such as us-east-1) with an opt-in Region (such as af-south-1), you need to use the Regional service
+    principal format"): af-south-1.aps.amazonaws.com for aps in af-south-1. The service is the principal's name before
+    its partition's DNS suffix with the Region's label taken out. None without the vendored file; a file giving no
+    rows, a Region partitions.json does not hold as an opt-in Region, a principal not ending in its partition's suffix,
+    or two principals for one service and Region fail the generation."""
+    if source is None:
+        return {}
+    if not source.get("regionalPrincipals"):
+        raise ValueError(f"{SERVICE_PRINCIPAL_GRANTS.name} gives no regionalPrincipals: re-run "
+                         f"tools/aws/fetch_service_principal_grants.py")
+    regions = {region["id"]: (region, partition["dnsSuffix"]) for partition in partitions["partitions"]
+               for region in partition["regions"]}
+    found: dict[str, dict[str, str]] = {}
+    for row in source["regionalPrincipals"]:
+        region, principal = row["region"], row["principal"]
+        if region not in regions or not regions[region][0].get("optIn"):
+            raise ValueError(f"{row['page']} gives a Regional service principal for {region!r}, which partitions.json "
+                             f"does not hold as an opt-in Region")
+        suffix = "." + regions[region][1]
+        labels = principal[:-len(suffix)].split(".") if principal.endswith(suffix) else []
+        if region not in labels:
+            raise ValueError(f"{row['page']} gives {principal!r} for {region!r}, which is no principal of that Region "
+                             f"ending in {suffix!r}")
+        labels.remove(region)
+        service = ".".join(labels)
+        if not SERVICE_PRINCIPAL_RE.match(service) or found.get(service, {}).get(region, principal) != principal:
+            raise ValueError(f"{row['page']} gives {service!r} in {region!r} the principal {principal!r}, which is no "
+                             f"service's or another than the one it gives elsewhere")
+        found.setdefault(service, {})[region] = principal
+    return {service: dict(sorted(by_region.items())) for service, by_region in sorted(found.items())}
+
+
 def _source_type(by_name: dict[str, dict], arns: list[str]) -> tuple[str, list[str]] | None:
     """The one resource type of the reference whose ARN formats describe every one of `arns`, with those formats;
     none when they name no namespace the reference has, or fit several types or none."""
@@ -6726,6 +6763,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
+        "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(), load_partitions()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
@@ -7245,6 +7283,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
                         "to the actions of its own the function's execution role needs, each once with its ARN "
                         "formats")
+    if not _regional_service_principals_hold(document.get("regionalServicePrincipals")):
+        problems.append("regionalServicePrincipals is not a sorted map from each service to a sorted map from each "
+                        "Region to the principal naming it")
     if not _exporter_grants_hold(document.get("exporterGrants")):
         problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
                         "once on a resource type with its ARN format and the member it is decided for, one on the "
@@ -7398,6 +7439,21 @@ def _destination_role_actions_hold(roles: object) -> bool:
             for entry in entries)
         for entries in roles.values()) and _event_source_mapping_role_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
+
+
+def _regional_service_principals_hold(principals: object) -> bool:
+    """Whether the section gives at least one service, in order, each with the principal of each of its Regions, in
+    order, a principal naming its Region."""
+    if not isinstance(principals, dict) or not principals or list(principals) != sorted(principals):
+        return False
+    for service, by_region in principals.items():
+        if not SERVICE_PRINCIPAL_RE.match(str(service)) or not isinstance(by_region, dict) or not by_region \
+                or list(by_region) != sorted(by_region):
+            return False
+        if not all(isinstance(principal, str) and region in principal.split(".")
+                   for region, principal in by_region.items()):
+            return False
+    return True
 
 
 def _exporter_grants_hold(grants: object) -> bool:
@@ -8233,6 +8289,8 @@ def main(argv: list[str] | None = None) -> int:
                     "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
+                    "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(),
+                                                                             load_partitions()),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),

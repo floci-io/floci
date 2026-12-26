@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-25",
+    "retrieved": "2026-12-26",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -5729,6 +5729,17 @@
           ]
         }
       }
+    }
+  },
+  "regionalServicePrincipals": {
+    "aps": {
+      "af-south-1": "af-south-1.aps.amazonaws.com",
+      "ap-east-1": "ap-east-1.aps.amazonaws.com",
+      "ap-southeast-5": "ap-southeast-5.aps.amazonaws.com",
+      "ap-southeast-7": "ap-southeast-7.aps.amazonaws.com",
+      "eu-central-2": "eu-central-2.aps.amazonaws.com",
+      "eu-south-1": "eu-south-1.aps.amazonaws.com",
+      "me-central-1": "me-central-1.aps.amazonaws.com"
     }
   },
   "resourceRequests": {

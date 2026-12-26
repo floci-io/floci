@@ -152,7 +152,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
                  Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
-                 Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals) {
+                 Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
+                 Map<String, Map<String, String>> regionalServicePrincipals) {
     }
 
     /**
@@ -1062,7 +1063,9 @@ public final class IamAuthorizedActions {
      * They must also give the actions invoking a function URL needs, without which every invocation would be, the
      * action calling an API under IAM authorization is checked for, without which every such call would be, what an
      * event source mapping's execution role needs on the resource it reads, without which every mapping would be
-     * created, and the action an IAM authentication token needs, without which every token connection would be.
+     * created, the action an IAM authentication token needs, without which every token connection would be, and the
+     * Regional service principals, without which a service calling another Region from an opt-in Region would be
+     * decided as its global principal.
      */
     static Table vendored(InputStream in) throws IOException {
         Table table = parse(in);
@@ -1086,6 +1089,9 @@ public final class IamAuthorizedActions {
         }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
+        }
+        if (table.regionalServicePrincipals().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
@@ -1411,6 +1417,18 @@ public final class IamAuthorizedActions {
      */
     public static List<String> topicKeyGrantedTo(String service) {
         return Holder.TABLE.topicKeyGrants().getOrDefault(service, List.of());
+    }
+
+    /**
+     * The principal {@code service} calls a resource in another Region as from the opt-in Region {@code region}, as
+     * the table of Regional service principals its guide gives lists it: af-south-1.aps.amazonaws.com for aps in
+     * af-south-1, AMP's alert manager publishing to an SNS topic in another Region ("To use an SNS topic from a
+     * non-opt-in Region (such as us-east-1) with an opt-in Region (such as af-south-1), you need to use the Regional
+     * service principal format"). Empty where no guide gives the service one in that Region.
+     */
+    public static Optional<String> regionalServicePrincipal(String service, String region) {
+        return Optional.ofNullable(Holder.TABLE.regionalServicePrincipals().getOrDefault(service, Map.of())
+                .get(region));
     }
 
     /**
@@ -2055,7 +2073,8 @@ public final class IamAuthorizedActions {
                 resourceRequests(document.path("resourceRequests")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")),
                 exporterGrants(document.path("exporterGrants")),
-                clusterPolicyRefusals(document.path("clusterPolicyRefusals")));
+                clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
+                regionalServicePrincipals(document.path("regionalServicePrincipals")));
     }
 
     /**
@@ -2740,6 +2759,27 @@ public final class IamAuthorizedActions {
             Set<String> operations = new HashSet<>();
             namespace.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
             found.put(namespace.getKey(), Set.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The Regional service principals by the service and the opt-in Region they are its principal from; a principal
+     * that is no text fails the load.
+     */
+    private static Map<String, Map<String, String>> regionalServicePrincipals(JsonNode services) {
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, String> byRegion = new LinkedHashMap<>();
+            service.getValue().properties().forEach(region -> {
+                String principal = region.getValue().isString() ? region.getValue().asString() : "";
+                if (principal.isBlank()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has regionalServicePrincipals." + service.getKey()
+                            + "." + region.getKey() + " that names no principal");
+                }
+                byRegion.put(region.getKey(), principal);
+            });
+            found.put(service.getKey(), Map.copyOf(byRegion));
         });
         return Map.copyOf(found);
     }

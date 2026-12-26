@@ -816,6 +816,18 @@ actions from what the guide documents of them.
   has the topic's owner do, with `aws:SourceArn` the workspace's ARN and `aws:SourceAccount` its
   account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
   no identity policy of the workspace's account speaks for it.
+- A workspace in an opt-in Region publishing to a topic in another Region does so as the Regional
+  service principal the same page's table lists for its Region, such as
+  `af-south-1.aps.amazonaws.com` for a workspace in Africa (Cape Town) ("To use an SNS topic from a
+  non-opt-in Region (such as us-east-1) with an opt-in Region (such as af-south-1), you need to use
+  the Regional service principal format"), which the topic's policy then has to allow in place of
+  `aps.amazonaws.com`. In its own Region, or from a Region the table does not list, it publishes as
+  `aps.amazonaws.com`. `tools/aws/fetch_service_principal_grants.py` vendors the table from the page.
+- The page's sentence before its table spells the Regional principal another way ("replace
+  us-east-1 with the non-opt-in Region you want to use: aps.us-east-1.amazonaws.com"). Floci follows
+  the table, and reads `aps.us-east-1.amazonaws.com` as `aps.amazonaws.com`, as it reads any
+  principal with a Region before its suffix: a topic policy naming it lets in a workspace of the
+  topic's Region or of a Region the table does not list, and not one of an opt-in Region.
 - An `aws:ResourceTag` condition reads the tags AMP holds on the workspace, rule groups namespace,
   scraper or anomaly detector a request names, each a resource type the Service Authorization
   Reference gives the key. An action the reference puts on a detector and on its workspace, such as
@@ -853,9 +865,6 @@ actions from what the guide documents of them.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
   AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
   `kms:Decrypt` on the key is not needed.
-- **Not yet.** The publish is decided as `aps.amazonaws.com` in every Region; the Regional service
-  principals the guide has a topic's owner name when the workspace and the topic are in Regions on
-  either side of an opt-in Region are not used.
 
 ## Supported Operations
 
