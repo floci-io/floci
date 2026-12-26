@@ -304,6 +304,33 @@ class DynamoDbCfnProvisionerTest {
         verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of("us-west-2", "eu-west-1"), List.of(), "us-east-1");
     }
 
+    /** The same conversion in the other direction, which the reference also allows in one update. */
+    @Test
+    void globalTableStrongUpdateConvertsThreeRegionsIntoOne() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("us-west-2", "eu-west-1"), "us-east-1");
+    }
+
+    /** The conversion is weighed against the consistency either template names, which this one drops. */
+    @Test
+    void globalTableUpdateBackToOneRegionWeighsThePriorConsistency() throws Exception {
+        stubGlobalTable("us-west-2", "eu-west-1");
+
+        provisioner.provision(keptGlobalTable(),
+                props("{\"TableName\":\"orders\",\"Replicas\":[" + replica("us-east-1") + "]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"MultiRegionConsistency\":\"STRONG\",\"Replicas\":["
+                        + replica("us-east-1") + "," + replica("us-west-2") + "," + replica("eu-west-1") + "]}"));
+
+        verify(dynamoDb).applyReplicaUpdates(TABLE_NAME, List.of(), List.of("us-west-2", "eu-west-1"), "us-east-1");
+    }
+
     /** The exemption is that conversion, not the mode, so a strong table of several replicas moves one. */
     @Test
     void globalTableStrongUpdateOfTwoReplicasAtOnceIsRefused() throws Exception {
@@ -401,8 +428,8 @@ class DynamoDbCfnProvisionerTest {
     }
 
     /**
-     * The table an update arrives at has one replica when it adds the second with the stream that replica
-     * needs, which is what CDK's {@code TableV2} emits, so the stream rule weighs that table and passes.
+     * The stream rule weighs the table the update starts from, so an update that adds the first replica
+     * together with the stream that replica needs, which is what CDK's {@code TableV2} emits, passes.
      */
     @Test
     void globalTableFirstReplicaWithItsStreamIsAllowed() throws Exception {
