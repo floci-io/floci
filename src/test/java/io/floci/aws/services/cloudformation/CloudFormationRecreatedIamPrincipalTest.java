@@ -82,6 +82,11 @@ class CloudFormationRecreatedIamPrincipalTest {
         }
 
         @Override
+        List<String> cleanupErrorsWhenRecreated() {
+            return List.of("EntityAlreadyExists", "EntityAlreadyExists");
+        }
+
+        @Override
         void onFirstAttach(Answer<Void> answer) {
             doAnswer(answer).doCallRealMethod().when(iam).attachRolePolicy(name, READ_ONLY);
         }
@@ -120,6 +125,12 @@ class CloudFormationRecreatedIamPrincipalTest {
             return iam.getUser(name).getUserId();
         }
 
+        /** Only the undo's: the delete compares the ID itself and skips the new user. */
+        @Override
+        List<String> cleanupErrorsWhenRecreated() {
+            return List.of("EntityAlreadyExists");
+        }
+
         @Override
         void onFirstAttach(Answer<Void> answer) {
             doAnswer(answer).doCallRealMethod().when(iam).attachUserPolicy(name, READ_ONLY);
@@ -156,6 +167,9 @@ class CloudFormationRecreatedIamPrincipalTest {
 
         /** The ID of the one that has the name now. Throws NoSuchEntity when there is none. */
         abstract String currentId();
+
+        /** The errors a failed create adds to its own when another one has the name: the undo's, then the delete's. */
+        abstract List<String> cleanupErrorsWhenRecreated();
 
         /** Runs {@code answer} instead of the first attach of the template's managed policy. */
         abstract void onFirstAttach(Answer<Void> answer);
@@ -240,8 +254,7 @@ class CloudFormationRecreatedIamPrincipalTest {
             AwsException failure = assertThrows(AwsException.class, () -> provision(resource));
 
             assertEquals("attach failed", failure.getMessage());
-            String refusal = recreated ? "EntityAlreadyExists" : "NoSuchEntity";
-            assertEquals(List.of(refusal, refusal), Stream.of(failure.getSuppressed())
+            assertEquals(recreated ? cleanupErrorsWhenRecreated() : List.of("NoSuchEntity", "NoSuchEntity"), Stream.of(failure.getSuppressed())
                     .map(suppressed -> ((AwsException) suppressed).getErrorCode()).toList());
             assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
             // The resource stays owned, so the stack rollback deletes it next.

@@ -94,11 +94,6 @@ One step that fails does not stop the others, except where the user would end up
 Policies and groups the update removed or replaced return only once their old permissions boundary is
 back. A boundary the update set stays while a policy or group the update gave the user is still there.
 
-Deleting the stack, rolling back its creation or dropping the user from the template leaves a user that was
-deleted and recreated under the same name alone, with its policies, groups, access keys and login profile,
-and reports the resource `DELETE_COMPLETE`. A stored stack without the user's ID deletes the user by name,
-and so does Cloud Control's `DeleteResource`.
-
 ## Supported Actions
 
 <!-- floci:actions:start -->

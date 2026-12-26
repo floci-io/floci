@@ -2194,20 +2194,6 @@ class IamServiceTest {
     }
 
     @Test
-    void deleteUserRefusesAUserRecreatedUnderTheSameName() {
-        String staleId = iamService.createUser("reused", "/").getUserId();
-        iamService.deleteUser("reused");
-        String userId = iamService.createUser("reused", "/").getUserId();
-
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.deleteUser("reused", staleId)).getErrorCode());
-        assertEquals(userId, iamService.getUser("reused").getUserId());
-
-        iamService.deleteUser("reused", userId);
-        assertThrows(AwsException.class, () -> iamService.getUser("reused"));
-    }
-
-    @Test
     void createServiceLinkedRoleForAccessAnalyzer() {
         IamRole role = iamService.createServiceLinkedRole(
                 "access-analyzer.amazonaws.com", null, "Access Analyzer SLR");

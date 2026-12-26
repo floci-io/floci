@@ -240,7 +240,7 @@ class IamUserCfnProvisionerTest {
         verify(iam).deleteUserPolicy("my-user", "inline-1");
         verify(iam).removeUserFromGroup("dev-group", "my-user");
         verify(iam).deleteAccessKey("my-user", "AKIA123");
-        verify(iam).deleteUser("my-user", null);
+        verify(iam).deleteUser("my-user");
     }
 
     @Test
@@ -252,7 +252,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).deleteLoginProfile("my-user");
-        order.verify(iam).deleteUser("my-user", null);
+        order.verify(iam).deleteUser("my-user");
     }
 
     @Test
@@ -264,7 +264,7 @@ class IamUserCfnProvisionerTest {
 
         provisioner.delete("AWS::IAM::User", "my-user", "us-east-1");
 
-        verify(iam).deleteUser("my-user", null);
+        verify(iam).deleteUser("my-user");
     }
 
     @Test
@@ -274,7 +274,7 @@ class IamUserCfnProvisionerTest {
 
         provisioner.delete("AWS::IAM::User", "already-gone", "us-east-1");
 
-        verify(iam, never()).deleteUser(any(), any());
+        verify(iam, never()).deleteUser(any());
     }
 
     @Test
@@ -530,7 +530,7 @@ class IamUserCfnProvisionerTest {
         verify(realIam).undoInlinePolicyChange(eq("User"), eq("app-user"), eq("first"), any());
         assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
         assertEquals(Map.of("first", document(200)), realIam.getUser("app-user").getInlinePolicies());
-        verify(realIam, never()).deleteUser(eq("app-user"), any());
+        verify(realIam, never()).deleteUser("app-user");
     }
     private static final String BOUNDARY_OLD = "arn:aws:iam::" + ACCOUNT_ID + ":policy/boundary-old";
     private static final String BOUNDARY_NEW = "arn:aws:iam::" + ACCOUNT_ID + ":policy/boundary-new";
@@ -635,7 +635,7 @@ class IamUserCfnProvisionerTest {
         order.verify(realIam).putUserPermissionsBoundary("app-user", after, userId);
         order.verify(realIam).putUserPermissionsBoundary("app-user", before, userId);
         assertEquals(before, realIam.getUser("app-user").getPermissionsBoundaryArn());
-        verify(realIam, never()).deleteUser(any(), any());
+        verify(realIam, never()).deleteUser(any());
     }
 
     @Test

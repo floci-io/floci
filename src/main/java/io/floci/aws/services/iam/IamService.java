@@ -1237,14 +1237,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void deleteUser(String userName) {
-        deleteUser(userName, null);
-    }
-
-    /** Refuses, as {@link #deleteRole(String, String)} does, a different user that has since taken the name. */
-    public void deleteUser(String userName, String expectedUserId) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            requireSameUser(user, userName, expectedUserId);
             if (!user.getAttachedPolicyArns().isEmpty()) {
                 throw new AwsException("DeleteConflict", MUST_DETACH_POLICIES_FIRST, 409);
             }
@@ -1413,9 +1407,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /**
      * Runs several changes to one user as one step, as {@link #withVerifiedRole} does for a role. A
      * group cannot be recreated and the user's tags cannot change in between either.
-     *
-     * <p>{@code operation} may also change the user's credentials and login profile, or delete the user. That
-     * takes their locks inside these two, and nothing that holds one of them asks for these.
      */
     public <T> T withVerifiedUser(String userName, String expectedUserId, Function<IamUser, T> operation) {
         synchronized (resourceNameLock) {
