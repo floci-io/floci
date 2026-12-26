@@ -1,5 +1,6 @@
 """Tests for fetch_dynamodb_stream_view_type.py, on pages in the layout of the AWS documentation."""
 import json
+import re
 
 import pytest
 
@@ -53,6 +54,14 @@ def test_refuses_a_page_that_no_longer_states_its_rule(url):
     pages = {**PAGES, url: "<p>You can edit a StreamViewType at any time.</p>"}
     with pytest.raises(ValueError, match="its wording changed"):
         f.build(pages.__getitem__)
+
+
+@pytest.mark.parametrize("url", f.SOURCES)
+def test_refuses_a_page_that_lost_the_last_sentence_of_its_rule(url):
+    shorter = re.sub(r"(?<=\.)\s+[A-Z][^.]*\.</p>", "</p>", PAGES[url])
+    assert shorter != PAGES[url]
+    with pytest.raises(ValueError, match="without the rest of the rule"):
+        f.build({**PAGES, url: shorter}.__getitem__)
 
 
 def test_the_vendored_file_holds_the_rules():

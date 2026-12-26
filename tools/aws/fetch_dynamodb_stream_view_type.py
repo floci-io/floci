@@ -69,7 +69,10 @@ def rule(page: str, url: str, opening: str, count: int = 2) -> dict:
         sentences = re.split(r"(?<=\.)\s+(?=[A-Z])", text(paragraph))
         for index, sentence in enumerate(sentences):
             if sentence.startswith(opening):
-                return {"page": url, "sentences": sentences[index:index + count]}
+                found = sentences[index:index + count]
+                if len(found) < count:
+                    raise ValueError(f"{url} says '{opening}' without the rest of the rule: its wording changed")
+                return {"page": url, "sentences": found}
     raise ValueError(f"{url} no longer says '{opening}': its wording changed")
 
 

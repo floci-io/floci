@@ -193,7 +193,8 @@ public class DynamoDbStreamService {
         Instant now = clock.instant();
         String label;
         if (streamArn == null) {
-            now = afterEveryStreamOf(tableArn, now);
+            // Without a stream, or with all of them expired, there is none to come after: the history is not searched.
+            now = existing == null ? now : afterEveryStreamOf(tableArn, now);
             label = STREAM_LABEL_FORMAT.format(now);
             streamArn = tableArn + "/stream/" + label;
         } else {
