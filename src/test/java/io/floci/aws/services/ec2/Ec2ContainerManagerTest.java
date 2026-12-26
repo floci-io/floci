@@ -2778,7 +2778,8 @@ class Ec2ContainerManagerTest {
     @Test
     void ownNameScriptDropsOnlyTheNamesLinesOnOtherNetworks(@TempDir Path directory) throws Exception {
         String kept = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n127.0.1.1\t41e981025755\n";
-        String added = "172.17.0.1\thost.docker.internal\n172.17.0.9\t42e981025755\n10.0.1.99\tpeer\n";
+        String added = "172.17.0.1\thost.docker.internal\n172.17.0.9\t42e981025755\n10.0.1.99\tpeer\n"
+                + "172.17.0.9\tproxy # not 41e981025755\n";
         Path hosts = Files.writeString(directory.resolve("hosts"), kept
                 + "172.17.0.9\t41e981025755\nfd00::9\t41e981025755\n10.0.1.10\t41e981025755\n" + added);
 

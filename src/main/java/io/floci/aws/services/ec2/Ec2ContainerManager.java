@@ -2838,7 +2838,7 @@ public class Ec2ContainerManager {
                 "hosts=$(awk -v name=\"$(uname -n)\" -v own='" + privateAddress + "' -v others=' "
                         + String.join(" ", otherAddresses) + " ' '",
                 // As text: awk reads a container id such as 41e981025755 as a number otherwise.
-                "  { named = 0; for (i = 2; i <= NF; i++) if ($i \"\" == name \"\") named = 1 }",
+                "  { named = 0; for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i \"\" == name \"\") named = 1 }",
                 "  named && index(others, \" \" $1 \" \") { next }",
                 "  named && $1 == own { found = 1 }",
                 "  { print }",
