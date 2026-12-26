@@ -24,9 +24,11 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -580,6 +582,28 @@ class SchedulerServiceTest {
         assertTrue(assertThrows(AwsException.class, () -> schedulers.updateSchedule(
                 newRequest("existing", null, "rate(0 days)", window, target), REGION)).getMessage()
                 .startsWith("Invalid ScheduleExpression: "));
+    }
+
+    @Test
+    void anUpdateThatKeepsTheRoleDoesNotCheckItAgain() {
+        String kept = "arn:aws:iam::000000000000:role/r";
+        String other = "arn:aws:iam::000000000000:role/other";
+        Set<String> refused = new HashSet<>();
+        SchedulerService schedulers = new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), Clock.systemUTC(),
+                schedule -> refused.contains(schedule.getTarget().getRoleArn())
+                        ? Optional.of("The role lost its trust.") : Optional.empty());
+        FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
+        createRateSchedule(schedulers, "existing");
+        refused.addAll(List.of(kept, other));
+
+        Schedule updated = schedulers.updateSchedule(
+                newRequest("existing", null, "rate(2 hours)", window, new Target("arn:t", kept, null, null)), REGION);
+
+        assertEquals("rate(2 hours)", updated.getScheduleExpression());
+        assertThrows(AwsException.class, () -> schedulers.updateSchedule(
+                newRequest("existing", null, "rate(1 hour)", window, new Target("arn:t", other, null, null)), REGION));
+        assertThrows(AwsException.class, () -> createRateSchedule(schedulers, "fresh"));
     }
 
     @Test

@@ -286,6 +286,24 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
         assertEquals(ofTheGroup.arn(), schedulerService.getSchedule(name, null, REGION).getTarget().getRoleArn());
     }
 
+    @Test
+    void roleThatLosesItsTrust_isNotCheckedByAnUpdateThatKeepsIt() {
+        Role role = role(trust(SCHEDULER, null), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
+        String name = uniqueName("sched-uni-kept");
+        schedulerService.createSchedule(scheduleNaming(name, role.arn()), REGION);
+        harness.trackSchedule(name);
+        iam.updateAssumeRolePolicy(r -> r.roleName(role.name())
+                .policyDocument(trust("events.amazonaws.com", null)));
+
+        ScheduleRequest paused = scheduleNaming(name, role.arn());
+        paused.setState("DISABLED");
+        schedulerService.updateSchedule(paused, REGION);
+
+        assertEquals("DISABLED", schedulerService.getSchedule(name, null, REGION).getState());
+        assertCannotAssume(assertThrows(AwsException.class, () -> schedulerService.createSchedule(
+                scheduleNaming(uniqueName("sched-uni-new"), role.arn()), REGION)));
+    }
+
     private static String sourceArn(String resource) {
         return "{\"StringEquals\":{\"aws:SourceArn\":\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":" + resource
                 + "\"}}";

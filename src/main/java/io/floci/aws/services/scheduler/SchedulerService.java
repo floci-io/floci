@@ -276,7 +276,7 @@ public class SchedulerService implements StoredResourceArns {
 
     // ──────────────────────────── Schedules ────────────────────────────
 
-    public Schedule createSchedule(ScheduleRequest req, String region) {
+    public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
         validateScheduleRequest(req);
@@ -350,7 +350,11 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
-        requireRoleSchedulerCanAssume(updated);
+        // AWS checks the role of an update only when the update names another one.
+        if (existing.getTarget() == null
+                || !Objects.equals(existing.getTarget().getRoleArn(), updated.getTarget().getRoleArn())) {
+            requireRoleSchedulerCanAssume(updated);
+        }
         scheduleStore.put(key, updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
         return updated;
