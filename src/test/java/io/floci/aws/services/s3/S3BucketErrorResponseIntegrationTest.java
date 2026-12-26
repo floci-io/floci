@@ -1,6 +1,10 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
@@ -10,6 +14,9 @@ import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
 class S3BucketErrorResponseIntegrationTest {
+
+    @Inject
+    CloudFrontService cloudFrontService;
 
     @Test
     void missingBucketIncludesBucketNameForBucketAndObjectRequests() {
@@ -238,6 +245,49 @@ class S3BucketErrorResponseIntegrationTest {
                 .body("Error.Detail", equalTo("\"AWS\" : \"arn:aws:iam::000000000000:group/readers\""));
 
         given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    /**
+     * A bucket policy naming a CloudFront origin access identity is resolved against CloudFront, in any account, the
+     * principal naming none: one CloudFront holds is saved, an unknown one refused and the policy before kept
+     * ("S3 resolves an origin-access-identity principal against CloudFront: an unknown one is MalformedPolicy", as a
+     * check of AWS's evaluation suite asserts).
+     */
+    @Test
+    void aBucketPolicyNamingAnOriginAccessIdentityIsResolvedAgainstCloudFront() {
+        String bucket = "error-response-policy-oai-" + Long.toUnsignedString(System.nanoTime(), 36);
+        CloudFrontOriginAccessIdentity identity = RequestScopes.callAs("222233334444", () -> {
+            CloudFrontOriginAccessIdentity created = new CloudFrontOriginAccessIdentity();
+            created.setCallerReference(bucket);
+            return cloudFrontService.createCloudFrontOriginAccessIdentity(created);
+        });
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                + "\"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity %s\"},\"Action\":\"s3:GetObject\","
+                + "\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+        try {
+            given().when().put("/" + bucket).then().statusCode(200);
+
+            given().body(policy.formatted(identity.getId())).when().put("/" + bucket + "?policy").then()
+                    .statusCode(200);
+            given().body(policy.formatted("EUNKNOWN")).when().put("/" + bucket + "?policy").then().statusCode(400)
+                    .body("Error.Code", equalTo("MalformedPolicy"))
+                    .body("Error.Message", equalTo("Invalid principal in policy"))
+                    .body("Error.Detail", equalTo(
+                            "\"AWS\" : \"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EUNKNOWN\""));
+            given().body(policy.formatted(identity.getId()).replace("arn:aws:iam::", "arn:aws-cn:iam::")).when()
+                    .put("/" + bucket + "?policy").then().statusCode(400)
+                    .body("Error.Code", equalTo("MalformedPolicy"))
+                    .body("Error.Message", equalTo("Invalid principal in policy"))
+                    .body("Error.Detail", equalTo("\"AWS\" : \"arn:aws-cn:iam::cloudfront:user/"
+                            + "CloudFront Origin Access Identity " + identity.getId() + "\""));
+            given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                    .body(equalTo(policy.formatted(identity.getId())));
+        } finally {
+            given().when().delete("/" + bucket + "?policy");
+            given().when().delete("/" + bucket);
+            RequestScopes.runAs("222233334444",
+                    () -> cloudFrontService.deleteCloudFrontOriginAccessIdentity(identity.getId(), identity.getEtag()));
+        }
     }
 
     @Test

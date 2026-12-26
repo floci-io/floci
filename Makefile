@@ -174,8 +174,10 @@
 # tools/aws/fetch_iam_global_condition_keys.py vendors, by tools/aws/regen_iam_global_condition_keys.py
 # (make iam-global-condition-keys-sync).
 # src/main/resources/aws/iam-principal-types.json, the principal types a policy's Principal or NotPrincipal
-# may name, is generated from the IAM User Guide's policy grammar, which tools/aws/fetch_iam_principal_types.py
-# vendors, by tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
+# may name, the principals resolved when a policy is saved or never one, and the principal of a CloudFront origin
+# access identity, is generated from the IAM User Guide's policy grammar and its page on the Principal element and
+# the CloudFront Developer Guide's page on an S3 origin, which tools/aws/fetch_iam_principal_types.py vendors, by
+# tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
 # src/main/resources/aws/iam-access-denied-forms.json, the form each API, or each action of it, words an access denied
 # message in, is generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py
 # vendors, the refusals a published measurement on AWS records (tools/aws/fetch_ses_address_conditions.py), and
