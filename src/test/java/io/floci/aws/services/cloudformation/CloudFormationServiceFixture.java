@@ -12,6 +12,9 @@ import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceR
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -72,5 +75,20 @@ public final class CloudFormationServiceFixture {
 
     public static Stack stack(CloudFormationService service, String stackName) {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
+    }
+
+    /** The refusal of a logical id a stack does not have; {@code stack} is the name or id the request gave. */
+    static String missingStackResourceMessage(String logicalId, String stack) {
+        return "Resource " + logicalId + " does not exist for stack " + stack;
+    }
+
+    /** What the Query handler answers DescribeStackResource with. */
+    static Response describeStackResource(CloudFormationService service, String stackName, String logicalId,
+            String region) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("StackName", stackName);
+        params.putSingle("LogicalResourceId", logicalId);
+        return new CloudFormationQueryHandler(service, null, null, null)
+                .handle("DescribeStackResource", params, region);
     }
 }
