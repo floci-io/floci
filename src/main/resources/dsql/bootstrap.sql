@@ -307,34 +307,53 @@ END
 $$;
 
 -- Whether the statement running was issued by the sys function named, a pattern for its name and
--- arguments. The call stack says, and a client can put no PL/pgSQL function on it, since DSQL
--- refuses the language, nor change it, as it could a setting.
+-- arguments. The call stack says, which a client cannot simply set as it could a setting. PostgreSQL
+-- names a function there without its schema when the search path finds it, so once a client has a
+-- function of the same name, only the schema-qualified name is taken for Floci's. The stack is read as
+-- text, so this guards against a name clash, not against a client that sets out to forge a sys. line.
 CREATE OR REPLACE FUNCTION sys._issued_by(function_pattern text) RETURNS boolean
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     stack text;
 BEGIN
     GET DIAGNOSTICS stack = PG_CONTEXT;
-    RETURN stack ~ ('(^|\n)PL/pgSQL function (sys\.)?' || function_pattern || ' line ');
+    RETURN stack ~ ('(^|\n)PL/pgSQL function '
+        || CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                             WHERE p.proname = pg_catalog.split_part(function_pattern, '\(', 1)
+                               AND p.pronamespace <> 'sys'::regnamespace)
+                THEN 'sys\.' ELSE '(sys\.)?' END
+        || function_pattern || ' line ');
 END
 $$;
 
--- Every table a client creates gets three statement triggers that count its writes, and gets them
--- back, enabled, after any ALTER TABLE that disabled them. It runs as the table's owner, the only
--- role that can create or alter it.
+-- Floci's endpoint refuses the TRUNCATE a client sends; this refuses one a function's body runs, which
+-- would empty a table without counting its rows.
+CREATE OR REPLACE FUNCTION sys._refuse_truncate() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'unsupported statement: Truncate';
+END
+$$;
+
+-- Every table a client creates gets three statement triggers that count its writes and one that
+-- refuses TRUNCATE, and gets them back, enabled, after any ALTER TABLE that disabled them. It runs as
+-- the table's owner, the only role that can create or alter it.
 CREATE OR REPLACE FUNCTION sys._watch_table(relation regclass) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     watcher record;
     enabled "char";
 BEGIN
-    FOR watcher IN SELECT * FROM (VALUES ('dsql_rows_inserted', 'INSERT', 'NEW'), ('dsql_rows_updated', 'UPDATE', 'NEW'),
-                                         ('dsql_rows_deleted', 'DELETE', 'OLD')) AS w (name, event, transition) LOOP
+    FOR watcher IN SELECT * FROM (VALUES
+            ('dsql_rows_inserted', 'AFTER INSERT', 'REFERENCING NEW TABLE AS dsql_rows', 'sys._count_dml()'),
+            ('dsql_rows_updated', 'AFTER UPDATE', 'REFERENCING NEW TABLE AS dsql_rows', 'sys._count_dml()'),
+            ('dsql_rows_deleted', 'AFTER DELETE', 'REFERENCING OLD TABLE AS dsql_rows', 'sys._count_dml()'),
+            ('dsql_rows_truncated', 'BEFORE TRUNCATE', '', 'sys._refuse_truncate()'))
+            AS w (name, event, transition, function) LOOP
         SELECT t.tgenabled INTO enabled FROM pg_trigger t WHERE t.tgrelid = relation AND t.tgname = watcher.name;
         IF enabled IS NULL THEN
-            EXECUTE format('CREATE TRIGGER %I AFTER %s ON %s REFERENCING %s TABLE AS dsql_rows'
-                ' FOR EACH STATEMENT EXECUTE FUNCTION sys._count_dml()', watcher.name, watcher.event, relation,
-                watcher.transition);
+            EXECUTE format('CREATE TRIGGER %I %s ON %s %s FOR EACH STATEMENT EXECUTE FUNCTION %s', watcher.name,
+                watcher.event, relation, watcher.transition, watcher.function);
         ELSIF enabled <> 'O' THEN
             EXECUTE format('ALTER TABLE %s ENABLE TRIGGER %I', relation, watcher.name);
         END IF;
@@ -355,7 +374,7 @@ $$;
 -- ── What DDL DSQL refuses, read from the catalog ───────────────────────────────
 
 CREATE OR REPLACE FUNCTION sys._on_ddl_start() RETURNS event_trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF sys._issued_by('_watch_table\(regclass\)') THEN
         RETURN;
@@ -365,9 +384,6 @@ BEGIN
     END IF;
     IF tg_tag IN ('CREATE TABLE AS', 'SELECT INTO', 'CREATE MATERIALIZED VIEW') THEN
         RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'unsupported statement: CreateTableAs';
-    END IF;
-    IF tg_tag = 'CREATE TRIGGER' THEN
-        RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'CREATE TRIGGER not supported';
     END IF;
     IF tg_tag = 'CREATE TYPE' THEN
         RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'CREATE TYPE not supported';
@@ -391,6 +407,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT oid FROM chain WHERE typtype <> 'd'
 $$;
 
+-- A refusal names a type as the client's search path has it, so this keeps that path and names the
+-- catalog in full.
 CREATE OR REPLACE FUNCTION sys._on_ddl_end() RETURNS event_trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -401,9 +419,10 @@ BEGIN
     IF sys._issued_by('_watch_table\(regclass\)') THEN
         RETURN;
     END IF;
-    FOR command IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP
+    FOR command IN SELECT * FROM pg_catalog.pg_event_trigger_ddl_commands() LOOP
         IF command.object_type IN ('table', 'index') THEN
-            SELECT c.relkind, c.relpersistence INTO relation FROM pg_class c WHERE c.oid = command.objid;
+            SELECT c.relkind, c.relpersistence INTO relation FROM pg_catalog.pg_class c
+            WHERE c.oid = command.objid;
             IF relation.relpersistence = 't' THEN
                 RAISE EXCEPTION USING ERRCODE = '0A000',
                     MESSAGE = 'TEMPORARY or TEMP table not supported for CREATE TABLE';
@@ -413,8 +432,8 @@ BEGIN
                     MESSAGE = 'PARTITION BY clause not supported for CREATE TABLE';
             END IF;
             IF command.object_type = 'table' THEN
-                SELECT format_type(a.atttypid, a.atttypmod) INTO key_type
-                FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+                SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) INTO key_type
+                FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
                 WHERE a.attrelid = command.objid AND a.attnum > 0 AND NOT a.attisdropped AND t.typcategory = 'A'
                 LIMIT 1;
                 IF key_type IS NOT NULL THEN
@@ -424,9 +443,9 @@ BEGIN
             -- A key may not hold jsonb or bytea: the table's own unique keys, or the index created. The
             -- index's own columns say, expressions included, named as declared, a domain checked
             -- through to its base type (measured).
-            SELECT format_type(a.atttypid, a.atttypmod) INTO key_type
-            FROM pg_index i
-            JOIN pg_attribute a ON a.attrelid = i.indexrelid AND a.attnum BETWEEN 1 AND i.indnkeyatts
+            SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) INTO key_type
+            FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indexrelid AND a.attnum BETWEEN 1 AND i.indnkeyatts
             WHERE (i.indrelid = command.objid OR i.indexrelid = command.objid)
               AND sys._base_type(a.atttypid) IN ('jsonb'::regtype, 'bytea'::regtype)
             LIMIT 1;
@@ -437,12 +456,30 @@ BEGIN
                AND command.command_tag IN ('CREATE TABLE', 'ALTER TABLE') THEN
                 PERFORM sys._watch_table(command.objid::regclass);
             END IF;
-        ELSIF command.object_type IN ('function', 'procedure') THEN
-            IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-                       WHERE p.oid = command.objid AND l.lanname = 'plpgsql') THEN
-                RAISE EXCEPTION USING ERRCODE = '0A000',
-                    MESSAGE = format('CREATE %s with language plpgsql not supported', upper(command.object_type));
-            END IF;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- A client's triggers are PostgreSQL's own, but for those it may not create.
+CREATE OR REPLACE FUNCTION sys._on_trigger_ddl_end() RETURNS event_trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    client_trigger record;
+BEGIN
+    IF sys._issued_by('_watch_table\(regclass\)') THEN
+        RETURN;
+    END IF;
+    FOR client_trigger IN SELECT t.tgname, t.tgtype, t.tgfoid FROM pg_event_trigger_ddl_commands() c
+                          JOIN pg_trigger t ON t.oid = c.objid WHERE c.object_type = 'trigger' LOOP
+        -- DSQL has no TRUNCATE, so no trigger on it either.
+        IF client_trigger.tgtype & 32 <> 0 THEN
+            RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'TRUNCATE triggers not supported';
+        END IF;
+        -- Replacing or renaming one of the triggers Floci gives a table would lift its limits.
+        IF client_trigger.tgname LIKE 'dsql\_rows\_%' OR client_trigger.tgfoid = 'sys._count_dml()'::regprocedure THEN
+            RAISE EXCEPTION USING ERRCODE = '0A000',
+                MESSAGE = 'triggers named dsql_rows_* and the function sys._count_dml() are reserved by Floci';
         END IF;
     END LOOP;
 END
@@ -452,10 +489,13 @@ DROP EVENT TRIGGER IF EXISTS dsql_ddl_start;
 CREATE EVENT TRIGGER dsql_ddl_start ON ddl_command_start EXECUTE FUNCTION sys._on_ddl_start();
 DROP EVENT TRIGGER IF EXISTS dsql_ddl_end;
 CREATE EVENT TRIGGER dsql_ddl_end ON ddl_command_end EXECUTE FUNCTION sys._on_ddl_end();
+DROP EVENT TRIGGER IF EXISTS dsql_trigger_ddl_end;
+CREATE EVENT TRIGGER dsql_trigger_ddl_end ON ddl_command_end WHEN TAG IN ('CREATE TRIGGER', 'ALTER TRIGGER')
+    EXECUTE FUNCTION sys._on_trigger_ddl_end();
 
--- The triggers that count a table's writes do not exist for a client, as no trigger does on DSQL.
+-- The triggers Floci gives a table do not exist for a client, as DSQL has none of its own.
 CREATE OR REPLACE FUNCTION sys._on_sql_drop() RETURNS event_trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     dropped record;
 BEGIN
