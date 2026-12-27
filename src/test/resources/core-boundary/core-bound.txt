@@ -25,7 +25,7 @@ io.floci.aws.core.storage.*
 # Docker (Tier 1 ContainerDetector, DockerHostResolver, CurrentContainerNetworkResolver, DockerRetry,
 # RetryingTarCopier, ContainerExec, ContainerReachableEndpoint, the io.floci.* label constants in
 # ContainerStorageHelper; Tier 2 ContainerBuilder, ContainerSpec, ContainerLifecycleManager,
-# ContainerStorageHelper, DockerClientProducer, PortAllocator, ContainerLogStreamer)
+# ContainerStorageHelper, DockerClientProducer, ContainerLogStreamer). PortAllocator now comes from floci-core.
 io.floci.aws.core.common.docker.*
 # Replaced by the floci-core deployment module's native registration rather than moved.
 !io.floci.aws.core.common.docker.DockerJavaNativeSupport
