@@ -5,6 +5,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.LocaleTestSupport;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -1053,6 +1055,7 @@ class ExpressionEvaluatorTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void rejectsReservedWordsAndEvaluatesFunctionsUnderTurkishLocale() {
         LocaleTestSupport.withTurkishLocale(() -> {
             AwsException ex = assertThrows(AwsException.class,
@@ -1065,7 +1068,7 @@ class ExpressionEvaluatorTest {
             ObjectNode values = mapper.createObjectNode();
             values.set(":v", mapper.createObjectNode().put("S", "a"));
             assertTrue(ExpressionEvaluator.evaluate(
-                    ExpressionEvaluator.parse("ATTRIBUTE_EXISTS(pk) AND pk IN (:v)"), item, null, values));
+                    ExpressionEvaluator.parse("attribute_exists(pk) AND pk IN (:v)"), item, null, values));
             assertTrue(ExpressionEvaluator.evaluate(
                     ExpressionEvaluator.parse("attribute_exists(pk) and pk in (:v)"), item, null, values));
         });

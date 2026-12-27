@@ -2,14 +2,16 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.LocaleTestSupport;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PartiQLType;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Seg;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Stmt;
+import io.floci.aws.testing.LocaleTestSupport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -2427,6 +2429,7 @@ class DynamoDbPartiQLParserTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void parsesLowercasePartiQLKeywordsUnderTurkishLocale() {
         LocaleTestSupport.withTurkishLocale(() -> {
             Stmt insert = DynamoDbPartiQLParser.parse("insert into \"music\" value {'pk': 'a'}", List.of());
