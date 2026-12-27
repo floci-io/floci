@@ -471,7 +471,7 @@ public class SchedulerController {
             target.setKinesisParameters(
                     new KinesisParameters(JsonNodes.asText(node.get("KinesisParameters").path("PartitionKey"), null)));
         }
-        if (node.path("SageMakerPipelineParameters").isObject()) {
+        if (node.hasNonNull("SageMakerPipelineParameters")) {
             target.setSageMakerPipelineParameters(parsePipelineParameters(node.get("SageMakerPipelineParameters")));
         }
         if (node.path("EventBridgePutEventsV2Parameters").isObject()) {
@@ -530,13 +530,13 @@ public class SchedulerController {
     }
 
     private static SageMakerPipelineParameters parsePipelineParameters(JsonNode node) {
-        JsonNode list = node.path("PipelineParameterList");
-        if (!list.isArray()) {
+        SchedulerRequestShapes.checkTypes("SageMakerPipelineParameters", node);
+        if (!node.hasNonNull("PipelineParameterList")) {
             return new SageMakerPipelineParameters(null);
         }
         List<SageMakerPipelineParameters.Parameter> parameters = new ArrayList<>();
-        for (JsonNode parameter : list) {
-            parameters.add(new SageMakerPipelineParameters.Parameter(
+        for (JsonNode parameter : node.get("PipelineParameterList")) {
+            parameters.add(parameter.isNull() ? null : new SageMakerPipelineParameters.Parameter(
                     JsonNodes.asText(parameter.path("Name"), null), JsonNodes.asText(parameter.path("Value"), null)));
         }
         return new SageMakerPipelineParameters(parameters);
