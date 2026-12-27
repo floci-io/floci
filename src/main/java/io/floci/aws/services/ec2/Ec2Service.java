@@ -10039,26 +10039,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType) {
         return createVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
                 securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
-                false);
+                null, false);
     }
 
     /**
-     * As above; with {@code dryRun}, it answers DryRunOperation once the VPC and every route table, subnet and
+     * As above, with the request's ClientToken. A retry with the token and the request the first call made returns
+     * the endpoint that call created, while it is stored; the token with another request fails with
+     * IdempotentParameterMismatch. The request is compared as it was sent, with the defaults filled in and its ids in
+     * any order, so tags added or changes made later do not count.
+     *
+     * <p>With {@code dryRun}, it answers DryRunOperation once the VPC and every route table, subnet and
      * security group the request names pass the checks the real call makes, and creates nothing, as AWS answers a
-     * dry run after refusing an unknown VPC or route table (measured in us-east-1).
+     * dry run after refusing an unknown VPC or route table (measured in us-east-1). A dry run leaves the token alone.
      */
     public VpcEndpoint createVpcEndpoint(String region, String vpcId, String serviceName, String endpointType,
                                          List<String> routeTableIds, List<String> subnetIds,
                                          List<String> securityGroupIds, Boolean privateDnsEnabled,
                                          String policyDocument, List<Tag> endpointTags,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
-                                         boolean dryRun) {
+                                         String clientToken, boolean dryRun) {
         validateVpcEndpointIpAddressType(ipAddressType);
         ensureDefaultResources(region);
-        getRequiredVpc(region, vpcId);
-        for (String routeTableId : routeTableIds) {
-            getRequiredRouteTable(region, routeTableId);
-        }
         // Every subnet a SubnetConfiguration names gets an endpoint interface, so it belongs to
         // the endpoint whether or not the flat SubnetId list repeats it. AWS expects the two to
         // agree; taking the union keeps a request that names a subnet only through its
@@ -10070,6 +10071,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         String effectiveType = endpointType != null && !endpointType.isBlank() ? endpointType : "Gateway";
+        String effectiveIpAddressType = ipAddressType != null ? ipAddressType : "ipv4";
+        boolean effectivePrivateDns = privateDnsEnabled != null ? privateDnsEnabled
+                : "Interface".equalsIgnoreCase(effectiveType);
+        String token = isSet(clientToken) ? clientToken : null;
+        List<String> requestParameters = Arrays.asList(vpcId, serviceName, effectiveType, effectiveIpAddressType,
+                String.valueOf(effectivePrivateDns), policyDocument, sortedIds(routeTableIds),
+                sortedIds(effectiveSubnetIds), sortedIds(securityGroupIds),
+                sortedIds(subnetConfigurations.stream()
+                        .map(config -> config.getSubnetId() + "/" + config.getIpv4() + "/" + config.getIpv6())
+                        .toList()));
+        Map<String, String> requestTags = tagMap(endpointTags);
+        // Looked up before the VPC and the ids the request names, so a retry still finds the endpoint after a route
+        // table, subnet or security group it was created with was taken off it and deleted.
+        Optional<VpcEndpoint> earlier = dryRun ? Optional.empty()
+                : vpcEndpointReplay(region, token, requestParameters, requestTags);
+        if (earlier.isPresent()) {
+            return earlier.get();
+        }
+        getRequiredVpc(region, vpcId);
+        for (String routeTableId : routeTableIds) {
+            getRequiredRouteTable(region, routeTableId);
+        }
         for (String subnetId : effectiveSubnetIds) {
             requireEndpointAddressSpace(effectiveType, requireSubnet(region, subnetId));
         }
@@ -10086,9 +10109,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setVpcId(vpcId);
         endpoint.setServiceName(serviceName);
         endpoint.setVpcEndpointType(effectiveType);
-        endpoint.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
-        boolean isInterface = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType());
-        endpoint.setPrivateDnsEnabled(privateDnsEnabled != null ? privateDnsEnabled : isInterface);
+        endpoint.setIpAddressType(effectiveIpAddressType);
+        endpoint.setPrivateDnsEnabled(effectivePrivateDns);
         endpoint.setCreationTimestamp(clock.instant());
         endpoint.setRegion(region);
         endpoint.setRouteTableIds(new ArrayList<>(routeTableIds));
@@ -10099,7 +10121,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (endpointTags != null && !endpointTags.isEmpty()) {
             endpoint.setTags(new ArrayList<>(endpointTags));
         }
+        endpoint.setClientToken(token);
+        endpoint.setRequestParameters(requestParameters);
+        endpoint.setRequestTags(requestTags);
         synchronized (attachmentTopologyLock(region)) {
+            // Again under the lock the endpoint is stored under, so concurrent calls with one token make one endpoint.
+            Optional<VpcEndpoint> replay = vpcEndpointReplay(region, token, requestParameters, requestTags);
+            if (replay.isPresent()) {
+                return replay.get();
+            }
             getRequiredVpc(region, vpcId);
             for (String securityGroupId : securityGroupIds) {
                 getRequiredSecurityGroup(region, securityGroupId);
@@ -10110,6 +10140,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
         }
         return endpoint;
+    }
+
+    /**
+     * The stored endpoint an earlier CreateVpcEndpoint made with {@code token}, compared with that call's request. A
+     * record marked deleted, which a stale tag write can store back, no longer holds its token.
+     */
+    private Optional<VpcEndpoint> vpcEndpointReplay(String region, String token, List<String> requestParameters,
+                                                    Map<String, String> requestTags) {
+        return Ec2ClientTokens.replay(token,
+                () -> vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(existing -> !"deleted".equals(existing.getState())),
+                VpcEndpoint::getClientToken, requestParameters, requestTags,
+                VpcEndpoint::getRequestParameters, VpcEndpoint::getRequestTags);
+    }
+
+    private static String sortedIds(List<String> ids) {
+        return ids.stream().distinct().sorted().collect(Collectors.joining(","));
     }
 
     private static void validateVpcEndpointIpAddressType(String ipAddressType) {

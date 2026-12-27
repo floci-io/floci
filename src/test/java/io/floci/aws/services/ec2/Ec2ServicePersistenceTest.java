@@ -798,6 +798,23 @@ class Ec2ServicePersistenceTest {
         assertEquals(List.of(volumeId), XmlParser.extractAll(query(newService(dir), "DescribeVolumes"), "volumeId"));
     }
 
+    /** As for a volume: the endpoint's token and the request it came with are stored. */
+    @Test
+    void vpcEndpointClientTokenSurvivesRestart(@TempDir Path dir) {
+        Ec2Service first = newService(dir);
+        String vpcId = XmlParser.extractFirst(query(first, "CreateVpc", "CidrBlock", "10.0.0.0/16"), "vpcId", null);
+        String[] request = {"VpcId", vpcId, "ServiceName", "com.amazonaws.us-east-1.s3",
+                "ClientToken", "restart-token", "TagSpecification.1.ResourceType", "vpc-endpoint",
+                "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", "s3"};
+        String endpointId = XmlParser.extractFirst(query(first, "CreateVpcEndpoint", request), "vpcEndpointId", null);
+
+        String retried = query(newService(dir), "CreateVpcEndpoint", request);
+
+        assertEquals(endpointId, XmlParser.extractFirst(retried, "vpcEndpointId", null), retried);
+        assertEquals(List.of(endpointId),
+                XmlParser.extractAll(query(newService(dir), "DescribeVpcEndpoints"), "vpcEndpointId"));
+    }
+
     /**
      * A volume store as Floci wrote it before a volume kept its KMS key: an encrypted volume
      * attached to an instance and an unencrypted one. Both load as they were stored, and

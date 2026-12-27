@@ -38,16 +38,26 @@ public final class Ec2QueryHandlerFixtures {
 
     /** Sends {@code action} with {@code params}, given as name and value pairs, and returns the answer. */
     public static Response send(Ec2QueryHandler handler, String action, String... params) {
+        return sendIn(REGION, handler, action, params);
+    }
+
+    /** As {@link #send}, in {@code region}. */
+    public static Response sendIn(String region, Ec2QueryHandler handler, String action, String... params) {
         MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
         for (int i = 0; i < params.length; i += 2) {
             form.add(params[i], params[i + 1]);
         }
-        return handler.handle(action, form, REGION);
+        return handler.handle(action, form, region);
     }
 
     /** As {@link #send}, asserting that the call succeeds, and returns the response body. */
     public static String ok(Ec2QueryHandler handler, String action, String... params) {
-        Response response = send(handler, action, params);
+        return okIn(REGION, handler, action, params);
+    }
+
+    /** As {@link #ok}, in {@code region}. */
+    public static String okIn(String region, Ec2QueryHandler handler, String action, String... params) {
+        Response response = sendIn(region, handler, action, params);
         String body = String.valueOf(response.getEntity());
         assertEquals(200, response.getStatus(), action + ": " + body);
         return body;
