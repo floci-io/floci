@@ -132,7 +132,9 @@ public final class IamAuthorizedActions {
      * policy of what it reads to allow the scraper's service-linked role, keyed by the request member naming the
      * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, the
      * requests an operation's service makes as its caller while it runs, by namespace, operation and member, and the
-     * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>}.
+     * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>},
+     * and the action whose operation's effect each property of a CloudFormation resource type puts into force, by type
+     * and property.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -179,7 +181,8 @@ public final class IamAuthorizedActions {
                  Map<String, CrossAccountReplication> crossAccountReplication,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
                  Map<String, Map<String, List<RunCheck>>> callerRunChecks,
-                 Map<String, Map<String, List<RunRequest>>> callerRequests) {
+                 Map<String, Map<String, List<RunRequest>>> callerRequests,
+                 Map<String, Map<String, String>> stackProperties) {
     }
 
     /**
@@ -1418,6 +1421,9 @@ public final class IamAuthorizedActions {
         if (table.callerRequests().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no callerRequests");
         }
+        if (table.stackProperties().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no stackProperties");
+        }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
         }
@@ -2042,6 +2048,15 @@ public final class IamAuthorizedActions {
      */
     public static List<CreatedRole> createdRoles(String operation) {
         return Holder.TABLE.createdRoles().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The action of the operation whose effect a stack's resource of {@code type} declaring {@code property} puts into
+     * force, as AWS was recorded doing it: dynamodb:EnableKinesisStreamingDestination for an AWS::DynamoDB::Table's
+     * KinesisStreamSpecification; null for a property the file gives none.
+     */
+    public static String stackPropertyAction(String type, String property) {
+        return Holder.TABLE.stackProperties().getOrDefault(type, Map.of()).get(property);
     }
 
     /**
@@ -2674,7 +2689,8 @@ public final class IamAuthorizedActions {
                 crossAccountReplication(document.path("crossAccountReplication")),
                 callerRunRequests(document.path("callerRunRequests")),
                 callerRunChecks(document.path("callerRunChecks")),
-                callerRequests(document.path("callerRequests")));
+                callerRequests(document.path("callerRequests")),
+                stackProperties(document.path("stackProperties")));
     }
 
     /**
@@ -2959,6 +2975,38 @@ public final class IamAuthorizedActions {
                 types.put(type.getKey(), action);
             });
             found.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The action whose operation's effect each property of a CloudFormation resource type puts into force. A section or
+     * a type's entry that is no map, or a type with no property, is a defect of the file rather than a type the file
+     * records nothing for.
+     */
+    private static Map<String, Map<String, String>> stackProperties(JsonNode types) {
+        if (types.isMissingNode()) {
+            return Map.of();
+        }
+        if (!types.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has stackProperties as something other than a map");
+        }
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        types.properties().forEach(type -> {
+            if (!type.getValue().isObject() || type.getValue().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stackProperties." + type.getKey() + " "
+                        + type.getValue() + ", not a map of its properties");
+            }
+            Map<String, String> properties = new LinkedHashMap<>();
+            type.getValue().properties().forEach(property -> {
+                String action = JsonNodes.asText(property.getValue(), "");
+                if (!ACTION.matcher(action).matches()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives stackProperties." + type.getKey() + "."
+                            + property.getKey() + " " + property.getValue() + ", not an action");
+                }
+                properties.put(property.getKey(), action);
+            });
+            found.put(type.getKey(), Map.copyOf(properties));
         });
         return Map.copyOf(found);
     }

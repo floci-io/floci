@@ -321,6 +321,13 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
+A property of a CloudFormation resource type is in no botocore model, and the type's schema lists its handlers'
+permissions without saying which property needs which, so the operation whose effect a property puts into force is
+`MEASURED_STACK_PROPERTIES`, each entry quoting AWS's recorded answer with its link (`stackProperties`). A stack's
+AWS::DynamoDB::Table declaring KinesisStreamSpecification starts streaming to the stream it names, which is what
+dynamodb:EnableKinesisStreamingDestination does, so the service-linked role that operation has DynamoDB create is
+created for the stack too.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_authorized_actions.py           # rewrite the vendored file in place
     python3 tools/aws/regen_iam_authorized_actions.py --check   # offline: shape of the vendored file
@@ -690,6 +697,32 @@ MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
          "Grants permission to delete an annotation from a specific version of an object"),
         ("ListObjectAnnotations", "ListObjectVersionAnnotations",
          "Grants permission to list annotations on a specific version of an object"))
+}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What a property of a CloudFormation resource type puts into force, where neither botocore nor the Service Reference
+# says it: a resource type's properties are in no botocore model, and its schema lists its handlers' permissions
+# without saying which property needs which. Each entry is the operation whose effect AWS was recorded putting into
+# force for the property, as `<namespace>:<Operation>`, quoting the recording with its link. An entry is refused
+# without a link, for an operation botocore's model of its namespace has not, or one whose action the type's schema
+# does not give its create handler (`stack_properties`).
+# ---------------------------------------------------------------------------------------------------------------------
+_EVALUATION_SUITE = "https://github.com/aws/aws-emulator-evaluation-suite"
+_KINESIS_STACK_CHECK = (f"{_EVALUATION_SUITE}/blob/main/behavioral/dynamodb__kinesis/"
+                        "check_e2e_ddbkds_list_streaming_tables_all_regions_lifecycle.py")
+MEASURED_STACK_PROPERTIES: dict[tuple[str, str], tuple[str, str]] = {
+    ("AWS::DynamoDB::Table", "KinesisStreamSpecification"): (
+        "dynamodb:EnableKinesisStreamingDestination",
+        f"AWS's emulator evaluation suite ({_EVALUATION_SUITE}), whose README says 'Every fidelity test was verified "
+        f"against at least two sandboxed AWS accounts' and that a behavioral one 'asserts how AWS behaved': its "
+        f"{_KINESIS_STACK_CHECK}, deploying deployments/ddbkds-stream-estate/template.json beside it, asserts a stack "
+        "whose AWS::DynamoDB::Table declares KinesisStreamSpecification with the StreamArn of the stack's "
+        "AWS::Kinesis::Stream reaches CREATE_COMPLETE and DescribeKinesisStreamingDestination on the table settles to "
+        "one ACTIVE destination on that stream ('KinesisStreamSpecification on the ... table produced ..., expected "
+        "one ACTIVE destination'), which botocore documents EnableKinesisStreamingDestination as starting: 'Starts "
+        "table data replication to the specified Kinesis data stream ... use DescribeKinesisStreamingDestination to "
+        "check if streaming to the Kinesis data stream is ACTIVE'"),
 }
 
 
@@ -6698,6 +6731,37 @@ def created_roles(documents: list[dict], pages: list[dict], model: dict | None =
     return {namespace: dict(sorted(found.items()))} if found else {}
 
 
+def stack_properties(documents: list[dict], handlers: dict | None = None,
+                     models: dict[str, dict] | None = None) -> dict[str, dict[str, str]]:
+    """The operation, as `<namespace>:<Operation>`, whose effect each property of a CloudFormation resource type puts
+    into force, by type and property, as `MEASURED_STACK_PROPERTIES` records it: a stack's AWS::DynamoDB::Table
+    declaring KinesisStreamSpecification starts streaming to the stream it names, as
+    dynamodb:EnableKinesisStreamingDestination does. An entry without a link to its evidence, for an operation
+    botocore's model of its namespace (`models`, loaded unless given) has not, or one whose action the type's schema
+    does not give its create handler (`handlers`, the vendored CloudFormation handler permissions unless given), fails.
+    Nothing for a namespace the reference has no document of."""
+    by_name = {document.get("Name"): document for document in documents}
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    models = {} if models is None else models
+    found: dict[str, dict[str, str]] = {}
+    for (kind, name), (action, evidence) in MEASURED_STACK_PROPERTIES.items():
+        namespace, operation = action.split(":", 1)
+        if namespace not in by_name:
+            continue
+        if "https://" not in evidence:
+            raise ValueError(f"MEASURED_STACK_PROPERTIES gives {kind} {name} with no link to its evidence")
+        model = models.get(namespace) or _botocore_model(namespace)
+        if operation not in model["operations"]:
+            raise ValueError(f"MEASURED_STACK_PROPERTIES gives {kind} {name} {action}, which botocore's {namespace} "
+                             f"model has no operation for")
+        if action not in ((handlers.get(kind) or {}).get("handlers") or {}).get("create", []):
+            raise ValueError(f"MEASURED_STACK_PROPERTIES gives {kind} {name} {action}, which the type's schema does "
+                             f"not give its create handler")
+        found.setdefault(kind, {})[name] = action
+    return {kind: dict(sorted(names.items())) for kind, names in sorted(found.items())}
+
+
 def _role_created_when(model: dict, operation: str, page: dict) -> dict[str, str]:
     """What `operation`'s request holds when it has its service create the role of `page`, as `created_roles` says."""
     sentences = (page.get("roleCreation") or {}).get("sentences") or []
@@ -8944,6 +9008,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "forwarded": forwarded_uses,
         "heldForwarded": held,
         "createdRoles": roles,
+        "stackProperties": stack_properties(documents),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -9341,6 +9406,12 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                     f"the operation's request holds when it creates it, the member whose value "
                                     f"makes it create it where one does, and the endpoint of the service creating "
                                     f"it")
+    for kind, names in (document.get("stackProperties") or {}).items():
+        if not re.fullmatch(r"AWS::[A-Za-z0-9]+::[A-Za-z0-9]+", kind) or not isinstance(names, dict) or not names \
+                or not all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", str(name)) and ACTION_RE.match(str(action))
+                           for name, action in names.items()):
+            problems.append(f"stackProperties {kind} is not the action each property of a CloudFormation resource "
+                            f"type puts into force")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -10882,6 +10953,7 @@ def main(argv: list[str] | None = None) -> int:
                     "forwarded": forwarded_uses,
                     "heldForwarded": held,
                     "createdRoles": roles,
+                    "stackProperties": stack_properties(documents),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
