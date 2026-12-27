@@ -163,6 +163,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 262_144;
     private static final int MIN_MAX_MESSAGE_SIZE = 1_024;
     private static final int MAX_MAX_MESSAGE_SIZE = 1_048_576;
+    private static final int MAX_TAGS_PER_TOPIC = 50;
     /** The only protocols allowed on a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE}. */
     private static final Set<String> LARGE_PAYLOAD_PROTOCOLS = Set.of("sqs", "firehose", "lambda");
     private static final String SUBSCRIPTION_ROLE_ARN = "SubscriptionRoleArn";
@@ -741,6 +742,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         Topic existing = topicStore.get(key).orElse(null);
         if (existing != null) return new TopicCreation(existing, false);
 
+        requireTagLimit(tags);
         Topic topic = new Topic(name, topicArn);
         if (attributes != null) topic.getAttributes().putAll(attributes);
         if (tags != null) topic.getTags().putAll(tags);
@@ -2013,9 +2015,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (tags != null) {
             Map<String, String> merged = new LinkedHashMap<>(topic.getTags());
             merged.putAll(tags);
+            requireTagLimit(merged);
             topic.setTags(merged);
         }
         topicStore.put(key, topic);
+    }
+
+    /** The TagLimitExceeded error of the SNS API reference: "Can't add more than 50 tags to a topic." */
+    private static void requireTagLimit(Map<String, String> tags) {
+        if (tags != null && tags.size() > MAX_TAGS_PER_TOPIC) {
+            throw new AwsException("TagLimitExceeded", "Can't add more than 50 tags to a topic.", 400);
+        }
     }
 
     /** Gives the topic a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */

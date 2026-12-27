@@ -132,8 +132,37 @@ class SnsCfnProvisionerTest {
         assertEquals(TOPIC_ARN, r.getPhysicalId());
         // TopicArn is the attribute aws-sns-topic.json declares; Arn is kept for templates written
         // against earlier releases.
-        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events"),
-                r.getAttributes());
+        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[]"), r.getAttributes());
+    }
+
+    @Test
+    void anUpdateWritesOnlyTheTagKeysTheStackOwns() {
+        when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        Topic live = topic(TOPIC_ARN);
+        live.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(new SnsService.TopicCreation(live, false));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setPhysicalId(TOPIC_ARN);
+        r.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[\"team\",\"env\"]")));
+
+        provisioner.provision(r, props("""
+                {"TopicName": "events", "Tags": [{"Key": "team", "Value": "platform"}]}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("env"), REGION);
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "platform"), REGION);
+        assertEquals("[\"team\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "core", "env", "dev"), REGION);
+        assertEquals("[\"team\",\"env\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
