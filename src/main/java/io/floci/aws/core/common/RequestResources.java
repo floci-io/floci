@@ -1216,10 +1216,19 @@ public final class RequestResources {
     /**
      * The resource types the Service Reference lists each action of {@code namespace} as acting on, by the action's
      * name in lower case, action names not being case-sensitive ({@code policyActions}): what a resource policy of the
-     * namespace may name as an action, and what each acts on. Empty for a namespace the table does not read.
+     * namespace may name as an action, and what each acts on. An action the namespace's policies alone name, as a
+     * vendored source gives it, acts on none. Empty for a namespace the table does not read.
      */
     public static Map<String, List<String>> policyActions(String namespace) {
         return RequestResourceMembers.table().policyActions().getOrDefault(namespace, Map.of());
+    }
+
+    /**
+     * The actions of {@link #policyActions}, each spelled as the Service Reference, or the vendored source of an
+     * action the namespace's policies alone name, spells it. Empty for a namespace the table does not read.
+     */
+    public static Set<String> policyActionNames(String namespace) {
+        return RequestResourceMembers.table().policyActionNames().getOrDefault(namespace, Set.of());
     }
 
     /**
@@ -1491,7 +1500,7 @@ public final class RequestResources {
                     resource.types().stream().map(formats::get).filter(format -> format.pattern().matcher(named).matches())
                             .min(Comparator.comparing(format -> !format.awsOwned()))
                             .ifPresent(format -> addNamed(arns, format.checked(named), format.awsOwned(),
-                                    partition, region, accountId, stored));
+                                    resource.inItsAccount(), partition, region, accountId, stored));
                 }
             } else if (resource.statement() != null) {
                 statement(arns, resource, formats, form, body, partition, region, accountId, stored);
@@ -2501,8 +2510,8 @@ public final class RequestResources {
             given = true;
             List<String> asArns = fromRequest != null ? List.of() : values.stream()
                     .filter(value -> !isArnOf(named, value) && format.pattern().matcher(value).matches()).toList();
-            asArns.forEach(value -> addNamed(arns, format.checked(value), format.awsOwned(), partition, region,
-                    accountId, stored));
+            asArns.forEach(value -> addNamed(arns, format.checked(value), format.awsOwned(), resource.inItsAccount(),
+                    partition, region, accountId, stored));
             if (resource.fill().size() == 1) {
                 values = values.stream().filter(value -> !asArns.contains(value)).toList();
                 if (values.isEmpty()) {
@@ -2547,12 +2556,13 @@ public final class RequestResources {
                 // that account and as the caller's of that name, whichever its handler acts on.
                 addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), partition, region,
                         account)), format, resource.types().getFirst(), filling.variables(), null, region),
-                        format.awsOwned(), partition, region, accountId, stored);
+                        format.awsOwned(), resource.inItsAccount(), partition, region, accountId, stored);
             } else {
                 addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), from.partition(),
                         from.region().isEmpty() ? region : from.region(),
                         from.accountId().isEmpty() ? accountId : from.accountId())), format,
-                        resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(), partition,
+                        resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(),
+                        resource.inItsAccount(), partition,
                         region, accountId, stored);
             }
         }
@@ -3100,6 +3110,16 @@ public final class RequestResources {
      */
     private static void addNamed(Set<String> arns, String arn, boolean awsOwned, String partition, String region,
                                  String accountId, StoredResourceArns stored) {
+        addNamed(arns, arn, awsOwned, false, partition, region, accountId, stored);
+    }
+
+    /**
+     * {@link #addNamed}, for a resource the table reads in the account its ARN names where {@code inItsAccount}: an ARN
+     * of another account then names that account's resource alone, in each Region it would name otherwise, and never
+     * the caller's of that name, the resource its service acts on being that account's.
+     */
+    private static void addNamed(Set<String> arns, String arn, boolean awsOwned, boolean inItsAccount,
+                                 String partition, String region, String accountId, StoredResourceArns stored) {
         if (stored != null) {
             Optional<String> resolved = stored.resolveStoredArn(arn);
             if (resolved.isPresent()) {
@@ -3116,7 +3136,7 @@ public final class RequestResources {
                 && stored.reachedInItsAccount(arn, accountId)) {
             return;
         }
-        List<String> accounts = named.accountId().isEmpty() || awsOwned ? List.of(named.accountId())
+        List<String> accounts = named.accountId().isEmpty() || awsOwned || inItsAccount ? List.of(named.accountId())
                 : List.of(named.accountId(), accountId);
         List<String> regions = named.region().isEmpty() ? List.of("") : List.of(named.region(), region);
         for (String account : accounts) {

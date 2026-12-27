@@ -1198,6 +1198,27 @@ class RequestResourcesTest {
     }
 
     /**
+     * A resource the table reads in the account its ARN names ({@code inItsAccount}: an action a resource policy grants
+     * another account, as SNS's topic policy grants {@code sns:GetTopicAttributes}) is that account's alone, in each
+     * Region, never also the caller's of that name; one of its own account is as it was, and an action no resource
+     * policy grants is still checked as the caller's too.
+     */
+    @Test
+    void anArnOfAnotherAccountReadInItsAccountIsThatAccountsAlone() {
+        String other = "arn:aws:sns:eu-west-1:111122223333:orders";
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:GetTopicAttributes",
+                form("Action=GetTopicAttributes&TopicArn=" + other)));
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:Publish",
+                form("Action=Publish&Message=x&TopicArn=" + other)));
+        String own = "arn:aws:sns:us-east-1:000000000000:orders";
+        assertEquals(List.of(own), of("sns:DeleteTopic", form("Action=DeleteTopic&TopicArn=" + own)));
+        // An action no resource policy source grants is still checked as the caller's own too.
+        String machine = "arn:aws:states:us-east-1:111122223333:stateMachine:orders";
+        assertEquals(List.of(machine, MACHINE), of("states:DescribeStateMachine",
+                json("{\"stateMachineArn\":\"" + machine + "\"}")));
+    }
+
+    /**
      * A request leaving out the member naming the resource its service then uses one of its own for is checked on
      * the one the service finds: Resource Explorer's {@code Search} and {@code ListResources} with no {@code ViewArn},
      * on the Region's default view; none when it has none, and the view a request names when it names one.

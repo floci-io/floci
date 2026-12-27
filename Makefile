@@ -1477,6 +1477,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_smithy_required_actions.py \
 	tools/aws/sources/sqs-owner-accounts.json tools/aws/fetch_sqs_owner_accounts.py \
 	tools/aws/test_fetch_sqs_owner_accounts.py \
+	tools/aws/sources/sns-topic-policy-actions.json tools/aws/fetch_sns_topic_policy_actions.py \
+	tools/aws/test_fetch_sns_topic_policy_actions.py \
 	tools/aws/sources/eks-access-entry-principals.json tools/aws/fetch_eks_access_entry_principals.py \
 	tools/aws/test_fetch_eks_access_entry_principals.py \
 	tools/aws/sources/mwaa-airflow-roles.json tools/aws/fetch_mwaa_airflow_roles.py \
