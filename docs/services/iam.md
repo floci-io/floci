@@ -3320,7 +3320,12 @@ you must also have secretsmanager:ListSecrets") when it carries the member the w
 always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names; one it
 needs for each thing ("you must have secretsmanager:GetSecretValue for each secret") is an action the authorized-actions
 table gives the operation on each entry of the type the words name (`perEntry`), which its handler checks on each
-secret it reads, answering a denied one in the response's `Errors`. An operation the Service Reference lists as
+secret it reads, answering a denied one in the response's `Errors`. What Secrets Manager's cross-account replication
+needs is given by its user guide's permissions, which another script vendors
+(`tools/aws/fetch_secretsmanager_cross_account_replication.py`): an action on the operation's own secret is one of its
+companions, carrying the name of the policy it attaches or removes as `secretsmanager:PolicyName`, and the accept on
+the replica and the use of each secret's key are requests Secrets Manager makes as the caller
+(`crossAccountReplication`). An operation the Service Reference lists as
 authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
 request named after the action, by its name or by its name past the operation's, calls for it when the request sets
 it. A structure so named is checked as the action on what it names, read as the action's own operation reads its
@@ -4055,7 +4060,7 @@ when the caller may not pass the role.
   which member of an update names the role.
 - Not read: an operation whose request names no role (CloudWatch Logs `StartQuery`, for one); and
   one the botocore models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
-  Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
+  Kinesis Analytics `ImportSnapshot`), whose role
   the generator reads as soon as a release that has it is pinned. A REST service is read once
   Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route

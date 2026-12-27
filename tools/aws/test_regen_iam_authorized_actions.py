@@ -8733,3 +8733,74 @@ def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
             **RETAIN, "locationName": "again"}}):
         with pytest.raises(ValueError, match="for the RETAIN flag"):
             r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(**members))
+
+
+def _replication_reference() -> dict:
+    """A Service Reference document of the operations of cross-account replication, as the vendored steps name them."""
+    def operation(name: str, *actions: str) -> dict:
+        return {"Name": name, "AuthorizedActions": [{"Service": "secretsmanager", "Name": action}
+                                                    for action in (name, *actions)],
+                "SDK": [{"Name": "secretsmanager"}]}
+
+    def action(name: str, *keys: str) -> dict:
+        return {"Name": name, "Resources": [{"Name": "Secret"}], "ActionConditionKeys": list(keys)}
+
+    policy_name = "secretsmanager:PolicyName"
+    return {"Name": "secretsmanager", "Operations": [
+        operation("CreateSecret", "PutResourcePolicy"), operation("StopReplicationToReplica", "DeleteResourcePolicy"),
+        operation("AssociateCrossAccountReplica", "GetSecretValue"), operation("DisassociateCrossAccountReplica")],
+        "Actions": [action("PutResourcePolicy", policy_name), action("DeleteResourcePolicy", policy_name),
+                    action("GetSecretValue"), action("AcceptCrossAccountReplication", "secretsmanager:SecretId",
+                                                     "secretsmanager:CrossAccountReplicaARN",
+                                                     "secretsmanager:ReplicaRestriction",
+                                                     "secretsmanager:ReplicationRoleARN")],
+        "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+
+
+KMS_REFERENCE = {"Name": "kms", "Operations": [], "Actions": [
+    {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    for name in ("Decrypt", "Encrypt")], "Resources": [
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"]}]}
+
+
+def test_cross_account_replication_is_read_from_the_guides_steps():
+    source = r.load_secretsmanager_cross_account()
+    companions, section = r.cross_account_replication([_replication_reference(), KMS_REFERENCE], source)
+    named = {"secretsmanager:PolicyName": {"value": "cross-account-replication"}}
+    assert companions == {"secretsmanager": {
+        "CreateSecret": [{"action": "secretsmanager:PutResourcePolicy", "member": "CrossAccountPrimaryARN",
+                          "keys": named, "callerPolicyWhenChained": False}],
+        "StopReplicationToReplica": [{"action": "secretsmanager:DeleteResourcePolicy", "held": "CrossAccountPrimary",
+                                      "keys": named, "callerPolicyWhenChained": False}],
+        "AssociateCrossAccountReplica": [{"action": "secretsmanager:GetSecretValue", "always": True,
+                                          "callerPolicyWhenChained": False}]}}
+    replication = section["secretsmanager"]
+    assert replication["accept"] == {
+        "action": "secretsmanager:AcceptCrossAccountReplication", "type": "Secret", "endpoint": "secretsmanager",
+        "on": "CrossAccountReplicaARN", "keys": {
+            "aws:InvokedBy": {"value": "secretsmanager.amazonaws.com"},
+            "secretsmanager:CrossAccountPrimaryARN": {"member": "SecretId"},
+            "secretsmanager:CrossAccountReplicaARN": {"member": "CrossAccountReplicaARN"},
+            "secretsmanager:ReplicaRestriction": {"member": "ReplicaRestriction"},
+            "secretsmanager:ReplicationRoleARN": {"member": "ReplicationRoleARN"}}}
+    assert [(use["action"], use["of"], use["context"]["key"]) for use in replication["keyUses"]] == [
+        ("kms:Decrypt", "SecretId", "SecretARN"), ("kms:Encrypt", "CrossAccountReplicaARN", "SecretARN")]
+    statement = replication["policy"]["document"]["Statement"][0]
+    assert statement["Principal"] == {"AWS": "arn:${Partition}:iam::${PrimaryAccount}:root"}
+    assert statement["Condition"]["ArnEquals"] == {"secretsmanager:CrossAccountPrimaryARN": "${PrimaryArn}"}
+    assert r._cross_account_replication_holds(section)
+    assert not r._cross_account_replication_holds({"secretsmanager": {**replication, "keyUses": []}})
+
+
+def test_a_step_the_reference_does_not_list_or_a_policy_of_another_primary_is_refused():
+    documents = [_replication_reference(), KMS_REFERENCE]
+    source = r.load_secretsmanager_cross_account()
+    unlisted = json.loads(json.dumps(documents))
+    unlisted[0]["Operations"].pop()
+    with pytest.raises(ValueError, match="names no operation"):
+        r.cross_account_replication(unlisted, source)
+    other_root = json.loads(json.dumps(source).replace("iam::111122223333:root", "iam::444455556666:root"))
+    with pytest.raises(ValueError, match="does not name the primary secret"):
+        r.cross_account_replication(documents, other_root)
+    # A document of other operations of the service asks for nothing.
+    assert r.cross_account_replication([SECRETS_OPERATIONS], source) == ({}, {})
