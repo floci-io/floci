@@ -418,6 +418,37 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     /**
+     * A request decided as its caller decides each check has the request its service makes to KMS as that caller on
+     * its table's customer managed key decided by the decision it gives for such requests: on the key, in the table's
+     * account and Region, with the keys and body of DynamoDB's request, usable or not as KMS holds it.
+     */
+    @Test
+    void aRequestDecidedAsItsCallerHasWhatItsServiceAsksOfKmsDecidedTheSameWay() {
+        SentRequest read = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE));
+        List<RoleResourceAccessAuthorizer.HeldRequest> asked = new ArrayList<>();
+        RoleResourceAccessAuthorizer.HeldDecision refusing = held -> {
+            asked.add(held);
+            return Optional.of("refused " + held.target());
+        };
+
+        assertThat(authorizerOver(TableKeyFixtures.keys(true)).requestRefusalAs("dynamodb:GetItem", read, "aws",
+                "us-east-1", ACCOUNT, (check, context) -> Optional.empty(), refusing),
+                equalTo(Optional.of("refused " + TABLE_KEY)));
+        RoleResourceAccessAuthorizer.HeldRequest held = asked.getFirst();
+        assertThat(List.of(held.use().action(), held.target(), held.account(), held.region()),
+                equalTo(List.of("kms:Decrypt", TABLE_KEY, ACCOUNT, "us-east-1")));
+        assertThat(held.usable(), equalTo(true));
+        assertThat(held.request().path("EncryptionContext").path("aws:dynamodb:tableName").asString(),
+                equalTo("orders"));
+
+        asked.clear();
+        authorizerOver(TableKeyFixtures.keys(false)).requestRefusalAs("dynamodb:GetItem", read, "aws", "us-east-1",
+                ACCOUNT, (check, context) -> Optional.empty(), refusing);
+        assertThat(asked.getFirst().usable(), equalTo(false));
+        assertThat(asked.getFirst().context(), equalTo(Map.of()));
+    }
+
+    /**
      * A table under a key of another manager (the AWS managed key), or whose record holds no key, has nothing decided,
      * and KMS is not asked for a key the record does not hold.
      */
@@ -538,12 +569,12 @@ class RoleResourceAccessAuthorizerTest {
         };
 
         assertThat(authorizer.requestRefusalAs("dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
-                ACCOUNT, refusingRoles), equalTo(Optional.of("refused " + roleArn)));
+                ACCOUNT, refusingRoles, held -> Optional.empty()), equalTo(Optional.of("refused " + roleArn)));
         assertThat(asked.getLast(), equalTo(created.action() + " " + roleArn));
 
         when(iamService.serviceLinkedRole(created.principal())).thenReturn(Optional.of(new IamRole()));
         assertThat(authorizer.requestRefusalAs("dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
-                ACCOUNT, refusingRoles), equalTo(Optional.empty()));
+                ACCOUNT, refusingRoles, held -> Optional.empty()), equalTo(Optional.empty()));
     }
 
     /**

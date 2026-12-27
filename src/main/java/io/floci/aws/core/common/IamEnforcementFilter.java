@@ -3868,7 +3868,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return SigV4RequestValidator.sanitizeForLog(value);
     }
 
-    private static String accessDeniedMessage(String action) {
+    /**
+     * The refusal of a request for {@code action} that names no caller: the words a request another service makes as
+     * the caller is refused with where that service no longer acts on its target (a disabled key).
+     */
+    public static String accessDeniedMessage(String action) {
         return "User is not authorized to perform: " + action;
     }
 

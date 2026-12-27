@@ -23,12 +23,13 @@ public final class RoleAccessMocks {
     /**
      * Has {@code roleAccess} answer {@link RoleResourceAccessAuthorizer#requestRefusalAs} with the first refusal the
      * caller's decision gives the checks the generated tables read for the request, each with the condition keys
-     * {@code resourceContext} holds at the time of the call added, as the keys of the resource it is on.
+     * {@code resourceContext} holds at the time of the call added, as the keys of the resource it is on. The requests
+     * the operation has its service make on what those resources hold are not decided.
      */
     public static void decideRequestChecks(RoleResourceAccessAuthorizer roleAccess,
                                            Supplier<Map<String, List<String>>> resourceContext) {
         when(roleAccess.requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(), anyString(),
-                any())).thenAnswer(call -> {
+                any(), any())).thenAnswer(call -> {
                     RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
                     return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
                                     call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
