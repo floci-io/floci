@@ -1425,6 +1425,23 @@ BEGIN
 END
 $floci$;
 
+CREATE OR REPLACE FUNCTION floci_internal.int_to_bytes(value bigint, byte_count integer, big_endian boolean DEFAULT false)
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    result bytea := ''::bytea;
+    i integer;
+    shift_index integer;
+BEGIN
+    FOR i IN 0 .. byte_count - 1 LOOP
+        shift_index := CASE WHEN big_endian THEN byte_count - 1 - i ELSE i END;
+        result := result || set_byte('\x00'::bytea, 0, ((value >> (shift_index * 8)) & 255)::integer);
+    END LOOP;
+    RETURN result;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.int_to_bytes(bigint, integer, boolean) TO PUBLIC;
+
 CREATE OR REPLACE FUNCTION floci_internal.sha1_bytes(data bytea)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
 DECLARE
@@ -1432,7 +1449,6 @@ DECLARE
     bit_len bigint := length(data)::bigint * 8;
     padded bytea := data || '\x80'::bytea;
     pad_len integer;
-    len_bytes bytea := ''::bytea;
     h0 bigint := 1732584193;
     h1 bigint := 4023233417;
     h2 bigint := 2562383102;
@@ -1454,10 +1470,7 @@ BEGIN
     IF pad_len > 0 THEN
         padded := padded || decode(repeat('00', pad_len), 'hex');
     END IF;
-    FOR i IN REVERSE 7 .. 0 LOOP
-        len_bytes := len_bytes || set_byte('\x00'::bytea, 0, ((bit_len >> (i * 8)) & 255)::integer);
-    END LOOP;
-    padded := padded || len_bytes;
+    padded := padded || floci_internal.int_to_bytes(bit_len, 8, true);
 
     offset_pos := 0;
     WHILE offset_pos < length(padded) LOOP
@@ -1541,21 +1554,6 @@ $floci$;
 
 GRANT EXECUTE ON FUNCTION floci_internal.fnv_hash_bytes(bytea, bigint) TO PUBLIC;
 
-CREATE OR REPLACE FUNCTION floci_internal.int_to_le_bytes(value bigint, byte_count integer)
-RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
-DECLARE
-    result bytea := ''::bytea;
-    i integer;
-BEGIN
-    FOR i IN 0 .. byte_count - 1 LOOP
-        result := result || set_byte('\x00'::bytea, 0, ((value >> (i * 8)) & 255)::integer);
-    END LOOP;
-    RETURN result;
-END
-$floci$;
-
-GRANT EXECUTE ON FUNCTION floci_internal.int_to_le_bytes(bigint, integer) TO PUBLIC;
-
 CREATE OR REPLACE FUNCTION floci_internal.crc32c_bytes(data bytea)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
 DECLARE
@@ -1633,32 +1631,32 @@ $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value smallint)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_le_bytes(value::bigint, 2))
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 2))
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value smallint, seed bigint)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_le_bytes(value::bigint, 2), seed)
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 2), seed)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value integer)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_le_bytes(value::bigint, 4))
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 4))
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value integer, seed bigint)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_le_bytes(value::bigint, 4), seed)
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 4), seed)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value bigint)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_le_bytes(value, 8))
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value, 8))
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value bigint, seed bigint)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_le_bytes(value, 8), seed)
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value, 8), seed)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value boolean)
@@ -1705,38 +1703,35 @@ CREATE OR REPLACE FUNCTION pg_catalog.json_extract_array_element_text(
     null_if_invalid boolean
 ) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $floci$
 DECLARE
-    doc jsonb;
-    elem jsonb;
+    doc json;
+    elem json;
 BEGIN
     IF json_string IS NULL OR pos IS NULL THEN
         RETURN NULL;
     END IF;
     BEGIN
-        doc := json_string::jsonb;
+        doc := json_string::json;
     EXCEPTION WHEN OTHERS THEN
         IF COALESCE(null_if_invalid, false) THEN
             RETURN NULL;
         END IF;
         RAISE EXCEPTION 'Invalid JSON string for JSON_EXTRACT_ARRAY_ELEMENT_TEXT' USING ERRCODE = '22023';
     END;
-    IF jsonb_typeof(doc) <> 'array' THEN
+    IF json_typeof(doc) <> 'array' THEN
         IF COALESCE(null_if_invalid, false) THEN
             RETURN NULL;
         END IF;
         RAISE EXCEPTION 'JSON value is not an array for JSON_EXTRACT_ARRAY_ELEMENT_TEXT' USING ERRCODE = '22023';
     END IF;
-    IF pos < 0 OR pos >= jsonb_array_length(doc) THEN
+    IF pos < 0 OR pos >= json_array_length(doc) THEN
         RETURN NULL;
     END IF;
     elem := doc -> pos;
-    IF jsonb_typeof(elem) = 'null' THEN
+    IF json_typeof(elem) = 'null' THEN
         RETURN NULL;
     END IF;
-    IF jsonb_typeof(elem) = 'string' THEN
+    IF json_typeof(elem) = 'string' THEN
         RETURN doc ->> pos;
-    END IF;
-    IF jsonb_typeof(elem) IN ('object', 'array') THEN
-        RETURN pg_catalog.json_serialize(elem::pg_catalog.super);
     END IF;
     RETURN elem::text;
 END

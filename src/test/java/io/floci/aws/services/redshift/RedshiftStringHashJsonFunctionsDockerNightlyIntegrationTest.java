@@ -168,6 +168,9 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest {
             assertNull(text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(" + arr + ", 3)"));
             assertEquals("{\"x\":1}", text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(" + arr + ", 4)"));
             assertEquals("[1,2]", text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(" + arr + ", 5)"));
+            assertEquals("{\"a\":1,\"a\":2}", text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT('[{\"a\":1,\"a\":2}]', 0)"));
+            assertEquals("1.00", text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT('[1.00, 1e2]', 0)"));
+            assertEquals("1e2", text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT('[1.00, 1e2]', 1)"));
             assertNull(text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(" + arr + ", -1)"));
             assertNull(text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(" + arr + ", 6)"));
             assertNull(text(statement, "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(NULL, 0)"));
