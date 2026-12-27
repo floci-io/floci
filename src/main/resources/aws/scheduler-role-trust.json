@@ -1,0 +1,14 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html",
+    "fetcher": "tools/aws/fetch_scheduler_role_trust.py",
+    "retrieved": "2026-12-27",
+    "note": "What the trust policy of a schedule's execution role is read with when EventBridge Scheduler assumes it, from the policy its User Guide prints: the principal, the action, and the value of each condition key, ${...} where the page marks it as replaceable."
+  },
+  "principal": "scheduler.amazonaws.com",
+  "action": "sts:AssumeRole",
+  "conditions": {
+    "aws:SourceAccount": "${123456789012}",
+    "aws:SourceArn": "arn:aws:scheduler:${us-west-2}:${123456789012}:schedule-group/${your-schedule-group}"
+  }
+}
