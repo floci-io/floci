@@ -2577,7 +2577,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (through == null) {
             return null;
         }
-        String policy = through.accessPoint().getPolicy();
+        String policy = through.policy();
         Optional<CallerArns> caller = authorization == null || !authorization.signed() ? Optional.empty()
                 : resolveCaller(authorization.accessKeyId());
         ResourcePolicyDecision decision = ResourcePolicyDecision.NEUTRAL;
@@ -2671,7 +2671,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             // its policy that RestrictPublicBuckets does not withhold.
             if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, through.resourceArn(), pointContext)
                     || S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator,
-                    through.accessPoint().getPolicy(), action, through.resourceArn(), pointContext)
+                    through.policy(), action, through.resourceArn(), pointContext)
                     != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
                     || accessPointRestrictsPublicPolicy(through.accessPoint())) {
                 return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
@@ -2689,9 +2689,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * A resource through the access point a request was made through, which a check of the request's own resource
      * is decided on as well ({@link AccessPointRequests#through}): the user guide says "both the access point and the
      * underlying bucket [...] must permit the request". With the access point and its condition keys
-     * ({@link AccessPointRequests#keys}).
+     * ({@link AccessPointRequests#keys}), and the access point's policy as it is shown and evaluated
+     * ({@link S3AccessPointService#shownPolicy}).
      */
-    private record ThroughAccessPoint(String resourceArn, S3AccessPoint accessPoint, Map<String, List<String>> keys) {
+    private record ThroughAccessPoint(String resourceArn, S3AccessPoint accessPoint, Map<String, List<String>> keys,
+                                      String policy) {
     }
 
     /**
@@ -2712,7 +2714,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         return service.findByArn(accessPointArn)
                 .map(found -> new ThroughAccessPoint(checked.getFirst(), found,
-                        AccessPointRequests.keys(operation, accessPointArn, service::recorded, member -> false)))
+                        AccessPointRequests.keys(operation, accessPointArn, service::recorded, member -> false),
+                        service.shownPolicy(found)))
                 .orElse(null);
     }
 
@@ -2750,7 +2753,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         String principalArn = caller == null ? null : caller.callerArn();
         boolean sameAccount = isSameAccountAsBucketOwner(authorization.accessKeyId(), principalArn,
                 through.accessPoint().getAccountId());
-        String policy = through.accessPoint().getPolicy();
+        String policy = through.policy();
         ResourcePolicyDecision decision = policy == null || policy.isBlank() ? ResourcePolicyDecision.NEUTRAL
                 : policyEvaluator.evaluateResourcePolicyFor(List.of(policy), RequestPrincipal.caller(caller), action,
                         through.resourceArn(), context);
@@ -7766,10 +7769,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
-     * The unique id of the role or user IAM holds under exactly {@code arn}, which a bucket policy naming it keeps it
-     * by ({@link S3PolicyPrincipalIds}); empty without IAM.
+     * The unique id of the role or user IAM holds under exactly {@code arn}, which a bucket or access point policy
+     * naming it keeps it by ({@link S3PolicyPrincipalIds}); empty without IAM.
      */
-    private Optional<String> heldPrincipalId(String arn) {
+    Optional<String> heldPrincipalId(String arn) {
         return iamService == null ? Optional.empty() : iamService.heldPrincipalId(arn);
     }
 
@@ -7784,9 +7787,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * The ARN IAM holds the role or user of unique id {@code id} under, in the account of {@code keptArn}, the ARN a
-     * bucket policy named it by when it kept the id; empty without IAM.
+     * bucket or access point policy named it by when it kept the id; empty without IAM.
      */
-    private Optional<String> heldPrincipalArn(String keptArn, String id) {
+    Optional<String> heldPrincipalArn(String keptArn, String id) {
         return iamService == null ? Optional.empty() : iamService.heldPrincipalArnById(keptArn, id);
     }
 

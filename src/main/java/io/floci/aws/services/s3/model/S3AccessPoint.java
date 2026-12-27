@@ -24,6 +24,8 @@ public class S3AccessPoint {
     private String vpcId;
     private String publicAccessBlockConfiguration;
     private String policy;
+    /** The unique id each role or user the policy names was kept by when it was put, by its ARN. */
+    private Map<String, String> policyPrincipalIds;
     private Instant creationDate;
     private Map<String, String> tags = new LinkedHashMap<>();
 
@@ -139,6 +141,14 @@ public class S3AccessPoint {
 
     public void setPolicy(String policy) {
         this.policy = policy;
+    }
+
+    public Map<String, String> getPolicyPrincipalIds() {
+        return policyPrincipalIds;
+    }
+
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public Instant getCreationDate() {

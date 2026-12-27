@@ -19,7 +19,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The unique id a bucket policy keeps each role or user it names by. The IAM User Guide says such an ARN "transforms
+ * The unique id a bucket or access point policy keeps each role or user it names by, the S3 User Guide naming "S3
+ * resource-based policies (bucket policies and access point policies)". The IAM User Guide says such an ARN "transforms
  * to the role's unique principal ID when you save the policy", that it is shown by "a reverse transformation back to
  * the role ARN", and that once the principal is deleted "The policy no longer applies, even if you recreate the role"
  * and "the principal ID appears in resource-based policies because AWS can no longer map it back to a valid ARN", as
