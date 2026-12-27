@@ -121,6 +121,8 @@ public class KmsJsonHandler {
             case "GenerateMac" -> used(action, dryRun, handleGenerateMac(request, region));
             case "VerifyMac" -> used(action, dryRun, handleVerifyMac(request, region));
             case "DeriveSharedSecret" -> used(action, dryRun, handleDeriveSharedSecret(request, region));
+            case "Encapsulate" -> used(action, dryRun, handleEncapsulate(request, region));
+            case "Decapsulate" -> used(action, dryRun, handleDecapsulate(request, region));
             case "CreateAlias" -> handleCreateAlias(request, region);
             case "UpdateAlias" -> handleUpdateAlias(request, region);
             case "DeleteAlias" -> handleDeleteAlias(request, region);
@@ -578,6 +580,36 @@ public class KmsJsonHandler {
         response.put("KeyAgreementAlgorithm", algorithm);
         response.put("KeyOrigin", result.keyOrigin());
         return Response.ok(response).build();
+    }
+
+    private Response handleEncapsulate(JsonNode request, String region) {
+        String algorithm = JsonNodes.asText(request.path("EncapsulationAlgorithm"), null);
+
+        KmsService.EncapsulatedSecret result = service.encapsulate(JsonNodes.asText(request.path("KeyId")), algorithm,
+                region);
+
+        ObjectNode response = sharedSecretResponse(result.keyArn(), algorithm, result.secret());
+        response.put("SharedSecretCiphertextBlob", Base64.getEncoder().encodeToString(result.ciphertext()));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDecapsulate(JsonNode request, String region) {
+        byte[] ciphertext = requireSizedBlob(request, "SharedSecretCiphertextBlob", false,
+                KmsService.MAX_CIPHERTEXT_BYTES);
+        String algorithm = JsonNodes.asText(request.path("EncapsulationAlgorithm"), null);
+
+        KmsService.SharedSecret result = service.decapsulate(JsonNodes.asText(request.path("KeyId")), algorithm,
+                ciphertext, region);
+
+        return Response.ok(sharedSecretResponse(result.keyArn(), algorithm, result.secret())).build();
+    }
+
+    private ObjectNode sharedSecretResponse(String keyArn, String algorithm, byte[] secret) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("KeyId", keyArn);
+        response.put("SharedSecret", Base64.getEncoder().encodeToString(secret));
+        response.put("EncapsulationAlgorithm", algorithm);
+        return response;
     }
 
     /**
@@ -1187,13 +1219,13 @@ public class KmsJsonHandler {
                     + "' at 'keySpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, "
                     + "RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, "
                     + "ECC_NIST_EDWARDS25519, SYMMETRIC_DEFAULT, HMAC_224, HMAC_256, HMAC_384, HMAC_512, SM2, "
-                    + "ML_DSA_44, ML_DSA_65, ML_DSA_87]");
+                    + "ML_DSA_44, ML_DSA_65, ML_DSA_87, ML_KEM_512, ML_KEM_768, ML_KEM_1024]");
         }
         return spec;
     }
 
-    private static final List<String> DATA_KEY_PAIR_SPECS = List.of("RSA_2048", "RSA_3072", "RSA_4096",
-            "ECC_NIST_P256", "ECC_NIST_P384", "ECC_NIST_P521", "ECC_SECG_P256K1", "SM2", "ECC_NIST_EDWARDS25519");
+    private static final List<String> DATA_KEY_PAIR_SPECS =
+            KmsRequestShapes.enumValues("GenerateDataKeyPair", "KeyPairSpec");
 
     private static String readDataKeyPairSpec(JsonNode request) {
         String spec = JsonNodes.asText(request.path("KeyPairSpec"), null);
@@ -1385,6 +1417,9 @@ public class KmsJsonHandler {
             ArrayNode keyAgreementAlgorithms = response.putArray("KeyAgreementAlgorithms");
             KmsRequestShapes.enumValues("DeriveSharedSecret", "KeyAgreementAlgorithm")
                     .forEach(keyAgreementAlgorithms::add);
+        } else if (KmsKeyUsage.ENCAPSULATE_DECAPSULATE == key.getKeyUsage()) {
+            ArrayNode encapsulationAlgorithms = response.putArray("EncapsulationAlgorithms");
+            KmsRequestShapes.enumValues("Encapsulate", "EncapsulationAlgorithm").forEach(encapsulationAlgorithms::add);
         }
     }
 }

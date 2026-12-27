@@ -4182,6 +4182,13 @@
       ]
     },
     "secretsmanager": {
+      "AssociateCrossAccountReplica": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
       "BatchGetSecretValue": [
         {
           "action": "secretsmanager:ListSecrets",
@@ -4193,6 +4200,28 @@
         {
           "action": "secretsmanager:ReplicateSecretToRegions",
           "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:PutResourcePolicy",
+          "member": "CrossAccountPrimaryARN",
+          "keys": {
+            "secretsmanager:PolicyName": {
+              "value": "cross-account-replication"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StopReplicationToReplica": [
+        {
+          "action": "secretsmanager:DeleteResourcePolicy",
+          "held": "CrossAccountPrimary",
+          "keys": {
+            "secretsmanager:PolicyName": {
+              "value": "cross-account-replication"
+            }
+          },
           "callerPolicyWhenChained": false
         }
       ]
@@ -7241,6 +7270,87 @@
       }
     ]
   },
+  "crossAccountReplication": {
+    "secretsmanager": {
+      "operation": "AssociateCrossAccountReplica",
+      "accept": {
+        "action": "secretsmanager:AcceptCrossAccountReplication",
+        "type": "Secret",
+        "endpoint": "secretsmanager",
+        "on": "CrossAccountReplicaARN",
+        "keys": {
+          "aws:InvokedBy": {
+            "value": "secretsmanager.amazonaws.com"
+          },
+          "secretsmanager:CrossAccountPrimaryARN": {
+            "member": "SecretId"
+          },
+          "secretsmanager:CrossAccountReplicaARN": {
+            "member": "CrossAccountReplicaARN"
+          },
+          "secretsmanager:ReplicaRestriction": {
+            "member": "ReplicaRestriction"
+          },
+          "secretsmanager:ReplicationRoleARN": {
+            "member": "ReplicationRoleARN"
+          }
+        }
+      },
+      "keyUses": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "of": "SecretId",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "SecretARN",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "of": "CrossAccountReplicaARN",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "SecretARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "policy": {
+        "operation": "CreateSecret",
+        "member": "CrossAccountPrimaryARN",
+        "name": "cross-account-replication",
+        "document": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "CrossAccountReplication",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:${Partition}:iam::${PrimaryAccount}:root"
+              },
+              "Action": "secretsmanager:AcceptCrossAccountReplication",
+              "Resource": "*",
+              "Condition": {
+                "ForAnyValue:StringEquals": {
+                  "aws:InvokedBy": "secretsmanager.amazonaws.com"
+                },
+                "ArnEquals": {
+                  "secretsmanager:CrossAccountPrimaryARN": "${PrimaryArn}"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
   "resourceRequests": {
     "aps": {
       "scraper": {
@@ -7291,6 +7401,10 @@
       "us-west-1": "027434742980",
       "us-west-2": "797873946194"
     }
+  },
+  "vectorBucketLogDelivery": {
+    "service": "logging.s3.amazonaws.com",
+    "action": "s3:PutObject"
   },
   "cognitoSesSenders": {
     "member": "EmailSendingAccount",
@@ -8616,6 +8730,42 @@
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
             ],
             "endpoint": "dynamodb"
+          }
+        ]
+      }
+    },
+    "s3vectors": {
+      "PutVectorBucketLogging": {
+        "s3": [
+          {
+            "action": "s3:ListBucket",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetBucketLocation",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetEncryptionConfiguration",
+            "arnFormats": [
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetBucketObjectLockConfiguration",
+            "arnFormats": [
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
           }
         ]
       }

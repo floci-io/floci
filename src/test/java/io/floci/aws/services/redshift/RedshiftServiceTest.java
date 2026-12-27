@@ -4323,6 +4323,45 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void aRegisteredTagStoreServesTheTagCallsOfItsArnType() {
+        Map<String, Map<String, String>> stored = new LinkedHashMap<>();
+        stored.put("limit-1", new LinkedHashMap<>(Map.of("env", "test")));
+        service.registerTagStore("usagelimit", new RedshiftService.TagStore() {
+            @Override
+            public Map<String, String> tags(String id) {
+                return stored.get(id);
+            }
+
+            @Override
+            public void replaceTags(String id, Map<String, String> tags) {
+                stored.put(id, new LinkedHashMap<>(tags));
+            }
+
+            @Override
+            public Map<String, Map<String, String>> tagsById() {
+                return stored;
+            }
+
+            @Override
+            public Map<String, String> storedTags(String accountId, String region, String id) {
+                return "111111111111".equals(accountId) && "us-east-1".equals(region) ? stored.get(id) : null;
+            }
+        });
+        String arn = "arn:aws:redshift:us-east-1:111111111111:usagelimit:limit-1";
+
+        service.createTags(arn, Map.of("team", "data"));
+        service.deleteTags(arn, List.of("env"));
+
+        assertEquals(Map.of("team", "data"), stored.get("limit-1"));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
+                service.describeTags(arn, null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
+                service.describeTags(null, "usagelimit", null));
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags("arn:aws:redshift:eu-west-1:111111111111:usagelimit:limit-1"));
+    }
+
+    @Test
     void describeTagsRejectsEventSubscriptionArnWithoutName() {
         AwsException e = assertThrows(AwsException.class, () ->
                 service.describeTags("arn:aws:redshift:us-east-1:111111111111:eventsubscription:", null, null));

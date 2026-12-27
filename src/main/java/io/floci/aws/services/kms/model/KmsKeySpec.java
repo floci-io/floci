@@ -32,7 +32,11 @@ public enum KmsKeySpec {
 
     ML_DSA_44(KeyType.ML_DSA, Algorithm.ML_DSA_SHAKE_256),
     ML_DSA_65(KeyType.ML_DSA, Algorithm.ML_DSA_SHAKE_256),
-    ML_DSA_87(KeyType.ML_DSA, Algorithm.ML_DSA_SHAKE_256);
+    ML_DSA_87(KeyType.ML_DSA, Algorithm.ML_DSA_SHAKE_256),
+
+    ML_KEM_512(KeyType.ML_KEM, Algorithm.ML_KEM),
+    ML_KEM_768(KeyType.ML_KEM, Algorithm.ML_KEM),
+    ML_KEM_1024(KeyType.ML_KEM, Algorithm.ML_KEM);
 
     KmsKeySpec(KeyType keyType, Algorithm algorithm) {
         this.keyType = keyType;
@@ -88,7 +92,8 @@ public enum KmsKeySpec {
      * <p>Source: CreateKey API reference, KeyUsage parameter. NIST-standard ECC
      * pairs allow SIGN_VERIFY or KEY_AGREEMENT; ECC_SECG_P256K1 and Edwards25519
      * are signing only; RSA allows ENCRYPT_DECRYPT or SIGN_VERIFY; symmetric is
-     * ENCRYPT_DECRYPT only; HMAC is GENERATE_VERIFY_MAC only.
+     * ENCRYPT_DECRYPT only; HMAC is GENERATE_VERIFY_MAC only; ML-KEM is
+     * ENCAPSULATE_DECAPSULATE only.
      */
     public Set<KmsKeyUsage> allowedKeyUsages() {
         return switch (keyType) {
@@ -96,6 +101,7 @@ public enum KmsKeySpec {
             case HMAC -> EnumSet.of(KmsKeyUsage.GENERATE_VERIFY_MAC);
             case RSA -> EnumSet.of(KmsKeyUsage.ENCRYPT_DECRYPT, KmsKeyUsage.SIGN_VERIFY);
             case ED25519, ML_DSA -> EnumSet.of(KmsKeyUsage.SIGN_VERIFY);
+            case ML_KEM -> EnumSet.of(KmsKeyUsage.ENCAPSULATE_DECAPSULATE);
             case SM2 -> EnumSet.of(KmsKeyUsage.ENCRYPT_DECRYPT, KmsKeyUsage.SIGN_VERIFY, KmsKeyUsage.KEY_AGREEMENT);
             case ECC -> this == ECC_SECG_P256K1
                     ? EnumSet.of(KmsKeyUsage.SIGN_VERIFY)
@@ -121,7 +127,7 @@ public enum KmsKeySpec {
     }
 
     public enum KeyType {
-        RSA, ECC, ED25519, SYMMETRIC, HMAC, ML_DSA, SM2
+        RSA, ECC, ED25519, SYMMETRIC, HMAC, ML_DSA, ML_KEM, SM2
     }
 
     private static List<Algorithm> getRsaAlgos() {
@@ -147,6 +153,7 @@ public enum KmsKeySpec {
         ED25519_PH_SHA_512("ED25519_PH_SHA_512", "Ed25519", KmsKeyUsage.SIGN_VERIFY),
         SM2DSA("SM2DSA","", KmsKeyUsage.SIGN_VERIFY),
         ML_DSA_SHAKE_256("ML_DSA_SHAKE_256", "ML-DSA", KmsKeyUsage.SIGN_VERIFY),
+        ML_KEM("ML_KEM", "ML-KEM", KmsKeyUsage.ENCAPSULATE_DECAPSULATE),
         HMAC_SHA_224("HMAC_SHA_224",""),
         HMAC_SHA_256("HMAC_SHA_256",""),
         HMAC_SHA_384("HMAC_SHA_384",""),

@@ -5,12 +5,14 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
+import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
+import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
@@ -452,6 +454,55 @@ class SchedulerServiceTest {
         request.setScheduleExpressionTimezone("x");
         assertEquals("Invalid timezone x.", assertThrows(AwsException.class,
                 () -> service.createSchedule(request, REGION)).getMessage());
+    }
+
+    @Test
+    void aMessageGroupIdHoldsOneTo128Characters() {
+        Target target = new Target("arn:aws:sqs:us-east-1:000000000000:orders.fifo",
+                "arn:aws:iam::000000000000:role/r", null, null);
+        ScheduleRequest request = newRequest("group-id", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                target);
+        String path = "' at 'target.sqsParameters.messageGroupId' failed to satisfy constraint: Member must ";
+        String tooLong = "g".repeat(129);
+
+        target.setSqsParameters(new SqsParameters(""));
+        assertEquals("1 validation error detected: Value '" + path + "have length greater than or equal to 1",
+                refusal(request));
+        target.setSqsParameters(new SqsParameters(tooLong));
+        assertEquals("1 validation error detected: Value '" + tooLong + path
+                + "have length less than or equal to 128", refusal(request));
+
+        target.setSqsParameters(new SqsParameters("g".repeat(128)));
+        service.createSchedule(request, REGION);
+        assertEquals("g".repeat(128), service.getSchedule("group-id", null, REGION).getTarget().getSqsParameters()
+                .getMessageGroupId());
+    }
+
+    @Test
+    void targetParametersAreCheckedAfterTheInputsJsonAndBeforeItsConversionAndTheWindow() {
+        Target target = new Target("arn:aws:ecs:us-east-1:000000000000:cluster/c", "arn:aws:iam::000000000000:role/r",
+                "x", null);
+        ScheduleRequest request = newRequest("parameters", "no-such-group", "invalid",
+                new FlexibleTimeWindow("FLEXIBLE", null), target);
+        EcsParameters parameters = new EcsParameters();
+        parameters.setTaskDefinitionArn("family:1");
+        target.setEcsParameters(parameters);
+
+        assertTrue(refusal(request).startsWith("JSON syntax error in input for the target: "));
+        target.setInput("[]");
+        assertEquals("Parameters TaskDefinitionArn not valid for the target.", refusal(request));
+        parameters.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/family:1");
+        assertTrue(refusal(request).startsWith("Unable to convert target input to TaskOverride, "));
+        target.setInput(null);
+        assertEquals("MaximumWindowInMinutes must be provided when FlexibleTimeWindowMode is set to FLEXIBLE.",
+                refusal(request));
+    }
+
+    private String refusal(ScheduleRequest request) {
+        String created = assertThrows(AwsException.class, () -> service.createSchedule(request, REGION)).getMessage();
+        assertEquals(created,
+                assertThrows(AwsException.class, () -> service.updateSchedule(request, REGION)).getMessage());
+        return created;
     }
 
     private static ScheduleRequest kinesisRequest(String partitionKey) {

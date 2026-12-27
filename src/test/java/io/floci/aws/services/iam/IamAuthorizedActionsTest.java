@@ -621,6 +621,21 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * What a vector bucket's server access logs need, as the S3 User Guide gives it: "On the destination bucket, you
+     * need s3:ListBucket, s3:GetBucketLocation, s3:GetEncryptionConfiguration, and
+     * s3:GetBucketObjectLockConfiguration", and a policy "that grants s3:PutObject to the logging service principal".
+     */
+    @Test
+    void theFileGivesWhatAVectorBucketsServerAccessLogsNeed() {
+        assertEquals(List.of("s3:ListBucket", "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
+                        "s3:GetBucketObjectLockConfiguration"),
+                IamAuthorizedActions.callerRequests("s3vectors", "PutVectorBucketLogging").stream()
+                        .map(IamAuthorizedActions.RunRequest::action).toList());
+        assertEquals(new IamAuthorizedActions.ServiceDelivery("logging.s3.amazonaws.com", "s3:PutObject"),
+                IamAuthorizedActions.vectorBucketLogDelivery());
+    }
+
+    /**
      * The Amazon Cognito developer guide: "If your User pool Region matches at least one value in Amazon SES Region,
      * configure your sending authorization policy with the global service principal", and "If your Region is marked
      * as Alternate Region, configure your sending authorization policies with the Regional service principal"; its

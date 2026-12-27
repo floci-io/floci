@@ -3518,6 +3518,50 @@ def test_the_load_balancer_log_delivery_is_the_regional_policys_statement_and_th
     assert any("loadBalancerLogDelivery" in problem for problem in r.validate(document, []))
 
 
+VECTOR_LOGS_SOURCE = {
+    "permissions": [
+        {"bucket": "vector", "sentence": "On the vector bucket, you need s3vectors:PutVectorBucketLogging to turn "
+                                         "logging on or off, and s3vectors:GetVectorBucketLogging to view it.",
+         "actions": ["s3vectors:PutVectorBucketLogging", "s3vectors:GetVectorBucketLogging"]},
+        {"bucket": "destination", "sentence": "On the destination bucket, you need s3:ListBucket.",
+         "actions": ["s3:ListBucket"]},
+        {"bucket": "destination", "sentence": "If you use the Amazon S3 console to turn on logging, you also need "
+                                              "s3:PutBucketPolicy on the destination bucket.",
+         "actions": ["s3:PutBucketPolicy"]}],
+    "policies": [{"sentence": "...", "service": "logging.s3.amazonaws.com", "action": "s3:PutObject"}]}
+VECTOR_LOGS_REFERENCE = [
+    {"Name": "s3vectors", "Actions": [{"Name": "PutVectorBucketLogging"}]},
+    {"Name": "s3", "Actions": [{"Name": "ListBucket", "Resources": [{"Name": "bucket"}]}, {"Name": "PutObject"}],
+     "Resources": [{"Name": "bucket", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}"]}]}]
+
+
+def test_turning_on_a_vector_buckets_logging_needs_the_callers_access_to_the_destination_bucket():
+    found = r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE, VECTOR_LOGS_SOURCE)
+    assert found == {"s3vectors": {"PutVectorBucketLogging": {"s3": [
+        {"action": "s3:ListBucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"], "endpoint": "s3vectors"}]}}}
+    assert r._caller_requests_hold(found)
+    assert r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE[:1], VECTOR_LOGS_SOURCE) == {}
+    assert r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE[1:], VECTOR_LOGS_SOURCE) == {}
+    with pytest.raises(ValueError, match="does not say what turning on"):
+        r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE, {"permissions": VECTOR_LOGS_SOURCE["permissions"][:1]})
+    with pytest.raises(ValueError, match="needs s3:ListBucket"):
+        r.vector_bucket_logging_requests([VECTOR_LOGS_REFERENCE[0], {"Name": "s3"}], VECTOR_LOGS_SOURCE)
+
+
+def test_a_vector_buckets_logs_are_delivered_as_the_one_statement_of_the_guides_policy():
+    delivery = r.vector_bucket_log_delivery(VECTOR_LOGS_REFERENCE, VECTOR_LOGS_SOURCE)
+    assert delivery == {"service": "logging.s3.amazonaws.com", "action": "s3:PutObject"}
+    document = anchored()
+    document["vectorBucketLogDelivery"] = delivery
+    assert r.validate(document, []) == []
+    document["vectorBucketLogDelivery"] = {"service": "logging"}
+    assert any("vectorBucketLogDelivery" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="gives 2 policy statements"):
+        r.vector_bucket_log_delivery([], {"policies": VECTOR_LOGS_SOURCE["policies"] * 2})
+    with pytest.raises(ValueError, match="Service Reference does not list"):
+        r.vector_bucket_log_delivery([{"Name": "s3", "Actions": []}], VECTOR_LOGS_SOURCE)
+
+
 def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
     with pytest.raises(ValueError, match="2 access log policy statements"):
         r.load_balancer_log_delivery([], {**LOG_DELIVERY_SOURCE, "policies": [
@@ -8733,3 +8777,74 @@ def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
             **RETAIN, "locationName": "again"}}):
         with pytest.raises(ValueError, match="for the RETAIN flag"):
             r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(**members))
+
+
+def _replication_reference() -> dict:
+    """A Service Reference document of the operations of cross-account replication, as the vendored steps name them."""
+    def operation(name: str, *actions: str) -> dict:
+        return {"Name": name, "AuthorizedActions": [{"Service": "secretsmanager", "Name": action}
+                                                    for action in (name, *actions)],
+                "SDK": [{"Name": "secretsmanager"}]}
+
+    def action(name: str, *keys: str) -> dict:
+        return {"Name": name, "Resources": [{"Name": "Secret"}], "ActionConditionKeys": list(keys)}
+
+    policy_name = "secretsmanager:PolicyName"
+    return {"Name": "secretsmanager", "Operations": [
+        operation("CreateSecret", "PutResourcePolicy"), operation("StopReplicationToReplica", "DeleteResourcePolicy"),
+        operation("AssociateCrossAccountReplica", "GetSecretValue"), operation("DisassociateCrossAccountReplica")],
+        "Actions": [action("PutResourcePolicy", policy_name), action("DeleteResourcePolicy", policy_name),
+                    action("GetSecretValue"), action("AcceptCrossAccountReplication", "secretsmanager:SecretId",
+                                                     "secretsmanager:CrossAccountReplicaARN",
+                                                     "secretsmanager:ReplicaRestriction",
+                                                     "secretsmanager:ReplicationRoleARN")],
+        "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+
+
+KMS_REFERENCE = {"Name": "kms", "Operations": [], "Actions": [
+    {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    for name in ("Decrypt", "Encrypt")], "Resources": [
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"]}]}
+
+
+def test_cross_account_replication_is_read_from_the_guides_steps():
+    source = r.load_secretsmanager_cross_account()
+    companions, section = r.cross_account_replication([_replication_reference(), KMS_REFERENCE], source)
+    named = {"secretsmanager:PolicyName": {"value": "cross-account-replication"}}
+    assert companions == {"secretsmanager": {
+        "CreateSecret": [{"action": "secretsmanager:PutResourcePolicy", "member": "CrossAccountPrimaryARN",
+                          "keys": named, "callerPolicyWhenChained": False}],
+        "StopReplicationToReplica": [{"action": "secretsmanager:DeleteResourcePolicy", "held": "CrossAccountPrimary",
+                                      "keys": named, "callerPolicyWhenChained": False}],
+        "AssociateCrossAccountReplica": [{"action": "secretsmanager:GetSecretValue", "always": True,
+                                          "callerPolicyWhenChained": False}]}}
+    replication = section["secretsmanager"]
+    assert replication["accept"] == {
+        "action": "secretsmanager:AcceptCrossAccountReplication", "type": "Secret", "endpoint": "secretsmanager",
+        "on": "CrossAccountReplicaARN", "keys": {
+            "aws:InvokedBy": {"value": "secretsmanager.amazonaws.com"},
+            "secretsmanager:CrossAccountPrimaryARN": {"member": "SecretId"},
+            "secretsmanager:CrossAccountReplicaARN": {"member": "CrossAccountReplicaARN"},
+            "secretsmanager:ReplicaRestriction": {"member": "ReplicaRestriction"},
+            "secretsmanager:ReplicationRoleARN": {"member": "ReplicationRoleARN"}}}
+    assert [(use["action"], use["of"], use["context"]["key"]) for use in replication["keyUses"]] == [
+        ("kms:Decrypt", "SecretId", "SecretARN"), ("kms:Encrypt", "CrossAccountReplicaARN", "SecretARN")]
+    statement = replication["policy"]["document"]["Statement"][0]
+    assert statement["Principal"] == {"AWS": "arn:${Partition}:iam::${PrimaryAccount}:root"}
+    assert statement["Condition"]["ArnEquals"] == {"secretsmanager:CrossAccountPrimaryARN": "${PrimaryArn}"}
+    assert r._cross_account_replication_holds(section)
+    assert not r._cross_account_replication_holds({"secretsmanager": {**replication, "keyUses": []}})
+
+
+def test_a_step_the_reference_does_not_list_or_a_policy_of_another_primary_is_refused():
+    documents = [_replication_reference(), KMS_REFERENCE]
+    source = r.load_secretsmanager_cross_account()
+    unlisted = json.loads(json.dumps(documents))
+    unlisted[0]["Operations"].pop()
+    with pytest.raises(ValueError, match="names no operation"):
+        r.cross_account_replication(unlisted, source)
+    other_root = json.loads(json.dumps(source).replace("iam::111122223333:root", "iam::444455556666:root"))
+    with pytest.raises(ValueError, match="does not name the primary secret"):
+        r.cross_account_replication(documents, other_root)
+    # A document of other operations of the service asks for nothing.
+    assert r.cross_account_replication([SECRETS_OPERATIONS], source) == ({}, {})

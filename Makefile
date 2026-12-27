@@ -99,7 +99,8 @@
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
 # src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations taking
-# an encryption configuration or an index mode, is generated from botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
+# an encryption configuration, an index mode or a logging status, is generated from botocore's S3 Vectors model by
+# tools/aws/regen_s3vectors_shapes.py.
 # src/main/resources/aws/sagemaker-runtime-request-shapes.json and sagemaker-endpoint-config-request-shapes.json, the
 # request constraints of InvokeEndpointAsync and of an endpoint configuration's AsyncInferenceConfig, are generated from
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
@@ -1200,7 +1201,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
-	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/test_fetch_elbv2_access_log_delivery.py \
+	tools/aws/sources/s3vectors-server-logs.json tools/aws/fetch_s3vectors_server_logs.py \
+	tools/aws/test_fetch_s3vectors_server_logs.py src/main/resources/aws/partitions.json \
 	tools/aws/sources/bedrock-guardrail-policies.json \
 	tools/aws/fetch_bedrock_guardrail_policies.py \
 	tools/aws/test_fetch_bedrock_guardrail_policies.py \
@@ -1234,6 +1237,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
+	tools/aws/sources/secretsmanager-cross-account-replication.json \
+	tools/aws/fetch_secretsmanager_cross_account_replication.py \
+	tools/aws/test_fetch_secretsmanager_cross_account_replication.py \
 	tools/aws/sources/lambda-response-permissions.json tools/aws/fetch_lambda_response_permissions.py \
 	tools/aws/test_fetch_lambda_response_permissions.py \
 	tools/aws/sources/bedrock-runtime-required-actions.json tools/aws/fetch_bedrock_runtime_required_actions.py \
@@ -1380,6 +1386,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
+	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
+	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
 	tools/aws/sources/s3express-condition-keys.json tools/aws/fetch_s3express_conditions.py \
 	tools/aws/test_fetch_s3express_conditions.py \
@@ -1454,12 +1462,17 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_eks_access_entry_principals.py \
 	tools/aws/sources/mwaa-airflow-roles.json tools/aws/fetch_mwaa_airflow_roles.py \
 	tools/aws/test_fetch_mwaa_airflow_roles.py \
+	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
+	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/eks-condition-keys.json tools/aws/fetch_eks_conditions.py \
 	tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py \
 	tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
+	tools/aws/sources/secretsmanager-cross-account-replication.json \
+	tools/aws/fetch_secretsmanager_cross_account_replication.py \
+	tools/aws/test_fetch_secretsmanager_cross_account_replication.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
 	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
 	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \

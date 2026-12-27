@@ -5309,6 +5309,44 @@ def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues()
         assert refused in r.validate(changed), wrong
 
 
+EB_FORMATS = {"application": "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:application/${ApplicationName}",
+              "environment": "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:environment/${ApplicationName}/"
+                             "${EnvironmentName}",
+              "platform": "arn:${Partition}:elasticbeanstalk:${Region}::platform/${PlatformNameWithVersion}"}
+
+
+def test_a_key_a_vendored_source_says_holds_the_resource_containing_a_type_s_is_that_resource_s_arn():
+    # The Elastic Beanstalk developer guide: `InApplication` "Specifies the application that contains the resource
+    # that the action operates on", listed by the Service Reference on an environment.
+    document = {"Name": "elasticbeanstalk", "Resources": [
+        {"Name": "environment", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "elasticbeanstalk:InApplication"]},
+        {"Name": "application", "ConditionKeys": ["aws:ResourceTag/${TagKey}"]}]}
+    assert r.container_keys([document], {"elasticbeanstalk": EB_FORMATS}) == {"elasticbeanstalk": {"environment": {
+        "elasticbeanstalk:InApplication": {"type": "application", "arn": EB_FORMATS["application"]}}}}
+    # A namespace with no such source has none, and a type listing the key that no type contains so is refused.
+    assert r.container_keys([dict(document, Name="other")], {"other": EB_FORMATS}) == {}
+    for kind in ("platform", "application"):
+        listed = dict(document, Resources=[{"Name": kind, "ConditionKeys": ["elasticbeanstalk:InApplication"]}])
+        with pytest.raises(ValueError, match="which no other type whose variables its format has is"):
+            r.container_keys([listed], {"elasticbeanstalk": EB_FORMATS})
+
+
+def test_a_container_key_must_hold_the_arn_of_the_type_its_source_names():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = ("containerKeys is not the keys a vendored source says hold the resource containing a type's, each with "
+               "the type of that resource its format has the variables of")
+    assert table["containerKeys"]["elasticbeanstalk"]["environment"] == {"elasticbeanstalk:InApplication": {
+        "type": "application", "arn": table["arnFormats"]["elasticbeanstalk"]["application"]}}
+    assert refused not in r.validate(table)
+    formats = table["arnFormats"]["elasticbeanstalk"]
+    for wrong in ({"elasticbeanstalk:InApplication": {"type": "application", "arn": "arn:${Partition}:other"}},
+                  {"elasticbeanstalk:InApplication": {"type": "platform", "arn": formats["platform"]}},
+                  {"elasticbeanstalk:FromEnvironment": {"type": "application", "arn": formats["application"]}}):
+        changed = json.loads(json.dumps(table))
+        changed["containerKeys"]["elasticbeanstalk"]["environment"] = wrong
+        assert refused in r.validate(changed), wrong
+
+
 def test_a_type_s_own_tagging_key_is_one_a_vendored_page_gives_and_one_type_holds():
     # A key named after its type is not read by its name: `s3:ObjectTag/` no vendored page gives is refused, and so is
     # `s3:BucketTag/`, which the bucket holds, given to an access point as well.
@@ -5809,6 +5847,36 @@ def test_documented_alternate_name_resolves_an_optional_id(operation):
     docs["WidgetName"] = "<p>The name of the widget.</p>"
     assert r.with_documented("svc:" + operation, ["widget"], formats,
                              cluster_model(operation, docs), [resource]) == [resource]
+
+
+def test_an_id_beside_the_name_filling_a_type_of_no_id_finds_it_when_the_name_is_left_out():
+    # Elastic Beanstalk's TerminateEnvironment: an environment's ARN holds its name, and `EnvironmentId`, "The ID of
+    # the environment to terminate", names it when `EnvironmentName` is left out.
+    formats = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${ApplicationName}/"
+                              "${EnvironmentName}"}
+    docs = {"EnvironmentName": "<p>The name of the environment to terminate.</p>",
+            "EnvironmentId": "<p>The ID of the environment to terminate.</p>"}
+    resource = {"type": "environment", "fill": {"EnvironmentName": "EnvironmentName"}}
+    found = {"type": "environment", "fill": {}, "find": ["EnvironmentId"], "when": {"EnvironmentName": [None]}}
+    models = cluster_model("TerminateEnvironment", docs)
+    assert r.with_id_beside_name([resource], formats, models, "TerminateEnvironment") == [resource, found]
+    # Not an id documented as anything else (Kinesis's `StreamId`, "Not Implemented. Reserved for future use"), nor a
+    # required name or id, nor a row read only when its member is given, nor a format holding an id itself.
+    unread = dict(docs, EnvironmentId="<p>Not Implemented. Reserved for future use.</p>")
+    assert r.with_id_beside_name([resource], formats, cluster_model("TerminateEnvironment", unread),
+                                 "TerminateEnvironment") == [resource]
+    for required in (("EnvironmentName",), ("EnvironmentId",)):
+        assert r.with_id_beside_name([resource], formats, cluster_model("TerminateEnvironment", docs, required),
+                                     "TerminateEnvironment") == [resource]
+    given = dict(resource, unless={"EnvironmentName": [None]})
+    assert r.with_id_beside_name([given], formats, models, "TerminateEnvironment") == [given]
+    ids = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${EnvironmentId}"}
+    assert r.with_id_beside_name([resource], ids, models, "TerminateEnvironment") == [resource]
+    # An id named as another member is (`DestinationEnvironmentId`) is not the one beside it.
+    swapped = {"SourceEnvironmentName": docs["EnvironmentName"], "DestinationEnvironmentId": docs["EnvironmentId"]}
+    source = {"type": "environment", "fill": {"EnvironmentName": "SourceEnvironmentName"}}
+    assert r.with_id_beside_name([source], formats, cluster_model("TerminateEnvironment", swapped),
+                                 "TerminateEnvironment") == [source]
 
 
 def template_model(operation: str, name_doc: str, *, listed: bool = False,
@@ -9306,3 +9374,27 @@ def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
     assert table["policyActions"]["s3"]["ListAllMyBuckets"] == []
     assert "s3:prefix" in table["policyConditionKeys"]["s3"]["keys"]
     assert ["s3:ExistingObjectTag/", ""] in table["policyConditionKeys"]["s3"]["variable"]
+
+
+def test_a_member_naming_the_other_secret_of_a_step_names_no_resource_of_the_operation():
+    def request(**documented: str) -> dict:
+        return {"type": "structure", "members": {member: {"shape": "S", "documentation": f"<p>{said}</p>"}
+                                                 for member, said in documented.items()}}
+
+    models = {"m": {"operations": {name: {"input": {"shape": name}} for name in (
+        "AssociateCrossAccountReplica", "DisassociateCrossAccountReplica", "CreateSecret", "GetSecretValue")},
+        "shapes": {"S": {"type": "string"}, "GetSecretValue": request(SecretId="The ARN or name of the secret."),
+                   "AssociateCrossAccountReplica": request(
+                       SecretId="The ARN or name of the primary secret in your account to replicate.",
+                       CrossAccountReplicaARN="The ARN of the replica secret in the other account."),
+                   "DisassociateCrossAccountReplica": request(
+                       SecretId="The ARN or name of the primary secret in your account.",
+                       CrossAccountReplicaARN="The ARN of the cross-account replica secret to unlink."),
+                   "CreateSecret": request(Name="The name of the new secret.",
+                                           CrossAccountPrimaryARN="The ARN of a primary secret in another account.")}}}
+    assert r.other_step_members(models, "secretsmanager:AssociateCrossAccountReplica") == {"CrossAccountReplicaARN"}
+    assert r.other_step_members(models, "secretsmanager:DisassociateCrossAccountReplica") == {"CrossAccountReplicaARN"}
+    assert r.other_step_members(models, "secretsmanager:CreateSecret") == {"CrossAccountPrimaryARN"}
+    # No step of the guide, and no guide.
+    assert r.other_step_members(models, "secretsmanager:GetSecretValue") == set()
+    assert r.other_step_members(models, "svc:CreateSecret") == set()

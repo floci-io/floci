@@ -11,6 +11,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** The IAM namespace of a universal target's service, and the error that service refuses a caller with. */
 final class UniversalTargetServices {
@@ -67,6 +69,17 @@ final class UniversalTargetServices {
                     + " with the parameters " + parametersMember);
         }
         return action;
+    }
+
+    /**
+     * The parameters members the Scheduler guide lists under the templated targets of an ARN's service, for the
+     * {@code events} namespace those of a V2 event bus or those of a classic one.
+     */
+    static Set<String> templatedParameters(String targetService, boolean eventBridgeV2) {
+        return TEMPLATED_PARAMETERS.getOrDefault(targetService, Map.of()).entrySet().stream()
+                .filter(target -> target.getValue().startsWith("eventbridgev2:") == eventBridgeV2)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toSet());
     }
 
     /** The IAM action the schedule's execution role needs to send a dead-letter message, {@code sqs:SendMessage}. */

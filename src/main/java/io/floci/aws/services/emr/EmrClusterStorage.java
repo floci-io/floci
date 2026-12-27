@@ -122,6 +122,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The properties of Floci's own a node's daemons' core-site.xml gets after fs.defaultFS, one to a line, set where
     // the cluster's YARN has any (ClusterStorage.Yarn#coreSite).
     private static final String CORE_SITE_VARIABLE = "FLOCI_HDFS_CORE_SITE";
+    // The properties a node's daemons' hdfs-site.xml gets after Floci's own, and the primary node's metastore's, one to
+    // a line, set where the cluster's YARN, or the node's group, has any (ClusterStorage.Yarn#hdfsSite).
+    private static final String HDFS_SITE_VARIABLE = "FLOCI_HDFS_SITE";
     // The NameNode's JMX on its web port, which says when the DataNode has joined and safe mode has ended without
     // starting a JVM of hdfs's own each time it is asked; each look is given five seconds, so one the NameNode does not
     // answer while it starts is asked again.
@@ -325,8 +328,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " PATH=$h/hadoop-hdfs/bin:$h/hadoop-yarn/bin:$h/hadoop-mapreduce/bin:$h/hadoop/bin:$PATH",
             "fi");
     // What every node of a cluster writes before its daemons start: the files that say which node it is, the Hadoop
-    // configuration, with CORE_SITE_VARIABLE's properties, its name among the nodes in HDFS's when it is given one, and
-    // the empty files listing the nodes being decommissioned.
+    // configuration, with CORE_SITE_VARIABLE's properties, its name among the nodes in HDFS's when it is given one and
+    // HDFS_SITE_VARIABLE's properties, and the empty files listing the nodes being decommissioned.
     private static final String NODE_SETUP = String.join("\n",
             "chown hadoop:hadoop /mnt || exit",
             EmrServerlessSparkRunner.NODE_INFO,
@@ -357,6 +360,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "<value>$FLOCI_HDFS_BIND:9864</value></property>\""
                     + " \"<property><name>dfs.datanode.ipc.address</name>"
                     + "<value>$FLOCI_HDFS_BIND:9867</value></property>\""
+                    + " \"$" + HDFS_SITE_VARIABLE + "\""
                     + " '</configuration>' > " + HDFS_CONF + "/hdfs-site.xml",
             "timeline_store=/mnt/yarn/timeline",
             "if [ -n \"$" + HISTORY_VARIABLE + "\" ]; then",
@@ -525,6 +529,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "  " + EmrServerlessSparkRunner.siteFile("'<xi:include href=\"file://"
                     + EmrServerlessSparkRunner.HIVE_HADOOP_CONF + "/core-site.xml\"/>'",
                     "\"$" + CORE_SITE_VARIABLE + "\"", METASTORE_CONF + "/core-site.xml") + " || exit",
+            "  [ -z \"$" + HDFS_SITE_VARIABLE + "\" ] || " + EmrServerlessSparkRunner.siteFile("",
+                    "\"$" + HDFS_SITE_VARIABLE + "\"", METASTORE_CONF + "/hdfs-site.xml") + " || exit",
             "fi",
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
                     + "n=0; if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
@@ -1193,7 +1199,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // at Floci's address on the cluster's network.
             boolean everyWorkerJoined = network != null && clusterSubnet(clusterId) != null
                     && (!primaryAlone(hiveMetastore, yarn) || !yarn.primaryWorks());
-            storage = storage.withYarn(host, everyWorkerJoined ? awsEnv.flociEndpoint() : flociEndpointOn(name));
+            storage = storage.withYarn(host, everyWorkerJoined ? awsEnv.flociEndpoint() : flociEndpointOn(name))
+                    .withHdfsSite(yarn.hdfsSite());
             if (yarn.sparkHistory()) {
                 storage = storage.withSparkHistoryServer(host);
             }
@@ -1291,15 +1298,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             changed |= leaving.remove(name) != null;
             Container container = present.get(name);
             ClusterStorage.Hbase hbase = regionServer(request.yarn(), node);
+            Yarn yarn = nodeYarn(request.yarn(), node);
             if (container == null || !"running".equals(container.getState())
                     || !imageOf(request, node).equals(container.getImageId())
                     || !joins(container.getNetworkSettings() != null ? container.getNetworkSettings().getNetworks()
                             : null, clusterSubnet(clusterId) != null ? request.joinedNetwork() : null)
                     || !metadataKnown(clusterId, name)
                     || container.getLabels() == null
-                    || !nodeSpec(request.yarn(), node.core(), hbase).equals(container.getLabels().get(NODE_SPEC_LABEL))
+                    || !nodeSpec(yarn, node.core(), hbase).equals(container.getLabels().get(NODE_SPEC_LABEL))
                     || hbase != null && hbase.s3() && !sessionCurrent(name, hdfsName(clusterId))) {
-                startNode(request, node.host(), node.core(), imageOf(request, node), name, teardown, hbase);
+                startNode(request, yarn, node.host(), node.core(), imageOf(request, node), name, teardown, hbase);
             } else {
                 runningNodes.add(name);
             }
@@ -1320,8 +1328,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // HDFS too, and runs only until HDFS has moved its blocks.
             Draining node = draining(volume.getValue(), null);
             if (node.core()) {
-                startNode(request, node.host(), true, request.imageId(), name, teardown, drainingRegionServer(request,
-                        name));
+                startNode(request, request.yarn(), node.host(), true, request.imageId(), name, teardown,
+                        drainingRegionServer(request, name));
                 leaving.put(name, node);
                 changed = true;
             } else {
@@ -1352,6 +1360,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // The HBase a node's region server runs with, on a core node of a cluster that runs HBase: its own, where its
     // group's or fleet's configurations give it one, else the primary node's; null where it runs none.
+    // The YARN as node's daemons run it: the cluster's, with the hdfs-site settings of the node's own group where it
+    // has other ones.
+    private static Yarn nodeYarn(Yarn yarn, Node node) {
+        return node.hdfsSite() != null ? yarn.withHdfsSite(node.hdfsSite()) : yarn;
+    }
+
     private static ClusterStorage.Hbase regionServer(Yarn yarn, Node node) {
         if (!node.core() || yarn.hbase() == null) {
             return null;
@@ -1366,13 +1380,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return yarn.hbase() == null ? null : regionServers.getOrDefault(name, yarn.hbase());
     }
 
-    // A node's container, started on the data its volume keeps, from imageId, a core node's region server running with
-    // hbase, null for none; one whose start a teardown passed goes, as the teardown's sweep may have looked before it
-    // was there.
-    private void startNode(NodeRequest request, String host, boolean core, String imageId, String name,
+    // A node's container, started on the data its volume keeps, from imageId, its daemons running with yarn, the
+    // cluster's YARN as the node runs it (nodeYarn), a core node's region server running with hbase, null for none; one
+    // whose start a teardown passed goes, as the teardown's sweep may have looked before it was there.
+    private void startNode(NodeRequest request, Yarn yarn, String host, boolean core, String imageId, String name,
                            long teardown, ClusterStorage.Hbase hbase) {
         String clusterId = request.clusterId();
-        Yarn yarn = request.yarn();
         // Known before it starts, so a teardown while it starts removes it.
         runningNodes.add(name);
         lifecycleManager.removeIfExistsStrict(name);
@@ -1439,9 +1452,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
         }
-        if (!yarn.coreSite().isEmpty()) {
-            spec.withEnv(CORE_SITE_VARIABLE, coreSite(yarn));
-        }
+        siteVariables(spec, yarn);
         try {
             lifecycleManager.createAndStart(spec.build());
         } catch (RuntimeException e) {
@@ -1685,8 +1696,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             LOG.infov("The core node {0} of EMR cluster {1} stopped before HDFS moved its blocks, and starts again on"
                     + " its data", node.host(), request.clusterId());
-            startNode(request, node.host(), true, node.imageId() != null ? node.imageId() : request.imageId(), name,
-                    teardown, drainingRegionServer(request, name));
+            startNode(request, request.yarn(), node.host(), true, node.imageId() != null ? node.imageId()
+                    : request.imageId(), name, teardown, drainingRegionServer(request, name));
             return false;
         }
         return node.hdfsDone() && onPrimary(request.clusterId(), "curl -sf -m 5 \"" + RESOURCE_MANAGER_NODES
@@ -1885,6 +1896,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         specPart(spec, "vcores", yarn.vcores());
         specPart(spec, "hadoopFolder", yarn.hadoopFolder());
         specPart(spec, "coreSite", yarn.coreSite());
+        specPart(spec, "hdfsSite", yarn.hdfsSite());
         specPart(spec, "hbase", hbase != null);
         if (hbase != null) {
             specPart(spec, "hbaseSite", hbase.site());
@@ -1968,11 +1980,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return "<property><name>" + name + "</name><value>" + value + "</value></property>";
     }
 
-    // CORE_SITE_VARIABLE's value for a cluster's YARN: its core-site properties, escaped, one to a line.
-    private static String coreSite(ClusterStorage.Yarn yarn) {
-        return yarn.coreSite().entrySet().stream()
-                .map(property -> EmrServerlessSparkRunner.siteProperty(property.getKey(), property.getValue()))
-                .collect(Collectors.joining("\n"));
+    // The variables NODE_SETUP writes a node's daemons' core-site.xml and hdfs-site.xml properties from, as yarn, the
+    // cluster's YARN as the node runs it, has any.
+    private static void siteVariables(ContainerBuilder.Builder spec, Yarn yarn) {
+        if (!yarn.coreSite().isEmpty()) {
+            spec.withEnv(CORE_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.coreSite()));
+        }
+        if (!yarn.hdfsSite().isEmpty()) {
+            spec.withEnv(HDFS_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.hdfsSite()));
+        }
     }
 
     // A node script's wait until condition holds, polled; one of its n daemons exiting meanwhile ends the node.
@@ -2104,9 +2120,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             spec.withEnv(YARN_MEMORY_VARIABLE, String.valueOf(yarn.memoryMb()))
                     .withEnv(YARN_VCORES_VARIABLE, String.valueOf(yarn.vcores()))
                     .withEnv(REPLICATION_VARIABLE, String.valueOf(yarn.replication()));
-            if (!yarn.coreSite().isEmpty()) {
-                spec.withEnv(CORE_SITE_VARIABLE, coreSite(yarn));
-            }
+            siteVariables(spec, yarn);
             if (!yarn.primaryWorks()) {
                 spec.withEnv(NODE_WORKERS_VARIABLE, "1");
             }

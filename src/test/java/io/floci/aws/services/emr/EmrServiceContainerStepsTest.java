@@ -1175,6 +1175,98 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersHdfsEncryptsWhatItsBlocksCarryAsItsSecurityConfigurationsLocalDiskEncryptionSaidAsItWasCreated() {
+        fixture.clusterStorage.ownNetwork = true;
+        service.createSecurityConfiguration("local-disk", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}}}}""", REGION);
+        service.createSecurityConfiguration("s3-only", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-S3"}}}}""",
+                REGION);
+        service.createSecurityConfiguration("local-disk-off", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": false,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}}}}""", REGION);
+        EmrCluster requested = cluster("encrypted", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("local-disk");
+        // A setting its own Configurations name takes the place of the security configuration's; the rest of its own
+        // hdfs-site does not reach the daemons.
+        requested.setConfigurations("[{\"Classification\": \"hdfs-site\", \"Properties\": "
+                + "{\"dfs.encrypt.data.transfer.cipher.key.bitlength\": \"128\", "
+                + "\"dfs.namenode.handler.count\": \"20\"}}]");
+        service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("local-disk", REGION);
+        service.createSecurityConfiguration("local-disk", "{}", REGION);
+        fixture.runLastStepThread();
+        for (String other : List.of("s3-only", "local-disk-off")) {
+            EmrCluster plain = cluster(other, true, sparkStep(other, "CONTINUE"));
+            plain.setSecurityConfiguration(other);
+            service.runJobFlow(plain, REGION);
+            fixture.runLastStepThread();
+        }
+
+        // Its NameNode and DataNodes encrypt the blocks they carry, with AES and the cluster's own key length, and give
+        // their clients block access tokens, without which they could not.
+        Map<String, String> encrypting = new LinkedHashMap<>(EmrService.HDFS_TRANSFER_ENCRYPTION);
+        encrypting.put("dfs.encrypt.data.transfer.cipher.key.bitlength", "128");
+        assertEquals(encrypting, fixture.clusterStorage.yarns.get(0).hdfsSite());
+        assertEquals(Map.of("dfs.encrypt.data.transfer", "true",
+                "dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding",
+                "dfs.encrypt.data.transfer.cipher.key.bitlength", "256", "dfs.block.access.token.enable", "true"),
+                EmrService.HDFS_TRANSFER_ENCRYPTION);
+        // Encryption at rest of S3 alone, or local disk encryption with encryption at rest off, gives HDFS none.
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(1).hdfsSite());
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(2).hdfsSite());
+        assertEquals(3, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
+    void eachNodeOfAClustersHdfsTakesTheEncryptionSettingsItsOwnGroupsConfigurationsGiveIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        service.createSecurityConfiguration("local-disk", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}}}}""", REGION);
+        EmrCluster requested = cluster("groups", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("local-disk");
+        requested.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "128"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "192"}}]""");
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "256", "dfs.namenode.handler.count": "20"}}]""");
+        // Settings other than the primary node's, but its hdfs-site as the primary node's.
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "192"}},
+                 {"Classification": "spark-defaults", "Properties": {"spark.executor.cores": "2"}}]""");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, core, task)));
+        service.runJobFlow(requested, REGION);
+        fixture.runLastStepThread();
+
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        // The primary node's daemons, and so its steps, with its master group's.
+        assertEquals("192", yarn.hdfsSite().get("dfs.encrypt.data.transfer.cipher.key.bitlength"));
+        ClusterStorage.Node coreNode = yarn.nodes().stream().filter(ClusterStorage.Node::core).findFirst()
+                .orElseThrow();
+        assertEquals(EmrService.HDFS_TRANSFER_ENCRYPTION, coreNode.hdfsSite());
+        ClusterStorage.Node taskNode = yarn.nodes().stream().filter(node -> !node.core()).findFirst().orElseThrow();
+        assertNull(taskNode.hdfsSite());
+    }
+
+    @Test
     void aClustersStepsWriteToS3EncryptedAsItsSecurityConfigurationSaidAsItWasCreated() {
         service.createSecurityConfiguration("s3-kms", """
                 {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,

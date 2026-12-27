@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
@@ -16,11 +17,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.SSEType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.net.URI;
 import java.util.ArrayDeque;
@@ -272,12 +275,72 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
         String table = table(key);
         String read = allow("dynamodb:GetItem", tableArn(table));
-        String getItem = "{\"TableName\":\"" + table + "\",\"Key\":{\"pk\":{\"S\":\"a\"}}}";
 
-        execute(dynamoDbApi("GetItem", getItem, role(read))).statusCode(403)
+        execute(dynamoDbApi("GetItem", getItem(table), role(read))).statusCode(403)
                 .body(containsString("is not authorized to perform: kms:Decrypt on resource: " + key));
-        execute(dynamoDbApi("GetItem", getItem,
+        execute(dynamoDbApi("GetItem", getItem(table),
                 role(read, DynamoDbEnforcementFixtures.throughDynamoDb(key, "kms:Decrypt")))).statusCode(200);
+    }
+
+    /**
+     * On a caller-passthrough integration the call is the signer's, so what DynamoDB asks of KMS as the caller on a
+     * table's customer managed key is asked of the signer: a read needs the signer's {@code kms:Decrypt} on the key,
+     * asked through DynamoDB, as the same read made directly does.
+     */
+    @Test
+    void callerPassthroughReadingATableUnderACustomerManagedKeyNeedsTheCallersDecryptOnTheKey() throws Exception {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = table(key);
+        String read = allow("dynamodb:GetItem", tableArn(table));
+        String apiId = dynamoDbApi("GetItem", getItem(table), PASSTHROUGH, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller(roleCleanup, read)).statusCode(403)
+                .body(allOf(containsString("is not authorized to perform: kms:Decrypt on resource: "),
+                        containsString(key)));
+        executeAs(apiId, "/send", caller(roleCleanup, read,
+                DynamoDbEnforcementFixtures.throughDynamoDb(key, "kms:Decrypt"))).statusCode(200);
+    }
+
+    /** A key KMS no longer acts on refuses a caller-passthrough read of its table whatever the signer may do. */
+    @Test
+    void callerPassthroughReadingATableUnderADisabledKeyIsRefusedWhateverTheCallerMayDo() throws Exception {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = table(key);
+        String apiId = dynamoDbApi("GetItem", getItem(table), PASSTHROUGH, "AWS_IAM");
+        SignedSession caller = caller(roleCleanup, allow("dynamodb:GetItem", tableArn(table)),
+                allow("kms:*", "*"));
+        executeAs(apiId, "/send", caller).statusCode(200);
+
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+            kms.disableKey(r -> r.keyId(key));
+        }
+        executeAs(apiId, "/send", caller).statusCode(403).body(containsString("kms:Decrypt"));
+    }
+
+    /**
+     * An integration without credentials has each target's resource policy decide its call, so the key's policy
+     * decides what DynamoDB asks of KMS on the table's customer managed key, as the table's policy decides the read.
+     */
+    @Test
+    void anIntegrationWithoutCredentialsReadingATableUnderACustomerManagedKeyIsDecidedByTheKeysPolicy() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = table(key);
+        String apiId = dynamoDbApi("GetItem", getItem(table), null);
+        String source = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/test/POST/send";
+        try (DynamoDbClient admin = DynamoDbEnforcementFixtures.admin(baseUri)) {
+            admin.putResourcePolicy(r -> r.resourceArn(tableArn(table))
+                    .policy(policy(fromApiGateway("dynamodb:GetItem", tableArn(table), source))));
+        }
+
+        execute(apiId).statusCode(403).body(containsString("no resource policy allows kms:Decrypt on " + key));
+
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+            kms.putKeyPolicy(r -> r.keyId(key).policyName("default").policy(policy(
+                    "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT
+                            + ":root\"},\"Action\":\"kms:*\",\"Resource\":\"*\"}",
+                    fromApiGateway("kms:Decrypt", "*", source))));
+        }
+        execute(apiId).statusCode(200);
     }
 
     /**
@@ -352,6 +415,18 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
             }
         });
         return table;
+    }
+
+    /** DynamoDB's GetItem of the item {@code pk} {@code a} of {@code table}. */
+    private static String getItem(String table) {
+        return "{\"TableName\":\"" + table + "\",\"Key\":{\"pk\":{\"S\":\"a\"}}}";
+    }
+
+    /** A resource policy statement letting API Gateway make {@code action} on {@code resource} for {@code source}. */
+    private static String fromApiGateway(String action, String resource, String source) {
+        return """
+                {"Effect":"Allow","Principal":{"Service":"%s"},"Action":"%s","Resource":"%s",
+                "Condition":{"ArnLike":{"aws:SourceArn":"%s"}}}""".formatted(API_GATEWAY, action, resource, source);
     }
 
     /** An API whose {@code POST /send} makes DynamoDB's {@code operation} with {@code request}. */

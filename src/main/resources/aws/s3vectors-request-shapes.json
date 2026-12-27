@@ -7,6 +7,7 @@
     "CreateIndex": "CreateIndexInput",
     "CreateVectorBucket": "CreateVectorBucketInput",
     "PutVectorBucketDefaultIndexMode": "PutVectorBucketDefaultIndexModeInput",
+    "PutVectorBucketLogging": "PutVectorBucketLoggingInput",
     "QueryVectors": "QueryVectorsInput",
     "UpdateIndexMode": "UpdateIndexModeInput"
   },
@@ -125,6 +126,27 @@
         "ko"
       ]
     },
+    "LoggingEnabled": {
+      "type": "structure",
+      "required": [
+        "targetBucket",
+        "targetPrefix",
+        "targetObjectKeyFormat"
+      ],
+      "members": {
+        "targetBucket": "LoggingTargetBucket",
+        "targetPrefix": "LoggingTargetPrefix",
+        "targetObjectKeyFormat": "TargetObjectKeyFormat"
+      }
+    },
+    "LoggingTargetBucket": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "LoggingTargetPrefix": {
+      "type": "string"
+    },
     "MetadataConfiguration": {
       "type": "structure",
       "members": {
@@ -149,6 +171,22 @@
       "max": 10,
       "member": "MetadataKey"
     },
+    "PartitionDateSource": {
+      "type": "string",
+      "enum": [
+        "EventTime",
+        "DeliveryTime"
+      ]
+    },
+    "PartitionedPrefix": {
+      "type": "structure",
+      "required": [
+        "partitionDateSource"
+      ],
+      "members": {
+        "partitionDateSource": "PartitionDateSource"
+      }
+    },
     "PutVectorBucketDefaultIndexModeInput": {
       "type": "structure",
       "required": [
@@ -158,6 +196,17 @@
         "vectorBucketName": "VectorBucketName",
         "vectorBucketArn": "VectorBucketArn",
         "defaultIndexMode": "IndexMode"
+      }
+    },
+    "PutVectorBucketLoggingInput": {
+      "type": "structure",
+      "required": [
+        "vectorBucketLoggingStatus"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "vectorBucketLoggingStatus": "VectorBucketLoggingStatus"
       }
     },
     "QueryText": {
@@ -231,6 +280,15 @@
       "key": "TagKey",
       "value": "TagValue"
     },
+    "TargetObjectKeyFormat": {
+      "type": "structure",
+      "required": [
+        "partitionedPrefix"
+      ],
+      "members": {
+        "partitionedPrefix": "PartitionedPrefix"
+      }
+    },
     "TextSearchConfiguration": {
       "type": "structure",
       "required": [
@@ -261,6 +319,12 @@
     "VectorBucketArn": {
       "type": "string",
       "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "VectorBucketLoggingStatus": {
+      "type": "structure",
+      "members": {
+        "loggingEnabled": "LoggingEnabled"
+      }
     },
     "VectorBucketName": {
       "type": "string",

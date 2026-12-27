@@ -17,6 +17,7 @@ import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.NetworkConfiguration;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -44,6 +45,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -301,6 +303,10 @@ public class SchedulerController {
                 t.put("KinesisParameters",
                         Map.of("PartitionKey", s.getTarget().getKinesisParameters().getPartitionKey()));
             }
+            if (s.getTarget().getSageMakerPipelineParameters() != null) {
+                t.put("SageMakerPipelineParameters",
+                        buildPipelineParametersResponse(s.getTarget().getSageMakerPipelineParameters()));
+            }
             if (s.getTarget().getEventBridgeParameters() != null) {
                 EventBridgeParameters ebp = s.getTarget().getEventBridgeParameters();
                 Map<String, Object> eb = new HashMap<>();
@@ -465,6 +471,9 @@ public class SchedulerController {
             target.setKinesisParameters(
                     new KinesisParameters(JsonNodes.asText(node.get("KinesisParameters").path("PartitionKey"), null)));
         }
+        if (node.hasNonNull("SageMakerPipelineParameters")) {
+            target.setSageMakerPipelineParameters(parsePipelineParameters(node.get("SageMakerPipelineParameters")));
+        }
         if (node.path("EventBridgePutEventsV2Parameters").isObject()) {
             JsonNode parameters = node.get("EventBridgePutEventsV2Parameters");
             target.setEventBridgePutEventsV2Parameters(new EventBridgePutEventsV2Parameters(
@@ -518,6 +527,28 @@ public class SchedulerController {
             target.setEventBridgeParameters(ebp);
         }
         return target;
+    }
+
+    private static SageMakerPipelineParameters parsePipelineParameters(JsonNode node) {
+        SchedulerRequestShapes.checkTypes("SageMakerPipelineParameters", node);
+        if (!node.hasNonNull("PipelineParameterList")) {
+            return new SageMakerPipelineParameters(null);
+        }
+        List<SageMakerPipelineParameters.Parameter> parameters = new ArrayList<>();
+        for (JsonNode parameter : node.get("PipelineParameterList")) {
+            parameters.add(parameter.isNull() ? null : new SageMakerPipelineParameters.Parameter(
+                    JsonNodes.asText(parameter.path("Name"), null), JsonNodes.asText(parameter.path("Value"), null)));
+        }
+        return new SageMakerPipelineParameters(parameters);
+    }
+
+    private static Map<String, Object> buildPipelineParametersResponse(SageMakerPipelineParameters parameters) {
+        if (parameters.pipelineParameterList() == null) {
+            return Map.of();
+        }
+        return Map.of("PipelineParameterList", parameters.pipelineParameterList().stream()
+                .map(parameter -> Map.of("Name", parameter.name(), "Value", parameter.value()))
+                .toList());
     }
 
     private EcsParameters parseEcsParameters(JsonNode node) {

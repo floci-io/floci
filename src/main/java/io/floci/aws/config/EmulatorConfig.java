@@ -1507,6 +1507,23 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface S3VectorsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Delivers server access logs for the vector buckets whose {@code PutVectorBucketLogging} configuration enables
+         * them, as objects in the target bucket. When off, the configuration is stored and returned but nothing is
+         * delivered.
+         * Env: FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean serverAccessLogsEnabled();
+
+        /**
+         * How often pending server access log records are delivered. S3 Vectors delivers most of them within a few
+         * hours, on a best-effort basis; the default here is that of S3's own server access logs.
+         * Env: FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int serverAccessLogsFlushIntervalSeconds();
     }
 
     interface S3TablesServiceConfig {

@@ -86,10 +86,10 @@ public class AthenaNamedQueryService {
                                                         Integer maxResults, String nextToken) {
         String group = resolveWorkGroup(workGroup);
         athenaService.getWorkGroup(group, region);
-        int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
+        int limit = maxResults == null || maxResults == 0 ? AthenaService.DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(queriesInWorkGroup(region, group), NamedQuery::namedQueryId, limit, nextToken,
                 "ListNamedQueries:" + regionResolver.getAccountId() + ":" + region + ":" + group,
-                token -> invalid("Invalid NextToken."));
+                AthenaService::invalidNextToken);
     }
 
     public synchronized void updateNamedQuery(String region, String id, String name,

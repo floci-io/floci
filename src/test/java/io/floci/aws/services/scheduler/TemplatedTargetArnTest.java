@@ -1,14 +1,12 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.core.common.AwsException;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.targetArn;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class TemplatedTargetArnTest {
 
@@ -21,7 +19,7 @@ class TemplatedTargetArnTest {
             "events:event-bus/default", "events:event-bus/b.c", "kinesis:stream/s.x", "firehose:deliverystream/s",
             "ecs:cluster/c", "codepipeline:p.x@y", "sagemaker:pipeline/p"})
     void aResourceOfATargetServiceIsAccepted(String target) {
-        assertDoesNotThrow(() -> TemplatedTargetArn.requireValid(arn(target), REGION));
+        assertDoesNotThrow(() -> TemplatedTargetArn.requireValid(targetArn(target), REGION));
     }
 
     @ParameterizedTest
@@ -38,7 +36,7 @@ class TemplatedTargetArnTest {
             "events:event-busv2/b/abc", "kinesis:stream:s", "kinesis:stream/s/consumer/c:1", "firehose:stream/s",
             "ecs:cluster/c.x", "ecs:service/c/s", "codepipeline:p/x", "sagemaker:endpoint/e", "codebuild:project/p"})
     void aResourceThatIsNoTargetIsNotInTheCorrectFormat(String target) {
-        assertWrongFormat(arn(target));
+        assertWrongFormat(targetArn(target));
     }
 
     @ParameterizedTest
@@ -62,26 +60,12 @@ class TemplatedTargetArnTest {
         assertRefused("The target ARN provided does not match the current region us-east-1.", targetArn);
     }
 
-    @Test
-    void aFifoTopicIsRefused() {
-        assertRefused("SNS FIFO is not a supported service for a target.", arn("sns:t.fifo"));
-    }
-
-    private static String arn(String target) {
-        String[] parts = target.split(":", 2);
-        return "arn:aws:" + parts[0] + ":us-east-1:000000000000:" + parts[1];
-    }
-
     private static void assertWrongFormat(String targetArn) {
         assertRefused("Parameter " + targetArn + " is not valid. Reason: Provided Arn is not in correct format.",
                 targetArn);
     }
 
     private static void assertRefused(String message, String targetArn) {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> TemplatedTargetArn.requireValid(targetArn, REGION));
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+        assertValidationException(message, () -> TemplatedTargetArn.requireValid(targetArn, REGION));
     }
 }

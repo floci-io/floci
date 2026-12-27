@@ -256,6 +256,19 @@ name the same setting, and `DescribeCluster` gives the cluster's own back alone.
 cluster", are not applied: S3A has no client-side encryption in the images Floci runs, so a cluster that asks for them
 is written without encryption, and so is a bucket whose override asks for them, rather than with the cluster's. Hue's S3
 browser, which does not use EMRFS on EMR either, writes without.
+A security configuration's local disk encryption, a `LocalDiskEncryptionConfiguration` where `EnableAtRestEncryption` is
+true, encrypts the blocks the cluster's HDFS carries between its nodes and its clients, as EMR's sets "Data encryption
+on HDFS block data transfer ... to true and ... to use AES 256 encryption" (Management Guide, "Encryption options"):
+every node's `hdfs-site.xml` gets Hadoop's `dfs.encrypt.data.transfer`, its cipher suite `AES/CTR/NoPadding` with a
+256-bit key, and the block access tokens it needs, with the `hdfs-site` value of the node's own `Configurations` in
+place of one they name, its instance group's over the cluster's (see below). The steps and the Hive metastore take the
+primary node's, so they use AES too; another server of Floci's that reads a Hadoop configuration of its own still has
+its blocks encrypted, with SASL's own cipher in place of AES. That is as the configuration stood when `RunJobFlow`
+created the cluster, on a cluster that runs YARN (see **YARN**): one that runs none takes none of these settings, and
+Floci logs a warning that its block transfers are not encrypted. Its other HDFS setting, "Secure Hadoop RPC is set to
+Privacy", "requires that Kerberos authentication is enabled" ("Encryption in transit"), and Floci runs no KDC, so RPC is
+not encrypted. Nor are the volumes: the nodes' disks are Docker's, so neither its instance store nor EBS encryption
+(`EnableEbsEncryption`), with LUKS or with the key it names, applies.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -325,15 +338,16 @@ primary node that runs is brought to them at once, as a step would bring it: the
 settings they change starts again, and so does the node itself, on its data, where they change a daemon it runs or a
 port it publishes, the Hive metastore's settings, HBase's or a server's port for one, and the query engine's
 coordinator, with its workers, where they change its own. A step started after it runs with them. A core or task group's
-reach a core node's HBase region server and each node's query engine worker: a reconfiguration of the group reaches its
-nodes as a resize does, and starts each again where it changes what it runs with, a core node on its data. What else a
-core or task node runs, its DataNode and NodeManager, takes Floci's settings, so the group's other classifications
-change nothing there, and HDFS keeps the copies of a block the cluster's own `hdfs-site` gives it, whatever a group's
-says. What HBase's master and its region servers share is the primary node's on every node: whether HBase keeps its data
-on S3 or in the cluster's HDFS, its `hbase.rootdir` and its `hbase.wal.dir`. A worker finds the coordinator at the port
-the primary node's settings give it, whatever port its own group gives the worker. HBase on S3, and Presto, which does
-not run where it is asked to authenticate, run or not as the primary node's settings say, and a query engine that a
-reconfiguration of the master group refuses is removed, with its workers.
+reach a core node's HBase region server, each node's query engine worker, and the HDFS encryption settings a security
+configuration's local disk encryption gives each node's daemons: a reconfiguration of the group reaches its nodes as a
+resize does, and starts each again where it changes what it runs with, a core node on its data. What else a core or task
+node runs, its DataNode and NodeManager, takes Floci's settings, so the group's other classifications, and the rest of
+its `hdfs-site`, change nothing there, and HDFS keeps the copies of a block the cluster's own `hdfs-site` gives it,
+whatever a group's says. What HBase's master and its region servers share is the primary node's on every node: whether
+HBase keeps its data on S3 or in the cluster's HDFS, its `hbase.rootdir` and its `hbase.wal.dir`. A worker finds the
+coordinator at the port the primary node's settings give it, whatever port its own group gives the worker. HBase on S3,
+and Presto, which does not run where it is asked to authenticate, run or not as the primary node's settings say, and a
+query engine that a reconfiguration of the master group refuses is removed, with its workers.
 On a cluster of instance fleets, the `Configurations` of an instance type config reach the fleet's nodes of that type,
 as "Reconfigurations are declared at the InstanceTypeConfig level" (Management Guide, "Reconfiguring instance fleets"):
 Floci provisions every node of a fleet as its first instance type, so they take that type's config's over the cluster's,
@@ -1783,7 +1797,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Hadoop 3.4.0's. Spark and its Hadoop client are the release's own.
 - **No YARN in a network namespace the steps share, or with no network.** With `docker-network` set to `host` or
   `container:<id>`, YARN's daemons would listen on every interface of the namespace, and with `none` the steps could not
-  reach them, so the cluster's Spark runs in local mode.
+  reach them, so the cluster's Spark runs in local mode. Its HDFS then takes none of the settings a security
+  configuration's local disk encryption gives it, so its block transfers are not encrypted, and Floci logs a warning
+  saying so.
 - **MapReduce and Tez in local mode where there is no YARN.** Only a cluster that runs YARN (see **YARN**) runs them on
   it; on any other, `hadoop-streaming`, a custom JAR's MapReduce and Hive's and Pig's Tez run in the step's
   container.
