@@ -16,7 +16,9 @@ import java.util.regex.Pattern;
  * ASYNC}, {@code AWS IAM GRANT} and {@code REVOKE}) becomes the calls into the cluster's
  * {@code sys} schema that implement it, and a statement DSQL refuses becomes a call to
  * {@code sys._reject} with the SQLSTATE and message DSQL answers (measured on AWS, eu-west-1,
- * 2026-10-16), so the database raises the error and the transaction fails as DSQL's does. What
+ * 2026-10-16), so the database raises the error and the transaction fails as DSQL's does. The
+ * refusals of an {@code EXCEPTION} block and of an explicit cursor in PL/pgSQL are the exception:
+ * their SQLSTATE is from DSQL's user guide and their messages are Floci's own, not measured. What
  * DSQL refuses that the catalog can tell (types, temporary and partitioned tables, {@code TRUNCATE}
  * triggers) is refused inside the database instead.
  */
