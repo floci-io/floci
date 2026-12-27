@@ -131,6 +131,7 @@ services.redshift.RedshiftScheduledActionService	storage only
 services.redshift.RedshiftSnapshotCopyScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftSnapshotScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftTableRestoreService	storage only
+services.redshift.RedshiftUsageLimitService	storage only
 services.redshift.TempGroupGrantTracker	to do: temporary group grants
 services.redshift.TempRolePasswordTracker	to do: temporary role passwords
 services.redshift.spectrum.ExternalCatalogRegistry	storage only
