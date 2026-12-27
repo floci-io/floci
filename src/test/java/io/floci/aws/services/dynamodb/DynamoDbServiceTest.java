@@ -5078,7 +5078,7 @@ class DynamoDbServiceTest {
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         List<String> asked = new ArrayList<>();
-        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((action, resource) -> {
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
             asked.add(action + " on " + resource);
             return resource.endsWith("part-1.json") ? Optional.of("not authorized to perform: " + action)
                     : Optional.empty();
@@ -5113,8 +5113,9 @@ class DynamoDbServiceTest {
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         List<String> used = new ArrayList<>();
-        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((action, resource) -> Optional.empty(),
-                (use, name, account, region, request) -> {
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller(
+                IamEnforcementFilter.CallerRequestCheck.UNCHECKED,
+                (via, use, name, account, region, request) -> {
                     used.add(use.action() + " on " + name);
                     return Optional.of("not authorized to perform: " + use.action());
                 }, (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
@@ -5327,7 +5328,7 @@ class DynamoDbServiceTest {
         S3Service s3 = exportBucket();
         DynamoDbService svc = inlineExportService(s3);
         List<String> asked = new ArrayList<>();
-        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((action, resource) -> {
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
             asked.add(action);
             return resource.endsWith("/manifest-summary.json") ? Optional.of("not authorized to perform: " + action)
                     : Optional.empty();

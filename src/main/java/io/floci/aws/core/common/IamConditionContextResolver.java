@@ -675,14 +675,16 @@ public class IamConditionContextResolver {
     /**
      * The condition keys of the request a service makes to IAM to create {@code created}, a service-linked role an
      * operation has it create as the caller: those its members carry as IAM reads them from a request it receives
-     * ({@link #iamRequestConditions}, {@code iam:AWSServiceName}), and the ones every call a service makes for its
-     * caller holds ({@link #putForwardedCallValues}). The filter deciding the role for the signer of a request and a
-     * service deciding it for a role it acts as both read them here.
+     * ({@link #iamRequestConditions}, {@code iam:AWSServiceName}), the ones every call a service makes for its
+     * caller holds ({@link #putForwardedCallValues}), and the service creating the role, which the request is called
+     * via ({@link #putForwardingService}). The filter deciding the role for the signer of a request and a service
+     * deciding it for a role it acts as both read them here.
      */
     public Map<String, List<String>> createdRoleConditions(IamAuthorizedActions.CreatedRole created) {
         Map<String, List<String>> conditions = new HashMap<>(iamRequestConditions(created.action(),
                 created.request()));
         putForwardedCallValues(conditions);
+        putForwardingService(conditions, created.endpoint());
         return conditions;
     }
 
@@ -2065,11 +2067,31 @@ public class IamConditionContextResolver {
      * a null {@code endpoint}.
      */
     public static void putForwardingService(Map<String, List<String>> conditions, String endpoint) {
-        if (endpoint == null) {
+        if (endpoint != null) {
+            putForwardingServices(conditions, List.of(endpoint));
+        }
+    }
+
+    /**
+     * Adds the principals of the services whose endpoints {@code endpoints} name, in the order they made their calls
+     * for the principal, the last making this one, under each key the IAM user guide says such a call holds them in,
+     * as its entry says it holds them ({@link IamGlobalConditionKeys#forwardedCallServices}), in place of any the
+     * context holds: "The aws:CalledVia key contains an ordered list of each service in the chain that made requests
+     * on the principal's behalf", aws:CalledViaFirst the first and aws:CalledViaLast the last. The
+     * {@code kms:Decrypt} S3 asks for the object a DynamoDB import reads holds {@code aws:CalledVia}
+     * {@code dynamodb.amazonaws.com} and {@code s3.amazonaws.com}, in that order. Nothing is added for no endpoint.
+     */
+    public static void putForwardingServices(Map<String, List<String>> conditions, List<String> endpoints) {
+        if (endpoints.isEmpty()) {
             return;
         }
-        String principal = ServicePrincipals.of(endpoint);
-        IamGlobalConditionKeys.forwardedCallServiceKeys().forEach(key -> conditions.put(key, List.of(principal)));
+        List<String> principals = endpoints.stream().map(ServicePrincipals::of).toList();
+        IamGlobalConditionKeys.forwardedCallServices().forEach((key, position) -> conditions.put(key,
+                switch (position) {
+                    case CHAIN -> principals;
+                    case FIRST -> List.of(principals.getFirst());
+                    case LAST -> List.of(principals.getLast());
+                }));
     }
 
     /**

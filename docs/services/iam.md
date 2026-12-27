@@ -2669,10 +2669,18 @@ A request a service makes for its caller from the IAM tables' `forwarded` entrie
 also holds the principal of the service making it under `aws:CalledVia`, `aws:CalledViaFirst` and
 `aws:CalledViaLast`: the IAM User Guide's forward access sessions page says "When FAS requests are made,
 aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of
-the service that initiated the FAS call", and the generated table marks those three keys `forwardedCallService`. One
-service makes each such call, so each key holds that one principal (`s3.amazonaws.com` for S3). A direct call holds
-none of them. The requests other services make for their caller outside those entries (Athena's, Cloud Control
-API's, DynamoDB's bulk operations and API Gateway's caller passthrough) carry `aws:ViaAWSService` alone.
+the service that initiated the FAS call", and the generated table marks those three keys `forwardedCallService`,
+each with the services of the chain it holds, from the global condition keys page: `aws:CalledVia` "contains an
+ordered list of each service in the chain that made requests on the principal's behalf", `aws:CalledViaFirst` the
+first service and `aws:CalledViaLast` the last. A call S3 makes for a request of the caller's own holds
+`s3.amazonaws.com` under each. DynamoDB's requests made as the caller name the service making them by the endpoint
+botocore gives it (`endpoint` in the IAM tables' `callerRequests`, `callerRunRequests` and `createdRoles`):
+an import's, an export's and a bulk put items operation's Amazon S3 requests, and the `iam:CreateServiceLinkedRole`
+an operation has DynamoDB make, hold `dynamodb.amazonaws.com`; the AWS KMS request S3 makes for one of them holds
+`dynamodb.amazonaws.com` and `s3.amazonaws.com`, in that order, under `aws:CalledVia`, the first under
+`aws:CalledViaFirst` and the last under `aws:CalledViaLast`. A direct call holds none of them. The requests other
+services make for their caller outside those entries (Athena's, Cloud Control API's and API Gateway's caller
+passthrough) carry `aws:ViaAWSService` alone.
 
 ### Enable enforcement
 

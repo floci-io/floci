@@ -76,9 +76,34 @@ class DynamoDbCallerAccessTest {
         assertEquals(1, keysLooked);
     }
 
+    /**
+     * The IAM user guide: "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast
+     * condition keys are populated with the service principal of the service that initiated the FAS call", and
+     * "aws:CalledVia key contains an ordered list of each service in the chain": each request DynamoDB makes as the
+     * caller is called via DynamoDB, and each S3 makes to AWS KMS for one via DynamoDB and then S3.
+     */
+    @Test
+    void eachRequestIsCalledViaDynamoDbAndAKeyUseViaDynamoDbThenS3() {
+        List<String> via = new ArrayList<>();
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((endpoint, action, resource) -> {
+            via.add(action + " via " + endpoint);
+            return Optional.empty();
+        }, (first, use, name, account, region, request) -> {
+            via.add(use.action() + " via " + first + " then " + use.endpoint());
+            return Optional.empty();
+        }, (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
+
+        caller.requireAllowed(DynamoDbCallerAccess.INPUT, OBJECT);
+        caller.requireKeyAllowed(DynamoDbCallerAccess.INPUT, OBJECT, looking(KEY));
+        caller.requireRequestAllowed("ImportTable", OBJECT);
+
+        assertEquals(List.of("s3:GetObject via dynamodb", "kms:Decrypt via dynamodb then s3",
+                "s3:GetObject via dynamodb"), via);
+    }
+
     @Test
     void aRefusalIsS3sAccessDeniedWithTheRefusalAsItsMessage() {
-        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((action, resource) -> {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.of("User: arn:aws:iam::000000000000:user/u is not authorized to perform: " + action);
         }, IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
@@ -101,11 +126,11 @@ class DynamoDbCallerAccessTest {
      */
     @Test
     void aRefusedKeyUseFailsTheOperationWithTheCodeOfALostTableKey() {
-        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((action, resource) -> {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
-        }, (use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
-                (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
+        }, (via, use, name, account, region, request) -> Optional.of("not authorized to perform: "
+                + use.action()), (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
         AwsException written = assertThrows(DynamoDbCallerAccess.OperationFailure.class,
                 () -> refusing.requireKeyAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT, looking(KEY)));
@@ -159,8 +184,9 @@ class DynamoDbCallerAccessTest {
      */
     @Test
     void aRefusedKeyUseOfAnImportIsS3sAccessDenied() {
-        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((action, resource) -> Optional.empty(),
-                (use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller(
+                IamEnforcementFilter.CallerRequestCheck.UNCHECKED,
+                (via, use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
                 (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
         AwsException read = assertThrows(AwsException.class, () -> refusing.requireRequestKeyAllowed(
@@ -223,10 +249,10 @@ class DynamoDbCallerAccessTest {
     }
 
     private DynamoDbCallerAccess.Caller allowingAll() {
-        return new DynamoDbCallerAccess.Caller((action, resource) -> {
+        return new DynamoDbCallerAccess.Caller((via, action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
-        }, (use, name, account, region, request) -> {
+        }, (via, use, name, account, region, request) -> {
             asked.add(use.action() + " on " + name + " in " + account + " " + region + " sending " + request);
             return Optional.empty();
         }, (context, key) -> KEY_REQUEST, rechecking(Optional.empty(), Optional.empty()));
@@ -250,7 +276,7 @@ class DynamoDbCallerAccessTest {
     }
 
     private DynamoDbCallerAccess.Caller rechecked(Optional<String> action, Optional<String> held) {
-        return new DynamoDbCallerAccess.Caller((checked, resource) -> Optional.empty(),
+        return new DynamoDbCallerAccess.Caller((via, checked, resource) -> Optional.empty(),
                 IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
                 rechecking(action, held));
     }

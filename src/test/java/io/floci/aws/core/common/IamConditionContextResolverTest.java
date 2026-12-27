@@ -1143,8 +1143,9 @@ class IamConditionContextResolverTest {
     }
 
     /**
-     * The request a service makes to IAM to create a service-linked role as its caller holds the keys of its members
-     * and the values of a call a service makes for its caller, whichever check decides it.
+     * The request a service makes to IAM to create a service-linked role as its caller holds the keys of its members,
+     * the values of a call a service makes for its caller and the service creating it, which it is called via,
+     * whichever check decides it.
      */
     @Test
     void aCreatedRolesRequestHoldsItsMembersKeysAndTheValuesOfAForwardedCall() {
@@ -1156,6 +1157,9 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(created.principal()), conditions.get("iam:AWSServiceName"));
         IamGlobalConditionKeys.forwardedCallValues()
                 .forEach((key, value) -> assertEquals(List.of(value), conditions.get(key), key));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledVia"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaFirst"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaLast"));
     }
 
     @Test

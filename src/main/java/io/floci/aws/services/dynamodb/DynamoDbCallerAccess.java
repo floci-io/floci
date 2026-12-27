@@ -56,28 +56,29 @@ public class DynamoDbCallerAccess {
     /**
      * The caller of the current request, as an operation it starts reads and writes as it: decided on the worker's
      * thread after the request was answered, against the policies IAM holds when asked
-     * ({@link IamEnforcementFilter#serviceRequestCheck}, {@link IamEnforcementFilter#forwardedRequestCheck}), and
+     * ({@link IamEnforcementFilter#callerRequestCheck}, {@link IamEnforcementFilter#forwardedRequestCheck}), and
      * checked again for what it started ({@link IamEnforcementFilter#operationRecheck}). Unchecked with IAM enforcement
      * off.
      */
     Caller currentCaller() {
         return iamEnforcement.enforces()
-                ? new Caller(iamEnforcement.serviceRequestCheck(), iamEnforcement.forwardedRequestCheck(),
+                ? new Caller(iamEnforcement.callerRequestCheck(), iamEnforcement.forwardedRequestCheck(),
                         s3Service::forwardedKmsRequest, iamEnforcement.operationRecheck())
                 : Caller.UNCHECKED;
     }
 
     /**
-     * A caller an operation reads and writes Amazon S3 as: {@code check} deciding each request it makes, and
-     * {@code forwarded} each S3 makes to AWS KMS for one, with the body {@code keyRequest} writes for a key;
-     * {@code recheck} asking again what the operation's start decided.
+     * A caller an operation reads and writes Amazon S3 as: {@code check} deciding each request it makes, called via the
+     * service the table says makes it, and {@code forwarded} each S3 makes to AWS KMS for one, called via that service
+     * and then S3, with the body {@code keyRequest} writes for a key; {@code recheck} asking again what the
+     * operation's start decided.
      */
-    record Caller(BiFunction<String, String, Optional<String>> check,
+    record Caller(IamEnforcementFilter.CallerRequestCheck check,
                   IamEnforcementFilter.ForwardedRequestCheck forwarded,
                   BiFunction<IamAuthorizedActions.ForwardedContext, S3Service.NamedKmsKey, JsonNode> keyRequest,
                   IamEnforcementFilter.OperationRecheck recheck) {
 
-        static final Caller UNCHECKED = new Caller((action, resource) -> Optional.empty(),
+        static final Caller UNCHECKED = new Caller(IamEnforcementFilter.CallerRequestCheck.UNCHECKED,
                 IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
                 IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
@@ -127,7 +128,7 @@ public class DynamoDbCallerAccess {
         /** Throws S3's {@code AccessDenied}, the refusal its message, for the first of {@code requests} refused. */
         private void requireEach(List<IamAuthorizedActions.RunRequest> requests, String arn) {
             for (IamAuthorizedActions.RunRequest request : requests) {
-                refuse(check.apply(request.action(), arn));
+                refuse(check.refusal(request.endpoint(), request.action(), arn));
             }
         }
 
@@ -166,8 +167,8 @@ public class DynamoDbCallerAccess {
             }
             for (IamAuthorizedActions.RunRequest request : requests) {
                 for (IamAuthorizedActions.Forwarded use : forwardedFor(request.action())) {
-                    Optional<String> refusal = forwarded.refusal(use, named.name(), named.account(), named.region(),
-                            keyRequest.apply(use.context(), named));
+                    Optional<String> refusal = forwarded.refusal(request.endpoint(), use, named.name(),
+                            named.account(), named.region(), keyRequest.apply(use.context(), named));
                     if (refusal.isPresent()) {
                         throw keyRefused(operation, request.action(), use, refusal.get());
                     }

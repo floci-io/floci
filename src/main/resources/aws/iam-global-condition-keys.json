@@ -17,7 +17,7 @@
     ],
     "botocore": "botocore 1.45.5 (installed package)",
     "generator": "tools/aws/regen_iam_global_condition_keys.py",
-    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the principal that made it, the service principal calling on a resource's behalf, its temporary credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before the tag's key; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly; `forwardedCallService` marks one the forward access sessions page says such a call holds the service principal of the service that made it in. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region. `throughEndpoint` says a key is in the context of a request made through a VPC endpoint `only`, or `never`; `supportedNamespaces` lists the services the guide says support one, and `exceptActions` the actions of them it says do not. `gatewayEndpointServiceNames` are the endpoint services the gateway endpoint pages name, by the IAM service namespace their last label names, the Region filled in at `{region}`, and `defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' example value matches. `contextMembers` gives, for each context of keys the policy simulator page fills in whose described keys name one service, that service's client and, for each key of it the global condition keys page does not describe, the member of the client's structure named as the context is that is named as the key is."
+    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the principal that made it, the service principal calling on a resource's behalf, its temporary credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before the tag's key; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly; `forwardedCallService` marks one the forward access sessions page says such a call holds the service principal of the service that made it in, by which of the services in the chain that made requests on the principal's behalf it holds: `chain` each of them in order, `first` or `last`. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region. `throughEndpoint` says a key is in the context of a request made through a VPC endpoint `only`, or `never`; `supportedNamespaces` lists the services the guide says support one, and `exceptActions` the actions of them it says do not. `gatewayEndpointServiceNames` are the endpoint services the gateway endpoint pages name, by the IAM service namespace their last label names, the Region filled in at `{region}`, and `defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' example value matches. `contextMembers` gives, for each context of keys the policy simulator page fills in whose described keys name one service, that service's client and, for each key of it the global condition keys page does not describe, the member of the client's structure named as the context is that is named as the key is."
   },
   "keys": {
     "aws:AssumedRoot": {
@@ -34,7 +34,7 @@
       "section": "Properties of the request",
       "type": "String (list)",
       "valueType": "Multivalued",
-      "forwardedCallService": true
+      "forwardedCallService": "chain"
     },
     "aws:CalledViaAWSMCP": {
       "section": "Properties of the request",
@@ -45,13 +45,13 @@
       "section": "Properties of the request",
       "type": "String",
       "valueType": "Single-valued",
-      "forwardedCallService": true
+      "forwardedCallService": "first"
     },
     "aws:CalledViaLast": {
       "section": "Properties of the request",
       "type": "String",
       "valueType": "Single-valued",
-      "forwardedCallService": true
+      "forwardedCallService": "last"
     },
     "aws:ChatbotSourceArn": {
       "section": "Properties of a role session",

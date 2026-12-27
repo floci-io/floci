@@ -5966,7 +5966,8 @@
           "request": {
             "AWSServiceName": "kinesisreplication.dynamodb.amazonaws.com"
           },
-          "when": {}
+          "when": {},
+          "endpoint": "dynamodb"
         }
       ],
       "UpdateContributorInsights": [
@@ -5980,7 +5981,8 @@
           },
           "when": {
             "ContributorInsightsAction": "ENABLE"
-          }
+          },
+          "endpoint": "dynamodb"
         }
       ]
     }
@@ -8454,14 +8456,16 @@
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
               "arn:${Partition}:s3:::${BucketName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "s3:GetObject",
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           }
         ],
         "OutputS3Configuration": [
@@ -8470,14 +8474,16 @@
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "s3:AbortMultipartUpload",
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           }
         ]
       }
@@ -8512,14 +8518,16 @@
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "s3:ListBucket",
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
               "arn:${Partition}:s3:::${BucketName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           }
         ],
         "logs": [
@@ -8527,35 +8535,41 @@
             "action": "logs:CreateLogGroup",
             "arnFormats": [
               "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "logs:CreateLogStream",
             "arnFormats": [
               "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "logs:DescribeLogStreams",
             "arnFormats": [
               "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "logs:PutLogEvents",
             "arnFormats": [
               "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "logs:PutRetentionPolicy",
             "arnFormats": [
               "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "logs:DescribeLogGroups",
-            "arnFormats": []
+            "arnFormats": [],
+            "endpoint": "dynamodb"
           }
         ]
       },
@@ -8566,21 +8580,24 @@
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "s3:PutObject",
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           },
           {
             "action": "s3:PutObjectAcl",
             "arnFormats": [
               "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
-            ]
+            ],
+            "endpoint": "dynamodb"
           }
         ]
       }
