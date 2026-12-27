@@ -2,14 +2,18 @@ package io.floci.aws.services.rum;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.rum.model.AppMonitor;
+import io.floci.aws.services.rum.model.RumEvent;
+import io.floci.aws.services.rum.model.RumResourcePolicy;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
@@ -40,26 +44,29 @@ import tools.jackson.databind.node.ObjectNode;
 public class RumController {
 
     private final RumService service;
+    private final RumDataService data;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
 
     @Inject
-    public RumController(RumService service, ObjectMapper objectMapper, RegionResolver regionResolver) {
+    public RumController(RumService service, RumDataService data, ObjectMapper objectMapper,
+                         RegionResolver regionResolver) {
         this.service = service;
+        this.data = data;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
     }
 
-    private JsonNode parse(String body) {
+    private ObjectNode parse(String body) {
         if (body == null || body.isBlank()) {
             return objectMapper.createObjectNode();
         }
         try {
             JsonNode request = objectMapper.readTree(body);
-            if (request == null || !request.isObject()) {
-                throw new AwsException("ValidationException", "Request body must be a JSON object.", 400);
+            if (request instanceof ObjectNode object) {
+                return object;
             }
-            return request;
+            throw new AwsException("ValidationException", "Request body must be a JSON object.", 400);
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -98,7 +105,7 @@ public class RumController {
     @DELETE
     @Path("/appmonitor/{name}")
     public Response deleteAppMonitor(@Context HttpHeaders headers, @PathParam("name") String name) {
-        service.deleteAppMonitor(regionResolver.resolveRegion(headers), name);
+        data.deleteAppMonitor(regionResolver.resolveRegion(headers), name);
         return Response.ok().build();
     }
 
@@ -125,6 +132,61 @@ public class RumController {
         }
         if (page.nextToken() != null) {
             response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/appmonitors/{Id}")
+    public Response putRumEvents(@Context HttpHeaders headers, @PathParam("Id") String id, String body) {
+        data.putRumEvents(regionResolver.resolveRegion(headers), id, parse(body));
+        return Response.ok().build();
+    }
+
+    @POST
+    @Path("/appmonitor/{Name}/data")
+    public Response getAppMonitorData(@Context HttpHeaders headers, @PathParam("Name") String name, String body) {
+        PaginatedResult<RumEvent> page = data.getAppMonitorData(regionResolver.resolveRegion(headers), name,
+                parse(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode events = response.putArray("Events");
+        page.items().forEach(event -> events.add(event.event().toString()));
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @PUT
+    @Path("/appmonitor/{Name}/policy")
+    public Response putResourcePolicy(@Context HttpHeaders headers, @PathParam("Name") String name, String body) {
+        return policy(data.putResourcePolicy(regionResolver.resolveRegion(headers), name, parse(body)));
+    }
+
+    @GET
+    @Path("/appmonitor/{Name}/policy")
+    public Response getResourcePolicy(@Context HttpHeaders headers, @PathParam("Name") String name) {
+        return policy(data.getResourcePolicy(regionResolver.resolveRegion(headers), name));
+    }
+
+    @DELETE
+    @Path("/appmonitor/{Name}/policy")
+    public Response deleteResourcePolicy(@Context HttpHeaders headers, @PathParam("Name") String name,
+                                         @QueryParam("policyRevisionId") String policyRevisionId) {
+        RumResourcePolicy deleted = data.deleteResourcePolicy(regionResolver.resolveRegion(headers), name,
+                policyRevisionId);
+        ObjectNode response = objectMapper.createObjectNode();
+        if (deleted.revisionId() != null) {
+            response.put("PolicyRevisionId", deleted.revisionId());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response policy(RumResourcePolicy policy) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("PolicyDocument", policy.document());
+        if (policy.revisionId() != null) {
+            response.put("PolicyRevisionId", policy.revisionId());
         }
         return Response.ok(response).build();
     }

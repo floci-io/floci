@@ -374,6 +374,15 @@ action_count_sources:
   rum:
     sources:
       - { path: services/rum/RumController.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
   s3tables:
     sources:
       - { path: services/s3tables/S3TablesController.java, mode: rest }
