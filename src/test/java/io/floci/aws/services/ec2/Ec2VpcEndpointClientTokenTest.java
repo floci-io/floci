@@ -2,14 +2,13 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.testing.StartGate;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertConcurrentCreatesMakeOne;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertDryRunOperation;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
@@ -234,18 +233,10 @@ class Ec2VpcEndpointClientTokenTest {
 
     @Test
     void concurrentCreatesWithOneClientTokenMakeOneEndpoint() throws Exception {
-        for (int round = 0; round < 20; round++) {
-            Ec2QueryHandler racing = queryHandler(mockModeService());
+        assertConcurrentCreatesMakeOne(20, racing -> {
             String[] request = gatewayEndpoint(TOKEN, createVpc(racing), "web");
-
-            StartGate.Results<String> results = StartGate.runConcurrently(8, index ->
-                    endpointId(ok(racing, "CreateVpcEndpoint", request)));
-
-            assertEquals(List.of(), results.errors(), "round " + round);
-            Set<String> distinct = Set.copyOf(results.values());
-            assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
-            assertEquals(List.copyOf(distinct), endpointIds(racing));
-        }
+            return () -> endpointId(ok(racing, "CreateVpcEndpoint", request));
+        }, Ec2VpcEndpointClientTokenTest::endpointIds);
     }
 
     private void assertMismatch(String... params) {

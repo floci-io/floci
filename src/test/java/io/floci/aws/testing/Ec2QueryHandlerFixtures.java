@@ -14,6 +14,9 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
 import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -88,5 +91,29 @@ public final class Ec2QueryHandlerFixtures {
         assertEquals(400, response.getStatus(), body);
         assertEquals(code, XmlParser.extractFirst(body, "Code", null), body);
         assertEquals(message, XmlParser.extractFirst(body, "Message", null), body);
+    }
+
+    /**
+     * Asserts that creates racing with one {@code ClientToken} make one resource: in each of {@code rounds} rounds, on
+     * a new service, eight threads send the same create at once, all get the same id, and only that id is described.
+     *
+     * @param create       given the round's handler, sets up what the create needs and returns the call the threads
+     *                     make, which answers with the id of the resource; it sends the token itself
+     * @param describedIds the ids of the resources the handler describes
+     */
+    public static void assertConcurrentCreatesMakeOne(int rounds, Function<Ec2QueryHandler, Supplier<String>> create,
+                                                      Function<Ec2QueryHandler, List<String>> describedIds)
+            throws InterruptedException {
+        for (int round = 0; round < rounds; round++) {
+            Ec2QueryHandler racing = queryHandler(Ec2ServiceFixtures.mockModeService());
+            Supplier<String> call = create.apply(racing);
+
+            StartGate.Results<String> results = StartGate.runConcurrently(8, index -> call.get());
+
+            assertEquals(List.of(), results.errors(), "round " + round);
+            Set<String> distinct = Set.copyOf(results.values());
+            assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
+            assertEquals(List.copyOf(distinct), describedIds.apply(racing), "round " + round);
+        }
     }
 }
