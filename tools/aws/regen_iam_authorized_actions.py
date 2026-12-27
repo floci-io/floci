@@ -300,7 +300,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   exporter's request member its actions, each once with a resource type, its ARN format and the member it is decided
   for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster policy with actions of another namespace;
   `resourcePolicyActions` the only actions the policy of a type of resource may allow, and `brokerActions` what a
-  message broker checks for each request of a client;
+  message broker checks for each request of a client, and `graphqlInvocation` the one action a query of a GraphQL API
+  is checked for;
   and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
@@ -475,6 +476,9 @@ BEDROCK_GUARDRAIL_POLICIES = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-po
 # The AWS IoT Core developer guide's sentences on what the message broker checks each MQTT policy action for:
 # tools/aws/fetch_iot_broker_permissions.py copies them.
 IOT_BROKER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iot-broker-permissions.json"
+# The policies the AWS AppSync developer guide gives a caller of a GraphQL API under AWS_IAM authorization:
+# tools/aws/fetch_appsync_graphql_permissions.py copies them.
+APPSYNC_GRAPHQL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/appsync-graphql-permissions.json"
 # The Amazon SES developer guide's sentences on where a send request carries configuration overrides, what a request
 # containing one requires beside its own action and the keys that action is checked with, and its categories table:
 # tools/aws/fetch_ses_override_permissions.py copies them.
@@ -2248,6 +2252,12 @@ def load_iot_broker_permissions(source: Path = IOT_BROKER_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_appsync_graphql_permissions(source: Path = APPSYNC_GRAPHQL_PERMISSIONS) -> dict:
+    """The vendored AWS AppSync developer guide's policies for a caller of a GraphQL API. The file is required: without
+    it a query under AWS_IAM authorization would run whatever its caller's policies say."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ses_override_permissions(source: Path = SES_OVERRIDE_PERMISSIONS) -> dict:
     """The vendored Amazon SES developer guide's sentences on what a send request carrying a configuration override
     needs beside its own action. The file is required: without it a request would override its tracking whatever its
@@ -3160,6 +3170,33 @@ def broker_actions(documents: list[dict], source: dict) -> dict[str, dict[str, d
         found.setdefault(namespace, {})[entry.get("request") or entry.get("flag") or "delivery"] = {
             "action": entry["action"], "resource": resource}
     return {namespace: dict(sorted(checks.items())) for namespace, checks in sorted(found.items())}
+
+
+def graphql_invocation(documents: list[dict], source: dict) -> dict:
+    """What a query of a GraphQL API is checked for, as the policies the AWS AppSync developer guide gives its caller
+    have it (`source`, `load_appsync_graphql_permissions`): their one `action`, allowed on all of an API or on the
+    fields of a root type ("you can do this for the root Query, Mutation, and Subscription fields"). Every resource of
+    theirs is all of an API's or a field's, by the reference's ARN formats of the action's types; one that is neither,
+    a second action, or policies naming no field or no whole API fail the generation. Empty where the documents hold
+    another service alone."""
+    actions = {action for policy in source["policies"] for action in policy["actions"]}
+    if len(actions) != 1:
+        raise ValueError(f"the AWS AppSync developer guide gives a caller of a GraphQL API the actions "
+                         f"{sorted(actions)}, not one")
+    action = actions.pop()
+    document = next((each for each in documents if each.get("Name") == action.split(":", 1)[0]), None)
+    if document is None:
+        return {}
+    formats = _reference_types(document, action, "the AWS AppSync developer guide")
+    if set(formats) != {"field", "graphqlapi"}:
+        raise ValueError(f"the reference puts {action} on {sorted(formats)}, not on a GraphQL API and its fields")
+    resources = [resource for policy in source["policies"] for resource in policy["resources"]]
+    fields = [resource for resource in resources if _fits(resource, formats["field"])]
+    others = [resource for resource in resources if resource not in fields]
+    if not fields or not others or not all(_fits(resource, formats["graphqlapi"] + "/*") for resource in others):
+        raise ValueError(f"the AWS AppSync developer guide allows {action} on {resources}, not each a GraphQL API's "
+                         f"everything or a field of it")
+    return {"action": action}
 
 
 def published_flag_companions(documents: list[dict], source: dict | None,
@@ -8296,6 +8333,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "resourcePolicyActions": resource_policy_actions(
             documents, load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)),
         "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
+        "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -8935,6 +8973,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _broker_actions_hold(document.get("brokerActions", {})):
         problems.append("brokerActions is not a map from a namespace to the action of its own a broker checks for each "
                         "MQTT request, flag and delivery, and the resource it is checked on")
+    if not _graphql_invocation_holds(document.get("graphqlInvocation", {})):
+        problems.append("graphqlInvocation is not the one action a query of a GraphQL API is checked for")
     if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
         problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
                         "whose policy may not allow actions of another namespace, with that namespace")
@@ -9243,6 +9283,12 @@ def _broker_actions_hold(brokers: object) -> bool:
                 and str(check["action"]).startswith(f"{namespace}:")
                 and BROKER_RESOURCE_RE.fullmatch(str(check["resource"])) for kind, check in checks.items())
         for namespace, checks in brokers.items())
+
+
+def _graphql_invocation_holds(invocation: object) -> bool:
+    """Whether the GraphQL section is empty or gives one action."""
+    return invocation == {} or isinstance(invocation, dict) and set(invocation) == {"action"} \
+        and ACTION_RE.match(str(invocation["action"])) is not None
 
 
 def _cluster_policy_refusals_hold(refusals: object) -> bool:
@@ -9827,6 +9873,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_ses_deed_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_appsync_graphql_permissions
+                if fetch_appsync_graphql_permissions.stale(load_appsync_graphql_permissions(),
+                                                           fetch_appsync_graphql_permissions.fetch_all()):
+                    print(f"error: {APPSYNC_GRAPHQL_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_appsync_graphql_permissions.PAGE} does (run "
+                          f"tools/aws/fetch_appsync_graphql_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_iot_broker_permissions
                 if fetch_iot_broker_permissions.stale(load_iot_broker_permissions(),
                                                       fetch_iot_broker_permissions.fetch_all()):
@@ -10105,6 +10159,7 @@ def main(argv: list[str] | None = None) -> int:
                     "resourcePolicyActions": resource_policy_actions(
                         documents, load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)),
                     "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
+                    "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

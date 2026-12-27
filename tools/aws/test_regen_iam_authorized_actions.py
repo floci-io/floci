@@ -8410,6 +8410,33 @@ def test_what_a_broker_checks_is_an_action_on_the_one_variable_of_its_type():
             r.broker_actions([broken], BROKER)
 
 
+def test_a_graphql_query_is_checked_for_one_action_on_an_api_or_its_fields():
+    api = "arn:${Partition}:appsync:${Region}:${Account}:apis/${GraphQLAPIId}"
+    types = {"graphqlapi": api, "field": api + "/types/${TypeName}/fields/${FieldName}"}
+    reference = policy_reference("appsync", {"GraphQL": list(types)}, types)
+    guide = "arn:aws:appsync:us-west-2:123456789012:apis/YourApi"
+
+    def source(*resources: str, action: str = "appsync:GraphQL") -> dict:
+        return {"policies": [{"actions": [action], "resources": [each]} for each in resources]}
+
+    policies = source(guide + "/*", guide + "/types/Query/fields/<Field-1>", guide + "/types/Mutation/fields/add",
+                      guide + "/types/Query/fields/posts")
+    found = r.graphql_invocation([reference], policies)
+    assert found == {"action": "appsync:GraphQL"}
+    assert r._graphql_invocation_holds(found) and r._graphql_invocation_holds({})
+    assert not r._graphql_invocation_holds({"action": "GraphQL"})
+    assert r.graphql_invocation([], policies) == {}
+    for resources in ([guide + "/*"], [guide + "/types/Query/fields/posts"],
+                      [guide + "/*", guide + "/types/Query/fields/posts", guide + "/types/Query"]):
+        with pytest.raises(ValueError, match="not each a GraphQL API's everything or a field of it"):
+            r.graphql_invocation([reference], source(*resources))
+    with pytest.raises(ValueError, match="not one"):
+        r.graphql_invocation([reference], {"policies": policies["policies"]
+                                           + source(guide + "/*", action="appsync:Other")["policies"]})
+    with pytest.raises(ValueError, match="not on a GraphQL API and its fields"):
+        r.graphql_invocation([policy_reference("appsync", {"GraphQL": ["field"]}, types)], policies)
+
+
 def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
     assert r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(retain=RETAIN)) == {
         "iot": {"Publish": [{"action": "iot:RetainPublish", "member": "?retain", "values": ["true"],

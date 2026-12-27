@@ -33,11 +33,42 @@ public class SidecarFieldAuthorizationPlanner {
         this.iamAuthValidator = iamAuthValidator;
     }
 
+    /**
+     * Refuses a caller under {@code AWS_IAM} authorization whose policies allow it neither the whole API nor any field
+     * they are checked on that {@code plan} asks for, before anything is run; {@code plan} is null for an API with no
+     * schema to plan with. A caller allowed some of them only is answered null for the others
+     * ({@link #planDenyFields}).
+     */
+    public void requirePermission(PlanResult plan, AppSyncAuthContext auth) {
+        if (auth == null || auth.graphqlApi() == null || auth.authenticationType() != AuthenticationType.AWS_IAM
+                || !iamAuthValidator.isDenied(auth.accessKeyId(), IamAuthValidator.requestArn(auth.region(),
+                        auth.accountId(), auth.graphqlApi().getApiId()))) {
+            return;
+        }
+        if (plan == null || plan.fields().stream().filter(checkedByPolicies(plan))
+                .noneMatch(field -> allowedByPolicies(field, auth))) {
+            throw AppSyncAuth.permissionDenied();
+        }
+    }
+
+    private boolean allowedByPolicies(PlannedField field, AppSyncAuthContext auth) {
+        return !iamAuthValidator.isDenied(auth.accessKeyId(), IamAuthValidator.fieldArn(auth.region(),
+                auth.accountId(), auth.graphqlApi().getApiId(), field.typeName(), field.fieldName()));
+    }
+
+    /**
+     * The fields of {@code plan} that policies are checked on, those of the operation's root type, so a policy allowing
+     * {@code types/Query/fields/posts} allows what {@code posts} returns. The plan lists fields from the operation down,
+     * so its first is on the root type, whatever name the schema gives that.
+     */
+    private static Predicate<PlannedField> checkedByPolicies(PlanResult plan) {
+        String rootType = plan.fields().isEmpty() ? null : plan.fields().getFirst().typeName();
+        return field -> field.typeName().equals(rootType);
+    }
+
     /** Empty when nothing needs redacting (including when {@code auth} carries no API context, same as the live path). */
     public List<DenyField> planDenyFields(PlanResult plan, AppSyncAuthContext auth) {
-        return planDenyFields(plan, auth, field -> !iamAuthValidator.isFieldDenied(auth.accessKeyId(),
-                IamAuthValidator.fieldArn(auth.region(), auth.accountId(), auth.graphqlApi().getApiId(),
-                        field.typeName(), field.fieldName())));
+        return planDenyFields(plan, auth, field -> allowedByPolicies(field, auth));
     }
 
     /** Service-role calls use the same directive checks with their own IAM principal evaluator. */
@@ -46,9 +77,10 @@ public class SidecarFieldAuthorizationPlanner {
         if (auth == null || auth.graphqlApi() == null) {
             return List.of();
         }
+        Predicate<PlannedField> permitted = checkedByPolicies(plan).negate().or(iamPermission);
         List<DenyField> denied = new ArrayList<>();
         for (PlannedField field : plan.fields()) {
-            if (isDenied(field, auth, iamPermission)) {
+            if (isDenied(field, auth, permitted)) {
                 denied.add(new DenyField(field.typeName(), field.fieldName(),
                         AppSyncAuth.FIELD_UNAUTHORIZED_TYPE,
                         AppSyncAuth.fieldUnauthorizedMessage(field.fieldName(), field.typeName())));

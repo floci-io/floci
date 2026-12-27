@@ -1116,6 +1116,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/iot-broker-permissions.json \
 	tools/aws/fetch_iot_broker_permissions.py \
 	tools/aws/test_fetch_iot_broker_permissions.py \
+	tools/aws/sources/appsync-graphql-permissions.json \
+	tools/aws/fetch_appsync_graphql_permissions.py \
+	tools/aws/test_fetch_appsync_graphql_permissions.py \
 	tools/aws/sources/cognito-ses-senders.json tools/aws/fetch_cognito_ses_senders.py \
 	tools/aws/test_fetch_cognito_ses_senders.py \
 	tools/aws/sources/ses-override-permissions.json tools/aws/fetch_ses_override_permissions.py \

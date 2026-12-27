@@ -8537,6 +8537,9 @@
       }
     }
   },
+  "graphqlInvocation": {
+    "action": "appsync:GraphQL"
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",
