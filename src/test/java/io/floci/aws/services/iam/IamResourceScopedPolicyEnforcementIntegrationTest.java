@@ -4,6 +4,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SamlMetadata;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -474,8 +475,7 @@ class IamResourceScopedPolicyEnforcementIntegrationTest {
         query.put("Operation", action);
         query.put("Version", "2010-05-08");
         if ("PRESIGNED".equals(protocol)) {
-            return given().urlEncodingEnabled(false)
-                    .get(signer.presignedUri("GET", baseUri, query, new byte[0])).then();
+            return SignedRestRequests.getPresigned(baseUri, signer, query).then();
         }
         return given().filter(signer).queryParams(query).get("/").then();
     }

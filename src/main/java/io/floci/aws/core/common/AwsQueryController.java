@@ -547,6 +547,11 @@ public class AwsQueryController {
             // Elastic Load Balancing v2 defines it too, but Floci's ELB does not serve it.
             Map.entry("GetResourcePolicy", "redshift"));
 
+    /** Whether some service defines the action, so {@link #inferServiceFromAction} does not fall back to SQS. */
+    static boolean definesAction(String action) {
+        return QUERY_SERVICES.stream().anyMatch(service -> service.serves(action));
+    }
+
     /**
      * The service a Query request goes to when its credential scope does not name one.
      *

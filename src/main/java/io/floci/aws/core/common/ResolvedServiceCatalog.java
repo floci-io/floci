@@ -993,6 +993,21 @@ public class ResolvedServiceCatalog implements StorageCatalog {
         return IamAuthorizedActions.namespaceOf(credentialScope);
     }
 
+    /**
+     * The names a request {@code service} receives may be signed under: the scopes it registers, with the signing
+     * name AWS publishes for one that is an endpoint prefix ({@link AwsPartitions#signingNames}), as AppConfig Data's
+     * {@code appconfigdata} is signed {@code appconfig}. A service registers none where another one holds its signing
+     * name, and then its name is the namespace of its key: {@code eventsv2} is signed {@code events}.
+     */
+    Set<String> signingNames(ServiceDescriptor service) {
+        if (service.credentialScopes().isEmpty()) {
+            return Set.of(canonicalCredentialScope(service.externalKey()));
+        }
+        Set<String> names = new HashSet<>(service.credentialScopes());
+        service.credentialScopes().forEach(scope -> names.addAll(AwsPartitions.signingNames(scope)));
+        return names;
+    }
+
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
         return catalog.byResourceClass(resourceClass);
     }
