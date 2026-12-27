@@ -97,6 +97,9 @@
 # operations listing its domains, objectives and common controls, is generated from botocore's Control Catalog model by
 # tools/aws/regen_control_catalog_shapes.py. src/main/resources/aws/control-catalog.json, what those operations list,
 # is copied from answers recorded with AWS by tools/aws/fetch_control_catalog.py (make control-catalog-fetch).
+# src/main/resources/aws/cloudcontrol-request-shapes.json, the Cloud Control API request constraints of the operations
+# that read, list and cancel resource requests, is generated from botocore's Cloud Control model by
+# tools/aws/regen_cloudcontrol_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
@@ -616,6 +619,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
+	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
@@ -842,6 +846,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_control_catalog_shapes.py --check || { \
 		echo "error: AWS Control Catalog request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py --check || { \
+		echo "error: Cloud Control API request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_mwaa_shapes.py --check || { \
