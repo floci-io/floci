@@ -32,17 +32,21 @@ public class AmplifyJobStore {
     private final AccountAwareStorageBackend<Job> jobs;
     private final S3Service s3Service;
     private final RegionResolver regionResolver;
+    private final AmplifyBuilder builder;
 
     @Inject
-    public AmplifyJobStore(StorageFactory storageFactory, S3Service s3Service, RegionResolver regionResolver) {
+    public AmplifyJobStore(StorageFactory storageFactory, S3Service s3Service, RegionResolver regionResolver,
+                           AmplifyBuilder builder) {
         this(storageFactory.create(AmplifyService.SERVICE, "amplify-jobs.json",
-                new TypeReference<Map<String, Job>>() {}), s3Service, regionResolver);
+                new TypeReference<Map<String, Job>>() {}), s3Service, regionResolver, builder);
     }
 
-    AmplifyJobStore(AccountAwareStorageBackend<Job> jobs, S3Service s3Service, RegionResolver regionResolver) {
+    AmplifyJobStore(AccountAwareStorageBackend<Job> jobs, S3Service s3Service, RegionResolver regionResolver,
+                    AmplifyBuilder builder) {
         this.jobs = jobs;
         this.s3Service = s3Service;
         this.regionResolver = regionResolver;
+        this.builder = builder;
     }
 
     /** The branch's jobs, newest first. */
@@ -61,6 +65,7 @@ public class AmplifyJobStore {
     /** Deletes the job and its files. */
     void delete(Job job) {
         jobs.delete(key(job));
+        builder.stop(job.filesId());
         deleteFiles(job);
     }
 
@@ -99,6 +104,7 @@ public class AmplifyJobStore {
     }
 
     void clear() {
+        builder.stopAll();
         jobs.clear();
     }
 
@@ -108,9 +114,12 @@ public class AmplifyJobStore {
             Job job = entry.value();
             if (job.started() && !job.isTerminal()) {
                 double start = job.startTime() == null ? now : job.startTime();
-                jobs.putForAccount(entry.accountId(), entry.key(), job.with(Job.FAILED, start, now,
-                        List.of(new Step(AmplifyDeploymentService.DEPLOY, Job.FAILED, start, now,
-                                "The deployment was interrupted by a restart.", false))));
+                List<Step> steps = new ArrayList<>(job.steps());
+                Step last = steps.isEmpty() ? null : steps.removeLast();
+                steps.add(new Step(last == null ? AmplifyDeploymentService.firstStep(job) : last.stepName(), Job.FAILED,
+                        last == null ? start : last.startTime(), now, "The deployment was interrupted by a restart.",
+                        false, false));
+                jobs.putForAccount(entry.accountId(), entry.key(), job.with(Job.FAILED, start, now, steps));
                 LOG.warnv("Amplify job {0} was interrupted by a restart and is now FAILED", job.jobArn());
             }
         }

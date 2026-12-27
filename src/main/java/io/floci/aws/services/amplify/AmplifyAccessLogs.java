@@ -44,8 +44,6 @@ public class AmplifyAccessLogs {
     private static final Duration LONGEST = Duration.ofDays(14);
     // No source gives how long the URL lasts; it is open for an hour, as those of a job's files are.
     private static final Duration URL_EXPIRY = Duration.ofHours(1);
-    /** The end of the year 9999, the last a timestamp of the API can name. */
-    private static final long MAX_EPOCH_SECONDS = 253_402_300_799L;
 
     private final AmplifyService amplify;
     private final AmplifyVisits visits;
@@ -130,14 +128,8 @@ public class AmplifyAccessLogs {
     }
 
     private static Instant time(JsonNode body, String member, Instant otherwise) {
-        JsonNode time = body.path(member);
-        if (time.isMissingNode() || time.isNull()) {
-            return otherwise;
-        }
-        if (!time.isNumber() || !(Math.abs(time.doubleValue()) <= MAX_EPOCH_SECONDS)) {
-            throw badRequest("The " + member + " must be a timestamp in seconds.");
-        }
-        return Instant.ofEpochMilli(Math.round(time.doubleValue() * 1000));
+        return AmplifyRequestShapes.timestamp(body, member)
+                .map(seconds -> Instant.ofEpochMilli(Math.round(seconds * 1000))).orElse(otherwise);
     }
 
     private static AwsException badRequest(String message) {

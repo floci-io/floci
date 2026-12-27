@@ -299,8 +299,11 @@ grep -qE '/appsync/|AppSyncCfnIntegrationTest' "$SHARD_FILE" && [ -n "$GRAPHQL_I
 # The Node sidecar that evaluates APPSYNC_JS resolver code; the pin lives in application.yml too.
 # Matched on the one class that starts it rather than on /appsync/, since every other test in that
 # package is a unit test: a path match would have every shard pull an image one of them uses.
-JS_RUNTIME_IMAGE="$(grep -oE 'image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+JS_RUNTIME_IMAGE="$(grep -oE '^ +image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$JS_RUNTIME_IMAGE" ] && pull "$JS_RUNTIME_IMAGE"
+# AmplifyBuildDockerNightlyIntegrationTest builds a repository in Amplify's default build image, pinned there too.
+AMPLIFY_BUILD_IMAGE="$(grep -oE 'default-build-image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+starts AmplifyBuildDockerNightlyIntegrationTest && [ -n "$AMPLIFY_BUILD_IMAGE" ] && pull "$AMPLIFY_BUILD_IMAGE"
 # RdsAwsDockerNightlyIntegrationTest is the one class that starts SQL Server (about 1.5 GB); the pin lives in
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

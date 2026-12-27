@@ -4,9 +4,11 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.amplify.AmplifyClient;
 import software.amazon.awssdk.services.amplify.model.App;
+import software.amazon.awssdk.services.amplify.model.BadRequestException;
 import software.amazon.awssdk.services.amplify.model.Branch;
 import software.amazon.awssdk.services.amplify.model.Job;
 import software.amazon.awssdk.services.amplify.model.JobStatus;
+import software.amazon.awssdk.services.amplify.model.JobType;
 import software.amazon.awssdk.services.amplify.model.NotFoundException;
 import software.amazon.awssdk.services.amplify.model.SourceUrlType;
 import software.amazon.awssdk.services.amplify.model.Stage;
@@ -97,6 +99,8 @@ class AmplifyTest {
                 }
                 assertEquals(JobStatus.SUCCEED, job.summary().status());
                 assertEquals(1, client.listJobs(r -> r.appId(appId).branchName("main")).jobSummaries().size());
+                assertThrows(BadRequestException.class, () -> client.startJob(r -> r.appId(appId).branchName("main")
+                        .jobType(JobType.RELEASE)));
                 assertFalse(client.generateAccessLogs(r -> r.appId(appId).domainName(appId + ".amplifyapp.com")
                         .startTime(Instant.now().minusSeconds(3600)).endTime(Instant.now())).logUrl().isEmpty());
             } finally {

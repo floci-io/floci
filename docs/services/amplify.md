@@ -4,7 +4,7 @@
 **Endpoint:** `http://localhost:4566/apps` (SigV4 service `amplify`)
 
 Floci keeps Amplify Hosting's apps, branches, webhooks and backend environments, isolated by account and Region, and
-runs the deployments of manually deployed apps.
+runs the builds of connected apps and the deployments of manually deployed ones.
 
 ## Supported Actions
 
@@ -34,6 +34,7 @@ runs the deployments of manually deployed apps.
 | `CreateDeployment` | Reserves a deployment and returns the presigned URLs to upload its files to. |
 | `StartDeployment` | Deploys the uploaded files, or those of a source URL, as a job. |
 | `ListJobs` | Lists the jobs of a branch, newest first, in pages. |
+| `StartJob` | Builds a branch of a connected app from its repository and deploys the result. |
 | `GetJob` | Returns one job with its steps, and the URLs of its log and artifact. |
 | `DeleteJob` | Deletes a job and its files. |
 | `StopJob` | Cancels a job that is not finished. |
@@ -86,6 +87,24 @@ runs the deployments of manually deployed apps.
 - `totalNumberOfJobs` stays `0` for a branch that is deployed this way, as AWS reports it.
 - The files of all jobs are in the bucket `floci-<account>-<region>-amplify`.
 
+### Builds
+
+- `StartJob` clones the app's `repository` in a container, runs its build specification there and deploys the result. It
+  needs Docker. An app without a repository is refused, as on AWS.
+- `amplify.yml` at the root of the repository wins over the branch's `buildSpec`, and that over the app's. The backend
+  phases run first, then the frontend's, all in one shell, so a `cd` applies to the later phases too. In a monorepo,
+  `AMPLIFY_MONOREPO_APP_ROOT` names the application.
+- A build gets the environment variables of the app, the branch and the build specification, in that order, and AWS's
+  own, such as `AWS_APP_ID`, `AWS_BRANCH` and `AWS_COMMIT_ID`. `_BUILD_TIMEOUT` is 5 to 120 minutes, and 30 by default.
+- `RELEASE` builds the branch's latest commit, or the `commitId` of the request. `RETRY` builds the commit of an old job
+  in a new job.
+- The log of the build is at the `logUrl` of its `BUILD` step, also when the build failed.
+- AWS publishes no copy of its build image, so builds run in `node:22`, which has the tools AWS asks of a custom one. It
+  is Debian, not Amazon Linux: a command that uses `yum` or `dnf` fails. Set another image with
+  `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE`.
+- A repository on your own machine is reachable at `host.docker.internal`.
+- Floci keeps no repository token, as `CreateApp` returns none, so only a repository that needs no login can be cloned.
+
 ### The deployed site
 
 A branch's site is served at `<branch>.<appId>.amplifyapp.com`, where `<branch>` is the branch's `displayName`, and at
@@ -118,7 +137,8 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
 
 - A `200` rule whose target is another host (a reverse proxy) is answered with `502`.
 - Rewrite rules with a country condition, and serving server-side rendered apps.
-- Builds of a repository (`StartJob`).
+- In a build: the `test` phases, the `cache` between builds, `discard-paths`, and credentials of the app's service role.
+- `totalNumberOfJobs` stays `0` for a connected app too.
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
@@ -131,6 +151,8 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | The image builds run in. It needs a shell, Bash and Git |
+| `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the build containers |
 
 ## Examples
 

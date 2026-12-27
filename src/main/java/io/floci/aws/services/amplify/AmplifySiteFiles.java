@@ -38,7 +38,7 @@ class AmplifySiteFiles {
     static final String ARTIFACT = "artifacts.zip";
 
     // Amplify Hosting User Guide, "Amplify Hosting service quotas": manual deploy ZIP file size.
-    private static final long MAX_BYTES = 5L * 1024 * 1024 * 1024;
+    static final long MAX_BYTES = 5L * 1024 * 1024 * 1024;
     private static final int PAGE_SIZE = 1000;
     private static final int COPY_BUFFER_BYTES = 64 * 1024;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
@@ -260,7 +260,7 @@ class AmplifySiteFiles {
     }
 
     /** The path of a file by its name in a request or a bucket, which must not lead out of {@code site}. */
-    private static Path inside(Path site, String name) throws IOException {
+    static Path inside(Path site, String name) throws IOException {
         Path file = site.resolve(name).normalize();
         if (!file.startsWith(site) || file.equals(site)) {
             throw new IOException("The file name " + name + " leads out of the site.");
@@ -268,7 +268,7 @@ class AmplifySiteFiles {
         return file;
     }
 
-    private static void zip(Path site, Path zip) throws IOException {
+    static void zip(Path site, Path zip) throws IOException {
         try (OutputStream out = Files.newOutputStream(zip); ZipOutputStream entries = new ZipOutputStream(out)) {
             for (Path file : filesOf(site)) {
                 entries.putNextEntry(new ZipEntry(nameOf(site, file)));

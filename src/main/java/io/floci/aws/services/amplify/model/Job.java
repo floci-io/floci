@@ -20,7 +20,11 @@ import java.util.Set;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record Job(String accountId, String region, String appId, String branchName, int number, String jobArn,
                   String status, double reservedAt, boolean started, Double startTime, Double endTime,
-                  String sourceUrl, String sourceUrlType, List<String> files, String filesId, List<Step> steps) {
+                  String sourceUrl, String sourceUrlType, List<String> files, String filesId, List<Step> steps,
+                  Build build) {
+
+    public static final String RELEASE = "RELEASE";
+    public static final String RETRY = "RETRY";
 
     public static final String PENDING = "PENDING";
     public static final String RUNNING = "RUNNING";
@@ -30,11 +34,23 @@ public record Job(String accountId, String region, String appId, String branchNa
 
     private static final Set<String> TERMINAL = Set.of(SUCCEED, FAILED, CANCELLED);
 
-    /** One step of a job. {@code hasFiles} says whether its log and artifact were stored. */
+    /**
+     * The build of a job that builds the app's repository, which a manual deployment has none of. The commit's members
+     * are null until the repository is cloned, unless the caller gave them.
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Build(String type, String commitId, String commitMessage, Double commitTime) {
+    }
+
+    /**
+     * One step of a job. {@code hasFiles} says whether its log and artifact were stored,
+     * {@code hasLog} that its log alone was.
+     */
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Step(String stepName, String status, Double startTime, Double endTime, String statusReason,
-                       boolean hasFiles) {
+                       boolean hasFiles, boolean hasLog) {
     }
 
     @JsonIgnore
@@ -53,11 +69,16 @@ public record Job(String accountId, String region, String appId, String branchNa
 
     public Job asStarted() {
         return new Job(accountId, region, appId, branchName, number, jobArn, status, reservedAt, true, startTime,
-                endTime, sourceUrl, sourceUrlType, files, filesId, steps);
+                endTime, sourceUrl, sourceUrlType, files, filesId, steps, build);
     }
 
     public Job with(String newStatus, Double newStart, Double newEnd, List<Step> newSteps) {
         return new Job(accountId, region, appId, branchName, number, jobArn, newStatus, reservedAt, started, newStart,
-                newEnd, sourceUrl, sourceUrlType, files, filesId, newSteps);
+                newEnd, sourceUrl, sourceUrlType, files, filesId, newSteps, build);
+    }
+
+    public Job withBuild(Build newBuild) {
+        return new Job(accountId, region, appId, branchName, number, jobArn, status, reservedAt, started, startTime,
+                endTime, sourceUrl, sourceUrlType, files, filesId, steps, newBuild);
     }
 }

@@ -10,8 +10,10 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.amplify.AmplifySiteFiles.S3Location;
+import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.Branch;
 import io.floci.aws.services.amplify.model.Job;
+import io.floci.aws.services.amplify.model.Job.Build;
 import io.floci.aws.services.amplify.model.Job.Step;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.core.lifecycle.Resettable;
@@ -51,8 +53,16 @@ public class AmplifyDeploymentService implements Resettable {
     private static final Logger LOG = Logger.getLogger(AmplifyDeploymentService.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     static final String DEPLOY = "DEPLOY";
+    private static final String BUILD = "BUILD";
+    private static final String MANUAL = "MANUAL";
     private static final String VERIFY = "VERIFY";
     private static final String LOG_FILE = "log.txt";
+    private static final String BUILD_LOG_FILE = "build.txt";
+    private static final String BUILD_TIMEOUT = "_BUILD_TIMEOUT";
+    // User Guide, "I want to override a build timeout": in minutes.
+    private static final int DEFAULT_BUILD_TIMEOUT = 30;
+    private static final int MIN_BUILD_TIMEOUT = 5;
+    private static final int MAX_BUILD_TIMEOUT = 120;
     private static final String INDEX = "index.html";
     private static final int MAX_JOBS_PER_PAGE = 50;
 
@@ -65,6 +75,7 @@ public class AmplifyDeploymentService implements Resettable {
     private final AmplifyService amplify;
     private final AmplifyJobStore jobs;
     private final AmplifySiteFiles siteFiles;
+    private final AmplifyBuilder builder;
     private final PreSignedUrlGenerator urls;
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -78,18 +89,19 @@ public class AmplifyDeploymentService implements Resettable {
 
     @Inject
     public AmplifyDeploymentService(AmplifyService amplify, AmplifyJobStore jobs, AmplifySiteFiles siteFiles,
-                                    PreSignedUrlGenerator urls, RegionResolver regionResolver, Clock clock,
-                                    EmulatorConfig config) {
-        this(amplify, jobs, siteFiles, urls, regionResolver, clock, task -> Thread.ofVirtual().start(task),
-                config.effectiveBaseUrl());
+                                    AmplifyBuilder builder, PreSignedUrlGenerator urls,
+                                    RegionResolver regionResolver, Clock clock, EmulatorConfig config) {
+        this(amplify, jobs, siteFiles, builder, urls, regionResolver, clock,
+                task -> Thread.ofVirtual().start(task), config.effectiveBaseUrl());
     }
 
     AmplifyDeploymentService(AmplifyService amplify, AmplifyJobStore jobs, AmplifySiteFiles siteFiles,
-                             PreSignedUrlGenerator urls, RegionResolver regionResolver, Clock clock,
-                             Executor workers, String baseUrl) {
+                             AmplifyBuilder builder, PreSignedUrlGenerator urls, RegionResolver regionResolver,
+                             Clock clock, Executor workers, String baseUrl) {
         this.amplify = amplify;
         this.jobs = jobs;
         this.siteFiles = siteFiles;
+        this.builder = builder;
         this.urls = urls;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -144,6 +156,48 @@ public class AmplifyDeploymentService implements Resettable {
         return start(region, () -> reserve(appId, branchName, region, null, sourceUrl, type));
     }
 
+    /** Starts a build of the app's repository: its branch's latest commit, a given one, or the one of an old job. */
+    public Job startJob(String appId, String branchName, JsonNode body, String region) {
+        // Without commitTime, a timestamp, which the check cannot word.
+        AmplifyRequestShapes.check("StartJob", List.of("appId", "branchName", "jobId", "jobType", "jobReason",
+                "commitId", "commitMessage"),
+                AmplifyService.identified(body).put("appId", appId).put("branchName", branchName));
+        if (amplify.requireApp(appId, region).getRepository() == null) {
+            throw badRequest("Operation not supported for app that was not connected to a repository provider. Please "
+                    + "use CreateDeployment and StartDeployment operations instead.");
+        }
+        amplify.requireBranch(appId, branchName, region);
+        String type = body.path("jobType").stringValue("");
+        if (MANUAL.equals(type)) {
+            throw badRequest("The job type MANUAL is for a manually deployed app.");
+        }
+        Build build;
+        if (Job.RETRY.equals(type)) {
+            String jobId = body.path("jobId").stringValue("");
+            if (jobId.isEmpty()) {
+                throw badRequest("Must specify jobId for the job type RETRY.");
+            }
+            Build retried = requireJob(appId, branchName, jobId, region).build();
+            if (retried == null) {
+                throw badRequest("The job " + jobId + " is a manual deployment, which has no build to retry.");
+            }
+            build = new Build(type, retried.commitId(), retried.commitMessage(), retried.commitTime());
+        } else {
+            build = new Build(type, given(body, "commitId"), given(body, "commitMessage"),
+                    AmplifyRequestShapes.timestamp(body, "commitTime").orElse(null));
+        }
+        return start(region, () -> {
+            Job job = reserve(appId, branchName, region, null, null, null).withBuild(build);
+            jobs.put(job);
+            return job;
+        });
+    }
+
+    private static String given(JsonNode body, String member) {
+        String value = body.path(member).stringValue("");
+        return value.isEmpty() ? null : value;
+    }
+
     public Job getJob(String appId, String branchName, String jobId, String region) {
         AmplifyRequestShapes.check("GetJob", jobRequest(appId, branchName, jobId));
         return requireJob(appId, branchName, jobId, region);
@@ -168,9 +222,12 @@ public class AmplifyDeploymentService implements Resettable {
             }
             Double end = job.startTime() == null ? null : now();
             Job stopped = job.with(Job.CANCELLED, job.startTime(), end, job.steps().stream()
-                    .map(step -> new Step(step.stepName(), Job.CANCELLED, step.startTime(), end, null, false))
+                    .map(step -> Job.RUNNING.equals(step.status())
+                            ? new Step(step.stepName(), Job.CANCELLED, step.startTime(), end, null, false, false)
+                            : step)
                     .toList());
             jobs.put(stopped);
+            builder.stop(job.filesId());
             return stopped;
         }
     }
@@ -210,14 +267,18 @@ public class AmplifyDeploymentService implements Resettable {
         return fileUrl(job, AmplifySiteFiles.ARTIFACT);
     }
 
-    /** The URL of the log a step stored. */
-    public String logUrl(Job job) {
-        return fileUrl(job, LOG_FILE);
+    /** The URL of the log {@code step} stored. */
+    public String logUrl(Job job, Step step) {
+        return fileUrl(job, BUILD.equals(step.stepName()) ? BUILD_LOG_FILE : LOG_FILE);
     }
 
     @Override
     public void beforeReset() {
-        resetFence.beforeReset();
+        // The wait for the workers is far shorter than a build, and a job started between the two would build on.
+        synchronized (startLock) {
+            builder.stopAll();
+            resetFence.beforeReset();
+        }
     }
 
     @Override
@@ -243,7 +304,7 @@ public class AmplifyDeploymentService implements Resettable {
         int number = branch.getLastJobNumber() + 1;
         Job job = new Job(regionResolver.getAccountId(), region, appId, branchName, number,
                 branch.getBranchArn() + "/jobs/" + Job.padded(number), Job.PENDING, now(), false, null, null,
-                sourceUrl, sourceUrlType, files, UUID.randomUUID().toString(), List.of());
+                sourceUrl, sourceUrlType, files, UUID.randomUUID().toString(), List.of(), null);
         amplify.changeBranch(region, appId, branch, changed -> changed.setLastJobNumber(number));
         jobs.put(job);
         if (!before.isEmpty() && !before.getFirst().isTerminal()) {
@@ -271,10 +332,14 @@ public class AmplifyDeploymentService implements Resettable {
             synchronized (amplify.lock(region)) {
                 Job job = reserved.get().asStarted();
                 jobs.put(job);
+                if (job.build() != null) {
+                    builder.accept(job);
+                }
                 try {
                     workers.execute(() -> RequestScopes.runAs(job.accountId(), region,
-                            () -> resetFence.run(() -> deploy(job, generation))));
+                            () -> resetFence.run(() -> work(job, generation))));
                 } catch (RuntimeException e) {
+                    builder.forget(job);
                     jobs.put(job.with(Job.FAILED, null, now(), job.steps()));
                     throw e;
                 }
@@ -317,22 +382,60 @@ public class AmplifyDeploymentService implements Resettable {
 
     // --------------------------------------------------------------- running
 
+    /** The step a job starts with. */
+    static String firstStep(Job job) {
+        return job.build() == null ? DEPLOY : BUILD;
+    }
+
+    private void work(Job job, int generation) {
+        try {
+            deploy(job, generation);
+        } finally {
+            builder.forget(job);
+        }
+    }
+
     private void deploy(Job job, int generation) {
         double start = now();
-        List<String> log = new ArrayList<>();
-        if (!update(job, generation, current -> current.with(Job.RUNNING, start, null,
-                List.of(new Step(DEPLOY, Job.RUNNING, start, null, null, false))))) {
+        List<Step> done = new ArrayList<>();
+        String step = firstStep(job);
+        double stepStart = start;
+        if (!update(job, generation, current -> current.with(Job.RUNNING, start, null, running(done, firstStep(job),
+                start)))) {
             return;
         }
         Path work = null;
         boolean kept = false;
+        boolean buildLogged = false;
         try {
             work = Files.createTempDirectory("floci-amplify-");
             Path site = work.resolve("site");
             Path zip = work.resolve(AmplifySiteFiles.ARTIFACT);
             String bucket = jobs.ensureBucket(job.accountId(), job.region());
+            if (job.build() == null) {
+                siteFiles.gather(job, bucket, site, zip);
+            } else {
+                Path buildLog = work.resolve(BUILD_LOG_FILE);
+                try {
+                    build(job, generation, site, buildLog);
+                } finally {
+                    if (Files.exists(buildLog) && resetFence.isCurrent(generation)) {
+                        siteFiles.storeFile(buildLog, bucket, AmplifyJobStore.deployKey(job, BUILD_LOG_FILE),
+                                "text/plain");
+                        buildLogged = true;
+                    }
+                }
+                AmplifySiteFiles.zip(site, zip);
+                step = DEPLOY;
+                stepStart = now();
+                done.add(new Step(BUILD, Job.SUCCEED, start, stepStart, null, true, true));
+                List<Step> deploying = running(done, DEPLOY, stepStart);
+                if (!update(job, generation, current -> current.with(Job.RUNNING, start, null, deploying))) {
+                    return;
+                }
+            }
+            List<String> log = new ArrayList<>();
             log(log, "Starting deployment of job " + job.number() + " to branch " + job.branchName());
-            siteFiles.gather(job, bucket, site, zip);
             if (!resetFence.isCurrent(generation)) {
                 LOG.infov("Amplify job {0} abandoned by an emulator reset", job.jobArn());
                 return;
@@ -343,13 +446,14 @@ public class AmplifyDeploymentService implements Resettable {
                     "application/zip");
             storeLog(job, bucket, work, log);
             double deployed = now();
-            kept = finish(job, generation, Job.SUCCEED, start, List.of(
-                    new Step(DEPLOY, Job.SUCCEED, start, deployed, null, true),
-                    new Step(VERIFY, Job.SUCCEED, deployed, now(), null, false)));
+            done.add(new Step(DEPLOY, Job.SUCCEED, stepStart, deployed, null, true, true));
+            done.add(new Step(VERIFY, Job.SUCCEED, deployed, now(), null, false, false));
+            kept = finish(job, generation, Job.SUCCEED, start, List.copyOf(done));
         } catch (IOException | RuntimeException e) {
             LOG.warnv(e, "Amplify job {0} failed", job.jobArn());
-            kept = finish(job, generation, Job.FAILED, start,
-                    List.of(new Step(DEPLOY, Job.FAILED, start, now(), e.getMessage(), false)));
+            done.add(new Step(step, Job.FAILED, stepStart, now(), e.getMessage(), false,
+                    buildLogged && BUILD.equals(step)));
+            kept = finish(job, generation, Job.FAILED, start, List.copyOf(done));
         } finally {
             deleteWork(work);
             if (!kept) {
@@ -357,6 +461,40 @@ public class AmplifyDeploymentService implements Resettable {
                 jobs.deleteFiles(job);
             }
         }
+    }
+
+    private static List<Step> running(List<Step> done, String step, double start) {
+        List<Step> steps = new ArrayList<>(done);
+        steps.add(new Step(step, Job.RUNNING, start, null, null, false, false));
+        return List.copyOf(steps);
+    }
+
+    private void build(Job job, int generation, Path site, Path log) throws IOException {
+        App app = amplify.requireApp(job.appId(), job.region());
+        Branch branch = amplify.requireBranch(job.appId(), job.branchName(), job.region());
+        Map<String, String> variables = new LinkedHashMap<>();
+        if (app.getEnvironmentVariables() != null) {
+            variables.putAll(app.getEnvironmentVariables());
+        }
+        if (branch.getEnvironmentVariables() != null) {
+            variables.putAll(branch.getEnvironmentVariables());
+        }
+        Optional<String> buildSpec = Optional.ofNullable(branch.getBuildSpec()).filter(spec -> !spec.isBlank())
+                .or(() -> Optional.ofNullable(app.getBuildSpec()).filter(spec -> !spec.isBlank()));
+        builder.build(new AmplifyBuilder.Request(job, app.getRepository(), job.build().commitId(), buildSpec, variables,
+                buildTimeout(variables)), site, log, commit -> update(job, generation, current -> current.withBuild(
+                        new Build(job.build().type(), commit.id(), commit.message(), commit.time()))));
+    }
+
+    static Duration buildTimeout(Map<String, String> variables) {
+        int minutes;
+        try {
+            minutes = Integer.parseInt(variables.getOrDefault(BUILD_TIMEOUT, "").strip());
+        } catch (NumberFormatException unset) {
+            // A value that is no number says nothing about the time, so the default stays.
+            minutes = DEFAULT_BUILD_TIMEOUT;
+        }
+        return Duration.ofMinutes(Math.clamp(minutes, MIN_BUILD_TIMEOUT, MAX_BUILD_TIMEOUT));
     }
 
     private void storeLog(Job job, String bucket, Path work, List<String> log) throws IOException {
