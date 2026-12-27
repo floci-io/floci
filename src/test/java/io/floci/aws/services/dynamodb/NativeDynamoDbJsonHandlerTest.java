@@ -4850,6 +4850,54 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(message, expectValidationException(operation, mapper.readTree(request)).getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', nullValues = "none", textBlock = """
+            {"L":[{"S":"a"}]} | ADD    | {"L":[{"N":"1"},{"S":"a"}]} | {"L":[{"S":"a"},{"N":"1"},{"S":"a"}]}
+            {"L":[{"S":"a"}]} | ADD    | {"L":[]}                    | {"L":[{"S":"a"}]}
+            none              | ADD    | {"L":[{"N":"1"}]}           | {"L":[{"N":"1"}]}
+            none              | ADD    | {"L":[]}                    | {"L":[]}
+            {"N":"5"}         | ADD    | {"N":"1"}                   | {"N":"6"}
+            {"SS":["a"]}      | DELETE | {"SS":["b"]}                | {"SS":["a"]}
+            """)
+    void aLegacyUpdateAddsToAListAndToAValueOfItsType(String stored, String action, String value, String result)
+            throws Exception {
+        createUsersTable("eu-west-1");
+
+        updateStored(stored, "{\"v\":{\"Action\":\"" + action + "\",\"Value\":" + value + "}}");
+
+        JsonNode item = ((JsonNode) handler.handle("GetItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}}}
+                """), "eu-west-1").getEntity()).get("Item");
+        assertEquals(mapper.readTree(result), item.get("v"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"S":"a"}         | {"v":{"Action":"ADD","Value":{"N":"1"}}}       | Type mismatch for attribute to update
+            {"M":{}}          | {"v":{"Action":"ADD","Value":{"L":[]}}}        | Type mismatch for attribute to update
+            {"L":[{"S":"a"}]} | {"v":{"Action":"ADD","Value":{"SS":["a"]}}}    | Type mismatch for attribute to update
+            {"NS":["1"]}      | {"v":{"Action":"DELETE","Value":{"SS":["a"]}}} | Type mismatch for attribute to update
+            {"S":"a"}         | {"v":{"Action":"ADD","Value":{"N":"1"}},"userId":{"Value":{"S":"u2"}}} | One or more parameter values were invalid: Cannot update attribute userId. This attribute is part of the key
+            {"S":"a"}         | {"userId":{"Value":{"S":"u1"}}}                | One or more parameter values were invalid: Cannot update attribute userId. This attribute is part of the key
+            {"S":"a"}         | {"userId":{"Action":"ADD","Value":{"N":"1"}}}  | One or more parameter values were invalid: Cannot update attribute userId. This attribute is part of the key
+            """)
+    void aLegacyUpdateRefusesAnotherTypeAndTheKey(String stored, String updates, String message) throws Exception {
+        createUsersTable("eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class, () -> updateStored(stored, updates));
+
+        assertEquals(message, ex.getMessage());
+    }
+
+    private void updateStored(String stored, String updates) throws Exception {
+        if (stored != null) {
+            handler.handle("PutItem", mapper.readTree(
+                    "{\"TableName\":\"Users\",\"Item\":{\"userId\":{\"S\":\"u1\"},\"v\":" + stored + "}}"), "eu-west-1");
+        }
+        handler.handle("UpdateItem", mapper.readTree("{\"TableName\":\"Users\",\"Key\":{\"userId\":{\"S\":\"u1\"}},"
+                + "\"AttributeUpdates\":" + updates + "}"), "eu-west-1");
+    }
+
     @Test
     void anItemWriteReadsANullMemberOfALegacyEntryAsAnAbsentOne() throws Exception {
         createUsersTable("eu-west-1");
