@@ -29,6 +29,15 @@ public class MarketplaceDiscoveryController {
         this.strictReader = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         this.context = context;
     }
+
+    @POST
+    @Path("/batchGetOffer")
+    public Response batchGetOffer(String body) { return ok(service.batchGetOffer(parse(body), region())); }
+
+    @POST
+    @Path("/batchGetProduct")
+    public Response batchGetProduct(String body) { return ok(service.batchGetProduct(parse(body), region())); }
+
     @POST
     @Path("/getListing")
     public Response getListing(String body) { return ok(service.getListing(parse(body), region())); }
@@ -46,12 +55,24 @@ public class MarketplaceDiscoveryController {
     public Response getOfferTerms(String body) { return ok(service.getOfferTerms(parse(body), region())); }
 
     @POST
+    @Path("/getPrincipalOffer")
+    public Response getPrincipalOffer(String body) { return ok(service.getPrincipalOffer(parse(body), region())); }
+
+    @POST
+    @Path("/getPrincipalOfferTerms")
+    public Response getPrincipalOfferTerms(String body) { return ok(service.getPrincipalOfferTerms(parse(body), region())); }
+
+    @POST
     @Path("/getProduct")
     public Response getProduct(String body) { return ok(service.getProduct(parse(body), region())); }
 
     @POST
     @Path("/listFulfillmentOptions")
     public Response listFulfillmentOptions(String body) { return ok(service.listFulfillmentOptions(parse(body), region())); }
+
+    @POST
+    @Path("/listListingAttributes")
+    public Response listListingAttributes(String body) { return ok(service.listListingAttributes(parse(body), region())); }
 
     @POST
     @Path("/listPurchaseOptions")
