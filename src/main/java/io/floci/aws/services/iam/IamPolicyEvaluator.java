@@ -585,12 +585,13 @@ public class IamPolicyEvaluator {
     /**
      * {@code decision}, made on {@code resource}'s own policy, as the enforcement path takes it: a policy that allows
      * the request neither for the caller nor for its account is {@link ResourcePolicyDecision#MISSING_REQUIRED_ALLOW}
-     * on a resource whose policy must allow it ({@link ResourcePolicyRequirements}). A resource with no policy
-     * ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
+     * on a resource whose policy must allow {@code action} ({@link ResourcePolicyRequirements}). A resource with no
+     * policy ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
      */
     public static ResourcePolicyDecision withRequirement(ResourcePolicyDecision decision, boolean hasPolicy,
-                                                         String resource) {
-        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy && ResourcePolicyRequirements.requires(resource)
+                                                         String action, String resource) {
+        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy
+                && ResourcePolicyRequirements.requires(action, resource)
                 ? ResourcePolicyDecision.MISSING_REQUIRED_ALLOW : decision;
     }
 

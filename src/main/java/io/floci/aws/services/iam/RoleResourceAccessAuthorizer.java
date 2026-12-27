@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
@@ -239,10 +240,15 @@ public class RoleResourceAccessAuthorizer {
      * a table is encrypted with), decided as {@link #forwardedRefusal} decides it in that resource's account and
      * Region. Nothing is decided where that service holds no target there ({@link ResourceArnBuilder#heldTarget}); a
      * target it holds but no longer acts on (a disabled key, or one pending deletion) is refused, as IAM enforcement
-     * refuses it for the signer of a request.
+     * refuses it for the signer of a request, in that service's own words where the operation has errors of its own for
+     * it ({@link ResourceArnBuilder#heldRefusal}), as is one it holds no longer.
      */
     public Optional<String> heldUseRefusal(String roleArn, IamAuthorizedActions.HeldUse held, String resource) {
         Optional<RequestResources.Within> holder = RequestResources.within(resource, held.of());
+        Optional<AwsException> refused = holder.flatMap(within -> resourceArns.heldRefusal(held, within));
+        if (refused.isPresent()) {
+            return refused.map(AwsException::getMessage);
+        }
         Optional<String> target = holder.flatMap(within -> resourceArns.heldTarget(held, within));
         if (target.isEmpty()) {
             return Optional.empty();
@@ -255,7 +261,7 @@ public class RoleResourceAccessAuthorizer {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.get().arn());
         return forwardedRefusal(roleArn, use, target.get(), arn.accountId(), arn.region(),
-                held.request(holder.get().variables()));
+                held.request(holder.get()));
     }
 
     /**
@@ -390,7 +396,7 @@ public class RoleResourceAccessAuthorizer {
         ResourcePolicyDecision resourcePolicy = ResourcePolicyProviders.withGrants(resourcePolicies, evaluator,
                 IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
                         documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context),
-                        !documents.isEmpty(), resourceArn),
+                        !documents.isEmpty(), action, resourceArn),
                 requestPrincipal, action, resourceArn, context, request == null ? null : () -> request);
         ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(

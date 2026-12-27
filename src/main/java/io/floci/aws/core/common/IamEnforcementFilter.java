@@ -150,6 +150,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     // The resource policies resolved for the request, by credential scope, action and resource.
     private static final String RESOLVED_POLICIES_PROPERTY = "floci.iam.resolvedPolicies";
 
+    /** The request's own error code for a refusal of another service's, while that service's request is checked. */
+    private static final String REFUSED_USE_CODE = "floci.iam.refusedUseCode";
+
+    private static final String ACCESS_DENIED = "AccessDeniedException";
+
     /** The IAM User Guide's "Troubleshoot SigV4" wording for an empty header. */
     private static final String EMPTY_AUTHORIZATION = "Authorization header cannot be empty.";
 
@@ -1319,7 +1324,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * nothing the action's service holds, or for a target whose record holds another manager (an AWS managed key),
      * none of which the service decides for its caller. A target the action's service holds but no longer acts on (a
      * disabled key, or one pending deletion) is refused, as DynamoDB refuses a call on a table whose key KMS will not
-     * use, whatever the policies say. Returns true when the request was aborted.
+     * use, whatever the policies say. An operation with errors of its own for the other service's refusals
+     * ({@link IamAuthorizedActions.HeldUse#refusals}) answers with those: Kinesis's {@code KMSAccessDeniedException},
+     * {@code KMSDisabledException} for a disabled key and {@code KMSNotFoundException} for one KMS holds no longer.
+     * Returns true when the request was aborted.
      */
     private boolean abortIfHeldUseDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                          CallerArns callerArns, String action, String operation,
@@ -1335,6 +1343,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             resources.forEach(resource -> RequestResources.within(resource, held.of()).ifPresent(holders::add));
             for (RequestResources.Within holder : holders) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+                Optional<AwsException> refused = arnBuilder.heldRefusal(held, holder);
+                if (refused.isPresent()) {
+                    ctx.abortWith(refusedUse(ctx, refused.get().getErrorCode(), refused.get().getMessage()));
+                    return true;
+                }
                 Optional<String> target = arnBuilder.heldTarget(held, holder);
                 if (target.isEmpty()) {
                     continue;
@@ -1342,12 +1355,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 boolean usable = service.usable(target.get());
                 Map<String, List<String>> context = !usable ? Map.of() : new HashMap<>(conditionContextResolver
                         .forwardedConditions(use, target.get(), arn.region(), requestPartition(), arn.accountId(),
-                                held.request(holder.variables())));
+                                held.request(holder)));
+                ctx.setProperty(REFUSED_USE_CODE, held.refusals().get(ACCESS_DENIED));
                 if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, new RequestResources.Forwarded(
                         use.action(), target.get(), use.viaService(), use.endpoint(), usable), context, action,
                         credentialScope, region, accountId, akid)) {
                     return true;
                 }
+                ctx.removeProperty(REFUSED_USE_CODE);
             }
         }
         return false;
@@ -1912,7 +1927,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
                         resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
                                 evaluator.evaluateResourcePolicyFor(effectiveResourcePolicies, principal, action,
-                                        resource, effectiveContext), effectiveResourcePolicies != null, resource),
+                                        resource, effectiveContext), effectiveResourcePolicies != null, action,
+                                resource),
                         principal, action, resource, effectiveContext, () -> arnBuilder.readJsonBody(ctx));
                 DecisionRecord decided = withEndpointPolicy(evaluator.explain(
                         caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext),
@@ -2912,7 +2928,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.get().arn());
         return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(use.action(), target.get())),
                 caller.connection(), conditionContextResolver.forwardedConditions(use, target.get(), arn.region(),
-                        caller.partition(), arn.accountId(), held.request(holder.get().variables())),
+                        caller.partition(), arn.accountId(), held.request(holder.get())),
                 caller.callerArn(), true);
     }
 
@@ -3347,7 +3363,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         ResourcePolicyDecision policyDecision = effectiveDecision != null ? effectiveDecision
                 : IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
                         policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
-                        !policyDocs.isEmpty(), resource);
+                        !policyDocs.isEmpty(), action, resource);
         effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator, policyDecision,
                 principal, action, resource, effectiveContext, null);
 
@@ -3680,6 +3696,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return accessDeniedResponse(action, credentialScope, requestMediaType, resourceArn, WireProtocol.REST);
     }
 
+    /** The operation's own error for a request another service refused, 400 as its API reference gives each. */
+    private static Response refusedUse(ContainerRequestContext ctx, String code, String message) {
+        return ProtocolErrorResponses.isCbor(claimedProtocol(ctx))
+                ? ProtocolErrorResponses.cbor(ctx, code, message, 400)
+                : ProtocolErrorResponses.json(code, message, 400);
+    }
+
     private Response accessDeniedForRequest(String action, String credentialScope, ContainerRequestContext ctx) {
         return accessDeniedForRequest(action, credentialScope, ctx, null);
     }
@@ -3692,6 +3715,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** As above, answering {@code message}, such as one naming the policy type that refused the request. */
     private Response accessDeniedForRequest(String action, String credentialScope,
                                                  ContainerRequestContext ctx, String resourceArn, String message) {
+        if (ctx.getProperty(REFUSED_USE_CODE) instanceof String code) {
+            return refusedUse(ctx, code, message);
+        }
         Optional<DocumentedAccessDenied> documented = IamActionRegistry.documentedAccessDenied(credentialScope, ctx);
         if (documented.isPresent()) {
             return ProtocolErrorResponses.wrappedJson(documented.get().errorWrapperMember(), "AccessDeniedException",

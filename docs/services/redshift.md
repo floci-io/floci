@@ -1284,8 +1284,8 @@ service, never through Firehose or S3.
 - **IAM:** each refresh checks the schema's role against `kinesis:DescribeStreamSummary`,
   `GetShardIterator`, `GetRecords`, `ListShards` and `DescribeStream` on the stream and `kinesis:ListStreams`,
   with trust for `redshift.amazonaws.com`, when IAM enforcement is on. `CREATE MATERIALIZED VIEW` fails with
-  `42P01` when the stream does not exist. A stream encrypted with a customer managed KMS key is read without
-  checking `kms:Decrypt` on the key.
+  `42P01` when the stream does not exist. A stream encrypted with a customer managed KMS key also
+  needs `kms:Decrypt` on the key, asked through Kinesis with the stream's ARN as the encryption context.
 - **Not supported:** `AUTO REFRESH YES` is refused with `0A000`; refresh the view yourself. Shard splits and
   merges, `ALTER MATERIALIZED VIEW`, and PartiQL navigation into `SUPER` values are not implemented.
   A `JOIN` in the view is refused with `0A000`, as on Redshift; a comma join (`FROM a, b`) is not detected.

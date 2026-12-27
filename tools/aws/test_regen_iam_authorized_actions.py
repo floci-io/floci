@@ -7670,6 +7670,90 @@ def test_a_call_on_a_tables_items_has_dynamodb_use_the_customer_managed_key_its_
     assert held_forwarded(documents=KEY_USE_REFERENCE[:1]) == {}
 
 
+def _kinesis_model():
+    """A Kinesis model whose reads and writes answer AWS KMS's errors, SubscribeToShard among its events."""
+    errors = [{"shape": "KMSAccessDeniedException"}, {"shape": "KMSDisabledException"}]
+    return {
+        "metadata": {"endpointPrefix": "kinesis"},
+        "operations": {"PutRecord": {"errors": errors}, "GetRecords": {"errors": errors}, "DescribeStream": {},
+                       "ReceiveQueueRecords": {"errors": errors}, "StartStreamEncryption": {"errors": errors},
+                       "SubscribeToShard": {"output": {"shape": "SubscribeOut"}}},
+        "shapes": {"StreamDescription": {"type": "structure", "members": {
+                       "StreamARN": {"shape": "S"}, "KeyId": {"shape": "S"}}},
+                   "SubscribeOut": {"type": "structure", "members": {"EventStream": {"shape": "Events"}}},
+                   "Events": {"type": "structure", "eventstream": True, "members": {
+                       "KMSAccessDeniedException": {"shape": "KMSAccessDeniedException"}}},
+                   "S": {"type": "string"}}}
+
+
+def _kinesis_kms_model():
+    model = json.loads(json.dumps(KEY_USE_KMS_MODEL))
+    model["operations"]["Decrypt"]["errors"] = [{"shape": "DisabledException"}, {"shape": "NotFoundException"}]
+    model["operations"]["GenerateDataKey"] = model["operations"]["Decrypt"]
+    return model
+
+
+def _kinesis_reference():
+    keyed = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "kinesis", "Resources": [{"Name": "stream"}, {"Name": "consumer"}]},
+            {"Name": "kms", "Actions": [{"Name": "Decrypt", **keyed}, {"Name": "GenerateDataKey", **keyed}]}]
+
+
+def _kinesis_source():
+    return {
+        "callers": [{"callers": "producers", "action": "kms:GenerateDataKey", "actions": ["kinesis:PutRecord"]},
+                    {"callers": "consumers", "action": "kms:Decrypt",
+                     "actions": ["kinesis:GetRecords", "kinesis:DescribeStream"]}],
+        "consumptionPaths": [{"path": "Enhanced fan-out stream consumers", "actions": ["kinesis:SubscribeToShard"]}],
+        "queueConsumers": {"operations": ["ReceiveQueueRecords"], "action": "kms:Decrypt"},
+        "context": {"key": "aws:kinesis:arn", "arnOf": "stream"},
+        "keys": {"default": "AWS", "own": "customer"}}
+
+
+def test_a_read_or_write_of_an_encrypted_stream_has_kinesis_use_the_key_its_description_names():
+    found = r.kinesis_held_forwarded(_kinesis_reference(), _kinesis_source(), _kinesis_model(), _kinesis_kms_model())
+    denied = {"AccessDeniedException": "KMSAccessDeniedException"}
+    # DescribeStream answers no AWS KMS error, and the guide names StartStreamEncryption for no caller of a stream.
+    assert {name: (uses[0]["action"], uses[0]["refusals"]) for name, uses in found["kinesis"].items()} == {
+        "GetRecords": ("kms:Decrypt", {**denied, "DisabledException": "KMSDisabledException"}),
+        "PutRecord": ("kms:GenerateDataKey", {**denied, "DisabledException": "KMSDisabledException"}),
+        "ReceiveQueueRecords": ("kms:Decrypt", {**denied, "DisabledException": "KMSDisabledException"}),
+        "SubscribeToShard": ("kms:Decrypt", denied)}
+    assert {key: value for key, value in found["kinesis"]["PutRecord"][0].items() if key != "refusals"} == {
+        "action": "kms:GenerateDataKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "kinesis",
+        "of": "stream", "held": "KeyId", "keyManager": {"member": "KeyManager", "value": "CUSTOMER"},
+        "context": {"member": "EncryptionContext", "pairs": {"aws:kinesis:arn": "Arn"}}}
+    document = anchored()
+    document["heldForwarded"] = found
+    assert r.validate(document, []) == []
+    found["kinesis"]["PutRecord"][0]["refusals"] = {"DisabledException": "KMSDisabledException"}
+    assert any("heldForwarded kinesis:PutRecord" in problem for problem in r.validate(document, []))
+    assert r.kinesis_held_forwarded(_kinesis_reference()[:1], _kinesis_source(), _kinesis_model(),
+                                    _kinesis_kms_model()) == {}
+
+
+@pytest.mark.parametrize("change,problem", [
+    (lambda s, m, d: s["context"].update(arnOf="shard"), "no resource type"),
+    (lambda s, m, d: s["keys"].update(own="user"), "the values of no one member"),
+    (lambda s, m, d: m["shapes"]["StreamDescription"]["members"].pop("KeyId"), "not one"),
+    (lambda s, m, d: m["operations"].pop("SubscribeToShard"), "botocore does not have"),
+    (lambda s, m, d: s["callers"][0]["actions"].append("kinesis:GetRecords"), "gives another"),
+    (lambda s, m, d: d[1]["Actions"][0].update(Resources=[]), "a key alone"),
+    (lambda s, m, d: d[1]["Actions"][0].update(ActionConditionKeys=[]), "no kms:ViaService"),
+    (lambda s, m, d: m["operations"]["PutRecord"].pop("errors"), "no operation of a kind of caller"),
+])
+def test_a_kinesis_guide_or_model_saying_something_else_is_refused(change, problem):
+    source, model, documents = _kinesis_source(), _kinesis_model(), _kinesis_reference()
+    change(source, model, documents)
+    with pytest.raises(ValueError, match=problem):
+        r.kinesis_held_forwarded(documents, source, model, _kinesis_kms_model())
+
+
+def test_the_kinesis_guides_vendored_file_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_kinesis_kms_permissions(tmp_path / "kinesis-kms-permissions.json")
+
+
 def test_the_vendored_file_has_each_call_on_a_tables_items_use_its_key():
     vendored = json.loads(r.OUTPUT.read_text())["heldForwarded"]["dynamodb"]
     assert vendored["GetItem"] == [HELD_DECRYPT]

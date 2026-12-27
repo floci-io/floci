@@ -60,7 +60,7 @@ class SpectrumMskSchemaPreparationTest {
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
-                kinesisService, null, null, Clock.systemUTC());
+                kinesisService, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas, functions, materializer,
                 new ExternalStatementParser(), mock(GlueService.class), metadata, new ExternalCatalogLocks(),
                 views, (accountId, clusterIdentifier) -> null);
@@ -161,7 +161,7 @@ class SpectrumMskSchemaPreparationTest {
         GlueService glue = mock(GlueService.class);
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
-                null, null, null, Clock.systemUTC());
+                null, null, null, null, Clock.systemUTC());
         SpectrumQueryPreparation withGlue = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas,
                 functions, materializer, new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()),
                 new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);

@@ -5783,6 +5783,164 @@
           }
         }
       ]
+    },
+    "kinesis": {
+      "GetRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "PutRecord": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "PutRecords": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "ReceiveDeadLetterQueueRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "ReceiveQueueRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "SubscribeToShard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ]
     }
   },
   "secretReferences": {
