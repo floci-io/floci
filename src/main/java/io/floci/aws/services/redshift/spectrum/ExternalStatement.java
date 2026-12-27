@@ -27,6 +27,7 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
     /** {@code region} is null when the statement names none, which leaves the cluster's own Region. */
     record CreateKinesisSchema(String schemaName, String region, String iamRoleArn,
                                boolean ifNotExists) implements ExternalStatement { }
+    /** {@code iamRoleArn} is null when a statement with {@code AUTHENTICATION none} names no role. */
     record CreateMskSchema(String schemaName, String iamRoleArn, String authentication,
                            String clusterArn, boolean ifNotExists) implements ExternalStatement { }
     /**

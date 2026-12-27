@@ -113,10 +113,12 @@ public class ExternalMetadataWriter {
      * A schema over an Amazon MSK cluster lists as kind 10 with no tables.
      */
     String refreshMskSql(MskSchemaBinding binding) {
-        Map<String, Object> options = row(
-                "IAM_ROLE", binding.iamRoleArn(),
-                "AUTHENTICATION", binding.authentication(),
-                "CLUSTER_ARN", binding.clusterArn());
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (binding.iamRoleArn() != null) {
+            options.put("IAM_ROLE", binding.iamRoleArn());
+        }
+        options.put("AUTHENTICATION", binding.authentication());
+        options.put("CLUSTER_ARN", binding.clusterArn());
         return refreshTablelessSql(binding.schemaName(), MSK_SCHEMA_KIND, "", options);
     }
 

@@ -2020,6 +2020,64 @@ def service_role_grants(documents: list[dict], source: dict | None) -> dict[str,
     return found_grants
 
 
+def guide_role_grants(documents: list[dict], source: dict | None) -> dict[str, list[dict]]:
+    """What a role a service uses needs, by the service and the page of its guide giving the role's policy (`source`'s
+    `guideRolePolicies`): the role the Amazon Redshift database developer guide has read a Kinesis stream may
+    kinesis:GetRecords on the stream and kinesis:ListStreams on no resource. Each page is its own entry, a role being
+    for what its page describes. An action is given on the one type, among those the reference gives it, whose ARN
+    formats a resource of its statement may name (`_may_fit`), with those formats (`grants`), and one the reference gives no type
+    on none (`anywhere`); on a resource of several of its types, or on `*`, a typed action says no type and gives none,
+    as a wildcard gives none, allowing more than it says the role needs ("glue:*").
+    Statements on a type each stand for the same need, so what they all allow is given (`_every_statement_allows`):
+    the page has a policy for a stream with a key and one for a stream without. An action the reference does not list
+    fails the generation, as does a vendored file without the policies."""
+    if source is None:
+        return {}
+    if not source.get("guideRolePolicies"):
+        raise ValueError(f"{SERVICE_PRINCIPAL_GRANTS.name} gives no guideRolePolicies: re-run "
+                         f"tools/aws/fetch_service_principal_grants.py")
+    by_name = {document.get("Name"): document for document in documents}
+    typed: dict[tuple[str, str], dict[str, dict[str, list[list[str]]]]] = {}
+    untyped: dict[tuple[str, str], dict[str, list[list[str]]]] = {}
+    for policy in source["guideRolePolicies"]:
+        role = (policy["service"], policy["page"])
+        named = dict(policy, actions=[action for action in policy["actions"] if not re.search(r"[*?]", action)])
+        for namespace, statements in _grants_by_namespace(by_name, [named]).items():
+            formats = {each.get("Name"): each.get("ARNFormats") or []
+                       for each in by_name[namespace].get("Resources") or []}
+            on: dict[str, list[str]] = {}
+            anywhere = []
+            for action in statements[0]:
+                types = _action_and_types(by_name, action)[1]
+                if not types:
+                    anywhere.append(action)
+                for arn in policy["resources"]:
+                    fitting = [kind for kind in types if arn != "*"
+                               and any(_may_fit(arn, arn_format) for arn_format in formats.get(kind, []))]
+                    if len(fitting) == 1 and action not in on.setdefault(fitting[0], []):
+                        on[fitting[0]].append(action)
+            for kind, actions in on.items():
+                typed.setdefault(role, {}).setdefault(namespace, {}).setdefault(kind, []).append(actions)
+            if anywhere:
+                untyped.setdefault(role, {}).setdefault(namespace, []).append(anywhere)
+    found: dict[str, list[dict]] = {}
+    for service, page in sorted(typed.keys() | untyped.keys()):
+        grants = {namespace: needs for namespace, needs in (
+            (namespace, [{"type": kind,
+                          "arnFormats": next(each["ARNFormats"] for each in by_name[namespace]["Resources"]
+                                             if each.get("Name") == kind),
+                          "actions": _every_statement_allows(statements)}
+                         for kind, statements in sorted(kinds.items()) if _every_statement_allows(statements)])
+            for namespace, kinds in sorted(typed.get((service, page), {}).items())) if needs}
+        anywhere = {namespace: _every_statement_allows(statements)
+                    for namespace, statements in sorted(untyped.get((service, page), {}).items())
+                    if _every_statement_allows(statements)}
+        if grants:
+            found.setdefault(service, []).append({"page": page, "grants": grants,
+                                                  **({"anywhere": anywhere} if anywhere else {})})
+    return found
+
+
 def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | None:
     """The vendored API reference's response elements returned only with a permission, none when the file is
     missing."""
@@ -4410,6 +4468,43 @@ def _fits(arn: str, arn_format: str) -> bool:
     pattern = "".join(".+" if part.startswith("${") else re.escape(part)
                       for part in re.split(r"(\$\{[^}]+\})", arn_format))
     return re.fullmatch(pattern, arn) is not None
+
+
+def _may_fit(arn: str, arn_format: str) -> bool:
+    """Whether `arn`, a policy's resource whose `*` stands for any text, names an ARN `arn_format` describes, field by
+    field: MSK's "topic/MyTestCluster/*" one of "topic/${ClusterName}/${ClusterUuid}/${TopicName}", whose last two
+    variables its `*` spans."""
+    fields, described = arn.split(":", 5), arn_format.split(":", 5)
+    return arn == "*" or len(fields) == len(described) and all(map(_field_may_fit, fields, described))
+
+
+def _field_may_fit(field: str, field_format: str) -> bool:
+    """`_may_fit` for one field: whether some text is both what `field` names and what `field_format` describes, each
+    of its variables standing for a nonempty value."""
+    # One token a character: itself, ANY for one that may be any, MANY for any number of those.
+    any_one, many = object(), object()
+    named = [many if each == "*" else each for each in field]
+    described = [token for part in re.split(r"(\$\{[^}]+\})", field_format)
+                 for token in ((any_one, many) if part.startswith("${") else part)]
+    reached = {(0, 0)}
+    pending = [(0, 0)]
+    while pending:
+        i, j = pending.pop()
+        if i == len(named) and j == len(described):
+            return True
+        left = named[i] if i < len(named) else None
+        right = described[j] if j < len(described) else None
+        steps = []
+        if left is many or right is many:
+            # A run ends, or takes the other side's next character.
+            steps += [(i + 1, j)] if left is many or left is not None else []
+            steps += [(i, j + 1)] if right is many or right is not None else []
+        elif left is not None and right is not None and (right is any_one or left == right):
+            steps.append((i + 1, j + 1))
+        fresh = [step for step in steps if step not in reached]
+        reached.update(fresh)
+        pending.extend(fresh)
+    return False
 
 
 def _named_type(resources: str, types: set[str]) -> str | None:
@@ -7786,6 +7881,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(), load_partitions()),
         "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(), load_partitions()),
+        "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
         "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "roleChains": role_chains(documents, load_service_principal_grants()),
@@ -8191,6 +8287,17 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for role in by_source.values()):
             problems.append(f"serviceRoleGrants {service} is not the actions a role the service assumes needs, by what "
                             f"it assumes the role for, the namespace and resource type")
+    for service, roles in (document.get("guideRoleGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(roles, list) or not roles \
+                or not all(isinstance(role, dict) and {"page", "grants"} <= set(role) <= {"page", "grants", "anywhere"}
+                           and str(role["page"]).startswith("https://") and _role_grants(role["grants"])
+                           and all(isinstance(actions, list) and actions
+                                   and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
+                                           for action in actions)
+                                   for namespace, actions in (role.get("anywhere") or {}).items())
+                           for role in roles):
+            problems.append(f"guideRoleGrants {service} is not what each role its guide gives the policy of needs, by "
+                            f"the page, the namespace and resource type")
     for namespace, types in (document.get("resourceRequests") or {}).items():
         if not NAMESPACE_RE.match(namespace) or not isinstance(types, dict) or not types \
                 or not all(RESOURCE_TYPE_RE.match(kind) and _keyed_request(request)
@@ -9494,6 +9601,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                              load_partitions()),
                     "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(),
                                                                        load_partitions()),
+                    "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
                     "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "roleChains": role_chains(documents, load_service_principal_grants()),

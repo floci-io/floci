@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -1855,7 +1856,10 @@ class IamAuthorizedActionsTest {
     /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
     private static final String REGIONAL_PRINCIPALS = """
             "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}},
-            "optInServicePrincipals": {"redshift": {"s3": {"af-south-1": "redshift.af-south-1.amazonaws.com"}}}""";
+            "optInServicePrincipals": {"redshift": {"s3": {"af-south-1": "redshift.af-south-1.amazonaws.com"}}},
+            "guideRoleGrants": {"redshift": [{"page": "https://docs/kinesis", "grants": {"kinesis": [{"type": "stream",
+                "arnFormats": ["arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"],
+                "actions": ["kinesis:GetRecords"]}]}}]}""";
 
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
@@ -2074,6 +2078,51 @@ class IamAuthorizedActionsTest {
                 IamAuthorizedActions.vendored(json(complete)).optInServicePrincipals());
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
                 json(complete.replace("optInServicePrincipals", "optInServicePrincipalsGone"))));
+        assertEquals(List.of("kinesis:GetRecords"), IamAuthorizedActions.vendored(json(complete)).guideRoleGrants()
+                .get("redshift").getFirst().grants().get("kinesis").getFirst().actions());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("guideRoleGrants", "guideRoleGrantsGone"))));
+        String grants = "\"grants\": {\"kinesis\"";
+        String anywhere = "\"anywhere\": {\"kinesis\": [\"kinesis:ListStreams\"]}, ";
+        assertEquals(Map.of("kinesis", List.of("kinesis:ListStreams")), IamAuthorizedActions.vendored(
+                json(complete.replace(grants, anywhere + grants))).guideRoleGrants().get("redshift").getFirst()
+                .anywhere());
+        for (String broken : List.of(complete.replace(grants, anywhere.replace("\"kinesis:ListStreams\"", "") + grants),
+                complete.replace(grants, anywhere.replace("kinesis:List", "s3:List") + grants),
+                complete.replace("https://docs/kinesis", ""),
+                complete.replace("\"page\": \"https://docs/kinesis\", \"grants\"",
+                        "\"page\": \"https://docs/kinesis\", \"grants\": {}, \"other\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(broken)));
+        }
+    }
+
+    @Test
+    void aRoleRedshiftReadsAStreamOrATopicWithNeedsWhatItsGuideGivesIt() {
+        String stream = "arn:aws-cn:kinesis:cn-north-1:000000000000:stream/events";
+        assertEquals(List.of(new Permission("kinesis:DescribeStreamSummary", stream),
+                new Permission("kinesis:GetShardIterator", stream), new Permission("kinesis:GetRecords", stream),
+                new Permission("kinesis:ListShards", stream), new Permission("kinesis:DescribeStream", stream),
+                new Permission("kinesis:ListStreams", "*")),
+                IamAuthorizedActions.guideRolePermissions("redshift", "kinesis", List.of(stream)));
+        String cluster = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc-123";
+        String topic = "arn:aws:kafka:us-east-1:000000000000:topic/orders/abc-123/orders";
+        String group = "arn:aws:kafka:us-east-1:000000000000:group/orders/abc-123/g";
+        assertEquals(List.of(new Permission("kafka-cluster:Connect", cluster),
+                new Permission("kafka-cluster:ReadData", topic), new Permission("kafka-cluster:DescribeTopic", topic),
+                new Permission("kafka-cluster:AlterGroup", group),
+                new Permission("kafka-cluster:DescribeGroup", group)),
+                IamAuthorizedActions.guideRolePermissions("redshift", "kafka-cluster",
+                        List.of(cluster, topic, group)));
+    }
+
+    @Test
+    void aResourceNoRoleOfTheGuideIsForIsRefusedRatherThanLeftUnchecked() {
+        for (List<String> resources : List.of(List.<String>of(), List.of("arn:aws:sqs:us-east-1:000000000000:q"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.guideRolePermissions("redshift", "kinesis", resources));
+        }
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.guideRolePermissions("ses", "kinesis",
+                List.of("arn:aws:kinesis:us-east-1:000000000000:stream/events")));
     }
 
     @Test

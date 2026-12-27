@@ -5,8 +5,8 @@ import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -18,7 +18,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -39,8 +38,6 @@ import static io.floci.aws.services.redshift.spectrum.StreamingViewSupport.table
 public class KinesisStreamingViews {
 
     private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
-    private static final List<String> READ_ACTIONS = List.of("kinesis:DescribeStreamSummary",
-            "kinesis:GetShardIterator", "kinesis:GetRecords", "kinesis:ListShards", "kinesis:DescribeStream");
     private static final int PAGE_LIMIT = 1000;
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSS");
 
@@ -193,13 +190,8 @@ public class KinesisStreamingViews {
     private void requireAuthorized(KinesisViewBinding view, KinesisSchemaBinding schema, String region) {
         String streamArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "kinesis", region,
                 view.accountId(), "stream/" + view.streamName()).toString();
-        List<Permission> permissions = new ArrayList<>();
-        for (String action : READ_ACTIONS) {
-            permissions.add(new Permission(action, streamArn));
-        }
-        permissions.add(new Permission("kinesis:ListStreams", "*"));
         Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), REDSHIFT_PRINCIPAL,
-                null, permissions);
+                null, IamAuthorizedActions.guideRolePermissions("redshift", "kinesis", List.of(streamArn)));
         if (refusal.isPresent()) {
             throw new SpectrumSqlException("42501", refusal.get());
         }

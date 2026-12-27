@@ -330,11 +330,13 @@ public class ExternalStatementParser {
                         "Unexpected clause in CREATE EXTERNAL SCHEMA FROM MSK: " + keyword);
             }
         }
-        if (iamRoleArn == null) {
-            throw new SpectrumSqlException("42601", "CREATE EXTERNAL SCHEMA FROM MSK requires IAM_ROLE");
-        }
         if (authentication == null) {
             throw new SpectrumSqlException("42601", "CREATE EXTERNAL SCHEMA FROM MSK requires AUTHENTICATION");
+        }
+        // "If you use AUTHENTICATION NONE to connect to a Amazon MSK source, no IAM role is required"
+        if (iamRoleArn == null && "IAM".equals(authentication)) {
+            throw new SpectrumSqlException("42601",
+                    "CREATE EXTERNAL SCHEMA FROM MSK with AUTHENTICATION iam requires IAM_ROLE");
         }
         if (clusterArn == null) {
             throw new SpectrumSqlException("42601", "CREATE EXTERNAL SCHEMA FROM MSK requires CLUSTER_ARN");

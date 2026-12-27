@@ -190,6 +190,10 @@ SECRETS_OPERATIONS = {"Name": "secretsmanager", "Operations": [
     {"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]},
     {"Name": "DescribeSecret", "Resources": [{"Name": "Secret"}]}],
                       "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+# What the Redshift database developer guide gives a role reading a federated database's secret.
+SECRETS_OPERATIONS["Actions"] += [
+    {"Name": name, "Resources": [{"Name": "Secret"}]}
+    for name in ("GetRandomPassword", "GetResourcePolicy", "ListSecretVersionIds", "ListSecrets")]
 
 
 ANCHOR_SERVICES = [
@@ -1094,7 +1098,10 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
         "CreateTableBucket": ["s3tables:CreateTableBucket", "s3tables:PutTableBucketEncryption",
                               "s3tables:PutTableBucketStorageClass"],
     }, ["CreateTable", "CreateTableBucket", "PutTableData", "PutTableEncryption", "PutTableStorageClass",
-        "PutTableBucketEncryption", "PutTableBucketStorageClass", "TagResource"])
+        "PutTableBucketEncryption", "PutTableBucketStorageClass",
+        # What the Redshift database developer guide gives a role reading S3 tables.
+        "DeleteTable", "GetNamespace", "GetTable", "GetTableBucket", "GetTableData", "GetTableMetadataLocation",
+        "ListNamespaces", "ListTableBuckets", "ListTables", "UpdateTableMetadataLocation", "TagResource"])
     for action in s3tables["Actions"]:
         if action["Name"] in {"PutTableData", "PutTableEncryption", "PutTableStorageClass"}:
             action["Resources"] = [{"Name": "Table"}]
@@ -4525,6 +4532,78 @@ def test_the_vendored_firehose_destination_role_is_trusted_for_a_configuration_s
     found = r.service_role_grants(documents, dict(vendored, rolePolicies=firehose))
     assert [kind["actions"] for kind in found["ses"]["configuration-set"]["grants"]["firehose"]
             if kind["type"] == "deliverystream"] == [["firehose:PutRecordBatch"]]
+
+
+def role_policy(page: str, actions: list[str], *resources: str) -> dict:
+    return {"page": f"https://docs/{page}", "service": "redshift", "actions": actions, "resources": list(resources),
+            "sentence": "An IAM role Amazon Redshift uses."}
+
+
+def typed_document(name: str, formats: dict[str, str], actions: dict[str, list[str]]) -> dict:
+    return {"Name": name, "Resources": [{"Name": kind, "ARNFormats": [each]} for kind, each in formats.items()],
+            "Actions": [{"Name": action, "Resources": [{"Name": kind} for kind in kinds]}
+                        for action, kinds in actions.items()]}
+
+
+STREAM_FORMAT = "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"
+CLUSTER_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"
+TOPIC_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+STREAMING_DOCUMENTS = [
+    typed_document("kinesis", {"stream": STREAM_FORMAT,
+                               "consumer":
+                                   "arn:${Partition}:kinesis:${Region}:${Account}:${StreamType}/${StreamName}/x"},
+                   {"GetRecords": ["stream"], "ListShards": ["stream"], "PutRecord": ["stream"], "ListStreams": [],
+                    "Either": ["stream", "consumer"]}),
+    typed_document("kafka-cluster", {"cluster": CLUSTER_FORMAT, "topic": TOPIC_FORMAT},
+                   {"Connect": ["cluster"], "ReadData": ["topic"]})]
+STREAM = "arn:aws:kinesis:*:111122223333:stream/*"
+GUIDE_ROLES = {"guideRolePolicies": [
+    role_policy("kinesis", ["kinesis:GetRecords", "kinesis:ListShards", "kinesis:PutRecord"], STREAM),
+    role_policy("kinesis", ["kinesis:ListStreams"], "*"),
+    role_policy("kinesis", ["kinesis:GetRecords", "kinesis:ListShards"], STREAM),
+    role_policy("msk", ["kafka-cluster:ReadData", "kafka-cluster:Connect"],
+                "arn:aws:kafka:*:111122223333:cluster/MyTestCluster/*",
+                "arn:aws:kafka:*:111122223333:topic/MyTestCluster/*"),
+    role_policy("any", ["kinesis:GetRecords"], "*"), role_policy("wildcard", ["kinesis:Get*", "kinesis:*"], STREAM),
+    role_policy("either", ["kinesis:Either"], STREAM)]}
+
+
+def test_what_a_role_a_guide_gives_the_policy_of_needs_is_by_the_page_and_the_type_each_action_acts_on():
+    found = r.guide_role_grants(STREAMING_DOCUMENTS, GUIDE_ROLES)
+    assert found == {"redshift": [
+        {"page": "https://docs/kinesis", "grants": {"kinesis": [
+            {"type": "stream", "arnFormats": [STREAM_FORMAT],
+             "actions": ["kinesis:GetRecords", "kinesis:ListShards"]}]},
+         "anywhere": {"kinesis": ["kinesis:ListStreams"]}},
+        {"page": "https://docs/msk", "grants": {"kafka-cluster": [
+            {"type": "cluster", "arnFormats": [CLUSTER_FORMAT], "actions": ["kafka-cluster:Connect"]},
+            {"type": "topic", "arnFormats": [TOPIC_FORMAT], "actions": ["kafka-cluster:ReadData"]}]}}]}
+    document = anchored()
+    document["guideRoleGrants"] = found
+    assert r.validate(document, []) == []
+    for broken in ([], [{"page": "https://docs/x", "grants": {}}], [{"grants": found["redshift"][0]["grants"]}],
+                   [dict(found["redshift"][0], anywhere={"kinesis": ["s3:ListAllMyBuckets"]})]):
+        document["guideRoleGrants"] = {"redshift": broken}
+        assert any(problem.startswith("guideRoleGrants") for problem in r.validate(document, []))
+
+
+def test_a_guides_role_policy_naming_an_unlisted_action_or_a_file_without_them_fails_the_generation():
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        r.guide_role_grants(STREAMING_DOCUMENTS, {"guideRolePolicies": [role_policy("x", ["kinesis:Nope"], STREAM)]})
+    with pytest.raises(ValueError, match="gives no guideRolePolicies"):
+        r.guide_role_grants(STREAMING_DOCUMENTS, {})
+    assert r.guide_role_grants(STREAMING_DOCUMENTS, None) == {}
+
+
+@pytest.mark.parametrize("arn, arn_format, fits", [
+    ("arn:aws:kafka:*:1:topic/c/*", TOPIC_FORMAT, True), ("arn:aws:kafka:*:1:topic/c/*", CLUSTER_FORMAT, False),
+    ("arn:aws:kafka:us-east-1:1:topic/c", TOPIC_FORMAT, False), (STREAM, STREAM_FORMAT, True),
+    ("arn:aws:kinesis:us-east-1:1:stream/", STREAM_FORMAT, False), ("*", STREAM_FORMAT, True),
+    ("arn:aws:s3:::b/*", "arn:${Partition}:s3:::${BucketName}/${ObjectName}", True),
+    ("arn:aws:s3:::b", "arn:${Partition}:s3:::${BucketName}/${ObjectName}", False),
+    ("arn:aws:s3:::b/*", "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}", False)])
+def test_a_policys_wildcard_may_span_several_variables_of_an_arn_format(arn, arn_format, fits):
+    assert r._may_fit(arn, arn_format) is fits
 
 
 def test_the_actions_needed_on_what_a_member_names_are_read_from_the_pinned_models():

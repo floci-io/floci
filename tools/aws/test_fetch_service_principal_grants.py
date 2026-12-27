@@ -136,11 +136,27 @@ AUDIT_POLICY = """<pre class="programlisting"><code class="json">{"Version":"201
    "Resource": ["arn:aws:s3:::AuditLogs", "arn:aws:s3:::AuditLogs/*"]}]}</code></pre>"""
 
 
+ROLE_GUIDE = f.ROLE_GUIDES["redshift"][0]
+STREAMING = ROLE_GUIDE + "materialized-view-streaming-ingestion-getting-started.html"
+STREAMING_SAYS = ("Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift "
+                  "Serverless workgroup to assume the role.")
+STREAMING_ROLE = """<title>IAM role, Amazon Redshift.</title><p>Prepare. Create an <b>IAM role</b> with a trust policy
+that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role. Then:</p>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "ReadStream", "Effect": "Allow", "Action": ["kinesis:GetRecords", "kinesis:ListShards"],
+   "Resource": "arn:aws:kinesis:*:111122223333:stream/*"},
+  {"Sid": "ListStream", "Effect": "Allow", "Action": "kinesis:ListStreams", "Resource": "*"},
+  {"Effect": "Allow", "Principal": {"Service": "redshift.amazonaws.com"}, "Action": "s3:GetBucketNotification",
+   "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"}]}</code></pre>"""
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
                  AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS, CHAINING: ROLE_CHAIN,
                  REDSHIFT_GUIDE + "toc-contents.json": REDSHIFT_TOC, AUDIT: AUDIT_POLICY + OPT_IN,
+                 ROLE_GUIDE + "toc-contents.json": json.dumps({"contents": [{"href": STREAMING.split("/")[-1]}]}),
+                 STREAMING: STREAMING_ROLE,
                  SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
@@ -514,3 +530,26 @@ def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():
     delivered = {action.lower() for grant in vendored["grants"] if grant["service"] == "sns"
                  for action in grant["actions"]}
     assert {"sqs:sendmessage", "lambda:invokefunction"} <= delivered
+
+
+def test_copies_the_statements_of_the_role_a_guides_page_says_its_service_uses_with_the_sentence_saying_so():
+    built = f.build(pages().__getitem__)
+    assert built["guideRolePolicies"] == [
+        {"page": STREAMING, "service": "redshift", "actions": ["kinesis:GetRecords", "kinesis:ListShards"],
+         "resources": ["arn:aws:kinesis:*:111122223333:stream/*"], "sentence": STREAMING_SAYS},
+        {"page": STREAMING, "service": "redshift", "actions": ["kinesis:ListStreams"], "resources": ["*"],
+         "sentence": STREAMING_SAYS}]
+    # What such a page lets the service do on a resource is of another subject than the pages `grants` is read from.
+    assert not any(grant["page"] == STREAMING for grant in built["grants"])
+
+
+def test_a_page_naming_no_role_of_the_service_gives_none_and_a_guide_giving_none_is_refused():
+    site = pages()
+    site[STREAMING] = STREAMING_ROLE.replace("<b>IAM role</b>", "IAM user")
+    assert f.read_guide_role_policies("redshift", "Amazon Redshift", STREAMING, site[STREAMING]) == []
+    with pytest.raises(ValueError, match="gives the policy of a role Amazon Redshift uses"):
+        f.build(site.__getitem__)
+
+
+def test_every_page_of_a_role_guide_is_read():
+    assert STREAMING in f.fetch_all(pages().__getitem__)

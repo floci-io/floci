@@ -161,6 +161,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
+                 Map<String, List<GuideRole>> guideRoleGrants,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
                  Map<String, Map<String, List<RunCheck>>> callerRunChecks) {
@@ -298,6 +299,27 @@ public final class IamAuthorizedActions {
      * guide gives them names it: that type's ARN formats, and what such a role needs, by the namespace of the resource.
      */
     public record SourceRole(List<String> arnFormats, Map<String, List<RoleGrant>> grants) {
+    }
+
+    /**
+     * A role a service uses, as one page of the service's guide gives its policy: what it needs by the namespace of the
+     * resource ({@code grants}), and the actions it needs that act on no resource, by their namespace
+     * ({@code anywhere}).
+     */
+    public record GuideRole(String page, Map<String, List<RoleGrant>> grants, Map<String, List<String>> anywhere) {
+
+        /** What the role needs on {@code resourceArn}, by the one type of {@code namespace} describing it, if any. */
+        private List<String> actionsOn(String namespace, String resourceArn) {
+            return roleActionsOn(grants, namespace, resourceArn);
+        }
+    }
+
+    /** The actions of the one grant {@code grants} gives on {@code namespace} describing the ARN; none for several. */
+    private static List<String> roleActionsOn(Map<String, List<RoleGrant>> grants, String namespace,
+                                              String resourceArn) {
+        List<RoleGrant> fitting = grants.getOrDefault(namespace, List.of()).stream()
+                .filter(grant -> grant.describes(resourceArn)).toList();
+        return fitting.size() == 1 ? fitting.getFirst().actions() : List.of();
     }
 
     private static boolean describedBy(List<String> arnFormats, String arn) {
@@ -1279,6 +1301,9 @@ public final class IamAuthorizedActions {
         if (table.optInServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no optInServicePrincipals");
         }
+        if (table.guideRoleGrants().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no guideRoleGrants");
+        }
         if (table.serviceKeyUses().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
         }
@@ -1669,9 +1694,35 @@ public final class IamAuthorizedActions {
         if (roles.size() != 1) {
             return List.of();
         }
-        List<RoleGrant> fitting = roles.getFirst().grants().getOrDefault(AwsArnUtils.parse(resourceArn).service(),
-                List.of()).stream().filter(grant -> grant.describes(resourceArn)).toList();
-        return fitting.size() == 1 ? fitting.getFirst().actions() : List.of();
+        return roleActionsOn(roles.getFirst().grants(), AwsArnUtils.parse(resourceArn).service(), resourceArn);
+    }
+
+    /**
+     * What a role {@code service} uses needs for {@code resourceArns}, resources of {@code namespace}, as the one page
+     * of the service's guide giving a role something on each of them has it: kinesis:GetRecords and the other reads on
+     * a stream, and kinesis:ListStreams on no resource, for the role Redshift reads a stream with. The permissions are
+     * in the order of the resources, those on none last.
+     *
+     * @throws IllegalStateException where no page, or more than one, gives such a role, so that no need is dropped
+     */
+    public static List<ServiceRoleAuthorizer.Permission> guideRolePermissions(String service, String namespace,
+                                                                              List<String> resourceArns) {
+        List<GuideRole> roles = Holder.TABLE.guideRoleGrants().getOrDefault(service, List.of()).stream()
+                .filter(role -> resourceArns.stream().noneMatch(arn -> role.actionsOn(namespace, arn).isEmpty()))
+                .toList();
+        if (resourceArns.isEmpty() || roles.size() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + roles.size() + " roles of " + service
+                    + " for " + resourceArns + ", not one");
+        }
+        GuideRole role = roles.getFirst();
+        List<ServiceRoleAuthorizer.Permission> permissions = new ArrayList<>();
+        for (String arn : resourceArns) {
+            role.actionsOn(namespace, arn).forEach(action ->
+                    permissions.add(new ServiceRoleAuthorizer.Permission(action, arn)));
+        }
+        role.anywhere().getOrDefault(namespace, List.of()).forEach(action ->
+                permissions.add(new ServiceRoleAuthorizer.Permission(action, "*")));
+        return List.copyOf(permissions);
     }
 
     /**
@@ -2338,6 +2389,7 @@ public final class IamAuthorizedActions {
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
+                guideRoleGrants(document.path("guideRoleGrants")),
                 serviceKeyUses(document.path("serviceKeyUses")),
                 callerRunRequests(document.path("callerRunRequests")),
                 callerRunChecks(document.path("callerRunChecks")));
@@ -2603,6 +2655,37 @@ public final class IamAuthorizedActions {
                 }
                 roles.add(new SourceRole(sourceFormats, roleGrants(service.getKey(), source.getValue().path("grants"))));
             });
+            found.put(service.getKey(), List.copyOf(roles));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<GuideRole>> guideRoleGrants(JsonNode services) {
+        Map<String, List<GuideRole>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<GuideRole> roles = new ArrayList<>();
+            service.getValue().forEach(role -> {
+                Map<String, List<String>> anywhere = new LinkedHashMap<>();
+                role.path("anywhere").properties().forEach(namespace -> {
+                    List<String> actions = texts(namespace.getValue());
+                    if (actions.isEmpty()
+                            || actions.stream().anyMatch(action -> !action.startsWith(namespace.getKey() + ":"))) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s role no "
+                                + namespace.getKey() + " action on no resource, or an action of another namespace");
+                    }
+                    anywhere.put(namespace.getKey(), actions);
+                });
+                String page = JsonNodes.asText(role.path("page"), "");
+                Map<String, List<RoleGrant>> grants = roleGrants(service.getKey(), role.path("grants"));
+                if (page.isBlank() || grants.isEmpty() || grants.values().stream().anyMatch(List::isEmpty)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives a role of " + service.getKey()
+                            + " no page or nothing it needs");
+                }
+                roles.add(new GuideRole(page, grants, Map.copyOf(anywhere)));
+            });
+            if (roles.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no guide role");
+            }
             found.put(service.getKey(), List.copyOf(roles));
         });
         return Map.copyOf(found);

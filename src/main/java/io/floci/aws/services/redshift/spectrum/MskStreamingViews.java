@@ -16,8 +16,8 @@ import io.floci.aws.core.common.kafka.KafkaTopicNotFoundException;
 import io.floci.aws.core.common.kafka.KafkaTopicPartition;
 import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
@@ -394,28 +394,24 @@ public class MskStreamingViews {
     }
 
     /**
-     * Refreshing reads the cluster's bootstrap brokers and, with IAM authentication, connects and reads the topic
-     * as a member of the view's group, as the role Redshift assumes.
+     * With IAM authentication, a refresh connects to the cluster and reads the topic as a member of the view's group,
+     * as the role Redshift assumes, which needs what the Redshift guide's policy for it gives. Without authentication
+     * nothing is checked: "If you use AUTHENTICATION NONE to connect to a Amazon MSK source, no IAM role is required".
      */
     private void requireAuthorized(MskViewBinding view, MskSchemaBinding schema, String group) {
-        List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission("kafka:GetBootstrapBrokers", schema.clusterArn()));
-        if ("IAM".equals(schema.authentication())) {
-            AwsArnUtils.Arn cluster = clusterArn(schema);
-            // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
-            String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
-            String topicArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "topic/" + clusterPath + "/" + view.topicName()).toString();
-            String groupArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "group/" + clusterPath + "/" + group).toString();
-            permissions.add(new Permission("kafka-cluster:Connect", schema.clusterArn()));
-            permissions.add(new Permission("kafka-cluster:DescribeTopic", topicArn));
-            permissions.add(new Permission("kafka-cluster:ReadData", topicArn));
-            permissions.add(new Permission("kafka-cluster:AlterGroup", groupArn));
-            permissions.add(new Permission("kafka-cluster:DescribeGroup", groupArn));
+        AwsArnUtils.Arn cluster = clusterArn(schema);
+        if (!"IAM".equals(schema.authentication())) {
+            return;
         }
+        // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
+        String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
+        String topicArn = new AwsArnUtils.Arn(cluster.partition(), "kafka", cluster.region(), cluster.accountId(),
+                "topic/" + clusterPath + "/" + view.topicName()).toString();
+        String groupArn = new AwsArnUtils.Arn(cluster.partition(), "kafka", cluster.region(), cluster.accountId(),
+                "group/" + clusterPath + "/" + group).toString();
         Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), REDSHIFT_PRINCIPAL,
-                null, permissions);
+                null, IamAuthorizedActions.guideRolePermissions("redshift", "kafka-cluster",
+                        List.of(schema.clusterArn(), topicArn, groupArn)));
         if (refusal.isPresent()) {
             throw new SpectrumSqlException("42501", refusal.get());
         }
@@ -433,7 +429,7 @@ public class MskStreamingViews {
             throw clusterNotFound(schema, e);
         }
         String resource = arn.resource();
-        boolean namedCluster = resource.startsWith("cluster/") && resource.indexOf('/') != resource.lastIndexOf('/');
+        boolean namedCluster = resource.matches("cluster/[^/]+/[^/]+");
         if (!"kafka".equals(arn.service()) || arn.region().isBlank() || !namedCluster) {
             throw clusterNotFound(schema, null);
         }
