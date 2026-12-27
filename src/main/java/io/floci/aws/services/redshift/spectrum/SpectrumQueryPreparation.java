@@ -195,7 +195,7 @@ public class SpectrumQueryPreparation {
     }
 
     private static RedshiftMlInvoker unconfiguredMlInvoker() {
-        return new RedshiftMlInvoker(null, null, null, null, null) {
+        return new RedshiftMlInvoker(null, null) {
             @Override
             public List<String> invoke(ModelBinding model, SpectrumSession session, String clusterRegion,
                                        List<List<String>> rows) {

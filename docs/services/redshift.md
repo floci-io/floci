@@ -1447,6 +1447,8 @@ DROP MODEL [IF EXISTS] [schema.]churn_model;
   as `application/json` when `MAX_BATCH_ROWS` is 1 and as `application/jsonlines` otherwise.
 - The endpoint must be `InService` in the cluster's account and Region. Endpoint errors fail the statement with
   SQLSTATE `XX000`.
+- The model's `IAM_ROLE` is not checked yet: predictions run whatever the role's account, trust policy or
+  permissions, even when IAM enforcement is enabled.
 - AutoML or local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`,
   `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`, `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
 

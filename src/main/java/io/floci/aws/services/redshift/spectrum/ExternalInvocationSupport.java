@@ -12,8 +12,8 @@ import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 
 /**
- * Shared batching and role authorization steps for external calls Redshift makes on behalf of a query
- * ({@link LambdaUdfInvoker} and {@link RedshiftMlInvoker}).
+ * Steps for the external calls Redshift makes on behalf of a query: the batching {@link LambdaUdfInvoker} and
+ * {@link RedshiftMlInvoker} share, and the role authorization of {@link LambdaUdfInvoker}.
  */
 final class ExternalInvocationSupport {
 
