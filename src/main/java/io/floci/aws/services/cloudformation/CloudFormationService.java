@@ -145,6 +145,8 @@ public class CloudFormationService implements ResourceProvider {
                     + " to review their current state before your next update.";
     private static final String FORCE_WITH_SKIPS = "ForceRollback and ResourcesToSkip are mutually exclusive";
     private static final String CONTINUE_STACK_MISSING = "Stack: %s does not exist";
+    private static final String RESOURCES_STACK_MISSING = "Stack with id %s does not exist";
+    private static final String RESOURCE_STACK_MISSING = "Stack '%s' does not exist";
     private static final String RETAIN_NOT_UNIQUE = "The logical IDs specified for the resources to retain are not"
             + " all unique. Specify unique logical IDs for all of the resources that you want to retain.";
     private static final String RETAIN_STACK_NOT_DELETE_FAILED = "Invalid operation on stack [%s]. When you delete"
@@ -3050,15 +3052,22 @@ public class CloudFormationService implements ResourceProvider {
     /** @see #describeStackResources(String, String, String, String) */
     public StackResourcesView describeStackResourcesView(String stackName, String logicalResourceId,
                                                          String physicalResourceId, String region) {
+        return stackResourcesView(stackName, logicalResourceId, physicalResourceId, region, RESOURCES_STACK_MISSING);
+    }
+
+    /** The stack {@code DescribeStackResource} looks in, which words a missing stack differently from its siblings. */
+    public StackResourcesView describeStackResourceView(String stackName, String region) {
+        return stackResourcesView(stackName, null, null, region, RESOURCE_STACK_MISSING);
+    }
+
+    private StackResourcesView stackResourcesView(String stackName, String logicalResourceId,
+                                                  String physicalResourceId, String region, String stackMissing) {
         boolean hasStackName = stackName != null && !stackName.isBlank();
         boolean hasPhysicalId = physicalResourceId != null && !physicalResourceId.isBlank();
-        if (!hasStackName && !hasPhysicalId) {
+        // AWS words both and neither the same.
+        if (hasStackName == hasPhysicalId) {
             throw new AwsException("ValidationError",
                     "Either StackName or PhysicalResourceId must be specified.", 400);
-        }
-        if (hasStackName && hasPhysicalId) {
-            throw new AwsException("ValidationError",
-                    "Cannot specify both StackName and PhysicalResourceId.", 400);
         }
 
         // A physical id names the stack, it does not narrow it: AWS returns "the associated
@@ -3067,8 +3076,7 @@ public class CloudFormationService implements ResourceProvider {
                 ? resolveStackForDescribe(stackName, region)
                 : stackContaining(physicalResourceId, region);
         if (stack == null) {
-            throw new AwsException("ValidationError",
-                    "Stack with id " + stackName + " does not exist", 400);
+            throw new AwsException("ValidationError", stackMissing.formatted(stackName), 400);
         }
         List<StackResource> resources = new ArrayList<>(stack.resourcesSnapshot().values());
 

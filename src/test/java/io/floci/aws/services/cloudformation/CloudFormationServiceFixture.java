@@ -13,7 +13,6 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.ObjectMapper;
 
@@ -82,13 +81,21 @@ public final class CloudFormationServiceFixture {
         return "Resource " + logicalId + " does not exist for stack " + stack;
     }
 
+    /** DescribeStackResource's refusal of a stack that does not exist; its sibling calls word it differently. */
+    static String describeStackResourceMissingStackMessage(String stack) {
+        return "Stack '" + stack + "' does not exist";
+    }
+
     /** What the Query handler answers DescribeStackResource with. */
     static Response describeStackResource(CloudFormationService service, String stackName, String logicalId,
             String region) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        params.putSingle("StackName", stackName);
-        params.putSingle("LogicalResourceId", logicalId);
+        return query(service, "DescribeStackResource",
+                Map.of("StackName", stackName, "LogicalResourceId", logicalId), region);
+    }
+
+    /** What the Query handler answers {@code action} with. */
+    static Response query(CloudFormationService service, String action, Map<String, String> params, String region) {
         return new CloudFormationQueryHandler(service, null, null, null)
-                .handle("DescribeStackResource", params, region);
+                .handle(action, new MultivaluedHashMap<>(params), region);
     }
 }
