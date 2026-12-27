@@ -166,6 +166,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
                  Map<String, Map<String, List<String>>> resourcePolicyActions,
                  Map<String, Map<BrokerCheck, BrokerAction>> brokerActions,
+                 String graphqlAction,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<GuideRole>> guideRoleGrants,
@@ -1326,6 +1327,9 @@ public final class IamAuthorizedActions {
         if (table.brokerActions().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no brokerActions");
         }
+        if (table.graphqlAction() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no graphqlInvocation");
+        }
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
@@ -2231,6 +2235,14 @@ public final class IamAuthorizedActions {
         return actions;
     }
 
+    /**
+     * The action a query of a GraphQL API is checked for under {@code AWS_IAM} authorization, as the AWS AppSync
+     * developer guide's policies have it.
+     */
+    public static String graphqlAction() {
+        return Holder.TABLE.graphqlAction();
+    }
+
     /** What a message broker checks a client's policies for: a request, a published message's flag, or a delivery. */
     public enum BrokerCheck { CONNECT, PUBLISH, RETAIN, SUBSCRIBE, DELIVERY }
 
@@ -2480,6 +2492,7 @@ public final class IamAuthorizedActions {
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
                 resourcePolicyActions(document.path("resourcePolicyActions")),
                 brokerActions(document.path("brokerActions")),
+                graphqlAction(document.path("graphqlInvocation")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
                 guideRoleGrants(document.path("guideRoleGrants")),
@@ -2683,6 +2696,19 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey(), Collections.unmodifiableMap(checks));
         });
         return Map.copyOf(found);
+    }
+
+    /** The action a query of a GraphQL API is checked for; null where the table holds none. */
+    private static String graphqlAction(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return null;
+        }
+        String action = JsonNodes.asText(invocation.path("action"), "");
+        if (!ACTION.matcher(action).matches()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives graphqlInvocation " + invocation
+                    + ", not an action");
+        }
+        return action;
     }
 
     /** The action each role of a chain a service takes assumes the next with, by the service. */

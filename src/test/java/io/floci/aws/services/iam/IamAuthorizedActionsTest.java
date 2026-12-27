@@ -1922,7 +1922,8 @@ class IamAuthorizedActionsTest {
                 "PUBLISH": {"action": "iot:Publish", "resource": "topic/${TopicName}"},
                 "RETAIN": {"action": "iot:RetainPublish", "resource": "topic/${TopicName}"},
                 "SUBSCRIBE": {"action": "iot:Subscribe", "resource": "topicfilter/${TopicFilter}"},
-                "delivery": {"action": "iot:Receive", "resource": "topic/${TopicName}"}}}""";
+                "delivery": {"action": "iot:Receive", "resource": "topic/${TopicName}"}}},
+            "graphqlInvocation": {"action": "appsync:GraphQL"}""";
 
     /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
     private static final String REGIONAL_PRINCIPALS = """
@@ -2132,9 +2133,11 @@ class IamAuthorizedActionsTest {
         assertEquals("iot:RetainPublish", retained.action());
         assertEquals("topic/a/b", retained.on("a/b"));
         assertEquals("topicfilter/a/#", IamAuthorizedActions.brokerAction("iot", BrokerCheck.SUBSCRIBE).on("a/#"));
+        assertEquals("appsync:GraphQL", IamAuthorizedActions.graphqlAction());
 
         for (String broken : List.of("\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": []}}",
                 "\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": [\"s3:GetObject\"]}}",
+                "\"graphqlInvocation\": {\"action\": \"GraphQL\"}}",
                 "\"brokerActions\": {\"iot\": {\"CONNECT\": {\"action\": \"iot:Connect\", "
                         + "\"resource\": \"client/${ClientId}\"}}}",
                 RUN_CHECKS.substring(RUN_CHECKS.indexOf("\"brokerActions\"")).replace("client/${ClientId}", "*"))) {
