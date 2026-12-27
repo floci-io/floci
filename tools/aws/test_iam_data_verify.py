@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(46, len(calls))
+        self.assertEqual(47, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(46, len(calls))
+        self.assertEqual(47, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -83,6 +83,11 @@ class IamDataVerifyTest(unittest.TestCase):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_elasticache_otel_metrics.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["elasticache-otel-metrics-verify"], calls)
+
+    def test_the_bcm_data_exports_tables_check_covers_its_generator(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_bcm_data_exports_tables.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["bcm-data-exports-tables-verify"], calls)
 
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
         # The quota, default scraper configuration, scraper access entry and EKS access policy generators read

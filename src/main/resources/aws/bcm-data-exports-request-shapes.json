@@ -4,6 +4,8 @@
     "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
+    "GetTable": "GetTableRequest",
+    "ListTables": "ListTablesRequest",
     "ListTagsForResource": "ListTagsForResourceRequest",
     "TagResource": "TagResourceRequest",
     "UntagResource": "UntagResourceRequest"
@@ -14,6 +16,23 @@
       "min": 20,
       "max": 2048,
       "pattern": "arn:aws[-a-z0-9]*:(bcm-data-exports):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+"
+    },
+    "GetTableRequest": {
+      "type": "structure",
+      "required": [
+        "TableName"
+      ],
+      "members": {
+        "TableName": "TableName",
+        "TableProperties": "TableProperties"
+      }
+    },
+    "ListTablesRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextPageToken",
+        "MaxResults": "MaxResults"
+      }
     },
     "ListTagsForResourceRequest": {
       "type": "structure",
@@ -69,6 +88,29 @@
       "type": "string",
       "min": 0,
       "max": 256
+    },
+    "TableName": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "TableProperties": {
+      "type": "map",
+      "key": "TableProperty",
+      "value": "TablePropertyGenericString"
+    },
+    "TableProperty": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "TablePropertyGenericString": {
+      "type": "string",
+      "min": 0,
+      "max": 16384,
+      "pattern": "[\\S\\s]*"
     },
     "TagResourceRequest": {
       "type": "structure",
