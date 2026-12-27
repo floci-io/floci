@@ -12,6 +12,7 @@ import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
+import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -53,6 +54,8 @@ class RedshiftServerlessCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE_TYPE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP_TYPE = "AWS::RedshiftServerless::Workgroup";
+    private static final String SNAPSHOT_TYPE = "AWS::RedshiftServerless::Snapshot";
+    private static final String SNAPSHOT_ARN = "arn:aws:redshift-serverless:us-east-1:000000000000:snapshot/my-snap";
     private static final String GENERATED_NAME = "my-stack-myresource-12345678";
     private static final String NAMESPACE_ARN = "arn:aws:redshift-serverless:us-east-1:000000000000:namespace/ns-id";
     private static final String WORKGROUP_ARN = "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/wg-id";
@@ -597,7 +600,101 @@ class RedshiftServerlessCfnProvisionerTest {
     }
 
     @Test
-    void theProvisionerServesBothTypes() {
-        assertEquals(Set.of(NAMESPACE_TYPE, WORKGROUP_TYPE), provisioner.resourceTypes());
+    void theProvisionerServesAllThreeTypes() {
+        assertEquals(Set.of(NAMESPACE_TYPE, WORKGROUP_TYPE, SNAPSHOT_TYPE), provisioner.resourceTypes());
+    }
+
+    private static RedshiftServerlessSnapshot snapshot(String name, String namespaceName, Integer retentionPeriod) {
+        RedshiftServerlessSnapshot snap = new RedshiftServerlessSnapshot();
+        snap.setSnapshotName(name);
+        snap.setSnapshotArn(SNAPSHOT_ARN);
+        snap.setNamespaceName(namespaceName);
+        snap.setNamespaceArn(NAMESPACE_ARN);
+        snap.setOwnerAccount("000000000000");
+        snap.setAdminUsername("admin");
+        snap.setKmsKeyId(ADMIN_SECRET_KEY);
+        snap.setRetentionPeriod(retentionPeriod);
+        snap.setStatus("AVAILABLE");
+        snap.setSnapshotCreateTime(Instant.parse("2026-12-27T12:00:00Z"));
+        return snap;
+    }
+
+    @Test
+    void createsSnapshotAndSetsAllGetAttAttributes() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("SnapshotName", "my-snap");
+        props.put("NamespaceName", "my-ns");
+        props.put("RetentionPeriod", 7);
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "dev");
+
+        when(service.createSnapshot(eq("my-snap"), eq("my-ns"), eq(7), eq(Map.of("env", "dev")), eq(REGION)))
+                .thenReturn(snapshot("my-snap", "my-ns", 7));
+
+        StackResource r = resource(SNAPSHOT_TYPE, null);
+        provisioner.provision(r, props, ctx(null));
+
+        assertEquals("my-snap", r.getPhysicalId());
+        assertEquals("000000000000", r.getAttributes().get("OwnerAccount"));
+        assertEquals("admin", r.getAttributes().get("Snapshot.AdminUsername"));
+        assertEquals(ADMIN_SECRET_KEY, r.getAttributes().get("Snapshot.KmsKeyId"));
+        assertEquals(NAMESPACE_ARN, r.getAttributes().get("Snapshot.NamespaceArn"));
+        assertEquals("my-ns", r.getAttributes().get("Snapshot.NamespaceName"));
+        assertEquals("000000000000", r.getAttributes().get("Snapshot.OwnerAccount"));
+        assertEquals("7", r.getAttributes().get("Snapshot.RetentionPeriod"));
+        assertEquals(SNAPSHOT_ARN, r.getAttributes().get("Snapshot.SnapshotArn"));
+        assertEquals("2026-12-27T12:00:00Z", r.getAttributes().get("Snapshot.SnapshotCreateTime"));
+        assertEquals("my-snap", r.getAttributes().get("Snapshot.SnapshotName"));
+        assertEquals("AVAILABLE", r.getAttributes().get("Snapshot.Status"));
+    }
+
+    @Test
+    void updatesSnapshotRetentionAndTagsInPlaceAndClearsDroppedRetention() {
+        ObjectNode previous = mapper.createObjectNode();
+        previous.put("SnapshotName", "my-snap");
+        previous.put("NamespaceName", "my-ns");
+        previous.put("RetentionPeriod", 7);
+
+        ObjectNode updated = mapper.createObjectNode();
+        updated.put("SnapshotName", "my-snap");
+        updated.put("NamespaceName", "my-ns");
+        updated.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
+
+        when(service.updateSnapshot(eq("my-snap"), eq(-1), eq(REGION)))
+                .thenReturn(snapshot("my-snap", "my-ns", null));
+        when(service.listTagsForResource(SNAPSHOT_ARN, REGION)).thenReturn(Map.of("old", "tag"));
+
+        StackResource r = resource(SNAPSHOT_TYPE, "my-snap");
+        r.getAttributes().put("Snapshot.RetentionPeriod", "7");
+        provisioner.provision(r, updated, ctx("my-snap", previous));
+
+        verify(service).updateSnapshot("my-snap", -1, REGION);
+        verify(service).untagResource(SNAPSHOT_ARN, List.of("old"), REGION);
+        verify(service).tagResource(SNAPSHOT_ARN, Map.of("env", "prod"), REGION);
+        assertFalse(r.getAttributes().containsKey("Snapshot.RetentionPeriod"));
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void snapshotCreateWithoutNamespaceNameFailsValidation() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("SnapshotName", "my-snap");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(SNAPSHOT_TYPE, null), props, ctx(null)));
+        assertEquals("ValidationException", ex.getErrorCode());
+        verify(service, never()).createSnapshot(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void deleteSnapshotToleratesNotFoundAndPropagatesOtherErrors() {
+        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+                .when(service).deleteSnapshot("gone-snap", REGION);
+        provisioner.delete(SNAPSHOT_TYPE, "gone-snap", REGION);
+
+        doThrow(new AwsException("ConflictException", "busy", 409))
+                .when(service).deleteSnapshot("busy-snap", REGION);
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete(SNAPSHOT_TYPE, "busy-snap", REGION));
+        assertEquals("ConflictException", failure.getErrorCode());
     }
 }
