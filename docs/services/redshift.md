@@ -1137,7 +1137,7 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
 
 `CREATE EXTERNAL SCHEMA` creates a local PostgreSQL schema, remembers the role, authentication mode and cluster ARN, and lists the schema in `svv_external_schemas` with `eskind` 10 and those options in `esoptions`. `DROP SCHEMA [IF EXISTS] msk [CASCADE | RESTRICT]` removes the local schema, its metadata row and its registration; `RESTRICT` is the default, as in Redshift.
 
-- `AUTHENTICATION` accepts `iam` or `none`. `AUTHENTICATION mtls`, `AUTHENTICATION_ARN`, `SECRET_ARN`, `URI`, `IAM_ROLE DEFAULT` and `FROM KAFKA` schemas are refused with SQLSTATE `0A000`.
+- `AUTHENTICATION` accepts `iam` or `none`. `IAM_ROLE` is required with `iam` and may be left out with `none`. `AUTHENTICATION mtls`, `AUTHENTICATION_ARN`, `SECRET_ARN`, `URI`, `IAM_ROLE DEFAULT` and `FROM KAFKA` schemas are refused with SQLSTATE `0A000`.
 - The role and cluster ARN are not checked when the schema is created.
 - A statement that names a relation of the schema (`SELECT * FROM msk.my_topic`, `INSERT INTO msk.t`, `UPDATE msk.t`, `CREATE TABLE msk.t (...)`) is refused with SQLSTATE `0A000`. A topic is read through a streaming materialized view; see
   [Streaming materialized views over Amazon MSK](#streaming-materialized-views-over-amazon-msk).
@@ -1282,7 +1282,8 @@ service, never through Firehose or S3.
 - **IAM:** each refresh checks the schema's role against `kinesis:DescribeStreamSummary`,
   `GetShardIterator`, `GetRecords`, `ListShards` and `DescribeStream` on the stream and `kinesis:ListStreams`,
   with trust for `redshift.amazonaws.com`, when IAM enforcement is on. `CREATE MATERIALIZED VIEW` fails with
-  `42P01` when the stream does not exist.
+  `42P01` when the stream does not exist. A stream encrypted with a customer managed KMS key is read without
+  checking `kms:Decrypt` on the key.
 - **Not supported:** `AUTO REFRESH YES` is refused with `0A000`; refresh the view yourself. Shard splits and
   merges, `ALTER MATERIALIZED VIEW`, and PartiQL navigation into `SUPER` values are not implemented.
   A `JOIN` in the view is refused with `0A000`, as on Redshift; a comma join (`FROM a, b`) is not detected.
@@ -1342,10 +1343,10 @@ Redpanda container through the Kafka REST Proxy sidecar that EventBridge Pipes u
   its last value. Bytes that are not UTF-8 text, and a NUL, which `jsonb` refuses, become U+FFFD, so one binary
   header cannot fail every refresh. `kafka_key` and `kafka_headers` values of a record that has none are null and `{}`.
 - **IAM:** `CREATE MATERIALIZED VIEW`, before it looks at the broker, and each refresh check the schema's role
-  against `kafka:GetBootstrapBrokers` on the cluster, with trust
-  for `redshift.amazonaws.com`, when IAM enforcement is on. With `AUTHENTICATION iam` it also checks
+  with `AUTHENTICATION iam`, when IAM enforcement is on: trust for `redshift.amazonaws.com`, and
   `kafka-cluster:Connect` on the cluster, `kafka-cluster:DescribeTopic` and `kafka-cluster:ReadData` on the topic,
-  and `kafka-cluster:AlterGroup` and `kafka-cluster:DescribeGroup` on the view's consumer group.
+  and `kafka-cluster:AlterGroup` and `kafka-cluster:DescribeGroup` on the view's consumer group, as the Redshift
+  guide's policy for the role gives them. `AUTHENTICATION none` needs no role, so nothing is checked.
 - **Not supported:** `AUTO REFRESH YES` is refused with `0A000`; refresh the view yourself. `JOIN`, grouping and
   aggregation in the view are refused with `0A000` as for Kinesis, as is a view that reads more than one topic.
   `ALTER MATERIALIZED VIEW`, a view that reads both Kinesis and MSK, and PartiQL navigation into `SUPER` values are

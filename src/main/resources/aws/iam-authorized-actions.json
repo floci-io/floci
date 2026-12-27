@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-26",
+    "retrieved": "2026-12-27",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -6568,6 +6568,399 @@
         "sa-west-1": "redshift.sa-west-1.amazonaws.com"
       }
     }
+  },
+  "guideRoleGrants": {
+    "redshift": [
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+        "grants": {
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucketVersions",
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:GetObject"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+        "grants": {
+          "iam": [
+            {
+              "type": "role",
+              "arnFormats": [
+                "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"
+              ],
+              "actions": [
+                "iam:PassRole"
+              ]
+            }
+          ],
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:CreateGrant",
+                "kms:Decrypt",
+                "kms:DescribeKey",
+                "kms:Encrypt"
+              ]
+            }
+          ],
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:GetBucketLocation",
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:AbortMultipartUpload",
+                "s3:GetObject",
+                "s3:DeleteObject",
+                "s3:PutObject"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "ecr": [
+            "ecr:GetAuthorizationToken"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/loading-data-copy-job.html",
+        "grants": {
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:GetObject"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+        "grants": {
+          "acm": [
+            {
+              "type": "certificate",
+              "arnFormats": [
+                "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}"
+              ],
+              "actions": [
+                "acm:ExportCertificate"
+              ]
+            }
+          ],
+          "kafka-cluster": [
+            {
+              "type": "cluster",
+              "arnFormats": [
+                "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"
+              ],
+              "actions": [
+                "kafka-cluster:Connect"
+              ]
+            },
+            {
+              "type": "group",
+              "arnFormats": [
+                "arn:${Partition}:kafka:${Region}:${Account}:group/${ClusterName}/${ClusterUuid}/${GroupName}"
+              ],
+              "actions": [
+                "kafka-cluster:AlterGroup",
+                "kafka-cluster:DescribeGroup"
+              ]
+            },
+            {
+              "type": "topic",
+              "arnFormats": [
+                "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+              ],
+              "actions": [
+                "kafka-cluster:ReadData",
+                "kafka-cluster:DescribeTopic"
+              ]
+            }
+          ],
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetSecretValue"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+        "grants": {
+          "kinesis": [
+            {
+              "type": "stream",
+              "arnFormats": [
+                "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"
+              ],
+              "actions": [
+                "kinesis:DescribeStreamSummary",
+                "kinesis:GetShardIterator",
+                "kinesis:GetRecords",
+                "kinesis:ListShards",
+                "kinesis:DescribeStream"
+              ]
+            }
+          ],
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:Decrypt"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "kinesis": [
+            "kinesis:ListStreams"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+        "grants": {
+          "glue": [
+            {
+              "type": "catalog",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:catalog/${CatalogName}"
+              ],
+              "actions": [
+                "glue:GetCatalog",
+                "glue:GetDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            },
+            {
+              "type": "database",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:database/${DatabaseName}"
+              ],
+              "actions": [
+                "glue:GetDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            },
+            {
+              "type": "rootcatalog",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:catalog"
+              ],
+              "actions": [
+                "glue:GetCatalog",
+                "glue:GetDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            },
+            {
+              "type": "table",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:table/${DatabaseName}/${TableName}"
+              ],
+              "actions": [
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            }
+          ],
+          "s3tables": [
+            {
+              "type": "Table",
+              "arnFormats": [
+                "arn:${Partition}:s3tables:${Region}:${Account}:bucket/${TableBucketName}/table/${TableID}"
+              ],
+              "actions": [
+                "s3tables:GetTable",
+                "s3tables:GetTableMetadataLocation",
+                "s3tables:GetTableData",
+                "s3tables:PutTableData",
+                "s3tables:UpdateTableMetadataLocation",
+                "s3tables:DeleteTable"
+              ]
+            },
+            {
+              "type": "TableBucket",
+              "arnFormats": [
+                "arn:${Partition}:s3tables:${Region}:${Account}:bucket/${TableBucketName}"
+              ],
+              "actions": [
+                "s3tables:GetTableBucket",
+                "s3tables:GetNamespace",
+                "s3tables:CreateTable",
+                "s3tables:ListNamespaces",
+                "s3tables:ListTables"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "s3tables": [
+            "s3tables:ListTableBuckets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html",
+        "grants": {
+          "lambda": [
+            {
+              "type": "function",
+              "arnFormats": [
+                "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+              ],
+              "actions": [
+                "lambda:InvokeFunction"
+              ]
+            }
+          ]
+        }
+      }
+    ]
   },
   "serviceKeyUses": {
     "aps": [

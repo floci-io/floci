@@ -95,6 +95,16 @@ class SpectrumMskSchemaPreparationTest {
     }
 
     @Test
+    void aSchemaWithoutAuthenticationNeedsNoRoleAndListsNone() {
+        preparation.prepare("CREATE EXTERNAL SCHEMA msk FROM MSK AUTHENTICATION none CLUSTER_ARN '" + CLUSTER + "'",
+                SESSION, backend);
+
+        verify(backend).execute(argThat(sql -> sql.contains("\"eskind\":10") && sql.contains(CLUSTER)
+                && !sql.contains("IAM_ROLE")));
+        assertThat(bound("msk").orElseThrow().iamRoleArn(), equalTo(null));
+    }
+
+    @Test
     void doesNotBindUntilTheStatementCommits() {
         when(backend.permitsCachePublication()).thenReturn(false);
 

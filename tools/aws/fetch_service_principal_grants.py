@@ -124,6 +124,20 @@ resource is in, as the Amazon Redshift management guide does for audit logging t
 
 Each such form is copied with its page (`optInPrincipalFormats`).
 
+A service's guide gives the policy of a role the service uses without its trust, which it describes in words, as the
+Amazon Redshift database developer guide does for the role reading a Kinesis stream into a materialized view:
+
+    Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless
+    workgroup to assume the role. ... After it is created, the role should have the following IAM policy, which
+    provides permission for communication with the Amazon Kinesis data stream.
+
+    https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html
+
+Every page of a guide of `ROLE_GUIDES` whose text names an IAM role and the guide's service in one sentence is read, and
+each of its statements naming no principal copied with that sentence and the service (`guideRolePolicies`). The guide's
+other statements are not: they are of other guides' subjects, and `grants` says what a resource's policy gives a service
+whatever the page.
+
 Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
@@ -162,13 +176,16 @@ ARCHIVES = {"https://docs.aws.amazon.com/ses/latest/dg/":
 # The page on which a service taking a chain of roles gives the policies of a hop, by the service (`roleChains`).
 ROLE_CHAIN_PAGES = {
     "redshift": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html"}
+# The guide giving the policies of the roles a service uses, by the service, with the name the guide calls it by
+# (`guideRolePolicies`).
+ROLE_GUIDES = {"redshift": ("https://docs.aws.amazon.com/redshift/latest/dg/", "Amazon Redshift")}
 TOPIC_KEYS_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
 TOPIC_KEYS_SECTION = "compatibility-with-aws-services"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
 FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields",
-          "regionalPrincipals", "optInPrincipalFormats", "roleChains")
+          "regionalPrincipals", "optInPrincipalFormats", "guideRolePolicies", "roleChains")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
@@ -191,6 +208,7 @@ REGION_PLACEHOLDER = "region"
 CELL_RE = re.compile(r"<td[^>]*>(?P<cell>.*?)</td>", re.S)
 LINK_RE = re.compile(r'<a href="(?P<url>[^"]+)"')
 TAG_RE = re.compile(r"<[^>]+>")
+PARAGRAPH_RE = re.compile(r"<p\b[^>]*>(?P<text>.*?)</p>", re.S)
 LIST_RE = re.compile(r'<(?P<tag>ul|ol) class="itemizedlist"[^>]*>')
 LIST_TAG_RE = re.compile(r"<(?P<close>/?)(?P<tag>ul|ol|li)\b[^>]*>")
 OPERATION_RE = re.compile(r'^Use the <a href="[^"]*/API_(?P<operation>[A-Za-z0-9]+)\.html">(?P=operation)</a> '
@@ -511,6 +529,37 @@ def read_opt_in_principal_formats(url: str, page: str) -> list[dict]:
     return found
 
 
+def read_guide_role_policies(service: str, name: str, url: str, page: str) -> list[dict]:
+    """Each statement naming no principal of a page saying in one sentence that the service, called `name`, uses an IAM
+    role, with that sentence, the first; none for a page that says no such thing."""
+    said = next((sentence for paragraph in PARAGRAPH_RE.finditer(page)
+                 for sentence in re.split(r"(?<=\.) ", " ".join(_text(paragraph.group("text")).split()))
+                 if "IAM role" in sentence and name in sentence), None)
+    if said is None:
+        return []
+    return [dict(_entry(url, service, statement), sentence=said)
+            for statement in _page_statements(url, page, strict=False) if "Principal" not in statement]
+
+
+def role_guide_urls(fetch) -> dict[str, list[str]]:
+    """Every page the table of contents of each guide of `ROLE_GUIDES` lists, by its service."""
+    from fetch_sns_source_keys import guide_pages
+    return {service: guide_pages(fetch(guide + "toc-contents.json"), guide)
+            for service, (guide, _) in ROLE_GUIDES.items()}
+
+
+def guide_role_policies(fetch) -> list[dict]:
+    """The statements of the roles each service of `ROLE_GUIDES` uses, a guide giving none failing the fetch."""
+    found = []
+    for service, urls in role_guide_urls(fetch).items():
+        guide, name = ROLE_GUIDES[service]
+        given = [policy for url in urls for policy in read_guide_role_policies(service, name, url, fetch(url))]
+        if not given:
+            raise ValueError(f"no page of {guide} gives the policy of a role {name} uses: the guide's layout changed")
+        found += given
+    return found
+
+
 def guide_urls(fetch) -> list[str]:
     """Every page the table of contents of each guide of `GUIDES` lists."""
     from fetch_sns_source_keys import guide_pages
@@ -529,6 +578,7 @@ def build(fetch) -> dict:
     return {
         "_source": {
             "pages": list(PAGES) + [guide + "toc-contents.json" for guide in GUIDES] + [TOPIC_KEYS_PAGE]
+                     + [guide + "toc-contents.json" for guide, _ in ROLE_GUIDES.values()]
                      + list(ROLE_CHAIN_PAGES.values())
                      + [archive + "<page>.md" for archive in ARCHIVES.values()],
             "fetcher": FETCHER,
@@ -545,6 +595,8 @@ def build(fetch) -> dict:
                     "a page spells in the account field of an ARN that is no account ID, with the first ARN "
                     "spelling it; and each row of a page's table of Regional service principals, with its Region and "
                     "principal; and the form a page gives the principal a service acts as from an opt-in Region; "
+                    "and each statement naming no principal of a guide's page saying its service uses an IAM role, "
+                    "with the sentence saying so; "
                     "and the policy and the trust the page of a service taking a chain of roles gives "
                     "the two roles of a hop.",
         },
@@ -557,6 +609,7 @@ def build(fetch) -> dict:
         "accountFields": [field for url in urls for field in read_account_fields(url, fetch(url))],
         "regionalPrincipals": regional_principals(urls, fetch),
         "optInPrincipalFormats": opt_in_principal_formats(urls, fetch),
+        "guideRolePolicies": guide_role_policies(fetch),
         "roleChains": [read_role_chain(service, url, fetch(url)) for service, url in ROLE_CHAIN_PAGES.items()],
     }
 
@@ -583,9 +636,11 @@ def opt_in_principal_formats(urls: list[str], fetch) -> list[dict]:
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
     """Every page of `PAGES`, every page the guides' tables of contents list, read a few at a time, the SNS page
-    on encrypted topics with the pages its table links, and the pages on chains of roles, by URL."""
+    on encrypted topics with the pages its table links, every page of the guides of `ROLE_GUIDES`, and the pages on
+    chains of roles, by URL."""
     pages = Pages(fetch)
     listed = [url for url in guide_urls(pages) if url not in PAGES]
+    listed += [url for urls in role_guide_urls(pages).values() for url in urls]
     with ThreadPoolExecutor(max_workers=4) as workers:
         pages.read.update(zip(listed, workers.map(fetch, listed)))
     build(pages)
