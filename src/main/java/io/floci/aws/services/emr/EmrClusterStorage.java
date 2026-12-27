@@ -761,6 +761,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The containers of the servers beside primary nodes this process has started, Hue's, by name, with which server
     // each is, which a reset or a shutdown removes before the primary nodes whose network they share.
     private final Map<String, EmrSidecar> runningSidecars = new ConcurrentHashMap<>();
+    // What each of them was started with, its settings among it, by name.
+    private final Map<String, Sidecar> startedSidecars = new ConcurrentHashMap<>();
     // For each cluster whose query engine's coordinator this process started, what its workers start from.
     private final Map<String, EngineCluster> engineClusters = new ConcurrentHashMap<>();
     // What each query engine worker this process started was started from, by container name.
@@ -2514,11 +2516,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // sidecar beside cluster clusterId's primary node, the container primary, named host, in a container of its own
     // that shares that node's network, as a daemon of the node does, from imageId: one there is kept when this process
-    // started it on this primary node and it runs, reaching Floci at endpoint, or when Docker cannot tell; else another
-    // starts, on the cluster's volume for it, which keeps what it writes while the cluster lasts, Hue's database and
-    // session signing key for one, with a session of the cluster's instance profile's role, as the metastore service
-    // has, else its account's credentials, held until it goes. Nothing waits for it, as no step uses it: its host
-    // reaches it once it runs (sidecarInterface).
+    // started it on this primary node as sidecar and it runs, reaching Floci at endpoint, or when Docker cannot tell; a
+    // reconfiguration of the primary node that changes its settings starts it again, as "Amazon EMR restarts the
+    // applications to allow the new configurations to take effect"; else another starts, on the cluster's volume for
+    // it, which keeps what it writes while the cluster lasts, Hue's database and session signing key for one, with a
+    // session of the cluster's instance profile's role, as the metastore service has, else its account's credentials,
+    // held until it goes. Nothing waits for it, as no step uses it: its host reaches it once it runs
+    // (sidecarInterface).
     private void startSidecar(String clusterId, String accountId, String region, String primary, String host,
                               String imageId, Sidecar sidecar, Yarn yarn, String endpoint, long teardown,
                               BooleanSupplier stopped) {
@@ -2529,7 +2533,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         ContainerLiveness liveness = runningSidecars.containsKey(name) ? lifecycleManager.probeContainer(name)
                 : ContainerLiveness.NOT_RUNNING;
         if (liveness == ContainerLiveness.UNKNOWN || liveness == ContainerLiveness.RUNNING
-                && onNetwork(name, network) && sessionAt(name, endpoint)) {
+                && sidecar.equals(startedSidecars.get(name)) && onNetwork(name, network) && sessionAt(name, endpoint)) {
             return;
         }
         removeSidecar(name);
@@ -2537,6 +2541,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         lifecycleManager.ensureVolume(data, labels(clusterId, accountId, region, COMPONENT));
         // Known before it starts, so a teardown while it starts removes it.
         runningSidecars.put(name, kind);
+        startedSidecars.put(name, sidecar);
         SessionCreds credentials = newSession(name, sidecar.role(), accountId, endpoint)
                 .orElseGet(() -> awsEnv.fallbackCredentials(accountId));
         try {
@@ -2586,6 +2591,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         lifecycleManager.removeIfExistsStrict(name);
         releaseSession(name);
         runningSidecars.remove(name);
+        startedSidecars.remove(name);
     }
 
     // Removes the container named so of kind, as removeEngineKnown does a query engine's.

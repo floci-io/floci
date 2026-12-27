@@ -2506,6 +2506,156 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aStepRunsWithItsMasterGroupsConfigurationsOverItsClustersAndThoseAReconfigurationGivesTheGroupAfter() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("groups", true, sparkStep("first", "CONTINUE"));
+        requested.setConfigurations("""
+                [{"Classification": "spark-defaults", "Properties": {"spark.driver.memory": "1g",
+                  "spark.executor.memory": "2g"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("""
+                [{"Classification": "spark-defaults", "Properties": {"spark.executor.memory": "4g"}}]""");
+        // A core group's, which no step reads, as each runs on the primary node.
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("""
+                [{"Classification": "spark-defaults", "Properties": {"spark.executor.cores": "8"}}]""");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, core)));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        // Its new Configurations take the place of the group's old ones, the cluster's staying.
+        service.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(
+                cluster.getInstanceGroups().get(0).getId(), null,
+                "[{\"Classification\": \"spark-defaults\", \"Properties\": {\"spark.executor.cores\": \"2\"}}]",
+                "OVERWRITE")));
+        service.addJobFlowSteps(cluster.getId(), List.of(sparkStep("second", "CONTINUE")));
+        fixture.runLastStepThread();
+
+        Map<String, String> first = runner.jobs.get(0).sparkDefaults();
+        assertEquals(List.of("1g", "4g"), List.of(first.get("spark.driver.memory"),
+                first.get("spark.executor.memory")));
+        assertNull(first.get("spark.executor.cores"));
+        Map<String, String> second = runner.jobs.get(1).sparkDefaults();
+        assertEquals(List.of("1g", "2g", "2"), List.of(second.get("spark.driver.memory"),
+                second.get("spark.executor.memory"), second.get("spark.executor.cores")));
+    }
+
+    @Test
+    void aReconfigurationOfItsMasterGroupStartsAgainEachServerWhoseSettingsItChangesAndNoOther() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService both = fixture.withZeppelin(true, false);
+        EmrCluster requested = cluster("both", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}, {\"Name\": \"Zeppelin\"}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster cluster = both.runJobFlow(requested, REGION);
+        String id = cluster.getId();
+        String master = cluster.getInstanceGroups().get(0).getId();
+        AtomicBoolean reconfigured = new AtomicBoolean();
+        // Reconfigured while Livy's server, whose command runs first, runs, and Zeppelin's has started.
+        runner.whileRunning = () -> {
+            if (!reconfigured.getAndSet(true)) {
+                both.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(master, null,
+                        "[{\"Classification\": \"livy-conf\", \"Properties\": {\"livy.server.port\": \"8999\"}}]",
+                        null)));
+            }
+        };
+
+        // Each server's thread, then each one's command, Livy's first.
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        // The resize every ModifyInstanceGroups reaches the nodes with, the primary node brought to the new settings,
+        // Livy's server, stopped, starting again on a thread of its own, and Livy's command, which Zeppelin's started
+        // first, as each command does where a server has stopped (the thread of Livy's then starts none).
+        assertEquals(4, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(EmrLivy.PORT, EmrZeppelin.PORT, 0, 8999),
+                runner.jobs.stream().map(SparkJobRunner.Job::listenPort).toList());
+        assertEquals(List.of("true"), runner.jobs.get(2).command());
+        assertEquals(Set.of(runner.jobs.get(0).runId()), runner.stopped);
+        // The node it runs on publishes its new port.
+        assertTrue(fixture.clusterStorage.yarns.get(fixture.clusterStorage.yarns.size() - 1).serverPorts()
+                .contains(8999));
+        assertEquals("livy.server.port = 8999", runner.jobs.get(3).environment().get(EmrLivy.CONF_VARIABLE));
+        assertEquals(8999, both.livyCluster(id).orElseThrow().port());
+    }
+
+    @Test
+    void aServerAReconfigurationReplacesBeforeItsCommandRunsNeverStartsWithItsOldSettings() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster cluster = withLivy.runJobFlow(requested, REGION);
+        // Its server's thread hands its command to another, which has not run yet.
+        fixture.runStepThread();
+
+        withLivy.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(
+                cluster.getInstanceGroups().get(0).getId(), null,
+                "[{\"Classification\": \"livy-conf\", \"Properties\": {\"livy.server.port\": \"8999\"}}]",
+                null)));
+        // As the Docker runner, which drops a stop that comes before the run is handed to it.
+        runner.stopped.clear();
+        fixture.runStepThread();
+        // Cancelled, it starts again: the resize every ModifyInstanceGroups reaches the nodes with, the primary node
+        // brought to the new settings, which starts the server first, and the server's own thread, which then starts
+        // none; then the server's command.
+        assertEquals(3, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        List<SparkJobRunner.Job> livy = runner.jobs.stream().filter(job -> job.listenPort() > 0).toList();
+        assertEquals(List.of(EmrLivy.PORT, 8999), livy.stream().map(SparkJobRunner.Job::listenPort).toList());
+        assertFalse(runner.driversStarted.contains(livy.get(0).runId()));
+        assertTrue(runner.driversStarted.contains(livy.get(1).runId()));
+    }
+
+    @Test
+    void aServerThatEndedStartsAgainOnceAReconfigurationOfItsMasterGroupChangesItsSettingsAndNotBefore() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster cluster = withLivy.runJobFlow(requested, REGION);
+        String id = cluster.getId();
+        String master = cluster.getInstanceGroups().get(0).getId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // One that leaves its settings as they were starts none: the threads are the resize every
+        // ModifyInstanceGroups reaches the nodes with, and the primary node brought to the new settings.
+        withLivy.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(master, null,
+                "[{\"Classification\": \"hive-site\", \"Properties\": {\"hive.exec.parallel\": \"true\"}}]",
+                null)));
+        assertEquals(2, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(0, fixture.stepThreadsWaiting());
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
+        withLivy.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(master, null,
+                "[{\"Classification\": \"livy-conf\", \"Properties\": {\"livy.server.port\": \"8999\"}}]",
+                null)));
+        // Its resize, the server's thread, which runs its command on another, and the primary node's.
+        assertEquals(3, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(EmrLivy.PORT, 8999), runner.jobs.stream().filter(job -> job.listenPort() > 0)
+                .map(SparkJobRunner.Job::listenPort).toList());
+    }
+
+    @Test
     void aClusterWithLivyRunsNoServerWhereFlocisLivyIsOffNorWithIamEnforcementOnWhereItsHostRefusesIt() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster off = cluster("livy-off", true);
