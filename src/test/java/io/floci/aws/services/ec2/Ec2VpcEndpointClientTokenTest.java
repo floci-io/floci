@@ -109,6 +109,36 @@ class Ec2VpcEndpointClientTokenTest {
         assertEquals(List.of(first), endpointIds(handler));
     }
 
+    /** An empty address pins none, as an omitted one does, so both are the same request. */
+    @Test
+    void aRetryThatSendsAnEmptySubnetAddressInsteadOfNoneReturnsTheFirstEndpoint() {
+        String subnet = createSubnet("10.0.1.0/24");
+        String[] request = {"VpcId", vpcId, "ServiceName", ECS, "VpcEndpointType", "Interface",
+                "SubnetConfiguration.1.SubnetId", subnet, "ClientToken", TOKEN};
+        String first = endpointId(ok(handler, "CreateVpcEndpoint", request));
+
+        String[] retry = with(with(request, "SubnetConfiguration.1.Ipv4", ""), "SubnetConfiguration.1.Ipv6", "");
+
+        assertEquals(first, endpointId(ok(handler, "CreateVpcEndpoint", retry)));
+        assertEquals(List.of(first), endpointIds(handler));
+    }
+
+    /** The order of the subnets does not matter, but the first of two addresses for one subnet is the one used. */
+    @Test
+    void aRetryMayReorderSubnetConfigurationsButNotTheAddressesOfOneSubnet() {
+        String subnet = createSubnet("10.0.1.0/24");
+        String otherSubnet = createSubnet("10.0.2.0/24");
+        String first = endpointId(ok(handler, "CreateVpcEndpoint",
+                pinned(subnet, "10.0.1.50", subnet, "10.0.1.60", otherSubnet, "10.0.2.50")));
+
+        String retry = ok(handler, "CreateVpcEndpoint",
+                pinned(otherSubnet, "10.0.2.50", subnet, "10.0.1.50", subnet, "10.0.1.60"));
+
+        assertEquals(first, endpointId(retry));
+        assertMismatch(pinned(subnet, "10.0.1.60", subnet, "10.0.1.50", otherSubnet, "10.0.2.50"));
+        assertEquals(List.of(first), endpointIds(handler));
+    }
+
     /** The retry is compared with the first request, not with the endpoint as it is now. */
     @Test
     void aRetryStillMatchesAfterTheEndpointWasTaggedAndModified() {
@@ -227,6 +257,18 @@ class Ec2VpcEndpointClientTokenTest {
         String[] params = {"VpcId", vpc, "ServiceName", S3, "TagSpecification.1.ResourceType", "vpc-endpoint",
                 "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", name};
         return token == null ? params : with(params, "ClientToken", token);
+    }
+
+    /** An interface endpoint with a SubnetConfiguration for each pair of subnet and IPv4 address. */
+    private String[] pinned(String... subnetsAndAddresses) {
+        List<String> params = new ArrayList<>(List.of("VpcId", vpcId, "ServiceName", ECS,
+                "VpcEndpointType", "Interface", "ClientToken", TOKEN));
+        for (int i = 0; i < subnetsAndAddresses.length; i += 2) {
+            String prefix = "SubnetConfiguration." + (i / 2 + 1);
+            params.addAll(List.of(prefix + ".SubnetId", subnetsAndAddresses[i],
+                    prefix + ".Ipv4", subnetsAndAddresses[i + 1]));
+        }
+        return params.toArray(String[]::new);
     }
 
     /** {@code params} with {@code name} set to {@code value}, replaced where it is already there. */

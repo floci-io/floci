@@ -10078,9 +10078,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<String> requestParameters = Arrays.asList(vpcId, serviceName, effectiveType, effectiveIpAddressType,
                 String.valueOf(effectivePrivateDns), policyDocument, sortedIds(routeTableIds),
                 sortedIds(effectiveSubnetIds), sortedIds(securityGroupIds),
-                sortedIds(subnetConfigurations.stream()
-                        .map(config -> config.getSubnetId() + "/" + config.getIpv4() + "/" + config.getIpv6())
-                        .toList()));
+                addressesBySubnet(subnetConfigurations));
         Map<String, String> requestTags = tagMap(endpointTags);
         // Looked up before the VPC and the ids the request names, so a retry still finds the endpoint after a route
         // table, subnet or security group it was created with was taken off it and deleted.
@@ -10153,6 +10151,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .filter(existing -> !"deleted".equals(existing.getState())),
                 VpcEndpoint::getClientToken, requestParameters, requestTags,
                 VpcEndpoint::getRequestParameters, VpcEndpoint::getRequestTags);
+    }
+
+    /**
+     * The requested addresses in subnet order. A blank address is the same as none, and two entries for one subnet
+     * keep their order, as the endpoint takes the first one's address.
+     */
+    private static String addressesBySubnet(List<VpcEndpointSubnetConfiguration> configurations) {
+        return configurations.stream()
+                .sorted(Comparator.comparing(VpcEndpointSubnetConfiguration::getSubnetId,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .map(config -> config.getSubnetId() + "/" + (isSet(config.getIpv4()) ? config.getIpv4() : "")
+                        + "/" + (isSet(config.getIpv6()) ? config.getIpv6() : ""))
+                .collect(Collectors.joining(","));
     }
 
     private static String sortedIds(List<String> ids) {
