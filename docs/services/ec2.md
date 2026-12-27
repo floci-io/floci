@@ -31,10 +31,16 @@ Floci holds is in the account holding it, as the connection records it, whatever
 `PeerOwnerId` claims.
 
 With IAM enforcement enabled, `CreateTags` and `DeleteTags` check every VPC endpoint ID
-against its endpoint ARN before changing any batch member. botocore gives no `vpce-` example,
-so the generated request resource table takes the prefix from the response examples of the
-EC2 API reference's `CreateVpcEndpoint` page, which `tools/aws/fetch_ec2_id_examples.py`
-copies, matched to botocore's output shapes.
+against its endpoint ARN and every VPC peering connection ID against its connection ARN before
+changing any batch member. botocore gives no `vpce-` or `pcx-` example, so the generated
+request resource table takes each prefix from the response examples of the EC2 API reference's
+`CreateVpcEndpoint` and `CreateVpcPeeringConnection` pages, which
+`tools/aws/fetch_ec2_id_examples.py` copies, matched to botocore's output shapes.
+
+A peering connection is checked as the caller's side of it: its ARN in the caller's account
+and the request's Region, with the tags that side holds under `aws:ResourceTag` and
+`ec2:ResourceTag`. A grant on the other side's ARN, or a condition on the other side's tags,
+does not authorize the call.
 
 ## Instance IAM authorization
 

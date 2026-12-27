@@ -1,9 +1,10 @@
 {
   "_source": {
     "fetcher": "tools/aws/fetch_ec2_id_examples.py",
-    "retrieved": "2026-11-25",
+    "retrieved": "2026-12-27",
     "pages": [
-      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcEndpoint.html"
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcEndpoint.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcPeeringConnection.html"
     ]
   },
   "namespace": "ec2",
@@ -101,6 +102,34 @@
             "vpcId"
           ],
           "value": "vpc-11122223333344445"
+        }
+      ]
+    },
+    "CreateVpcPeeringConnection": {
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcPeeringConnection.html",
+      "examples": [
+        {
+          "path": [
+            "vpcPeeringConnection",
+            "vpcPeeringConnectionId"
+          ],
+          "value": "pcx-73a5401a"
+        },
+        {
+          "path": [
+            "vpcPeeringConnection",
+            "requesterVpcInfo",
+            "vpcId"
+          ],
+          "value": "vpc-1a2b3c4d"
+        },
+        {
+          "path": [
+            "vpcPeeringConnection",
+            "accepterVpcInfo",
+            "vpcId"
+          ],
+          "value": "vpc-a1b2c3d4"
         }
       ]
     }
