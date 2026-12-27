@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -89,6 +91,15 @@ class UniversalTargetServicesTest {
     void templatedActionOfAMemberThatNamespaceHasNoTargetWithIsRefused(String targetService, String member) {
         assertThrows(IllegalArgumentException.class,
                 () -> UniversalTargetServices.templatedAction(targetService, member));
+    }
+
+    @Test
+    void theParametersOfAnEventBusDependOnItsKind() {
+        assertEquals(Set.of("EventBridgeParameters"), UniversalTargetServices.templatedParameters("events", false));
+        assertEquals(Set.of("EventBridgePutEventsV2Parameters", "EventBridgePutRawEventsParameters"),
+                UniversalTargetServices.templatedParameters("events", true));
+        assertEquals(Set.of("SqsParameters"), UniversalTargetServices.templatedParameters("sqs", false));
+        assertEquals(Set.of(), UniversalTargetServices.templatedParameters("lambda", false));
     }
 
     @Test

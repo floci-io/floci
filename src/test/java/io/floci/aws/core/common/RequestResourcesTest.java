@@ -994,6 +994,18 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aSentRequestIsReadAsTheServiceItIsSentToReadsIt() throws Exception {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/a1b2c3d4e5f6g7h8i9j0k1l2m";
+        SentRequest request = SentRequest.json(JacksonConfig.jsonMapper().readTree(
+                "{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"my.app\"}]}"));
+
+        assertEquals(List.of(bus), RequestResources.ofRequest("events:PutEvents", request.sentTo("eventsv2"), "aws",
+                "us-east-1", "000000000000", EVENTS));
+        assertEquals(List.of("arn:aws:events:us-east-1:000000000000:event-bus/default"), RequestResources.ofRequest(
+                "events:PutEvents", request.sentTo("events"), "aws", "us-east-1", "000000000000", EVENTS));
+    }
+
+    @Test
     void endpointDeletionReadsDistinctEndpointsUsingItsActualQueryListName() throws Exception {
         List<String> expected = List.of(
                 "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-11111111",
@@ -1183,6 +1195,27 @@ class RequestResourcesTest {
         assertEquals(List.of(sink, own, made), RequestResources.of("oam:CreateLink", json(link), "aws", "us-east-1",
                 "000000000000", reaching("oam", "arn:aws:oam:us-east-1:111122223333:sink/x")));
         assertEquals(List.of(sink, own, made), of("oam:CreateLink", json(link)));
+    }
+
+    /**
+     * A resource the table reads in the account its ARN names ({@code inItsAccount}: an action a resource policy grants
+     * another account, as SNS's topic policy grants {@code sns:GetTopicAttributes}) is that account's alone, in each
+     * Region, never also the caller's of that name; one of its own account is as it was, and an action no resource
+     * policy grants is still checked as the caller's too.
+     */
+    @Test
+    void anArnOfAnotherAccountReadInItsAccountIsThatAccountsAlone() {
+        String other = "arn:aws:sns:eu-west-1:111122223333:orders";
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:GetTopicAttributes",
+                form("Action=GetTopicAttributes&TopicArn=" + other)));
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:Publish",
+                form("Action=Publish&Message=x&TopicArn=" + other)));
+        String own = "arn:aws:sns:us-east-1:000000000000:orders";
+        assertEquals(List.of(own), of("sns:DeleteTopic", form("Action=DeleteTopic&TopicArn=" + own)));
+        // An action no resource policy source grants is still checked as the caller's own too.
+        String machine = "arn:aws:states:us-east-1:111122223333:stateMachine:orders";
+        assertEquals(List.of(machine, MACHINE), of("states:DescribeStateMachine",
+                json("{\"stateMachineArn\":\"" + machine + "\"}")));
     }
 
     /**
@@ -1565,6 +1598,34 @@ class RequestResourcesTest {
         assertEquals(List.of(prefix + "a", prefix + "b"), of("elasticbeanstalk:DescribeApplications", form(
                 "Action=DescribeApplications&ApplicationNames.member.1=a&ApplicationNames.member.2=b"
                         + "&ApplicationNames.member.4=c")));
+    }
+
+    /**
+     * An Elastic Beanstalk environment a request names by its id alone, its name left out, is the one Elastic
+     * Beanstalk finds of that id, or any environment when it finds none; a name given names it, the id beside it read
+     * no more.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsIdAloneIsTheOneOfThatId() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:000000000000:environment/";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("environment", List.of("EnvironmentId"), List.of("e-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "shop/prod"));
+        when(stored.findByMembers("environment", List.of("SourceEnvironmentId"), List.of("e-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "shop/prod"));
+        for (String operation : List.of("TerminateEnvironment", "UpdateEnvironment", "RestartAppServer")) {
+            assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-one"), stored), operation);
+            assertEquals(List.of(prefix + "*/*"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-none"), stored), operation);
+            assertEquals(List.of(prefix + "*/*"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-one")), operation);
+            assertEquals(List.of(prefix + "*/test"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentName=test&EnvironmentId=e-one"), stored), operation);
+        }
+        assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:SwapEnvironmentCNAMEs",
+                form("Action=SwapEnvironmentCNAMEs&SourceEnvironmentId=e-one&DestinationEnvironmentId=e-two"),
+                stored));
     }
 
     /**
@@ -2958,5 +3019,17 @@ class RequestResourcesTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
+        Map<String, RequestResources.ResponseAction> selected =
+                RequestResources.responseActions("pi:ListAvailableResourceDimensions");
+
+        assertEquals(Set.of("DescribeDimensionKeys", "GetDimensionKeyDetails", "GetResourceMetrics"),
+                selected.keySet());
+        selected.forEach((value, response) -> assertEquals(new RequestResources.ResponseAction("pi:" + value,
+                List.of("pi:Dimensions")), response));
+        assertEquals(Map.of(), RequestResources.responseActions("pi:GetResourceMetrics"));
     }
 }

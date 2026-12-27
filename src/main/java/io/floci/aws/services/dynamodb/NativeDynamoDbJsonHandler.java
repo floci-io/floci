@@ -800,7 +800,7 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(validationErrors);
     }
 
-    // DynamoDB's newer validator gives up on an attribute value with a member it does not know.
+    // DynamoDB's newer validator gives up on an attribute value that is not one type it knows.
     // It leaves the other unknown members out when it measures how deep a request nests.
     // The first value member is the one the call requires.
     private static boolean readByOlderValidator(JsonNode request, List<String> valueMembers,
@@ -822,8 +822,8 @@ public class NativeDynamoDbJsonHandler {
         }
         // The request holds these members.
         return deepest + 1 >= OLDER_VALIDATOR_DEPTH
-                || hasNullPlaceholder(request.get("ExpressionAttributeNames"), request.get("ExpressionAttributeValues"))
-                || values.stream().anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+                || needsOlderValidator(request.get("ExpressionAttributeNames"), request.get("ExpressionAttributeValues"),
+                        values.stream());
     }
 
     // The older validator ignores the members it does not know.
@@ -875,9 +875,9 @@ public class NativeDynamoDbJsonHandler {
         return violation == null ? List.of() : List.of(violation);
     }
 
-    // DynamoDB's newer validator gives up on a read whose attribute value has a member it does not know.
+    // DynamoDB's newer validator gives up on a read with an attribute value that is not one type it knows.
     private static boolean readsByOlderValidator(JsonNode request, boolean scan) {
-        return readValues(request, scan).anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+        return readValues(request, scan).anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
     }
 
     private static Stream<JsonNode> readValues(JsonNode request, boolean scan) {
@@ -952,7 +952,7 @@ public class NativeDynamoDbJsonHandler {
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"),
                 request.has("ConditionExpression"), "ConditionExpression is null");
-        requireStorableInReadOrder(request.get(target));
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get(target));
         requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
         DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
@@ -997,11 +997,11 @@ public class NativeDynamoDbJsonHandler {
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), usesExpressions,
                 "UpdateExpression and ConditionExpression are null");
-        requireStorableInReadOrder(request.get("Key"));
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get("Key"));
         ObjectNode updateValues = objectMapper.createObjectNode();
-        request.path("AttributeUpdates").properties()
-                .forEach(update -> updateValues.set(update.getKey(), update.getValue().path("Value")));
-        requireStorableInReadOrder(updateValues);
+        request.path("AttributeUpdates").properties().stream().filter(update -> update.getValue().has("Value"))
+                .forEach(update -> updateValues.set(update.getKey(), update.getValue().get("Value")));
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(updateValues);
         requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
         DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
@@ -1016,20 +1016,9 @@ public class NativeDynamoDbJsonHandler {
 
     private void requireStorableInEnvelope(JsonNode attributes) {
         try {
-            requireStorableInReadOrder(attributes);
+            DynamoDbAttributeValueValidator.requireAttributesInReadOrder(attributes);
         } catch (AwsException e) {
             throw SmithyValidationErrors.inEnvelope(e);
-        }
-    }
-
-    // DynamoDB checks each attribute in full before the next one.
-    private void requireStorableInReadOrder(JsonNode attributes) {
-        for (Map.Entry<String, JsonNode> attribute : inReadOrder(attributes).entrySet()) {
-            ObjectNode value = objectMapper.createObjectNode().set(attribute.getKey(), attribute.getValue());
-            DynamoDbAttributeValueValidator.requireNonEmptyNames(value);
-            DynamoDbAttributeValueValidator.requireNestingWithinLimit(value, false);
-            DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
-            requireReadableValues(value, "");
         }
     }
 
@@ -1137,7 +1126,7 @@ public class NativeDynamoDbJsonHandler {
 
         DynamoDbAccessPathValidator.validateAttributesToGet(attributesToGet);
         requireValidTableArnAndCapacity(request, tableName, region);
-        requireStorableInReadOrder(key);
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
         if (attributesToGet != null && projectionExpression != null) {
             throw new AwsException("ValidationException",
                     "Can not use both expression and non-expression parameters in the same request: "
@@ -1609,7 +1598,22 @@ public class NativeDynamoDbJsonHandler {
     private void requireReadableFilterValues(JsonNode filter) {
         ObjectNode values = legacyValues(filter);
         values.forEach(DynamoDbAttributeValueValidator::requireBase64);
-        requireReadableValues(values, "");
+        requireReadableExpressionValues(values);
+    }
+
+    private static void requireReadableStartKey(JsonNode startKey, boolean older) {
+        if (startKey == null) {
+            return;
+        }
+        try {
+            DynamoDbAttributeValueValidator.requireAttributesInReadOrder(startKey);
+        } catch (AwsException e) {
+            if (older && DynamoDbAttributeValueValidator.olderValidatorNamesStartKey(e.getMessage())) {
+                throw new AwsException("ValidationException",
+                        "The provided starting key is invalid: " + e.getMessage(), 400);
+            }
+            throw e;
+        }
     }
 
     // Unlike Expected, DynamoDB refuses a filter condition without the "1 validation error detected" prefix.
@@ -1670,7 +1674,8 @@ public class NativeDynamoDbJsonHandler {
             "Must specify the AttributesToGet or ProjectionExpression when choosing to get SPECIFIC_ATTRIBUTES";
 
     private Response handleQuery(JsonNode request, String region) {
-        if (readsByOlderValidator(request, false)) {
+        boolean older = readsByOlderValidator(request, false);
+        if (older) {
             readValues(request, false).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, false);
         }
@@ -1715,10 +1720,12 @@ public class NativeDynamoDbJsonHandler {
                 List.of("ProjectionExpression", "FilterExpression", "KeyConditionExpression"));
         requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpression, keyConditionExpr, filterExpr);
         requireValidConditionalOperator(request, "QueryFilter");
-        requireReadableValues(exclusiveStartKey, "");
-        requireReadableValues(legacyValues(keyConditions), "");
         requireReadableFilterValues(queryFilter);
         requireValidFilterConditions(queryFilter, "queryFilter");
+        if (older) {
+            requireReadableStartKey(exclusiveStartKey, true);
+        }
+        requireReadableExpressionValues(legacyValues(keyConditions));
 
         if (keyConditionExpr == null && keyConditions == null) {
             throw new AwsException("ValidationException",
@@ -1736,8 +1743,6 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbExpressionSize.checkRead(keyConditionExpr, "KeyConditionExpression");
         DynamoDbExpressionSize.checkRead(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(keyConditions), false);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(queryFilter), false);
         ExpressionEvaluator.validateSyntax(keyConditionExpr, "KeyConditionExpression");
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors first, then key-condition errors, then projection errors.
@@ -1760,6 +1765,9 @@ public class NativeDynamoDbJsonHandler {
                     SELECT_NEEDS_PROJECTION);
         }
 
+        if (!older) {
+            requireReadableStartKey(exclusiveStartKey, false);
+        }
         TableDefinition queryTable = dynamoDbService.requireTableForItemCall(tableName, region);
         DynamoDbAccessPath queryAccessPath = DynamoDbAccessPath.resolve(queryTable, indexName);
         DynamoDbAccessPathValidator.validateQuery(queryTable, queryAccessPath, keyConditions,
@@ -1841,7 +1849,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleScan(JsonNode request, String region) {
-        if (readsByOlderValidator(request, true)) {
+        boolean older = readsByOlderValidator(request, true);
+        if (older) {
             readValues(request, true).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, true);
         }
@@ -1892,14 +1901,15 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbTableNames.requireItemCallName(tableName);
         requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpressionScan, filterExpr);
         requireValidConditionalOperator(request, "ScanFilter");
-        requireReadableValues(exclusiveStartKey, "");
         requireReadableFilterValues(scanFilter);
         requireValidFilterConditions(scanFilter, "scanFilter");
+        if (older) {
+            requireReadableStartKey(exclusiveStartKey, true);
+        }
 
         requireNonEmptyExpression(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpressionScan, "ProjectionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(scanFilter), false);
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors before projection errors.
         ExpressionEvaluator.validateSemantics(filterExpr, "FilterExpression", exprAttrNames, exprAttrValues);
@@ -1932,6 +1942,9 @@ public class NativeDynamoDbJsonHandler {
                     "The Segment parameter is zero-based and must be less than parameter TotalSegments", 400);
         }
 
+        if (!older) {
+            requireReadableStartKey(exclusiveStartKey, false);
+        }
         TableDefinition scanTable = dynamoDbService.requireTableForItemCall(tableName, region);
         DynamoDbAccessPath scanAccessPath = DynamoDbAccessPath.resolve(scanTable, indexNameScan);
         DynamoDbAccessPathValidator.validateGsiProjection(scanTable, scanAccessPath, select,
@@ -2271,7 +2284,7 @@ public class NativeDynamoDbJsonHandler {
                             "Provided list of item keys contains duplicates", 400);
                 }
             }
-            tableRequest.path("Keys").forEach(key -> requireReadableValues(key, ""));
+            tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
         }
 
         DynamoDbBatchRequestItems.requireCount(
@@ -3541,6 +3554,7 @@ public class NativeDynamoDbJsonHandler {
             throwValidationErrors(validationErrors);
         }
         List<String> ops = write ? TRANSACT_WRITE_OPS : List.of("Get");
+        transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::requireBase64);
         List<TransactAction> actions = new ArrayList<>();
         List<String> required = new ArrayList<>();
         boolean missing = false;
@@ -3573,9 +3587,10 @@ public class NativeDynamoDbJsonHandler {
                 addPartiQLReturnValuesError(action.op(), action.path("ReturnValuesOnConditionCheckFailure"), required);
             }
         }
-        // An attribute value with a member the newer validator does not know also sends the request to the older one.
         boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
-                || transactValues(transactItems, ops).anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+                || transactItems.valueStream().anyMatch(txItem -> ops.stream().anyMatch(op -> needsOlderValidator(
+                        txItem.path(op).get("ExpressionAttributeNames"), txItem.path(op).get("ExpressionAttributeValues"),
+                        attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of()))));
         transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         if (missing || older) {
             for (TransactAction action : actions) {
@@ -3600,7 +3615,8 @@ public class NativeDynamoDbJsonHandler {
         for (TransactAction action : actions) {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
-                tableNames.addAll(DynamoDbTableNames.nameViolations(name, action.path("TableName")));
+                tableNames.addAll(older ? DynamoDbTableNames.olderNameViolations(name, action.path("TableName"))
+                        : DynamoDbTableNames.nameViolations(name, action.path("TableName")));
             } else if (older) {
                 addIfPresent(tableNames,
                         DynamoDbTableNames.tableCallArnViolation(name, region, partition, action.path("TableName")));
@@ -3663,31 +3679,12 @@ public class NativeDynamoDbJsonHandler {
             List<String> onFailureErrors = new ArrayList<>();
             addPartiQLReturnValuesError(op, action.path("ReturnValuesOnConditionCheckFailure"), onFailureErrors);
             throwValidationErrors(onFailureErrors);
-            // AWS checks the depth of every value, so even an unused or condition-only value fails the request.
-            DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(op.get("ExpressionAttributeValues"), false);
             requireValidTransactExpressions(op, false);
-        }
-        if ("Update".equals(action.type()) && op.has("UpdateExpression")) {
-            JsonNode values = op.get("ExpressionAttributeValues");
-            if (values != null) {
-                values.forEach(DynamoDbAttributeValueValidator::validate);
-            }
         }
     }
 
-    private static void requireTransactItemOrKey(TransactAction action) {
-        JsonNode op = action.op();
-        JsonNode values = op.get("Put".equals(action.type()) ? "Item" : "Key");
-        // In a request too deep for the newer validator, DynamoDB checks the top-level names before the depth
-        // and the names inside a map after it.
-        DynamoDbAttributeValueValidator.requireNonEmptyNames(values);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(op.get("Item"), false);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(op.get("Key"), false);
-        requireReadableValues(values, "");
-        DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(values);
-        if ("Put".equals(action.type())) {
-            values.forEach(DynamoDbAttributeValueValidator::validate);
-        }
+    private void requireTransactItemOrKey(TransactAction action) {
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(action.op().get("Put".equals(action.type()) ? "Item" : "Key"));
     }
 
     private void requireValidTransactExpressions(JsonNode op, boolean older) {
@@ -3702,7 +3699,10 @@ public class NativeDynamoDbJsonHandler {
         if (older) {
             requireValidOlderPlaceholders(exprAttrNames, exprAttrValues);
         } else {
-            requireValidPlaceholderMaps(exprAttrNames, exprAttrValues);
+            // Unlike in an item write, DynamoDB reads the values before the keys of the names.
+            requireReadableExpressionValues(exprAttrValues);
+            DynamoDbPlaceholders.requireValidNames(exprAttrNames);
+            DynamoDbPlaceholders.requireValidValueKeys(exprAttrValues);
         }
 
         requireNonEmptyExpression(conditionExpression, "ConditionExpression");
@@ -3729,24 +3729,27 @@ public class NativeDynamoDbJsonHandler {
         checkUnusedEav(exprAttrValues, extractColonTokens(conditionExpression, updateExpression));
     }
 
-    private static boolean hasNullPlaceholder(JsonNode names, JsonNode values) {
-        return Stream.of(names, values).filter(Objects::nonNull)
-                .flatMap(JsonNode::valueStream).anyMatch(JsonNode::isNull);
+    // DynamoDB's newer validator gives up on a null placeholder and on a value that is not one type it knows.
+    private static boolean needsOlderValidator(JsonNode names, JsonNode exprValues, Stream<JsonNode> values) {
+        return Stream.of(names, exprValues).filter(Objects::nonNull).flatMap(JsonNode::valueStream).anyMatch(JsonNode::isNull)
+                || values.anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
     }
 
-    // DynamoDB reads each value in full before it checks the keys. Its newer validator gives up on a null.
+    // DynamoDB reads each value in full before it checks the keys.
     private void requireValidPlaceholderMaps(JsonNode names, JsonNode values) {
-        if (hasNullPlaceholder(names, values)) {
+        if (needsOlderValidator(names, values, Stream.ofNullable(values).flatMap(JsonNode::valueStream))) {
             requireValidOlderPlaceholders(names, values);
             return;
         }
         DynamoDbPlaceholders.requireValidNames(names);
-        if (values != null) {
-            for (Map.Entry<String, JsonNode> entry : values.properties()) {
-                requireReadableExpressionValue(entry);
-            }
-        }
+        requireReadableExpressionValues(values);
         DynamoDbPlaceholders.requireValidValueKeys(values);
+    }
+
+    private static void requireReadableExpressionValues(JsonNode values) {
+        if (values != null) {
+            values.forEach(DynamoDbAttributeValueValidator::requireReadableInReadOrder);
+        }
     }
 
     private void requireValidOlderPlaceholders(JsonNode names, JsonNode values) {
@@ -3754,13 +3757,6 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbPlaceholders.requireValidValueKeys(values);
         requireNamedExpressionValues(values);
         DynamoDbPlaceholders.requireNoNullName(names);
-    }
-
-    private void requireReadableExpressionValue(Map.Entry<String, JsonNode> entry) {
-        ObjectNode value = objectMapper.createObjectNode().set(entry.getKey(), entry.getValue());
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(value, false);
-        DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
-        requireReadableValues(value, "");
     }
 
     // The older validator names the ExpressionAttributeValues key it refuses.
@@ -3774,7 +3770,7 @@ public class NativeDynamoDbJsonHandler {
                     throw new AwsException("ValidationException",
                             "The supplied Item contains a null AttributeValue", 400);
                 }
-                requireReadableExpressionValue(entry);
+                DynamoDbAttributeValueValidator.requireReadableInReadOrder(entry.getValue());
             } catch (AwsException e) {
                 throw new AwsException("ValidationException", "ExpressionAttributeValues contains invalid value: "
                         + e.getMessage() + " for key " + entry.getKey(), 400);
@@ -3897,15 +3893,21 @@ public class NativeDynamoDbJsonHandler {
         JsonNode transactItemsNode = checked.items();
 
         // DynamoDB checks every ProjectionExpression before the table lookup, one Get after the other.
-        for (JsonNode txItem : transactItemsNode) {
-            JsonNode get = txItem.path("Get");
-            requireReadableValues(get.path("Key"), "");
+        // Its older validator checks the expression before the key.
+        for (TransactAction action : checked.actions()) {
+            JsonNode get = action.op();
+            if (!checked.older()) {
+                requireTransactItemOrKey(action);
+            }
             String projection = textOrNull(get, "ProjectionExpression");
             if (projection != null) {
                 requireValidPlaceholderMaps(get.get("ExpressionAttributeNames"), null);
                 DynamoDbExpressionSize.checkRead(projection, "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(projection, get.get("ExpressionAttributeNames"));
                 checkUnusedEan(get.get("ExpressionAttributeNames"), extractHashTokens(projection));
+            }
+            if (checked.older()) {
+                requireTransactItemOrKey(action);
             }
         }
 

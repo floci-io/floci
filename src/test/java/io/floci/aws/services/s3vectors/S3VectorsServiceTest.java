@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -93,7 +95,8 @@ class S3VectorsServiceTest {
     @ValueSource(booleans = {false, true})
     void invalidTagsAreRejectedBeforeCreatingOrReplacingResources(boolean index) {
         VectorBucket bucket = service.createVectorBucket("bucket", null, Map.of("original", "value"), REGION);
-        VectorIndex vectorIndex = service.createIndex("bucket", "index", 2, "float32", "euclidean", List.of(),
+        VectorIndex vectorIndex = service.createIndex("bucket", "index", 2, "float32", "euclidean",
+                List.of(), List.of(),
                 null, Map.of("original", "value"), REGION);
         String arn = index ? vectorIndex.getIndexArn() : bucket.getVectorBucketArn();
         for (Map<String, String> tags : List.of(
@@ -102,7 +105,8 @@ class S3VectorsServiceTest {
                 Map.of("key", "invalid!"), numberedTags(51))) {
             AwsException createError = assertThrows(AwsException.class, () -> {
                 if (index) {
-                    service.createIndex("bucket", "new-index", 2, "float32", "euclidean", List.of(), null, tags, REGION);
+                    service.createIndex("bucket", "new-index", 2, "float32", "euclidean", List.of(), List.of(), null,
+                            tags, REGION);
                 } else {
                     service.createVectorBucket("new-bucket", null, tags, REGION);
                 }
@@ -161,7 +165,7 @@ class S3VectorsServiceTest {
     @Test
     void storedTagsAreTheTagsOfTheBucketOrTheIndexTheArnNames() {
         VectorBucket bucket = service.createVectorBucket("bucket", null, Map.of("team", "data"), REGION);
-        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of(), null,
+        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of(), List.of(), null,
                 Map.of("team", "web"), REGION);
         service.replaceIndexTags("bucket", "index", Map.of("team", "ops"), REGION);
         String bucketArn = bucket.getVectorBucketArn();
@@ -252,7 +256,7 @@ class S3VectorsServiceTest {
     void persistsCreationTimesConfigurationAndCreationTags() throws Exception {
         Map<String, String> encryption = Map.of("sseType", "aws:kms", "kmsKeyArn", "key");
         VectorBucket bucket = service.createVectorBucket("bucket", encryption, Map.of("old", "value"), REGION);
-        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"),
+        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"), List.of(),
                 null, Map.of("old", "value"), REGION);
         assertEquals(CREATION_TIME, bucket.getCreationTime());
         assertEquals(CREATION_TIME, index.getCreationTime());
@@ -274,7 +278,7 @@ class S3VectorsServiceTest {
     void persistsCreationTimesConfigurationAndReconciledTags() throws Exception {
         Map<String, String> encryption = Map.of("sseType", "aws:kms", "kmsKeyArn", "key");
         VectorBucket bucket = service.createVectorBucket("bucket", encryption, Map.of("old", "value"), REGION);
-        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"),
+        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"), List.of(),
                 null, Map.of("old", "value"), REGION);
         service.replaceBucketTags("bucket", Map.of("new", "value"), REGION);
         service.replaceIndexTags("bucket", "index", Map.of(), REGION);
@@ -297,7 +301,7 @@ class S3VectorsServiceTest {
         VectorBucket bucket = service.createVectorBucket("bucket", null, REGION);
         assertEquals(Map.of("sseType", "AES256"), bucket.getEncryptionConfiguration());
         Map<String, String> encryption = Map.of("sseType", "aws:kms", "kmsKeyArn", "key");
-        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of(),
+        VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of(), List.of(),
                 encryption, Map.of(), REGION);
         assertEquals(encryption, index.getEncryptionConfiguration());
     }
@@ -308,11 +312,10 @@ class S3VectorsServiceTest {
         service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"), REGION);
         for (Object filter : List.of(Map.of("text", "hello"), Map.of("$and", List.of(Map.of("text", "hello"))))) {
             AwsException error = assertThrows(AwsException.class,
-                    () -> service.queryVectors("bucket", "index", List.of(1.0f, 0.0f, 0.0f), filter, 1, null, REGION));
+                    () -> query("index", List.of(1.0f, 0.0f, 0.0f), filter, null));
             assertEquals("ValidationException", error.getErrorCode());
         }
-        assertEquals(List.of(), service.queryVectors("bucket", "index", List.of(1.0f, 0.0f, 0.0f),
-                Map.of("category", "hello"), 1, null, REGION));
+        assertEquals(List.of(), query("index", List.of(1.0f, 0.0f, 0.0f), Map.of("category", "hello"), null));
     }
 
     @Test
@@ -490,11 +493,11 @@ class S3VectorsServiceTest {
 
         service.putVectors("bucket", "old", List.of(new VectorData("a", List.of(1f), Map.of("path", "/a/b"))), REGION);
         Map<String, Object> prefix = Map.of("path", Map.of("$startsWith", "/a"));
-        assertInvalid(() -> service.queryVectors("bucket", "old", List.of(1f), prefix, 1, null, REGION));
-        assertEquals(1, service.queryVectors("bucket", "old", List.of(1f), prefix, 1, "ENHANCED", REGION).size());
+        assertInvalid(() -> query("old", List.of(1f), prefix, null));
+        assertEquals(1, query("old", List.of(1f), prefix, "ENHANCED").size());
         service.updateIndexMode("bucket", "old", "ENHANCED", REGION);
-        assertEquals(1, service.queryVectors("bucket", "old", List.of(1f), prefix, 1, null, REGION).size());
-        assertInvalid(() -> service.queryVectors("bucket", "old", List.of(1f), null, 1, "CLASSIC", REGION));
+        assertEquals(1, query("old", List.of(1f), prefix, null).size());
+        assertInvalid(() -> query("old", List.of(1f), null, "CLASSIC"));
     }
 
     @Test
@@ -561,5 +564,55 @@ class S3VectorsServiceTest {
         assertEquals(errorCode, error.getErrorCode());
         assertEquals(status, error.getHttpStatus());
         assertEquals(expectedPolicy, service.getVectorBucketPolicy("bucket", null, REGION));
+    }
+
+    @Test
+    void textSearchKeysAreAddedAndDeletedOnAnEnhancedIndexAndKeepItEnhanced() {
+        service.createVectorBucket("bucket", null, REGION);
+        TextSearchConfiguration title = new TextSearchConfiguration("title", null);
+        TextSearchConfiguration body = new TextSearchConfiguration("body", "en");
+        assertInvalid(() -> service.createIndex("bucket", "index", 1, "float32", "cosine", List.of(), List.of(title),
+                null, Map.of(), REGION));
+        service.createIndex("bucket", "index", 1, "float32", "cosine", List.of("body"), REGION);
+        assertInvalid(() -> service.updateTextSearch("bucket", "index", List.of(title), null, REGION));
+        service.updateIndexMode("bucket", "index", "ENHANCED", REGION);
+
+        service.updateTextSearch("bucket", "index", List.of(title, body), null, REGION);
+        assertEquals(List.of(title, body), service.getIndex("bucket", "index", REGION).getTextSearchConfigurations());
+        assertInvalid(() -> service.updateTextSearch("bucket", "index", null, null, REGION));
+        assertInvalid(() -> service.updateTextSearch("bucket", "index", List.of(title), List.of("title"), REGION));
+        assertInvalid(() -> service.updateTextSearch("bucket", "index", List.of(title), null, REGION));
+        assertInvalid(() -> service.updateTextSearch("bucket", "index", null, List.of("other"), REGION));
+        assertInvalid(() -> service.updateTextSearch("bucket", "index",
+                List.of(new TextSearchConfiguration("summary", "xx")), null, REGION));
+        assertInvalid(() -> service.updateTextSearch("bucket", "index", IntStream.range(0, 9)
+                .mapToObj(i -> new TextSearchConfiguration("k" + i, null)).toList(), null, REGION));
+        assertInvalid(() -> service.updateIndexMode("bucket", "index", "CLASSIC", REGION));
+
+        service.updateTextSearch("bucket", "index", null, List.of("title", "body"), REGION);
+        service.updateIndexMode("bucket", "index", "CLASSIC", REGION);
+    }
+
+    @Test
+    void aVectorsMetadataHasALimitInAllThatDependsOnTheMode() {
+        service.createVectorBucket("bucket", null, REGION);
+        service.createIndex("bucket", "index", 1, "float32", "cosine", List.of("body"), REGION);
+        putBodyUpTo(40 * 1024);
+        service.updateIndexMode("bucket", "index", "ENHANCED", REGION);
+        putBodyUpTo(100 * 1024);
+    }
+
+    /** Puts a vector whose metadata has {@code limit} bytes as JSON, and has one with another byte refused. */
+    private void putBodyUpTo(int limit) {
+        String body = "a".repeat(limit - "{'body':''}".length());
+        service.putVectors("bucket", "index", List.of(new VectorData("a", List.of(1f), Map.of("body", body))), REGION);
+        assertInvalid(() -> service.putVectors("bucket", "index",
+                List.of(new VectorData("b", List.of(1f), Map.of("body", body + "a"))), REGION));
+    }
+
+    /** The keys of the nearest vector to {@code vector} in {@code index} of the vector bucket {@code bucket}. */
+    private List<String> query(String index, List<Float> vector, Object filter, String mode) {
+        return service.queryVectors("bucket", index, VectorQuery.byVector(vector, filter, 1, mode), null, REGION)
+                .matches().stream().map(match -> match.vector().getKey()).toList();
     }
 }

@@ -21,7 +21,8 @@ names:
 - "the <words> specified in the request", with the member those words name: the words joined in camel case
   (`auth type`, a request's `authType`), which regen_request_condition_keys.py reads, letter case aside, as the one
   member of that name each operation's request carries, at any depth.
-- "the <words> configured on the <resource> resource", with the resource, whose stored value the key is.
+- "the <words> configured on the <resource> resource", with the resource, and the member those words name of it
+  (`auth type`, an endpoint's `authType`), whose stored value the key is.
 
 A row in neither form is not read here. Nothing in the output is written by hand.
 
@@ -71,10 +72,8 @@ def build(fetch) -> dict:
         operations = SEPARATOR_RE.split(found.group("operations"))
         if not all(OPERATION_RE.match(operation) for operation in operations):
             raise ValueError(f"{PAGE} names {key}'s operations as '{found.group('operations')}': its layout changed")
-        entry = {"key": key, "operations": operations}
-        if requested:
-            entry["member"] = camel_case(requested.group("named"))
-        else:
+        entry = {"key": key, "operations": operations, "member": camel_case(found.group("named"))}
+        if stored:
             entry["stored"] = stored.group("resource")
         keys.append({**entry, "row": row})
     if not keys:
@@ -87,7 +86,7 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each Lambda key whose row of the page's table of condition keys filters on what the request "
                     "specifies, with the member its words name, or on what a resource is configured with, with the "
-                    "resource, each with the operations the row names and the row, copied as it stands.",
+                    "resource and the member of it the words name, each with the operations the row names and the row, copied as it stands.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
     }

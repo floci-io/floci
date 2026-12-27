@@ -5343,7 +5343,8 @@ class DynamoDbServiceTest {
 
     /**
      * The export page: "Revoking these permissions while an export is in progress will result in partial files." Each
-     * file is written as the caller, so a write refused fails the export and leaves the files written before it.
+     * file is written as the caller, so a write refused fails the export, with the code AWS's emulator of DynamoDB
+     * records for it ({@code S3AccessDenied}), and leaves the files written before it.
      */
     @Test
     void exportFailsAtTheFirstFileTheCallerMayNotWrite() {
@@ -5362,6 +5363,7 @@ class DynamoDbServiceTest {
 
         ExportDescription described = svc.describeExport(exportArn);
         assertEquals("FAILED", described.getExportStatus());
+        assertEquals("S3AccessDenied", described.getFailureCode());
         assertEquals("not authorized to perform: s3:AbortMultipartUpload", described.getFailureMessage());
         assertEquals(List.of("s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"), asked.subList(0, 3));
         assertTrue(uploadedFiles(s3).keySet().stream().anyMatch(key -> key.endsWith("/manifest-files.json")));

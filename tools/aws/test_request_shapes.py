@@ -44,7 +44,10 @@ import regen_marketplace_discovery_shapes
 import regen_memorydb_shapes
 import regen_mwaa_shapes
 import regen_rum_shapes
+import regen_sagemaker_endpoint_config_shapes
+import regen_sagemaker_runtime_shapes
 import regen_secretsmanager_shapes
+import regen_servicequotas_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
@@ -68,10 +71,12 @@ import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
 import regen_s3vectors_shapes
+import regen_scheduler_shapes
 import regen_securityhub_shapes
 import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
+import regen_tagging_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
 import request_shapes as r
@@ -540,12 +545,18 @@ def test_build_constraints_output_is_stable():
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
     (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
+    (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
+    (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
+    (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
+     {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
+    (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
+     {"sensitive": True}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
@@ -656,6 +667,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_amp_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
+    regen_scheduler_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,
@@ -670,10 +682,14 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_cloudmap_shapes,
     regen_appintegrations_shapes,
     regen_rum_shapes,
+    regen_servicequotas_shapes,
+    regen_tagging_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
+    regen_sagemaker_endpoint_config_shapes,
+    regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,
     regen_wafv2_shapes,
 ])

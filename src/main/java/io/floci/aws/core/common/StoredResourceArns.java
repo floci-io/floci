@@ -108,6 +108,16 @@ public interface StoredResourceArns {
     Optional<String> find(String type, List<String> names, String region);
 
     /**
+     * Whether the service holds the resource of the type whose ARN gives its format's variables {@code values}, in the
+     * account and Region they name: of the ways an ARN of a type with two variables that may each hold a {@code /}
+     * splits (an Elastic Beanstalk application version's {@code applicationversion/a/b/c}), the one naming what the
+     * service holds. False by default, which leaves such an ARN unsplit.
+     */
+    default boolean holds(String type, Map<String, String> values) {
+        return false;
+    }
+
+    /**
      * The resource resolved by an ARN in its own account and Region, without substituting the caller's
      * coordinates (a layer version), or as the service's handler reads the ARN where it reads it first as the
      * caller's (a secret a full or partial ARN names, in the ARN's Region, before one another account holds under

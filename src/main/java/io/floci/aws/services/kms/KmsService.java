@@ -42,6 +42,7 @@ import tools.jackson.databind.node.ObjectNode;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -516,7 +517,7 @@ public class KmsService implements ResourceProvider {
             "Decrypt", "Encrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext",
             "ReEncryptFrom", "ReEncryptTo", "Sign", "Verify", "GetPublicKey", "CreateGrant",
             "RetireGrant", "DescribeKey", "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext",
-            "GenerateMac", "VerifyMac", "DeriveSharedSecret"));
+            "GenerateMac", "VerifyMac", "DeriveSharedSecret", "Encapsulate", "Decapsulate"));
 
     /** GrantNameType pattern/length from the KMS model (kms/2014-11-01/service-2.json). */
     private static final Pattern GRANT_NAME_PATTERN =
@@ -2197,6 +2198,9 @@ public class KmsService implements ResourceProvider {
     /** A shared secret, with the ARN and the origin of the key it was derived with. */
     record SharedSecret(byte[] secret, String keyArn, String keyOrigin) {}
 
+    /** A new shared secret with its encapsulated form, and the ARN of the key whose public half encapsulated it. */
+    record EncapsulatedSecret(byte[] secret, byte[] ciphertext, String keyArn) {}
+
     /** A signature, and the ARN of the key that made it. */
     public record SignResult(byte[] signature, String keyArn) {}
 
@@ -2483,6 +2487,8 @@ public class KmsService implements ResourceProvider {
 
     private static final List<String> KEY_AGREEMENT_ALGORITHMS =
             KmsRequestShapes.enumValues("DeriveSharedSecret", "KeyAgreementAlgorithm");
+    private static final List<String> ENCAPSULATION_ALGORITHMS =
+            KmsRequestShapes.enumValues("Encapsulate", "EncapsulationAlgorithm");
     private static final List<String> MAC_ALGORITHMS =
             List.of("HMAC_SHA_384", "HMAC_SHA_256", "HMAC_SHA_224", "HMAC_SHA_512");
 
@@ -2642,6 +2648,36 @@ public class KmsService implements ResourceProvider {
             throw new AwsException("ValidationException", "PublicKey must be a DER-encoded X.509 public key on the "
                     + "same elliptic curve as the KMS key, " + kmsKey.getKeySpec() + ".", 400);
         }
+    }
+
+    /** A new shared secret, encapsulated with the public key of the ML-KEM key {@code keyId} names. */
+    EncapsulatedSecret encapsulate(String keyId, String algorithm, String region) {
+        KmsKey kmsKey = encapsulationKey(keyId, algorithm, "Encapsulate", region);
+        try {
+            KmsKeyType.Encapsulated result = keyTypes.of(kmsKey.getKeySpec()).encapsulate(kmsKey);
+            return new EncapsulatedSecret(result.secret(), result.ciphertext(), kmsKey.getArn());
+        } catch (IOException e) {
+            throw new AwsException("InternalFailure", "Failed to encapsulate: " + e.getMessage(), 500);
+        }
+    }
+
+    /** The shared secret {@code ciphertext} holds, recovered with the ML-KEM key {@code keyId} names. */
+    SharedSecret decapsulate(String keyId, String algorithm, byte[] ciphertext, String region) {
+        KmsKey kmsKey = encapsulationKey(keyId, algorithm, "Decapsulate", region);
+        try {
+            return new SharedSecret(keyTypes.of(kmsKey.getKeySpec()).decapsulate(kmsKey, ciphertext),
+                    kmsKey.getArn(), kmsKey.getOrigin());
+        } catch (IOException e) {
+            throw new AwsException("InternalFailure", "Failed to decapsulate: " + e.getMessage(), 500);
+        }
+    }
+
+    private KmsKey encapsulationKey(String keyId, String algorithm, String operation, String region) {
+        validateEnumMember("encapsulationAlgorithm", algorithm, ENCAPSULATION_ALGORITHMS);
+        KmsKey kmsKey = resolveKey(keyId, region);
+        validateKeyUsage(kmsKey, KmsKeyUsage.ENCAPSULATE_DECAPSULATE, operation);
+        validateKeyIsUsableForCryptoOperations(kmsKey);
+        return kmsKey;
     }
 
     private KmsKey validateMacOperationKey(String keyId, String algorithm, String operation, String region) {

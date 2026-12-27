@@ -118,6 +118,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS proxy",
                 "RabbitMQ",
                 "Redshift zero-ETL consumer",
+                "S3 Vectors server access logs",
                 "S3 server access logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));
     }

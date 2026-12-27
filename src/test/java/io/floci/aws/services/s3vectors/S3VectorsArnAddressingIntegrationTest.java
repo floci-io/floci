@@ -100,9 +100,9 @@ class S3VectorsArnAddressingIntegrationTest {
         String bucket = bucketName();
         String index = "arn:aws:s3vectors:us-east-1:000000000000:bucket/" + bucket + "/index/events";
 
-        refused(post(path, "{\"keys\":[\"v1\"]}"), INDEX_CHOICE);
-        refused(post(path, "{\"vectorBucketName\":\"" + bucket + "\",\"keys\":[\"v1\"]}"), INDEX_CHOICE);
-        refused(post(path, "{\"indexName\":\"events\",\"indexArn\":\"" + index + "\",\"keys\":[\"v1\"]}"),
+        refused(post(path, "{\"keys\":[\"v1\"],\"topK\":1}"), INDEX_CHOICE);
+        refused(post(path, "{\"vectorBucketName\":\"" + bucket + "\",\"keys\":[\"v1\"],\"topK\":1}"), INDEX_CHOICE);
+        refused(post(path, "{\"indexName\":\"events\",\"indexArn\":\"" + index + "\",\"keys\":[\"v1\"],\"topK\":1}"),
                 INDEX_CHOICE);
     }
 

@@ -6,6 +6,15 @@
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:CreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:IssueCertificate": [
+      "acm-pca:TemplateArn"
+    ],
     "acm:RequestCertificate": [
       "acm:Export",
       "acm:KeyAlgorithm"
@@ -19,6 +28,9 @@
       "airflow:ResourceId",
       "airflow:ResourceType",
       "airflow:TeamNames"
+    ],
+    "aoss:UpdateCollection": [
+      "aoss:DeletionProtection"
     ],
     "apigateway:CreateApi": [
       "apigateway:Request/DisableExecuteApiEndpoint"
@@ -62,8 +74,38 @@
     "apigateway:UpdateRoute": [
       "apigateway:Request/ApiKeyRequired"
     ],
+    "apprunner:CreateService": [
+      "apprunner:AutoScalingConfigurationArn",
+      "apprunner:ConnectionArn",
+      "apprunner:ObservabilityConfigurationArn",
+      "apprunner:VpcConnectorArn"
+    ],
+    "apprunner:CreateVpcIngressConnection": [
+      "apprunner:ServiceArn",
+      "apprunner:VpcEndpointId",
+      "apprunner:VpcId"
+    ],
+    "apprunner:UpdateService": [
+      "apprunner:AutoScalingConfigurationArn",
+      "apprunner:ConnectionArn",
+      "apprunner:ObservabilityConfigurationArn",
+      "apprunner:VpcConnectorArn"
+    ],
+    "apprunner:UpdateVpcIngressConnection": [
+      "apprunner:VpcEndpointId",
+      "apprunner:VpcId"
+    ],
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
+    ],
+    "arc-zonal-shift:CreatePracticeRunConfiguration": [
+      "arc-zonal-shift:ResourceIdentifier"
+    ],
+    "arc-zonal-shift:StartPracticeRun": [
+      "arc-zonal-shift:ResourceIdentifier"
+    ],
+    "arc-zonal-shift:StartZonalShift": [
+      "arc-zonal-shift:ResourceIdentifier"
     ],
     "aws-marketplace:ListAgreementCancellationRequests": [
       "aws-marketplace:AgreementType",
@@ -239,6 +281,53 @@
     "bedrock:StartAsyncInvoke": [],
     "bedrock:UpdateProject": [
       "bedrock:DataRetentionMode"
+    ],
+    "billingconductor:UpdateBillingTransferPreference": [
+      "billingconductor:PricingPlanArn"
+    ],
+    "cases:BatchCreateRelatedItem": [
+      "connect:UserArn"
+    ],
+    "cases:BatchUpdateCase": [
+      "connect:UserArn"
+    ],
+    "cases:CreateCase": [
+      "connect:UserArn"
+    ],
+    "cases:CreateRelatedItem": [
+      "connect:UserArn"
+    ],
+    "cases:StartMergeCases": [
+      "connect:UserArn"
+    ],
+    "cases:UpdateCase": [
+      "connect:UserArn"
+    ],
+    "cleanrooms-ml:StartAudienceGenerationJob": [
+      "cleanrooms-ml:CollaborationId"
+    ],
+    "cloud9:CreateEnvironmentEC2": [
+      "cloud9:InstanceType",
+      "cloud9:OwnerArn",
+      "cloud9:SubnetId"
+    ],
+    "cloud9:CreateEnvironmentMembership": [
+      "cloud9:EnvironmentId",
+      "cloud9:Permissions",
+      "cloud9:UserArn"
+    ],
+    "cloud9:DeleteEnvironmentMembership": [
+      "cloud9:EnvironmentId",
+      "cloud9:UserArn"
+    ],
+    "cloud9:DescribeEnvironmentMemberships": [
+      "cloud9:EnvironmentId",
+      "cloud9:UserArn"
+    ],
+    "cloud9:UpdateEnvironmentMembership": [
+      "cloud9:EnvironmentId",
+      "cloud9:Permissions",
+      "cloud9:UserArn"
     ],
     "cloudformation:ContinueUpdateRollback": [
       "cloudformation:RoleArn"
@@ -527,8 +616,61 @@
     "codebuild:UpdateWebhook": [
       "codebuild:buildType"
     ],
+    "codeconnections:CreateConnection": [
+      "codeconnections:ProviderType"
+    ],
+    "codeconnections:CreateHost": [
+      "codeconnections:ProviderType",
+      "codeconnections:VpcId"
+    ],
+    "codeconnections:CreateSyncConfiguration": [
+      "codeconnections:Branch"
+    ],
+    "codeconnections:GetRepositorySyncStatus": [
+      "codeconnections:Branch"
+    ],
+    "codeconnections:ListConnections": [
+      "codeconnections:ProviderTypeFilter"
+    ],
+    "codeconnections:UpdateHost": [
+      "codeconnections:VpcId"
+    ],
+    "codeconnections:UpdateSyncConfiguration": [
+      "codeconnections:Branch"
+    ],
+    "codestar-connections:CreateConnection": [
+      "codestar-connections:ProviderType"
+    ],
+    "codestar-connections:CreateHost": [
+      "codestar-connections:ProviderType",
+      "codestar-connections:VpcId"
+    ],
+    "codestar-connections:CreateSyncConfiguration": [
+      "codestar-connections:Branch"
+    ],
+    "codestar-connections:GetRepositorySyncStatus": [
+      "codestar-connections:Branch"
+    ],
+    "codestar-connections:ListConnections": [
+      "codestar-connections:ProviderTypeFilter"
+    ],
+    "codestar-connections:UpdateHost": [
+      "codestar-connections:VpcId"
+    ],
+    "codestar-connections:UpdateSyncConfiguration": [
+      "codestar-connections:Branch"
+    ],
     "comprehend:DescribeFlywheelIteration": [
       "comprehend:FlywheelIterationId"
+    ],
+    "compute-optimizer:DeleteRecommendationPreferences": [
+      "compute-optimizer:ResourceType"
+    ],
+    "compute-optimizer:GetRecommendationPreferences": [
+      "compute-optimizer:ResourceType"
+    ],
+    "compute-optimizer:PutRecommendationPreferences": [
+      "compute-optimizer:ResourceType"
     ],
     "connect:AssociatePhoneNumberContactFlow": [
       "connect:InstanceId"
@@ -692,11 +834,119 @@
     "connect:UpdatePhoneNumber": [
       "connect:InstanceId"
     ],
+    "continuum:AssociateCollector": [
+      "continuum:CollectorArn"
+    ],
+    "continuum:DisassociateCollector": [
+      "continuum:CollectorArn"
+    ],
+    "continuum:GetCollectorDataAccessAuthorization": [
+      "continuum:EnvironmentArn"
+    ],
+    "datapipeline:PollForTask": [
+      "datapipeline:workerGroup"
+    ],
+    "deadline:AssociateMemberToFarm": [
+      "deadline:MembershipLevel"
+    ],
+    "deadline:AssociateMemberToFleet": [
+      "deadline:MembershipLevel"
+    ],
+    "deadline:AssociateMemberToJob": [
+      "deadline:MembershipLevel"
+    ],
+    "deadline:AssociateMemberToQueue": [
+      "deadline:MembershipLevel"
+    ],
+    "deadline:ListFarms": [
+      "deadline:PrincipalId"
+    ],
+    "deadline:ListFleets": [
+      "deadline:PrincipalId"
+    ],
+    "deadline:ListJobs": [
+      "deadline:PrincipalId"
+    ],
+    "deadline:ListMemberships": [
+      "deadline:PrincipalId"
+    ],
+    "deadline:ListQueues": [
+      "deadline:PrincipalId"
+    ],
+    "devops-guru:ListAnomaliesForInsight": [
+      "devops-guru:ServiceNames"
+    ],
+    "devops-guru:SearchInsights": [
+      "devops-guru:ServiceNames"
+    ],
+    "ds-data:AddGroupMember": [
+      "ds-data:MemberName",
+      "ds-data:MemberRealm"
+    ],
+    "ds-data:CreateGroup": [
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:CreateUser": [
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:DeleteGroup": [
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:DeleteUser": [
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:DescribeGroup": [
+      "ds-data:Realm",
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:DescribeUser": [
+      "ds-data:Realm",
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:DisableUser": [
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:ListGroupMembers": [
+      "ds-data:MemberRealm",
+      "ds-data:Realm",
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:ListGroups": [
+      "ds-data:Realm"
+    ],
+    "ds-data:ListGroupsForMember": [
+      "ds-data:MemberRealm",
+      "ds-data:Realm",
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:ListUsers": [
+      "ds-data:Realm"
+    ],
+    "ds-data:RemoveGroupMember": [
+      "ds-data:MemberName",
+      "ds-data:MemberRealm"
+    ],
+    "ds-data:SearchGroups": [
+      "ds-data:Realm"
+    ],
+    "ds-data:SearchUsers": [
+      "ds-data:Realm"
+    ],
+    "ds-data:UpdateGroup": [
+      "ds-data:SAMAccountName"
+    ],
+    "ds-data:UpdateUser": [
+      "ds-data:SAMAccountName"
+    ],
     "dsql:CreateCluster": [
       "dsql:WitnessRegion"
     ],
     "dsql:UpdateCluster": [
       "dsql:WitnessRegion"
+    ],
+    "ebs:StartSnapshot": [
+      "ebs:Description",
+      "ebs:VolumeSize"
     ],
     "ec2-instance-connect:OpenTunnel": [
       "ec2-instance-connect:MaxTunnelDuration",
@@ -1211,6 +1461,26 @@
     "elasticache:ResetCacheParameterGroup": [
       "elasticache:CacheParameterGroupName"
     ],
+    "elasticbeanstalk:CreateConfigurationTemplate": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
+    "elasticbeanstalk:CreateEnvironment": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
+    "elasticbeanstalk:UpdateConfigurationTemplate": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
+    "elasticbeanstalk:UpdateEnvironment": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
     "elasticfilesystem:CreateFileSystem": [
       "elasticfilesystem:Encrypted"
     ],
@@ -1293,6 +1563,24 @@
     "events:UpdateEventSource": [
       "events:source"
     ],
+    "fsx:CreateVolumeFromBackup": [
+      "fsx:StorageVirtualMachineId"
+    ],
+    "gameliftstreams:CreateStreamUrl": [
+      "gameliftstreams:RoleArn"
+    ],
+    "gameliftstreams:StartStreamSession": [
+      "gameliftstreams:RoleArn"
+    ],
+    "geo:BatchDeleteDevicePositionHistory": [
+      "geo:DeviceIds"
+    ],
+    "geo:BatchDeleteGeofence": [
+      "geo:GeofenceIds"
+    ],
+    "geo:BatchGetDevicePosition": [
+      "geo:DeviceIds"
+    ],
     "glue:CreateConnection": [
       "glue:ConnectionType"
     ],
@@ -1307,6 +1595,9 @@
     ],
     "inspector2:CreateSbomExport": [
       "inspector2:ExpectedBucketOwner"
+    ],
+    "interconnect:CreateConnection": [
+      "interconnect:RemoteAccount"
     ],
     "iot:CloseTunnel": [
       "iot:Delete"
@@ -1331,6 +1622,12 @@
     ],
     "iotjobsdata:UpdateJobExecution": [
       "iot:JobId"
+    ],
+    "iotmanagedintegrations:CreateAccountAssociation": [
+      "iotmanagedintegrations:connectorDestinationId"
+    ],
+    "iotmanagedintegrations:CreateConnectorDestination": [
+      "iotmanagedintegrations:cloudConnectorId"
     ],
     "kms:CancelKeyDeletion": [
       "kms:CallerAccount"
@@ -1953,6 +2250,32 @@
     "memorydb:CreateMultiRegionCluster": [
       "memorydb:TLSEnabled"
     ],
+    "neptune-graph:CreateGraph": [
+      "neptune-graph:PublicConnectivity"
+    ],
+    "neptune-graph:CreateGraphUsingImportTask": [
+      "neptune-graph:PublicConnectivity"
+    ],
+    "neptune-graph:RestoreGraphFromSnapshot": [
+      "neptune-graph:PublicConnectivity"
+    ],
+    "neptune-graph:UpdateGraph": [
+      "neptune-graph:PublicConnectivity"
+    ],
+    "networkmanager:CreateDirectConnectGatewayAttachment": [
+      "networkmanager:directConnectGatewayArn",
+      "networkmanager:edgeLocations"
+    ],
+    "networkmanager:CreateSiteToSiteVpnAttachment": [
+      "networkmanager:vpnConnectionArn"
+    ],
+    "networkmanager:CreateVpcAttachment": [
+      "networkmanager:subnetArns",
+      "networkmanager:vpcArn"
+    ],
+    "networkmanager:UpdateDirectConnectGatewayAttachment": [
+      "networkmanager:edgeLocations"
+    ],
     "oam:CreateLink": [
       "oam:ResourceTypes"
     ],
@@ -1989,6 +2312,635 @@
     "organizations:RegisterDelegatedAdministrator": [
       "organizations:ServicePrincipal"
     ],
+    "osm:BatchGetEvent": [
+      "osm:actorId",
+      "osm:sessionId"
+    ],
+    "osm:CreateEvent": [
+      "osm:actorId",
+      "osm:sessionId"
+    ],
+    "osm:CreateMemory": [
+      "osm:actorId"
+    ],
+    "osm:DeleteEvent": [
+      "osm:actorId",
+      "osm:sessionId"
+    ],
+    "osm:DeleteMemory": [
+      "osm:actorId",
+      "osm:strategyName"
+    ],
+    "osm:GetEvent": [
+      "osm:actorId",
+      "osm:sessionId"
+    ],
+    "osm:GetMemory": [
+      "osm:actorId",
+      "osm:strategyName"
+    ],
+    "osm:ListEvents": [
+      "osm:actorId",
+      "osm:sessionId"
+    ],
+    "osm:ListMemories": [
+      "osm:actorId"
+    ],
+    "osm:SearchEvents": [
+      "osm:actorId",
+      "osm:sessionId"
+    ],
+    "osm:SearchMemories": [
+      "osm:actorId"
+    ],
+    "osm:UpdateMemory": [
+      "osm:actorId",
+      "osm:strategyName"
+    ],
+    "partnercentral:AcceptChannelHandshake": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AcceptConnectionInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AcceptEngagementInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AmendBenefitApplication": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AssignOpportunity": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AssociateAwsTrainingCertificationEmailDomain": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AssociateBenefitApplicationResource": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AssociateBusinessPlan": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:AssociateOpportunity": [
+      "partnercentral:Catalog",
+      "partnercentral:RelatedEntityType"
+    ],
+    "partnercentral:BatchCreateCampaignAsset": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelBenefitApplication": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelBusinessPlan": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelBusinessPlanSubmissionTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelChannelContract": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelChannelHandshake": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelConnection": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelConnectionInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CancelProfileUpdateTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateBenefitApplication": [
+      "partnercentral:Catalog",
+      "partnercentral:FulfillmentTypes"
+    ],
+    "partnercentral:CreateBusinessPlan": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateBusinessPlanItem": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateCampaign": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateChannelContract": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateChannelHandshake": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateConnectionInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateCustomerAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateDataSubscription": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateEngagement": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateEngagementContext": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateEngagementInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateMarketplaceRevenueShare": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateMarketplaceRevenueShareAllocation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateOpportunity": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreatePartner": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateProgramManagementAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateRelationship": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateResourceSnapshot": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateResourceSnapshotJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateRevenueAttribution": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:CreateSocialConnectionAuthorizationUrl": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeactivateCampaignAsset": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteBusinessPlanAttachment": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteBusinessPlanItem": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteCampaign": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteCampaignAsset": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteCustomerAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteDataSubscription": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteProgramManagementAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteRelationship": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteResourceSnapshotJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DeleteSocialConnection": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DisassociateAwsTrainingCertificationEmailDomain": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DisassociateBenefitApplicationResource": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DisassociateBusinessPlan": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:DisassociateOpportunity": [
+      "partnercentral:Catalog",
+      "partnercentral:RelatedEntityType"
+    ],
+    "partnercentral:GetAllianceLeadContact": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetAwsOpportunitySummary": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBenefit": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBenefitAllocation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBenefitApplication": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlan": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlanAttachment": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlanAttachmentImportTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlanItem": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlanItemSchema": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlanSettings": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetBusinessPlanSubmissionTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCampaign": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCampaignAsset": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCampaignAssetActivationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCampaignAssetExportTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCampaignTemplate": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetChannelContract": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetConnection": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetConnectionInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetConnectionPreferences": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCustomerAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCustomerAccountBulkJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCustomerAccountBulkJobReportUrl": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetCustomerAccountStatistics": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetDataSubscription": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetEngagement": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetEngagementInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetMarketplaceRevenueShare": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetMarketplaceRevenueShareAllocation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetOpportunity": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetOpportunityBulkJobReportUrl": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetPartner": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetProfileUpdateTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetProfileVisibility": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetProspectingFromEngagementTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetQualificationsAssociationDetails": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetQualificationsAssociationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetQualificationsDisassociationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetRelationship": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetResourceSnapshot": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetResourceSnapshotJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetRevenueAttribution": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetRevenueAttributionAllocation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetRevenueAttributionAllocationsTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetSellingSystemSettings": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:GetVerification": [
+      "partnercentral:VerificationType"
+    ],
+    "partnercentral:ListBenefitAllocations": [
+      "partnercentral:Catalog",
+      "partnercentral:FulfillmentTypes"
+    ],
+    "partnercentral:ListBenefitApplications": [
+      "partnercentral:Catalog",
+      "partnercentral:FulfillmentTypes",
+      "partnercentral:Programs"
+    ],
+    "partnercentral:ListBenefits": [
+      "partnercentral:Catalog",
+      "partnercentral:FulfillmentTypes",
+      "partnercentral:Programs"
+    ],
+    "partnercentral:ListBusinessPlanAssociations": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListBusinessPlanAttachmentImportTasks": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListBusinessPlanAttachments": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListBusinessPlanHistory": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListBusinessPlanItems": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListBusinessPlanSubmissionTasks": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListBusinessPlans": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListCampaignAssets": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListCampaigns": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListChannelContracts": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListChannelHandshakes": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListConnectionInvitations": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListConnections": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListCustomerAccountBulkJobResults": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListCustomerAccountBulkJobs": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListDataSubscriptions": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagementByAcceptingInvitationTasks": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagementFromOpportunityTasks": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagementGroups": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagementInvitations": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagementMembers": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagementResourceAssociations": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListEngagements": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListMarketplaceRevenueShareAllocations": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListMarketplaceRevenueShares": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListOpportunities": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListOpportunityBulkJobResults": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListOpportunityBulkJobs": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListOpportunityFromEngagementTasks": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListPartners": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListProgramManagementAccounts": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListProspectingFromEngagementTasks": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListRelationships": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListResourceSnapshotJobs": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListResourceSnapshots": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListRevenueAttributionAllocations": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListRevenueAttributions": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListSocialConnections": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListSolutions": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:ListTagsForResource": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:PutAllianceLeadContact": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:PutBusinessPlanSettings": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:PutProfileVisibility": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:PutSellingSystemSettings": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:RecallBenefitApplication": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:RejectChannelHandshake": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:RejectConnectionInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:RejectEngagementInvitation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SearchCampaignTemplates": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SearchCustomerAccounts": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SearchEngagements": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SearchOpportunities": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SendEmailVerificationCode": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartBusinessPlanAttachmentImportTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartBusinessPlanSubmissionTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartCampaignAssetActivationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartCampaignAssetExportTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartCustomerAccountBulkJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartEngagementByAcceptingInvitationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartEngagementFromOpportunityTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartOpportunityBulkJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartOpportunityFromEngagementTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartProfileUpdateTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartProspectingFromEngagementTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartQualificationsAssociationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartQualificationsDisassociationTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartResourceSnapshotJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StartRevenueAttributionAllocationsTask": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:StopResourceSnapshotJob": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SubmitBenefitApplication": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:SubmitOpportunity": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:TagResource": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UntagResource": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateBenefitApplication": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateBusinessPlan": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateBusinessPlanItem": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateCampaign": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateCampaignAsset": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateConnectionPreferences": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateCustomerAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateEngagementContext": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateMarketplaceRevenueShare": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateMarketplaceRevenueShareAllocation": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateOpportunity": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateProgramManagementAccount": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateRelationship": [
+      "partnercentral:Catalog"
+    ],
+    "partnercentral:UpdateRevenueAttribution": [
+      "partnercentral:Catalog"
+    ],
     "payment-cryptography:CreateKey": [
       "payment-cryptography:DeriveKeyUsage",
       "payment-cryptography:KeyAlgorithm",
@@ -2001,6 +2953,9 @@
     ],
     "payment-cryptography:ImportKey": [
       "payment-cryptography:PrivateKeyIdentifier"
+    ],
+    "pi:GetResourceMetrics": [
+      "pi:Dimensions"
     ],
     "quicksight:CreateAccountSubscription": [
       "quicksight:Edition"
@@ -2277,6 +3232,9 @@
     "redshift:GetClusterCredentialsWithIAM": [
       "redshift:DbName",
       "redshift:DurationSeconds"
+    ],
+    "refactor-spaces:CreateRoute": [
+      "refactor-spaces:SourcePath"
     ],
     "route53:AssociateVPCWithHostedZone": [
       "route53:VPCs"
@@ -3508,6 +4466,12 @@
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
     ],
+    "synthetics:DescribeCanaries": [
+      "synthetics:Names"
+    ],
+    "synthetics:DescribeCanariesLastRun": [
+      "synthetics:Names"
+    ],
     "timestream-influxdb:RestoreFromDbBackup": [
       "timestream-influxdb:RestoreMode"
     ],
@@ -3529,6 +4493,38 @@
       "transcribe:OutputEncryptionKMSKeyId",
       "transcribe:OutputKey"
     ],
+    "vpc-lattice:CreateListener": [
+      "vpc-lattice:Protocol"
+    ],
+    "vpc-lattice:CreateService": [
+      "vpc-lattice:AuthType"
+    ],
+    "vpc-lattice:CreateServiceNetwork": [
+      "vpc-lattice:AuthType"
+    ],
+    "vpc-lattice:CreateServiceNetworkVpcAssociation": [
+      "vpc-lattice:PrivateDnsPreference",
+      "vpc-lattice:PrivateDnsSpecifiedDomains",
+      "vpc-lattice:SecurityGroupIds"
+    ],
+    "vpc-lattice:ListResourceEndpointAssociations": [
+      "vpc-lattice:VpcEndpointId"
+    ],
+    "vpc-lattice:StartDomainVerification": [
+      "vpc-lattice:DomainName"
+    ],
+    "vpc-lattice:UpdateResourceGateway": [
+      "vpc-lattice:SecurityGroupIds"
+    ],
+    "vpc-lattice:UpdateService": [
+      "vpc-lattice:AuthType"
+    ],
+    "vpc-lattice:UpdateServiceNetwork": [
+      "vpc-lattice:AuthType"
+    ],
+    "vpc-lattice:UpdateServiceNetworkVpcAssociation": [
+      "vpc-lattice:SecurityGroupIds"
+    ],
     "wafv2:DeleteLoggingConfiguration": [
       "wafv2:LogScope"
     ],
@@ -3540,9 +4536,27 @@
     ],
     "wafv2:PutLoggingConfiguration": [
       "wafv2:LogScope"
+    ],
+    "wellarchitected:CreateWorkload": [
+      "wellarchitected:JiraProjectKey"
+    ],
+    "wellarchitected:UpdateGlobalSettings": [
+      "wellarchitected:JiraProjectKey"
+    ],
+    "wellarchitected:UpdateWorkload": [
+      "wellarchitected:JiraProjectKey"
+    ],
+    "workmail:AssumeImpersonationRole": [
+      "workmail:ImpersonationRoleId"
     ]
   },
   "keyTypes": {
+    "acm-pca:ReplicaRegion": [
+      "String"
+    ],
+    "acm-pca:TemplateArn": [
+      "ARN"
+    ],
     "acm:Export": [
       "String"
     ],
@@ -3566,6 +4580,9 @@
     ],
     "airflow:TeamNames": [
       "ArrayOfString"
+    ],
+    "aoss:DeletionProtection": [
+      "String"
     ],
     "apigateway:Request/AccessAssociationSource": [
       "String"
@@ -3594,7 +4611,31 @@
     "apigateway:Request/StageName": [
       "String"
     ],
+    "apprunner:AutoScalingConfigurationArn": [
+      "ARN"
+    ],
+    "apprunner:ConnectionArn": [
+      "ARN"
+    ],
+    "apprunner:ObservabilityConfigurationArn": [
+      "ARN"
+    ],
+    "apprunner:ServiceArn": [
+      "ARN"
+    ],
+    "apprunner:VpcConnectorArn": [
+      "ARN"
+    ],
+    "apprunner:VpcEndpointId": [
+      "String"
+    ],
+    "apprunner:VpcId": [
+      "String"
+    ],
     "appsync:Visibility": [
+      "String"
+    ],
+    "arc-zonal-shift:ResourceIdentifier": [
       "String"
     ],
     "aws-marketplace:AgreementType": [
@@ -3678,8 +4719,32 @@
     "bedrock:TrustedAccessProgramOptIn": [
       "String"
     ],
+    "billingconductor:PricingPlanArn": [
+      "ARN"
+    ],
     "catalog:ChangeType": [
       "String"
+    ],
+    "cleanrooms-ml:CollaborationId": [
+      "String"
+    ],
+    "cloud9:EnvironmentId": [
+      "String"
+    ],
+    "cloud9:InstanceType": [
+      "String"
+    ],
+    "cloud9:OwnerArn": [
+      "ARN"
+    ],
+    "cloud9:Permissions": [
+      "String"
+    ],
+    "cloud9:SubnetId": [
+      "String"
+    ],
+    "cloud9:UserArn": [
+      "ARN"
     ],
     "cloudformation:ChangeSetName": [
       "String"
@@ -3987,7 +5052,34 @@
     "codebuild:vpcConfig.vpcId": [
       "String"
     ],
+    "codeconnections:Branch": [
+      "String"
+    ],
+    "codeconnections:ProviderType": [
+      "String"
+    ],
+    "codeconnections:ProviderTypeFilter": [
+      "String"
+    ],
+    "codeconnections:VpcId": [
+      "String"
+    ],
+    "codestar-connections:Branch": [
+      "String"
+    ],
+    "codestar-connections:ProviderType": [
+      "String"
+    ],
+    "codestar-connections:ProviderTypeFilter": [
+      "String"
+    ],
+    "codestar-connections:VpcId": [
+      "String"
+    ],
     "comprehend:FlywheelIterationId": [
+      "String"
+    ],
+    "compute-optimizer:ResourceType": [
       "String"
     ],
     "connect:InstanceId": [
@@ -3996,8 +5088,47 @@
     "connect:ReferenceType": [
       "ArrayOfString"
     ],
+    "connect:UserArn": [
+      "ARN"
+    ],
+    "continuum:CollectorArn": [
+      "ArrayOfARN"
+    ],
+    "continuum:EnvironmentArn": [
+      "ARN"
+    ],
+    "datapipeline:workerGroup": [
+      "ArrayOfString"
+    ],
+    "deadline:MembershipLevel": [
+      "String"
+    ],
+    "deadline:PrincipalId": [
+      "String"
+    ],
+    "devops-guru:ServiceNames": [
+      "ArrayOfString"
+    ],
+    "ds-data:MemberName": [
+      "String"
+    ],
+    "ds-data:MemberRealm": [
+      "String"
+    ],
+    "ds-data:Realm": [
+      "String"
+    ],
+    "ds-data:SAMAccountName": [
+      "String"
+    ],
     "dsql:WitnessRegion": [
       "String"
+    ],
+    "ebs:Description": [
+      "String"
+    ],
+    "ebs:VolumeSize": [
+      "Numeric"
     ],
     "ec2-instance-connect:MaxTunnelDuration": [
       "Numeric"
@@ -4635,6 +5766,15 @@
     "elasticache:KmsKeyId": [
       "String"
     ],
+    "elasticbeanstalk:FromApplicationVersion": [
+      "ARN"
+    ],
+    "elasticbeanstalk:FromConfigurationTemplate": [
+      "ARN"
+    ],
+    "elasticbeanstalk:FromSolutionStack": [
+      "ARN"
+    ],
     "elasticfilesystem:Encrypted": [
       "Bool"
     ],
@@ -4686,6 +5826,18 @@
     "events:source": [
       "ArrayOfString"
     ],
+    "fsx:StorageVirtualMachineId": [
+      "String"
+    ],
+    "gameliftstreams:RoleArn": [
+      "ARN"
+    ],
+    "geo:DeviceIds": [
+      "ArrayOfString"
+    ],
+    "geo:GeofenceIds": [
+      "ArrayOfString"
+    ],
     "glue:ConnectionType": [
       "String"
     ],
@@ -4693,6 +5845,9 @@
       "Bool"
     ],
     "inspector2:ExpectedBucketOwner": [
+      "String"
+    ],
+    "interconnect:RemoteAccount": [
       "String"
     ],
     "iot:ClientMode": [
@@ -4711,6 +5866,12 @@
       "String"
     ],
     "iot:Topic": [
+      "String"
+    ],
+    "iotmanagedintegrations:cloudConnectorId": [
+      "String"
+    ],
+    "iotmanagedintegrations:connectorDestinationId": [
       "String"
     ],
     "kms:BypassPolicyLockoutSafetyCheck": [
@@ -5028,6 +6189,24 @@
     "memorydb:TLSEnabled": [
       "Bool"
     ],
+    "neptune-graph:PublicConnectivity": [
+      "Bool"
+    ],
+    "networkmanager:directConnectGatewayArn": [
+      "ARN"
+    ],
+    "networkmanager:edgeLocations": [
+      "ArrayOfString"
+    ],
+    "networkmanager:subnetArns": [
+      "ArrayOfARN"
+    ],
+    "networkmanager:vpcArn": [
+      "ARN"
+    ],
+    "networkmanager:vpnConnectionArn": [
+      "ARN"
+    ],
     "oam:ResourceTypes": [
       "ArrayOfString"
     ],
@@ -5035,6 +6214,30 @@
       "String"
     ],
     "organizations:ServicePrincipal": [
+      "String"
+    ],
+    "osm:actorId": [
+      "ArrayOfString"
+    ],
+    "osm:sessionId": [
+      "ArrayOfString"
+    ],
+    "osm:strategyName": [
+      "ArrayOfString"
+    ],
+    "partnercentral:Catalog": [
+      "String"
+    ],
+    "partnercentral:FulfillmentTypes": [
+      "ArrayOfString"
+    ],
+    "partnercentral:Programs": [
+      "ArrayOfString"
+    ],
+    "partnercentral:RelatedEntityType": [
+      "String"
+    ],
+    "partnercentral:VerificationType": [
       "String"
     ],
     "payment-cryptography:DeriveKeyUsage": [
@@ -5054,6 +6257,9 @@
     ],
     "payment-cryptography:SigningKeyIdentifier": [
       "String"
+    ],
+    "pi:Dimensions": [
+      "ArrayOfString"
     ],
     "quicksight:Edition": [
       "String"
@@ -5125,6 +6331,9 @@
       "String"
     ],
     "redshift:DurationSeconds": [
+      "String"
+    ],
+    "refactor-spaces:SourcePath": [
       "String"
     ],
     "route53:ChangeResourceRecordSetsActions": [
@@ -5469,6 +6678,9 @@
     "sts:TransitiveTagKeys": [
       "ArrayOfString"
     ],
+    "synthetics:Names": [
+      "ArrayOfString"
+    ],
     "timestream-influxdb:RestoreMode": [
       "String"
     ],
@@ -5484,7 +6696,34 @@
     "transcribe:OutputLocation": [
       "String"
     ],
+    "vpc-lattice:AuthType": [
+      "String"
+    ],
+    "vpc-lattice:DomainName": [
+      "String"
+    ],
+    "vpc-lattice:PrivateDnsPreference": [
+      "String"
+    ],
+    "vpc-lattice:PrivateDnsSpecifiedDomains": [
+      "ArrayOfString"
+    ],
+    "vpc-lattice:Protocol": [
+      "String"
+    ],
+    "vpc-lattice:SecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "vpc-lattice:VpcEndpointId": [
+      "String"
+    ],
     "wafv2:LogScope": [
+      "String"
+    ],
+    "wellarchitected:JiraProjectKey": [
+      "String"
+    ],
+    "workmail:ImpersonationRoleId": [
       "String"
     ]
   },
@@ -6428,6 +7667,21 @@
     ]
   },
   "members": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "Replicas.*.ReplicaRegion"
+      ]
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "ReplicaRegion"
+      ]
+    },
+    "acm-pca:IssueCertificate": {
+      "acm-pca:TemplateArn": [
+        "TemplateArn"
+      ]
+    },
     "acm:RequestCertificate": {
       "acm:Export": [
         "Options.Export"
@@ -6456,6 +7710,11 @@
       ],
       "airflow:TeamNames": [
         "?TeamNames"
+      ]
+    },
+    "aoss:UpdateCollection": {
+      "aoss:DeletionProtection": [
+        "deletionProtection"
       ]
     },
     "apigateway:CreateApi": {
@@ -6532,9 +7791,71 @@
         "apiKeyRequired"
       ]
     },
+    "apprunner:CreateService": {
+      "apprunner:AutoScalingConfigurationArn": [
+        "AutoScalingConfigurationArn"
+      ],
+      "apprunner:ConnectionArn": [
+        "SourceConfiguration.AuthenticationConfiguration.ConnectionArn"
+      ],
+      "apprunner:ObservabilityConfigurationArn": [
+        "ObservabilityConfiguration.ObservabilityConfigurationArn"
+      ],
+      "apprunner:VpcConnectorArn": [
+        "NetworkConfiguration.EgressConfiguration.VpcConnectorArn"
+      ]
+    },
+    "apprunner:CreateVpcIngressConnection": {
+      "apprunner:ServiceArn": [
+        "ServiceArn"
+      ],
+      "apprunner:VpcEndpointId": [
+        "IngressVpcConfiguration.VpcEndpointId"
+      ],
+      "apprunner:VpcId": [
+        "IngressVpcConfiguration.VpcId"
+      ]
+    },
+    "apprunner:UpdateService": {
+      "apprunner:AutoScalingConfigurationArn": [
+        "AutoScalingConfigurationArn"
+      ],
+      "apprunner:ConnectionArn": [
+        "SourceConfiguration.AuthenticationConfiguration.ConnectionArn"
+      ],
+      "apprunner:ObservabilityConfigurationArn": [
+        "ObservabilityConfiguration.ObservabilityConfigurationArn"
+      ],
+      "apprunner:VpcConnectorArn": [
+        "NetworkConfiguration.EgressConfiguration.VpcConnectorArn"
+      ]
+    },
+    "apprunner:UpdateVpcIngressConnection": {
+      "apprunner:VpcEndpointId": [
+        "IngressVpcConfiguration.VpcEndpointId"
+      ],
+      "apprunner:VpcId": [
+        "IngressVpcConfiguration.VpcId"
+      ]
+    },
     "appsync:CreateGraphqlApi": {
       "appsync:Visibility": [
         "visibility"
+      ]
+    },
+    "arc-zonal-shift:CreatePracticeRunConfiguration": {
+      "arc-zonal-shift:ResourceIdentifier": [
+        "resourceIdentifier"
+      ]
+    },
+    "arc-zonal-shift:StartPracticeRun": {
+      "arc-zonal-shift:ResourceIdentifier": [
+        "resourceIdentifier"
+      ]
+    },
+    "arc-zonal-shift:StartZonalShift": {
+      "arc-zonal-shift:ResourceIdentifier": [
+        "resourceIdentifier"
       ]
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
@@ -6853,6 +8174,95 @@
     "bedrock:UpdateProject": {
       "bedrock:DataRetentionMode": [
         "dataRetention.mode"
+      ]
+    },
+    "billingconductor:UpdateBillingTransferPreference": {
+      "billingconductor:PricingPlanArn": [
+        "AutoBillingTransferBillingGroupCreation.PricingPlanArn"
+      ]
+    },
+    "cases:BatchCreateRelatedItem": {
+      "connect:UserArn": [
+        "performedBy.userArn"
+      ]
+    },
+    "cases:BatchUpdateCase": {
+      "connect:UserArn": [
+        "performedBy.userArn"
+      ]
+    },
+    "cases:CreateCase": {
+      "connect:UserArn": [
+        "performedBy.userArn"
+      ]
+    },
+    "cases:CreateRelatedItem": {
+      "connect:UserArn": [
+        "performedBy.userArn"
+      ]
+    },
+    "cases:StartMergeCases": {
+      "connect:UserArn": [
+        "performedBy.userArn"
+      ]
+    },
+    "cases:UpdateCase": {
+      "connect:UserArn": [
+        "performedBy.userArn"
+      ]
+    },
+    "cleanrooms-ml:StartAudienceGenerationJob": {
+      "cleanrooms-ml:CollaborationId": [
+        "collaborationId"
+      ]
+    },
+    "cloud9:CreateEnvironmentEC2": {
+      "cloud9:InstanceType": [
+        "instanceType"
+      ],
+      "cloud9:OwnerArn": [
+        "ownerArn"
+      ],
+      "cloud9:SubnetId": [
+        "subnetId"
+      ]
+    },
+    "cloud9:CreateEnvironmentMembership": {
+      "cloud9:EnvironmentId": [
+        "environmentId"
+      ],
+      "cloud9:Permissions": [
+        "permissions"
+      ],
+      "cloud9:UserArn": [
+        "userArn"
+      ]
+    },
+    "cloud9:DeleteEnvironmentMembership": {
+      "cloud9:EnvironmentId": [
+        "environmentId"
+      ],
+      "cloud9:UserArn": [
+        "userArn"
+      ]
+    },
+    "cloud9:DescribeEnvironmentMemberships": {
+      "cloud9:EnvironmentId": [
+        "environmentId"
+      ],
+      "cloud9:UserArn": [
+        "userArn"
+      ]
+    },
+    "cloud9:UpdateEnvironmentMembership": {
+      "cloud9:EnvironmentId": [
+        "environmentId"
+      ],
+      "cloud9:Permissions": [
+        "permissions"
+      ],
+      "cloud9:UserArn": [
+        "userArn"
       ]
     },
     "cloudformation:ContinueUpdateRollback": {
@@ -7576,9 +8986,100 @@
         "buildType"
       ]
     },
+    "codeconnections:CreateConnection": {
+      "codeconnections:ProviderType": [
+        "ProviderType"
+      ]
+    },
+    "codeconnections:CreateHost": {
+      "codeconnections:ProviderType": [
+        "ProviderType"
+      ],
+      "codeconnections:VpcId": [
+        "VpcConfiguration.VpcId"
+      ]
+    },
+    "codeconnections:CreateSyncConfiguration": {
+      "codeconnections:Branch": [
+        "Branch"
+      ]
+    },
+    "codeconnections:GetRepositorySyncStatus": {
+      "codeconnections:Branch": [
+        "Branch"
+      ]
+    },
+    "codeconnections:ListConnections": {
+      "codeconnections:ProviderTypeFilter": [
+        "ProviderTypeFilter"
+      ]
+    },
+    "codeconnections:UpdateHost": {
+      "codeconnections:VpcId": [
+        "VpcConfiguration.VpcId"
+      ]
+    },
+    "codeconnections:UpdateSyncConfiguration": {
+      "codeconnections:Branch": [
+        "Branch"
+      ]
+    },
+    "codestar-connections:CreateConnection": {
+      "codestar-connections:ProviderType": [
+        "ProviderType"
+      ]
+    },
+    "codestar-connections:CreateHost": {
+      "codestar-connections:ProviderType": [
+        "ProviderType"
+      ],
+      "codestar-connections:VpcId": [
+        "VpcConfiguration.VpcId"
+      ]
+    },
+    "codestar-connections:CreateSyncConfiguration": {
+      "codestar-connections:Branch": [
+        "Branch"
+      ]
+    },
+    "codestar-connections:GetRepositorySyncStatus": {
+      "codestar-connections:Branch": [
+        "Branch"
+      ]
+    },
+    "codestar-connections:ListConnections": {
+      "codestar-connections:ProviderTypeFilter": [
+        "ProviderTypeFilter"
+      ]
+    },
+    "codestar-connections:UpdateHost": {
+      "codestar-connections:VpcId": [
+        "VpcConfiguration.VpcId"
+      ]
+    },
+    "codestar-connections:UpdateSyncConfiguration": {
+      "codestar-connections:Branch": [
+        "Branch"
+      ]
+    },
     "comprehend:DescribeFlywheelIteration": {
       "comprehend:FlywheelIterationId": [
         "FlywheelIterationId"
+      ]
+    },
+    "compute-optimizer:DeleteRecommendationPreferences": {
+      "compute-optimizer:ResourceType": [
+        "resourceType"
+      ]
+    },
+    "compute-optimizer:GetRecommendationPreferences": {
+      "compute-optimizer:ResourceType": [
+        "resourceType"
+      ]
+    },
+    "compute-optimizer:PutRecommendationPreferences": {
+      "compute-optimizer:ResourceType": [
+        "resourceType"
       ]
     },
     "connect:AssociatePhoneNumberContactFlow": {
@@ -7851,6 +9352,190 @@
         "InstanceId"
       ]
     },
+    "continuum:AssociateCollector": {
+      "continuum:CollectorArn": [
+        "collectorArn"
+      ]
+    },
+    "continuum:DisassociateCollector": {
+      "continuum:CollectorArn": [
+        "collectorArn"
+      ]
+    },
+    "continuum:GetCollectorDataAccessAuthorization": {
+      "continuum:EnvironmentArn": [
+        "?environmentArn"
+      ]
+    },
+    "datapipeline:PollForTask": {
+      "datapipeline:workerGroup": [
+        "workerGroup"
+      ]
+    },
+    "deadline:AssociateMemberToFarm": {
+      "deadline:MembershipLevel": [
+        "membershipLevel"
+      ]
+    },
+    "deadline:AssociateMemberToFleet": {
+      "deadline:MembershipLevel": [
+        "membershipLevel"
+      ]
+    },
+    "deadline:AssociateMemberToJob": {
+      "deadline:MembershipLevel": [
+        "membershipLevel"
+      ]
+    },
+    "deadline:AssociateMemberToQueue": {
+      "deadline:MembershipLevel": [
+        "membershipLevel"
+      ]
+    },
+    "deadline:ListFarms": {
+      "deadline:PrincipalId": [
+        "?principalId"
+      ]
+    },
+    "deadline:ListFleets": {
+      "deadline:PrincipalId": [
+        "?principalId"
+      ]
+    },
+    "deadline:ListJobs": {
+      "deadline:PrincipalId": [
+        "?principalId"
+      ]
+    },
+    "deadline:ListMemberships": {
+      "deadline:PrincipalId": [
+        "?principalId"
+      ]
+    },
+    "deadline:ListQueues": {
+      "deadline:PrincipalId": [
+        "?principalId"
+      ]
+    },
+    "devops-guru:ListAnomaliesForInsight": {
+      "devops-guru:ServiceNames": [
+        "Filters.ServiceCollection.ServiceNames.*"
+      ]
+    },
+    "devops-guru:SearchInsights": {
+      "devops-guru:ServiceNames": [
+        "Filters.ServiceCollection.ServiceNames.*"
+      ]
+    },
+    "ds-data:AddGroupMember": {
+      "ds-data:MemberName": [
+        "MemberName"
+      ],
+      "ds-data:MemberRealm": [
+        "MemberRealm"
+      ]
+    },
+    "ds-data:CreateGroup": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:CreateUser": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:DeleteGroup": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:DeleteUser": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:DescribeGroup": {
+      "ds-data:Realm": [
+        "Realm"
+      ],
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:DescribeUser": {
+      "ds-data:Realm": [
+        "Realm"
+      ],
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:DisableUser": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:ListGroupMembers": {
+      "ds-data:MemberRealm": [
+        "MemberRealm"
+      ],
+      "ds-data:Realm": [
+        "Realm"
+      ],
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:ListGroups": {
+      "ds-data:Realm": [
+        "Realm"
+      ]
+    },
+    "ds-data:ListGroupsForMember": {
+      "ds-data:MemberRealm": [
+        "MemberRealm"
+      ],
+      "ds-data:Realm": [
+        "Realm"
+      ],
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:ListUsers": {
+      "ds-data:Realm": [
+        "Realm"
+      ]
+    },
+    "ds-data:RemoveGroupMember": {
+      "ds-data:MemberName": [
+        "MemberName"
+      ],
+      "ds-data:MemberRealm": [
+        "MemberRealm"
+      ]
+    },
+    "ds-data:SearchGroups": {
+      "ds-data:Realm": [
+        "Realm"
+      ]
+    },
+    "ds-data:SearchUsers": {
+      "ds-data:Realm": [
+        "Realm"
+      ]
+    },
+    "ds-data:UpdateGroup": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
+    "ds-data:UpdateUser": {
+      "ds-data:SAMAccountName": [
+        "SAMAccountName"
+      ]
+    },
     "dsql:CreateCluster": {
       "dsql:WitnessRegion": [
         "multiRegionProperties.witnessRegion"
@@ -7859,6 +9544,14 @@
     "dsql:UpdateCluster": {
       "dsql:WitnessRegion": [
         "multiRegionProperties.witnessRegion"
+      ]
+    },
+    "ebs:StartSnapshot": {
+      "ebs:Description": [
+        "Description"
+      ],
+      "ebs:VolumeSize": [
+        "VolumeSize"
       ]
     },
     "ec2-instance-connect:OpenTunnel": {
@@ -8955,6 +10648,19 @@
         "CacheParameterGroupName"
       ]
     },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "elasticbeanstalk:FromSolutionStack": [
+        "SolutionStackName"
+      ]
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "elasticbeanstalk:FromApplicationVersion": [
+        "VersionLabel"
+      ],
+      "elasticbeanstalk:FromConfigurationTemplate": [
+        "TemplateName"
+      ]
+    },
     "elasticfilesystem:CreateFileSystem": {
       "elasticfilesystem:Encrypted": [
         "Encrypted"
@@ -9097,6 +10803,36 @@
         "EventBuses.*.EventBusArn"
       ]
     },
+    "fsx:CreateVolumeFromBackup": {
+      "fsx:StorageVirtualMachineId": [
+        "OntapConfiguration.StorageVirtualMachineId"
+      ]
+    },
+    "gameliftstreams:CreateStreamUrl": {
+      "gameliftstreams:RoleArn": [
+        "RoleArn"
+      ]
+    },
+    "gameliftstreams:StartStreamSession": {
+      "gameliftstreams:RoleArn": [
+        "RoleArn"
+      ]
+    },
+    "geo:BatchDeleteDevicePositionHistory": {
+      "geo:DeviceIds": [
+        "DeviceIds.*"
+      ]
+    },
+    "geo:BatchDeleteGeofence": {
+      "geo:GeofenceIds": [
+        "GeofenceIds.*"
+      ]
+    },
+    "geo:BatchGetDevicePosition": {
+      "geo:DeviceIds": [
+        "DeviceIds.*"
+      ]
+    },
     "glue:CreateConnection": {
       "glue:ConnectionType": [
         "ConnectionInput.ConnectionType"
@@ -9120,6 +10856,11 @@
     "inspector2:CreateSbomExport": {
       "inspector2:ExpectedBucketOwner": [
         "s3Destination.expectedBucketOwner"
+      ]
+    },
+    "interconnect:CreateConnection": {
+      "interconnect:RemoteAccount": [
+        "remoteAccount.identifier"
       ]
     },
     "iot:CloseTunnel": {
@@ -9160,6 +10901,16 @@
     "iotjobsdata:UpdateJobExecution": {
       "iot:JobId": [
         "/jobId"
+      ]
+    },
+    "iotmanagedintegrations:CreateAccountAssociation": {
+      "iotmanagedintegrations:connectorDestinationId": [
+        "ConnectorDestinationId"
+      ]
+    },
+    "iotmanagedintegrations:CreateConnectorDestination": {
+      "iotmanagedintegrations:cloudConnectorId": [
+        "CloudConnectorId"
       ]
     },
     "kms:CreateGrant": {
@@ -10413,6 +12164,52 @@
         "TLSEnabled"
       ]
     },
+    "neptune-graph:CreateGraph": {
+      "neptune-graph:PublicConnectivity": [
+        "publicConnectivity"
+      ]
+    },
+    "neptune-graph:CreateGraphUsingImportTask": {
+      "neptune-graph:PublicConnectivity": [
+        "publicConnectivity"
+      ]
+    },
+    "neptune-graph:RestoreGraphFromSnapshot": {
+      "neptune-graph:PublicConnectivity": [
+        "publicConnectivity"
+      ]
+    },
+    "neptune-graph:UpdateGraph": {
+      "neptune-graph:PublicConnectivity": [
+        "publicConnectivity"
+      ]
+    },
+    "networkmanager:CreateDirectConnectGatewayAttachment": {
+      "networkmanager:directConnectGatewayArn": [
+        "DirectConnectGatewayArn"
+      ],
+      "networkmanager:edgeLocations": [
+        "EdgeLocations.*"
+      ]
+    },
+    "networkmanager:CreateSiteToSiteVpnAttachment": {
+      "networkmanager:vpnConnectionArn": [
+        "VpnConnectionArn"
+      ]
+    },
+    "networkmanager:CreateVpcAttachment": {
+      "networkmanager:subnetArns": [
+        "SubnetArns.*"
+      ],
+      "networkmanager:vpcArn": [
+        "VpcArn"
+      ]
+    },
+    "networkmanager:UpdateDirectConnectGatewayAttachment": {
+      "networkmanager:edgeLocations": [
+        "EdgeLocations.*"
+      ]
+    },
     "oam:CreateLink": {
       "oam:ResourceTypes": [
         "ResourceTypes.*"
@@ -10473,6 +12270,1077 @@
         "ServicePrincipal"
       ]
     },
+    "osm:BatchGetEvent": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:sessionId": [
+        "sessionId"
+      ]
+    },
+    "osm:CreateEvent": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:sessionId": [
+        "sessionId"
+      ]
+    },
+    "osm:CreateMemory": {
+      "osm:actorId": [
+        "actorId"
+      ]
+    },
+    "osm:DeleteEvent": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:sessionId": [
+        "sessionId"
+      ]
+    },
+    "osm:DeleteMemory": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:strategyName": [
+        "strategyName"
+      ]
+    },
+    "osm:GetEvent": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:sessionId": [
+        "sessionId"
+      ]
+    },
+    "osm:GetMemory": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:strategyName": [
+        "strategyName"
+      ]
+    },
+    "osm:ListEvents": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:sessionId": [
+        "sessionId"
+      ]
+    },
+    "osm:ListMemories": {
+      "osm:actorId": [
+        "actorIds.*"
+      ]
+    },
+    "osm:SearchEvents": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:sessionId": [
+        "sessionIds.*"
+      ]
+    },
+    "osm:SearchMemories": {
+      "osm:actorId": [
+        "actorId"
+      ]
+    },
+    "osm:UpdateMemory": {
+      "osm:actorId": [
+        "actorId"
+      ],
+      "osm:strategyName": [
+        "strategyName"
+      ]
+    },
+    "partnercentral:AcceptChannelHandshake": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:AcceptConnectionInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AcceptEngagementInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AmendBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AssignOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AssociateAwsTrainingCertificationEmailDomain": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AssociateBenefitApplicationResource": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AssociateBusinessPlan": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:AssociateOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ],
+      "partnercentral:RelatedEntityType": [
+        "RelatedEntityType"
+      ]
+    },
+    "partnercentral:BatchCreateCampaignAsset": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CancelBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CancelBusinessPlan": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CancelBusinessPlanSubmissionTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CancelChannelContract": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CancelChannelHandshake": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CancelConnection": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CancelConnectionInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CancelProfileUpdateTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ],
+      "partnercentral:FulfillmentTypes": [
+        "FulfillmentTypes.*"
+      ]
+    },
+    "partnercentral:CreateBusinessPlan": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateBusinessPlanItem": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateCampaign": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateChannelContract": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CreateChannelHandshake": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CreateConnectionInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateCustomerAccount": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateDataSubscription": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CreateEngagement": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateEngagementContext": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateEngagementInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateMarketplaceRevenueShare": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateMarketplaceRevenueShareAllocation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreatePartner": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateProgramManagementAccount": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CreateRelationship": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:CreateResourceSnapshot": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateResourceSnapshotJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateRevenueAttribution": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:CreateSocialConnectionAuthorizationUrl": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeactivateCampaignAsset": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteBusinessPlanAttachment": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteBusinessPlanItem": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteCampaign": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteCampaignAsset": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteCustomerAccount": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteDataSubscription": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:DeleteProgramManagementAccount": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:DeleteRelationship": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:DeleteResourceSnapshotJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DeleteSocialConnection": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DisassociateAwsTrainingCertificationEmailDomain": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DisassociateBenefitApplicationResource": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DisassociateBusinessPlan": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:DisassociateOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ],
+      "partnercentral:RelatedEntityType": [
+        "RelatedEntityType"
+      ]
+    },
+    "partnercentral:GetAllianceLeadContact": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetAwsOpportunitySummary": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBenefit": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBenefitAllocation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlan": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlanAttachment": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlanAttachmentImportTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlanItem": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlanItemSchema": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlanSettings": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetBusinessPlanSubmissionTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCampaign": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCampaignAsset": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCampaignAssetActivationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCampaignAssetExportTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCampaignTemplate": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetChannelContract": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:GetConnection": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetConnectionInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetConnectionPreferences": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCustomerAccount": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCustomerAccountBulkJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCustomerAccountBulkJobReportUrl": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetCustomerAccountStatistics": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetDataSubscription": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:GetEngagement": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetEngagementInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetMarketplaceRevenueShare": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetMarketplaceRevenueShareAllocation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetOpportunityBulkJobReportUrl": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetPartner": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetProfileUpdateTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetProfileVisibility": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetProspectingFromEngagementTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetQualificationsAssociationDetails": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetQualificationsAssociationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetQualificationsDisassociationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetRelationship": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:GetResourceSnapshot": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetResourceSnapshotJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetRevenueAttribution": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetRevenueAttributionAllocation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetRevenueAttributionAllocationsTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetSellingSystemSettings": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:GetVerification": {
+      "partnercentral:VerificationType": [
+        "VerificationType"
+      ]
+    },
+    "partnercentral:ListBenefitAllocations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ],
+      "partnercentral:FulfillmentTypes": [
+        "FulfillmentTypes.*"
+      ]
+    },
+    "partnercentral:ListBenefitApplications": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ],
+      "partnercentral:FulfillmentTypes": [
+        "FulfillmentTypes.*"
+      ],
+      "partnercentral:Programs": [
+        "Programs.*"
+      ]
+    },
+    "partnercentral:ListBenefits": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ],
+      "partnercentral:FulfillmentTypes": [
+        "FulfillmentTypes.*"
+      ],
+      "partnercentral:Programs": [
+        "Programs.*"
+      ]
+    },
+    "partnercentral:ListBusinessPlanAssociations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListBusinessPlanAttachmentImportTasks": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListBusinessPlanAttachments": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListBusinessPlanHistory": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListBusinessPlanItems": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListBusinessPlanSubmissionTasks": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListBusinessPlans": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListCampaignAssets": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListCampaigns": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListChannelContracts": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:ListChannelHandshakes": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:ListConnectionInvitations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListConnections": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListCustomerAccountBulkJobResults": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListCustomerAccountBulkJobs": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListDataSubscriptions": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:ListEngagementByAcceptingInvitationTasks": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListEngagementFromOpportunityTasks": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListEngagementGroups": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListEngagementInvitations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListEngagementMembers": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListEngagementResourceAssociations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListEngagements": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListMarketplaceRevenueShareAllocations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListMarketplaceRevenueShares": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListOpportunities": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListOpportunityBulkJobResults": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListOpportunityBulkJobs": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListOpportunityFromEngagementTasks": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListPartners": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListProgramManagementAccounts": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:ListProspectingFromEngagementTasks": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListRelationships": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:ListResourceSnapshotJobs": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListResourceSnapshots": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListRevenueAttributionAllocations": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListRevenueAttributions": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListSocialConnections": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListSolutions": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:ListTagsForResource": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:PutAllianceLeadContact": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:PutBusinessPlanSettings": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:PutProfileVisibility": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:PutSellingSystemSettings": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:RecallBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:RejectChannelHandshake": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:RejectConnectionInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:RejectEngagementInvitation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SearchCampaignTemplates": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SearchCustomerAccounts": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SearchEngagements": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SearchOpportunities": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SendEmailVerificationCode": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartBusinessPlanAttachmentImportTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartBusinessPlanSubmissionTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartCampaignAssetActivationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartCampaignAssetExportTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartCustomerAccountBulkJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartEngagementByAcceptingInvitationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartEngagementFromOpportunityTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartOpportunityBulkJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartOpportunityFromEngagementTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartProfileUpdateTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartProspectingFromEngagementTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartQualificationsAssociationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartQualificationsDisassociationTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartResourceSnapshotJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StartRevenueAttributionAllocationsTask": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:StopResourceSnapshotJob": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SubmitBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:SubmitOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:TagResource": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:UntagResource": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:UpdateBenefitApplication": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateBusinessPlan": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateBusinessPlanItem": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateCampaign": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateCampaignAsset": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateConnectionPreferences": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateCustomerAccount": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateEngagementContext": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateMarketplaceRevenueShare": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateMarketplaceRevenueShareAllocation": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateOpportunity": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
+    "partnercentral:UpdateProgramManagementAccount": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:UpdateRelationship": {
+      "partnercentral:Catalog": [
+        "catalog"
+      ]
+    },
+    "partnercentral:UpdateRevenueAttribution": {
+      "partnercentral:Catalog": [
+        "Catalog"
+      ]
+    },
     "payment-cryptography:CreateKey": {
       "payment-cryptography:DeriveKeyUsage": [
         "DeriveKeyUsage"
@@ -10498,6 +13366,11 @@
     "payment-cryptography:ImportKey": {
       "payment-cryptography:PrivateKeyIdentifier": [
         "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
+      ]
+    },
+    "pi:GetResourceMetrics": {
+      "pi:Dimensions": [
+        "MetricQueries.*.GroupBy.Dimensions.*"
       ]
     },
     "quicksight:CreateAccountSubscription": {
@@ -10848,6 +13721,11 @@
       ],
       "redshift:DurationSeconds": [
         "DurationSeconds"
+      ]
+    },
+    "refactor-spaces:CreateRoute": {
+      "refactor-spaces:SourcePath": [
+        "UriPathRoute.SourcePath"
       ]
     },
     "route53:AssociateVPCWithHostedZone": {
@@ -12093,6 +14971,16 @@
         "TokenType"
       ]
     },
+    "synthetics:DescribeCanaries": {
+      "synthetics:Names": [
+        "Names.*"
+      ]
+    },
+    "synthetics:DescribeCanariesLastRun": {
+      "synthetics:Names": [
+        "Names.*"
+      ]
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "timestream-influxdb:RestoreMode": [
         "restoreMode"
@@ -12136,6 +15024,62 @@
         "OutputKey"
       ]
     },
+    "vpc-lattice:CreateListener": {
+      "vpc-lattice:Protocol": [
+        "protocol"
+      ]
+    },
+    "vpc-lattice:CreateService": {
+      "vpc-lattice:AuthType": [
+        "authType"
+      ]
+    },
+    "vpc-lattice:CreateServiceNetwork": {
+      "vpc-lattice:AuthType": [
+        "authType"
+      ]
+    },
+    "vpc-lattice:CreateServiceNetworkVpcAssociation": {
+      "vpc-lattice:PrivateDnsPreference": [
+        "dnsOptions.privateDnsPreference"
+      ],
+      "vpc-lattice:PrivateDnsSpecifiedDomains": [
+        "dnsOptions.privateDnsSpecifiedDomains.*"
+      ],
+      "vpc-lattice:SecurityGroupIds": [
+        "securityGroupIds.*"
+      ]
+    },
+    "vpc-lattice:ListResourceEndpointAssociations": {
+      "vpc-lattice:VpcEndpointId": [
+        "?vpcEndpointId"
+      ]
+    },
+    "vpc-lattice:StartDomainVerification": {
+      "vpc-lattice:DomainName": [
+        "domainName"
+      ]
+    },
+    "vpc-lattice:UpdateResourceGateway": {
+      "vpc-lattice:SecurityGroupIds": [
+        "securityGroupIds.*"
+      ]
+    },
+    "vpc-lattice:UpdateService": {
+      "vpc-lattice:AuthType": [
+        "authType"
+      ]
+    },
+    "vpc-lattice:UpdateServiceNetwork": {
+      "vpc-lattice:AuthType": [
+        "authType"
+      ]
+    },
+    "vpc-lattice:UpdateServiceNetworkVpcAssociation": {
+      "vpc-lattice:SecurityGroupIds": [
+        "securityGroupIds.*"
+      ]
+    },
     "wafv2:DeleteLoggingConfiguration": {
       "wafv2:LogScope": [
         "LogScope"
@@ -12155,15 +15099,47 @@
       "wafv2:LogScope": [
         "LoggingConfiguration.LogScope"
       ]
+    },
+    "wellarchitected:CreateWorkload": {
+      "wellarchitected:JiraProjectKey": [
+        "JiraConfiguration.JiraProjectKey"
+      ]
+    },
+    "wellarchitected:UpdateGlobalSettings": {
+      "wellarchitected:JiraProjectKey": [
+        "JiraConfiguration.JiraProjectKey"
+      ]
+    },
+    "wellarchitected:UpdateWorkload": {
+      "wellarchitected:JiraProjectKey": [
+        "JiraConfiguration.JiraProjectKey"
+      ]
+    },
+    "workmail:AssumeImpersonationRole": {
+      "workmail:ImpersonationRoleId": [
+        "ImpersonationRoleId"
+      ]
     }
   },
   "memberShapes": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "AwsRegion"
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "ReplicaRegion": "AwsRegion"
+    },
+    "acm-pca:IssueCertificate": {
+      "TemplateArn": "Arn"
+    },
     "acm:RequestCertificate": {
       "KeyAlgorithm": "KeyAlgorithm",
       "Options.Export": "CertificateExport"
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "ValidationMethod"
+    },
+    "aoss:UpdateCollection": {
+      "deletionProtection": "DeletionProtection"
     },
     "apigateway:CreateApi": {
       "disableExecuteApiEndpoint": "__boolean"
@@ -12207,8 +15183,38 @@
     "apigateway:UpdateRoute": {
       "apiKeyRequired": "__boolean"
     },
+    "apprunner:CreateService": {
+      "AutoScalingConfigurationArn": "AppRunnerResourceArn",
+      "NetworkConfiguration.EgressConfiguration.VpcConnectorArn": "AppRunnerResourceArn",
+      "ObservabilityConfiguration.ObservabilityConfigurationArn": "AppRunnerResourceArn",
+      "SourceConfiguration.AuthenticationConfiguration.ConnectionArn": "AppRunnerResourceArn"
+    },
+    "apprunner:CreateVpcIngressConnection": {
+      "IngressVpcConfiguration.VpcEndpointId": "String",
+      "IngressVpcConfiguration.VpcId": "String",
+      "ServiceArn": "AppRunnerResourceArn"
+    },
+    "apprunner:UpdateService": {
+      "AutoScalingConfigurationArn": "AppRunnerResourceArn",
+      "NetworkConfiguration.EgressConfiguration.VpcConnectorArn": "AppRunnerResourceArn",
+      "ObservabilityConfiguration.ObservabilityConfigurationArn": "AppRunnerResourceArn",
+      "SourceConfiguration.AuthenticationConfiguration.ConnectionArn": "AppRunnerResourceArn"
+    },
+    "apprunner:UpdateVpcIngressConnection": {
+      "IngressVpcConfiguration.VpcEndpointId": "String",
+      "IngressVpcConfiguration.VpcId": "String"
+    },
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
+    },
+    "arc-zonal-shift:CreatePracticeRunConfiguration": {
+      "resourceIdentifier": "ResourceIdentifier"
+    },
+    "arc-zonal-shift:StartPracticeRun": {
+      "resourceIdentifier": "ResourceIdentifier"
+    },
+    "arc-zonal-shift:StartZonalShift": {
+      "resourceIdentifier": "ResourceIdentifier"
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
       "agreementType": "AgreementType",
@@ -12375,6 +15381,53 @@
     },
     "bedrock:UpdateProject": {
       "dataRetention.mode": "DataRetentionMode"
+    },
+    "billingconductor:UpdateBillingTransferPreference": {
+      "AutoBillingTransferBillingGroupCreation.PricingPlanArn": "PricingPlanArn"
+    },
+    "cases:BatchCreateRelatedItem": {
+      "performedBy.userArn": "UserArn"
+    },
+    "cases:BatchUpdateCase": {
+      "performedBy.userArn": "UserArn"
+    },
+    "cases:CreateCase": {
+      "performedBy.userArn": "UserArn"
+    },
+    "cases:CreateRelatedItem": {
+      "performedBy.userArn": "UserArn"
+    },
+    "cases:StartMergeCases": {
+      "performedBy.userArn": "UserArn"
+    },
+    "cases:UpdateCase": {
+      "performedBy.userArn": "UserArn"
+    },
+    "cleanrooms-ml:StartAudienceGenerationJob": {
+      "collaborationId": "UUID"
+    },
+    "cloud9:CreateEnvironmentEC2": {
+      "instanceType": "InstanceType",
+      "ownerArn": "UserArn",
+      "subnetId": "SubnetId"
+    },
+    "cloud9:CreateEnvironmentMembership": {
+      "environmentId": "EnvironmentId",
+      "permissions": "MemberPermissions",
+      "userArn": "UserArn"
+    },
+    "cloud9:DeleteEnvironmentMembership": {
+      "environmentId": "EnvironmentId",
+      "userArn": "UserArn"
+    },
+    "cloud9:DescribeEnvironmentMemberships": {
+      "environmentId": "EnvironmentId",
+      "userArn": "UserArn"
+    },
+    "cloud9:UpdateEnvironmentMembership": {
+      "environmentId": "EnvironmentId",
+      "permissions": "MemberPermissions",
+      "userArn": "UserArn"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "RoleARN"
@@ -12663,8 +15716,61 @@
     "codebuild:UpdateWebhook": {
       "buildType": "WebhookBuildType"
     },
+    "codeconnections:CreateConnection": {
+      "ProviderType": "ProviderType"
+    },
+    "codeconnections:CreateHost": {
+      "ProviderType": "ProviderType",
+      "VpcConfiguration.VpcId": "VpcId"
+    },
+    "codeconnections:CreateSyncConfiguration": {
+      "Branch": "BranchName"
+    },
+    "codeconnections:GetRepositorySyncStatus": {
+      "Branch": "BranchName"
+    },
+    "codeconnections:ListConnections": {
+      "ProviderTypeFilter": "ProviderType"
+    },
+    "codeconnections:UpdateHost": {
+      "VpcConfiguration.VpcId": "VpcId"
+    },
+    "codeconnections:UpdateSyncConfiguration": {
+      "Branch": "BranchName"
+    },
+    "codestar-connections:CreateConnection": {
+      "ProviderType": "ProviderType"
+    },
+    "codestar-connections:CreateHost": {
+      "ProviderType": "ProviderType",
+      "VpcConfiguration.VpcId": "VpcId"
+    },
+    "codestar-connections:CreateSyncConfiguration": {
+      "Branch": "BranchName"
+    },
+    "codestar-connections:GetRepositorySyncStatus": {
+      "Branch": "BranchName"
+    },
+    "codestar-connections:ListConnections": {
+      "ProviderTypeFilter": "ProviderType"
+    },
+    "codestar-connections:UpdateHost": {
+      "VpcConfiguration.VpcId": "VpcId"
+    },
+    "codestar-connections:UpdateSyncConfiguration": {
+      "Branch": "BranchName"
+    },
     "comprehend:DescribeFlywheelIteration": {
       "FlywheelIterationId": "FlywheelIterationId"
+    },
+    "compute-optimizer:DeleteRecommendationPreferences": {
+      "resourceType": "ResourceType"
+    },
+    "compute-optimizer:GetRecommendationPreferences": {
+      "resourceType": "ResourceType"
+    },
+    "compute-optimizer:PutRecommendationPreferences": {
+      "resourceType": "ResourceType"
     },
     "connect:AssociatePhoneNumberContactFlow": {
       "InstanceId": "InstanceId"
@@ -12828,11 +15934,119 @@
     "connect:UpdatePhoneNumber": {
       "InstanceId": "InstanceId"
     },
+    "continuum:AssociateCollector": {
+      "collectorArn": "AssociationCollectorArn"
+    },
+    "continuum:DisassociateCollector": {
+      "collectorArn": "AssociationCollectorArn"
+    },
+    "continuum:GetCollectorDataAccessAuthorization": {
+      "?environmentArn": "EnvironmentArn"
+    },
+    "datapipeline:PollForTask": {
+      "workerGroup": "string"
+    },
+    "deadline:AssociateMemberToFarm": {
+      "membershipLevel": "MembershipLevel"
+    },
+    "deadline:AssociateMemberToFleet": {
+      "membershipLevel": "MembershipLevel"
+    },
+    "deadline:AssociateMemberToJob": {
+      "membershipLevel": "MembershipLevel"
+    },
+    "deadline:AssociateMemberToQueue": {
+      "membershipLevel": "MembershipLevel"
+    },
+    "deadline:ListFarms": {
+      "?principalId": "IdentityCenterPrincipalId"
+    },
+    "deadline:ListFleets": {
+      "?principalId": "IdentityCenterPrincipalId"
+    },
+    "deadline:ListJobs": {
+      "?principalId": "IdentityCenterPrincipalId"
+    },
+    "deadline:ListMemberships": {
+      "?principalId": "IdentityCenterPrincipalId"
+    },
+    "deadline:ListQueues": {
+      "?principalId": "IdentityCenterPrincipalId"
+    },
+    "devops-guru:ListAnomaliesForInsight": {
+      "Filters.ServiceCollection.ServiceNames.*": "ServiceName"
+    },
+    "devops-guru:SearchInsights": {
+      "Filters.ServiceCollection.ServiceNames.*": "ServiceName"
+    },
+    "ds-data:AddGroupMember": {
+      "MemberName": "MemberName",
+      "MemberRealm": "Realm"
+    },
+    "ds-data:CreateGroup": {
+      "SAMAccountName": "GroupName"
+    },
+    "ds-data:CreateUser": {
+      "SAMAccountName": "UserName"
+    },
+    "ds-data:DeleteGroup": {
+      "SAMAccountName": "GroupName"
+    },
+    "ds-data:DeleteUser": {
+      "SAMAccountName": "UserName"
+    },
+    "ds-data:DescribeGroup": {
+      "Realm": "Realm",
+      "SAMAccountName": "GroupName"
+    },
+    "ds-data:DescribeUser": {
+      "Realm": "Realm",
+      "SAMAccountName": "UserName"
+    },
+    "ds-data:DisableUser": {
+      "SAMAccountName": "UserName"
+    },
+    "ds-data:ListGroupMembers": {
+      "MemberRealm": "Realm",
+      "Realm": "Realm",
+      "SAMAccountName": "GroupName"
+    },
+    "ds-data:ListGroups": {
+      "Realm": "Realm"
+    },
+    "ds-data:ListGroupsForMember": {
+      "MemberRealm": "Realm",
+      "Realm": "Realm",
+      "SAMAccountName": "MemberName"
+    },
+    "ds-data:ListUsers": {
+      "Realm": "Realm"
+    },
+    "ds-data:RemoveGroupMember": {
+      "MemberName": "MemberName",
+      "MemberRealm": "Realm"
+    },
+    "ds-data:SearchGroups": {
+      "Realm": "Realm"
+    },
+    "ds-data:SearchUsers": {
+      "Realm": "Realm"
+    },
+    "ds-data:UpdateGroup": {
+      "SAMAccountName": "GroupName"
+    },
+    "ds-data:UpdateUser": {
+      "SAMAccountName": "UserName"
+    },
     "dsql:CreateCluster": {
       "multiRegionProperties.witnessRegion": "Region"
     },
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "Region"
+    },
+    "ebs:StartSnapshot": {
+      "Description": "Description",
+      "VolumeSize": "VolumeSize"
     },
     "ec2:ModifyAddressAttribute": {
       "DomainName": "String"
@@ -13339,6 +16553,13 @@
     "elasticache:ResetCacheParameterGroup": {
       "CacheParameterGroupName": "String"
     },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "SolutionStackName": "SolutionStackName"
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "TemplateName": "ConfigurationTemplateName",
+      "VersionLabel": "VersionLabel"
+    },
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "Encrypted"
     },
@@ -13417,6 +16638,24 @@
     "events:UpdateEndpoint": {
       "EventBuses.*.EventBusArn": "NonPartnerEventBusArn"
     },
+    "fsx:CreateVolumeFromBackup": {
+      "OntapConfiguration.StorageVirtualMachineId": "StorageVirtualMachineId"
+    },
+    "gameliftstreams:CreateStreamUrl": {
+      "RoleArn": "IamRoleArn"
+    },
+    "gameliftstreams:StartStreamSession": {
+      "RoleArn": "IamRoleArn"
+    },
+    "geo:BatchDeleteDevicePositionHistory": {
+      "DeviceIds.*": "Id"
+    },
+    "geo:BatchDeleteGeofence": {
+      "GeofenceIds.*": "Id"
+    },
+    "geo:BatchGetDevicePosition": {
+      "DeviceIds.*": "Id"
+    },
     "glue:CreateConnection": {
       "ConnectionInput.ConnectionType": "ConnectionType"
     },
@@ -13431,6 +16670,9 @@
     },
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "AccountId"
+    },
+    "interconnect:CreateConnection": {
+      "remoteAccount.identifier": "RemoteOwnerAccount"
     },
     "iot:CloseTunnel": {
       "delete": "DeleteFlag"
@@ -13455,6 +16697,12 @@
     },
     "iotjobsdata:UpdateJobExecution": {
       "/jobId": "JobId"
+    },
+    "iotmanagedintegrations:CreateAccountAssociation": {
+      "ConnectorDestinationId": "ConnectorDestinationId"
+    },
+    "iotmanagedintegrations:CreateConnectorDestination": {
+      "CloudConnectorId": "CloudConnectorId"
     },
     "kms:CreateGrant": {
       "Constraints.SourceArn": "GrantConstraintSourceArnType",
@@ -13914,6 +17162,32 @@
     "memorydb:CreateMultiRegionCluster": {
       "TLSEnabled": "BooleanOptional"
     },
+    "neptune-graph:CreateGraph": {
+      "publicConnectivity": "Boolean"
+    },
+    "neptune-graph:CreateGraphUsingImportTask": {
+      "publicConnectivity": "Boolean"
+    },
+    "neptune-graph:RestoreGraphFromSnapshot": {
+      "publicConnectivity": "Boolean"
+    },
+    "neptune-graph:UpdateGraph": {
+      "publicConnectivity": "Boolean"
+    },
+    "networkmanager:CreateDirectConnectGatewayAttachment": {
+      "DirectConnectGatewayArn": "DirectConnectGatewayArn",
+      "EdgeLocations.*": "ExternalRegionCode"
+    },
+    "networkmanager:CreateSiteToSiteVpnAttachment": {
+      "VpnConnectionArn": "VpnConnectionArn"
+    },
+    "networkmanager:CreateVpcAttachment": {
+      "SubnetArns.*": "SubnetArn",
+      "VpcArn": "VpcArn"
+    },
+    "networkmanager:UpdateDirectConnectGatewayAttachment": {
+      "EdgeLocations.*": "ExternalRegionCode"
+    },
     "oam:CreateLink": {
       "ResourceTypes.*": "ResourceType"
     },
@@ -13950,6 +17224,635 @@
     "organizations:RegisterDelegatedAdministrator": {
       "ServicePrincipal": "ServicePrincipal"
     },
+    "osm:BatchGetEvent": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "osm:CreateEvent": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "osm:CreateMemory": {
+      "actorId": "ActorId"
+    },
+    "osm:DeleteEvent": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "osm:DeleteMemory": {
+      "actorId": "ActorId",
+      "strategyName": "StrategyName"
+    },
+    "osm:GetEvent": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "osm:GetMemory": {
+      "actorId": "ActorId",
+      "strategyName": "StrategyName"
+    },
+    "osm:ListEvents": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "osm:ListMemories": {
+      "actorIds.*": "ActorId"
+    },
+    "osm:SearchEvents": {
+      "actorId": "ActorId",
+      "sessionIds.*": "SessionId"
+    },
+    "osm:SearchMemories": {
+      "actorId": "ActorId"
+    },
+    "osm:UpdateMemory": {
+      "actorId": "ActorId",
+      "strategyName": "StrategyName"
+    },
+    "partnercentral:AcceptChannelHandshake": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:AcceptConnectionInvitation": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:AcceptEngagementInvitation": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:AmendBenefitApplication": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:AssignOpportunity": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:AssociateAwsTrainingCertificationEmailDomain": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:AssociateBenefitApplicationResource": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:AssociateBusinessPlan": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:AssociateOpportunity": {
+      "Catalog": "CatalogIdentifier",
+      "RelatedEntityType": "RelatedEntityType"
+    },
+    "partnercentral:BatchCreateCampaignAsset": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CancelBenefitApplication": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:CancelBusinessPlan": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CancelBusinessPlanSubmissionTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CancelChannelContract": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CancelChannelHandshake": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CancelConnection": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CancelConnectionInvitation": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CancelProfileUpdateTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CreateBenefitApplication": {
+      "Catalog": "CatalogName",
+      "FulfillmentTypes.*": "FulfillmentType"
+    },
+    "partnercentral:CreateBusinessPlan": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CreateBusinessPlanItem": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CreateCampaign": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CreateChannelContract": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CreateChannelHandshake": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CreateConnectionInvitation": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CreateCustomerAccount": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreateDataSubscription": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CreateEngagement": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreateEngagementContext": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreateEngagementInvitation": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreateMarketplaceRevenueShare": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:CreateMarketplaceRevenueShareAllocation": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:CreateOpportunity": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreatePartner": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:CreateProgramManagementAccount": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CreateRelationship": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:CreateResourceSnapshot": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreateResourceSnapshotJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:CreateRevenueAttribution": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:CreateSocialConnectionAuthorizationUrl": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DeactivateCampaignAsset": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DeleteBusinessPlanAttachment": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DeleteBusinessPlanItem": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DeleteCampaign": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DeleteCampaignAsset": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DeleteCustomerAccount": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:DeleteDataSubscription": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:DeleteProgramManagementAccount": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:DeleteRelationship": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:DeleteResourceSnapshotJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:DeleteSocialConnection": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DisassociateAwsTrainingCertificationEmailDomain": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DisassociateBenefitApplicationResource": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:DisassociateBusinessPlan": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:DisassociateOpportunity": {
+      "Catalog": "CatalogIdentifier",
+      "RelatedEntityType": "RelatedEntityType"
+    },
+    "partnercentral:GetAllianceLeadContact": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetAwsOpportunitySummary": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetBenefit": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetBenefitAllocation": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetBenefitApplication": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetBusinessPlan": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetBusinessPlanAttachment": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetBusinessPlanAttachmentImportTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetBusinessPlanItem": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetBusinessPlanItemSchema": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetBusinessPlanSettings": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetBusinessPlanSubmissionTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetCampaign": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetCampaignAsset": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetCampaignAssetActivationTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetCampaignAssetExportTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetCampaignTemplate": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetChannelContract": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:GetConnection": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetConnectionInvitation": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetConnectionPreferences": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetCustomerAccount": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetCustomerAccountBulkJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetCustomerAccountBulkJobReportUrl": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetCustomerAccountStatistics": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetDataSubscription": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:GetEngagement": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetEngagementInvitation": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetMarketplaceRevenueShare": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetMarketplaceRevenueShareAllocation": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetOpportunity": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetOpportunityBulkJobReportUrl": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetPartner": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetProfileUpdateTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetProfileVisibility": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetProspectingFromEngagementTask": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetQualificationsAssociationDetails": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetQualificationsAssociationTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetQualificationsDisassociationTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:GetRelationship": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:GetResourceSnapshot": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetResourceSnapshotJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetRevenueAttribution": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetRevenueAttributionAllocation": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetRevenueAttributionAllocationsTask": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:GetSellingSystemSettings": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:GetVerification": {
+      "VerificationType": "VerificationType"
+    },
+    "partnercentral:ListBenefitAllocations": {
+      "Catalog": "CatalogName",
+      "FulfillmentTypes.*": "FulfillmentType"
+    },
+    "partnercentral:ListBenefitApplications": {
+      "Catalog": "CatalogName",
+      "FulfillmentTypes.*": "FulfillmentType",
+      "Programs.*": "Program"
+    },
+    "partnercentral:ListBenefits": {
+      "Catalog": "CatalogName",
+      "FulfillmentTypes.*": "FulfillmentType",
+      "Programs.*": "Program"
+    },
+    "partnercentral:ListBusinessPlanAssociations": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListBusinessPlanAttachmentImportTasks": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListBusinessPlanAttachments": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListBusinessPlanHistory": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListBusinessPlanItems": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListBusinessPlanSubmissionTasks": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListBusinessPlans": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListCampaignAssets": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListCampaigns": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListChannelContracts": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:ListChannelHandshakes": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:ListConnectionInvitations": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListConnections": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListCustomerAccountBulkJobResults": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListCustomerAccountBulkJobs": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListDataSubscriptions": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:ListEngagementByAcceptingInvitationTasks": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListEngagementFromOpportunityTasks": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListEngagementGroups": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListEngagementInvitations": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListEngagementMembers": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListEngagementResourceAssociations": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListEngagements": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListMarketplaceRevenueShareAllocations": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:ListMarketplaceRevenueShares": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:ListOpportunities": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListOpportunityBulkJobResults": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListOpportunityBulkJobs": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListOpportunityFromEngagementTasks": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListPartners": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListProgramManagementAccounts": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:ListProspectingFromEngagementTasks": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListRelationships": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:ListResourceSnapshotJobs": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListResourceSnapshots": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListRevenueAttributionAllocations": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:ListRevenueAttributions": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:ListSocialConnections": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:ListSolutions": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:ListTagsForResource": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:PutAllianceLeadContact": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:PutBusinessPlanSettings": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:PutProfileVisibility": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:PutSellingSystemSettings": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:RecallBenefitApplication": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:RejectChannelHandshake": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:RejectConnectionInvitation": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:RejectEngagementInvitation": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:SearchCampaignTemplates": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:SearchCustomerAccounts": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:SearchEngagements": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:SearchOpportunities": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:SendEmailVerificationCode": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartBusinessPlanAttachmentImportTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartBusinessPlanSubmissionTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartCampaignAssetActivationTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartCampaignAssetExportTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartCustomerAccountBulkJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartEngagementByAcceptingInvitationTask": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartEngagementFromOpportunityTask": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartOpportunityBulkJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartOpportunityFromEngagementTask": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartProfileUpdateTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartProspectingFromEngagementTask": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartQualificationsAssociationTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartQualificationsDisassociationTask": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:StartResourceSnapshotJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:StartRevenueAttributionAllocationsTask": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:StopResourceSnapshotJob": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:SubmitBenefitApplication": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:SubmitOpportunity": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:TagResource": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:UntagResource": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:UpdateBenefitApplication": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:UpdateBusinessPlan": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:UpdateBusinessPlanItem": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:UpdateCampaign": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:UpdateCampaignAsset": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:UpdateConnectionPreferences": {
+      "Catalog": "Catalog"
+    },
+    "partnercentral:UpdateCustomerAccount": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:UpdateEngagementContext": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:UpdateMarketplaceRevenueShare": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:UpdateMarketplaceRevenueShareAllocation": {
+      "Catalog": "CatalogName"
+    },
+    "partnercentral:UpdateOpportunity": {
+      "Catalog": "CatalogIdentifier"
+    },
+    "partnercentral:UpdateProgramManagementAccount": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:UpdateRelationship": {
+      "catalog": "Catalog"
+    },
+    "partnercentral:UpdateRevenueAttribution": {
+      "Catalog": "CatalogName"
+    },
     "payment-cryptography:CreateKey": {
       "DeriveKeyUsage": "DeriveKeyUsage",
       "KeyAttributes.KeyAlgorithm": "KeyAlgorithm",
@@ -13962,6 +17865,9 @@
     },
     "payment-cryptography:ImportKey": {
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType"
+    },
+    "pi:GetResourceMetrics": {
+      "MetricQueries.*.GroupBy.Dimensions.*": "SanitizedString"
     },
     "quicksight:CreateAccountSubscription": {
       "Edition": "Edition"
@@ -14120,6 +18026,9 @@
     "redshift:GetClusterCredentialsWithIAM": {
       "DbName": "String",
       "DurationSeconds": "IntegerOptional"
+    },
+    "refactor-spaces:CreateRoute": {
+      "UriPathRoute.SourcePath": "UriPath"
     },
     "route53:ChangeResourceRecordSets": {
       "ChangeBatch.Changes.Change.Action": "ChangeAction",
@@ -14721,6 +18630,12 @@
       "SubjectMode": "webIdentityTokenSubjectModeType",
       "TokenType": "webIdentityTokenTypeType"
     },
+    "synthetics:DescribeCanaries": {
+      "Names.*": "CanaryName"
+    },
+    "synthetics:DescribeCanariesLastRun": {
+      "Names.*": "CanaryName"
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "restoreMode": "RestoreMode"
     },
@@ -14742,6 +18657,38 @@
       "OutputEncryptionKMSKeyId": "KMSKeyId",
       "OutputKey": "OutputKey"
     },
+    "vpc-lattice:CreateListener": {
+      "protocol": "ListenerProtocol"
+    },
+    "vpc-lattice:CreateService": {
+      "authType": "AuthType"
+    },
+    "vpc-lattice:CreateServiceNetwork": {
+      "authType": "AuthType"
+    },
+    "vpc-lattice:CreateServiceNetworkVpcAssociation": {
+      "dnsOptions.privateDnsPreference": "PrivateDnsPreference",
+      "dnsOptions.privateDnsSpecifiedDomains.*": "PrivateDnsSpecifiedDomain",
+      "securityGroupIds.*": "SecurityGroupId"
+    },
+    "vpc-lattice:ListResourceEndpointAssociations": {
+      "?vpcEndpointId": "VpcEndpointId"
+    },
+    "vpc-lattice:StartDomainVerification": {
+      "domainName": "DomainName"
+    },
+    "vpc-lattice:UpdateResourceGateway": {
+      "securityGroupIds.*": "SecurityGroupId"
+    },
+    "vpc-lattice:UpdateService": {
+      "authType": "AuthType"
+    },
+    "vpc-lattice:UpdateServiceNetwork": {
+      "authType": "AuthType"
+    },
+    "vpc-lattice:UpdateServiceNetworkVpcAssociation": {
+      "securityGroupIds.*": "SecurityGroupId"
+    },
     "wafv2:DeleteLoggingConfiguration": {
       "LogScope": "LogScope"
     },
@@ -14753,15 +18700,39 @@
     },
     "wafv2:PutLoggingConfiguration": {
       "LoggingConfiguration.LogScope": "LogScope"
+    },
+    "wellarchitected:CreateWorkload": {
+      "JiraConfiguration.JiraProjectKey": "JiraProjectKey"
+    },
+    "wellarchitected:UpdateGlobalSettings": {
+      "JiraConfiguration.JiraProjectKey": "JiraProjectKey"
+    },
+    "wellarchitected:UpdateWorkload": {
+      "JiraConfiguration.JiraProjectKey": "JiraProjectKey"
+    },
+    "workmail:AssumeImpersonationRole": {
+      "ImpersonationRoleId": "ImpersonationRoleId"
     }
   },
   "memberTypes": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "string"
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "ReplicaRegion": "string"
+    },
+    "acm-pca:IssueCertificate": {
+      "TemplateArn": "string"
+    },
     "acm:RequestCertificate": {
       "KeyAlgorithm": "string",
       "Options.Export": "string"
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "string"
+    },
+    "aoss:UpdateCollection": {
+      "deletionProtection": "string"
     },
     "apigateway:CreateApi": {
       "disableExecuteApiEndpoint": "boolean"
@@ -14805,8 +18776,38 @@
     "apigateway:UpdateRoute": {
       "apiKeyRequired": "boolean"
     },
+    "apprunner:CreateService": {
+      "AutoScalingConfigurationArn": "string",
+      "NetworkConfiguration.EgressConfiguration.VpcConnectorArn": "string",
+      "ObservabilityConfiguration.ObservabilityConfigurationArn": "string",
+      "SourceConfiguration.AuthenticationConfiguration.ConnectionArn": "string"
+    },
+    "apprunner:CreateVpcIngressConnection": {
+      "IngressVpcConfiguration.VpcEndpointId": "string",
+      "IngressVpcConfiguration.VpcId": "string",
+      "ServiceArn": "string"
+    },
+    "apprunner:UpdateService": {
+      "AutoScalingConfigurationArn": "string",
+      "NetworkConfiguration.EgressConfiguration.VpcConnectorArn": "string",
+      "ObservabilityConfiguration.ObservabilityConfigurationArn": "string",
+      "SourceConfiguration.AuthenticationConfiguration.ConnectionArn": "string"
+    },
+    "apprunner:UpdateVpcIngressConnection": {
+      "IngressVpcConfiguration.VpcEndpointId": "string",
+      "IngressVpcConfiguration.VpcId": "string"
+    },
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
+    },
+    "arc-zonal-shift:CreatePracticeRunConfiguration": {
+      "resourceIdentifier": "string"
+    },
+    "arc-zonal-shift:StartPracticeRun": {
+      "resourceIdentifier": "string"
+    },
+    "arc-zonal-shift:StartZonalShift": {
+      "resourceIdentifier": "string"
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
       "agreementType": "string",
@@ -14973,6 +18974,53 @@
     },
     "bedrock:UpdateProject": {
       "dataRetention.mode": "string"
+    },
+    "billingconductor:UpdateBillingTransferPreference": {
+      "AutoBillingTransferBillingGroupCreation.PricingPlanArn": "string"
+    },
+    "cases:BatchCreateRelatedItem": {
+      "performedBy.userArn": "string"
+    },
+    "cases:BatchUpdateCase": {
+      "performedBy.userArn": "string"
+    },
+    "cases:CreateCase": {
+      "performedBy.userArn": "string"
+    },
+    "cases:CreateRelatedItem": {
+      "performedBy.userArn": "string"
+    },
+    "cases:StartMergeCases": {
+      "performedBy.userArn": "string"
+    },
+    "cases:UpdateCase": {
+      "performedBy.userArn": "string"
+    },
+    "cleanrooms-ml:StartAudienceGenerationJob": {
+      "collaborationId": "string"
+    },
+    "cloud9:CreateEnvironmentEC2": {
+      "instanceType": "string",
+      "ownerArn": "string",
+      "subnetId": "string"
+    },
+    "cloud9:CreateEnvironmentMembership": {
+      "environmentId": "string",
+      "permissions": "string",
+      "userArn": "string"
+    },
+    "cloud9:DeleteEnvironmentMembership": {
+      "environmentId": "string",
+      "userArn": "string"
+    },
+    "cloud9:DescribeEnvironmentMemberships": {
+      "environmentId": "string",
+      "userArn": "string"
+    },
+    "cloud9:UpdateEnvironmentMembership": {
+      "environmentId": "string",
+      "permissions": "string",
+      "userArn": "string"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "string"
@@ -15261,8 +19309,61 @@
     "codebuild:UpdateWebhook": {
       "buildType": "string"
     },
+    "codeconnections:CreateConnection": {
+      "ProviderType": "string"
+    },
+    "codeconnections:CreateHost": {
+      "ProviderType": "string",
+      "VpcConfiguration.VpcId": "string"
+    },
+    "codeconnections:CreateSyncConfiguration": {
+      "Branch": "string"
+    },
+    "codeconnections:GetRepositorySyncStatus": {
+      "Branch": "string"
+    },
+    "codeconnections:ListConnections": {
+      "ProviderTypeFilter": "string"
+    },
+    "codeconnections:UpdateHost": {
+      "VpcConfiguration.VpcId": "string"
+    },
+    "codeconnections:UpdateSyncConfiguration": {
+      "Branch": "string"
+    },
+    "codestar-connections:CreateConnection": {
+      "ProviderType": "string"
+    },
+    "codestar-connections:CreateHost": {
+      "ProviderType": "string",
+      "VpcConfiguration.VpcId": "string"
+    },
+    "codestar-connections:CreateSyncConfiguration": {
+      "Branch": "string"
+    },
+    "codestar-connections:GetRepositorySyncStatus": {
+      "Branch": "string"
+    },
+    "codestar-connections:ListConnections": {
+      "ProviderTypeFilter": "string"
+    },
+    "codestar-connections:UpdateHost": {
+      "VpcConfiguration.VpcId": "string"
+    },
+    "codestar-connections:UpdateSyncConfiguration": {
+      "Branch": "string"
+    },
     "comprehend:DescribeFlywheelIteration": {
       "FlywheelIterationId": "string"
+    },
+    "compute-optimizer:DeleteRecommendationPreferences": {
+      "resourceType": "string"
+    },
+    "compute-optimizer:GetRecommendationPreferences": {
+      "resourceType": "string"
+    },
+    "compute-optimizer:PutRecommendationPreferences": {
+      "resourceType": "string"
     },
     "connect:AssociatePhoneNumberContactFlow": {
       "InstanceId": "string"
@@ -15426,11 +19527,119 @@
     "connect:UpdatePhoneNumber": {
       "InstanceId": "string"
     },
+    "continuum:AssociateCollector": {
+      "collectorArn": "string"
+    },
+    "continuum:DisassociateCollector": {
+      "collectorArn": "string"
+    },
+    "continuum:GetCollectorDataAccessAuthorization": {
+      "?environmentArn": "string"
+    },
+    "datapipeline:PollForTask": {
+      "workerGroup": "string"
+    },
+    "deadline:AssociateMemberToFarm": {
+      "membershipLevel": "string"
+    },
+    "deadline:AssociateMemberToFleet": {
+      "membershipLevel": "string"
+    },
+    "deadline:AssociateMemberToJob": {
+      "membershipLevel": "string"
+    },
+    "deadline:AssociateMemberToQueue": {
+      "membershipLevel": "string"
+    },
+    "deadline:ListFarms": {
+      "?principalId": "string"
+    },
+    "deadline:ListFleets": {
+      "?principalId": "string"
+    },
+    "deadline:ListJobs": {
+      "?principalId": "string"
+    },
+    "deadline:ListMemberships": {
+      "?principalId": "string"
+    },
+    "deadline:ListQueues": {
+      "?principalId": "string"
+    },
+    "devops-guru:ListAnomaliesForInsight": {
+      "Filters.ServiceCollection.ServiceNames.*": "string"
+    },
+    "devops-guru:SearchInsights": {
+      "Filters.ServiceCollection.ServiceNames.*": "string"
+    },
+    "ds-data:AddGroupMember": {
+      "MemberName": "string",
+      "MemberRealm": "string"
+    },
+    "ds-data:CreateGroup": {
+      "SAMAccountName": "string"
+    },
+    "ds-data:CreateUser": {
+      "SAMAccountName": "string"
+    },
+    "ds-data:DeleteGroup": {
+      "SAMAccountName": "string"
+    },
+    "ds-data:DeleteUser": {
+      "SAMAccountName": "string"
+    },
+    "ds-data:DescribeGroup": {
+      "Realm": "string",
+      "SAMAccountName": "string"
+    },
+    "ds-data:DescribeUser": {
+      "Realm": "string",
+      "SAMAccountName": "string"
+    },
+    "ds-data:DisableUser": {
+      "SAMAccountName": "string"
+    },
+    "ds-data:ListGroupMembers": {
+      "MemberRealm": "string",
+      "Realm": "string",
+      "SAMAccountName": "string"
+    },
+    "ds-data:ListGroups": {
+      "Realm": "string"
+    },
+    "ds-data:ListGroupsForMember": {
+      "MemberRealm": "string",
+      "Realm": "string",
+      "SAMAccountName": "string"
+    },
+    "ds-data:ListUsers": {
+      "Realm": "string"
+    },
+    "ds-data:RemoveGroupMember": {
+      "MemberName": "string",
+      "MemberRealm": "string"
+    },
+    "ds-data:SearchGroups": {
+      "Realm": "string"
+    },
+    "ds-data:SearchUsers": {
+      "Realm": "string"
+    },
+    "ds-data:UpdateGroup": {
+      "SAMAccountName": "string"
+    },
+    "ds-data:UpdateUser": {
+      "SAMAccountName": "string"
+    },
     "dsql:CreateCluster": {
       "multiRegionProperties.witnessRegion": "string"
     },
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "string"
+    },
+    "ebs:StartSnapshot": {
+      "Description": "string",
+      "VolumeSize": "long"
     },
     "ec2:ModifyAddressAttribute": {
       "DomainName": "string"
@@ -15937,6 +20146,13 @@
     "elasticache:ResetCacheParameterGroup": {
       "CacheParameterGroupName": "string"
     },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "SolutionStackName": "string"
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "TemplateName": "string",
+      "VersionLabel": "string"
+    },
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "boolean"
     },
@@ -16015,6 +20231,24 @@
     "events:UpdateEndpoint": {
       "EventBuses.*.EventBusArn": "string"
     },
+    "fsx:CreateVolumeFromBackup": {
+      "OntapConfiguration.StorageVirtualMachineId": "string"
+    },
+    "gameliftstreams:CreateStreamUrl": {
+      "RoleArn": "string"
+    },
+    "gameliftstreams:StartStreamSession": {
+      "RoleArn": "string"
+    },
+    "geo:BatchDeleteDevicePositionHistory": {
+      "DeviceIds.*": "string"
+    },
+    "geo:BatchDeleteGeofence": {
+      "GeofenceIds.*": "string"
+    },
+    "geo:BatchGetDevicePosition": {
+      "DeviceIds.*": "string"
+    },
     "glue:CreateConnection": {
       "ConnectionInput.ConnectionType": "string"
     },
@@ -16029,6 +20263,9 @@
     },
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "string"
+    },
+    "interconnect:CreateConnection": {
+      "remoteAccount.identifier": "string"
     },
     "iot:CloseTunnel": {
       "delete": "boolean"
@@ -16053,6 +20290,12 @@
     },
     "iotjobsdata:UpdateJobExecution": {
       "/jobId": "string"
+    },
+    "iotmanagedintegrations:CreateAccountAssociation": {
+      "ConnectorDestinationId": "string"
+    },
+    "iotmanagedintegrations:CreateConnectorDestination": {
+      "CloudConnectorId": "string"
     },
     "kms:CreateGrant": {
       "Constraints.SourceArn": "string",
@@ -16512,6 +20755,32 @@
     "memorydb:CreateMultiRegionCluster": {
       "TLSEnabled": "boolean"
     },
+    "neptune-graph:CreateGraph": {
+      "publicConnectivity": "boolean"
+    },
+    "neptune-graph:CreateGraphUsingImportTask": {
+      "publicConnectivity": "boolean"
+    },
+    "neptune-graph:RestoreGraphFromSnapshot": {
+      "publicConnectivity": "boolean"
+    },
+    "neptune-graph:UpdateGraph": {
+      "publicConnectivity": "boolean"
+    },
+    "networkmanager:CreateDirectConnectGatewayAttachment": {
+      "DirectConnectGatewayArn": "string",
+      "EdgeLocations.*": "string"
+    },
+    "networkmanager:CreateSiteToSiteVpnAttachment": {
+      "VpnConnectionArn": "string"
+    },
+    "networkmanager:CreateVpcAttachment": {
+      "SubnetArns.*": "string",
+      "VpcArn": "string"
+    },
+    "networkmanager:UpdateDirectConnectGatewayAttachment": {
+      "EdgeLocations.*": "string"
+    },
     "oam:CreateLink": {
       "ResourceTypes.*": "string"
     },
@@ -16548,6 +20817,635 @@
     "organizations:RegisterDelegatedAdministrator": {
       "ServicePrincipal": "string"
     },
+    "osm:BatchGetEvent": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "osm:CreateEvent": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "osm:CreateMemory": {
+      "actorId": "string"
+    },
+    "osm:DeleteEvent": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "osm:DeleteMemory": {
+      "actorId": "string",
+      "strategyName": "string"
+    },
+    "osm:GetEvent": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "osm:GetMemory": {
+      "actorId": "string",
+      "strategyName": "string"
+    },
+    "osm:ListEvents": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "osm:ListMemories": {
+      "actorIds.*": "string"
+    },
+    "osm:SearchEvents": {
+      "actorId": "string",
+      "sessionIds.*": "string"
+    },
+    "osm:SearchMemories": {
+      "actorId": "string"
+    },
+    "osm:UpdateMemory": {
+      "actorId": "string",
+      "strategyName": "string"
+    },
+    "partnercentral:AcceptChannelHandshake": {
+      "catalog": "string"
+    },
+    "partnercentral:AcceptConnectionInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:AcceptEngagementInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:AmendBenefitApplication": {
+      "Catalog": "string"
+    },
+    "partnercentral:AssignOpportunity": {
+      "Catalog": "string"
+    },
+    "partnercentral:AssociateAwsTrainingCertificationEmailDomain": {
+      "Catalog": "string"
+    },
+    "partnercentral:AssociateBenefitApplicationResource": {
+      "Catalog": "string"
+    },
+    "partnercentral:AssociateBusinessPlan": {
+      "Catalog": "string"
+    },
+    "partnercentral:AssociateOpportunity": {
+      "Catalog": "string",
+      "RelatedEntityType": "string"
+    },
+    "partnercentral:BatchCreateCampaignAsset": {
+      "Catalog": "string"
+    },
+    "partnercentral:CancelBenefitApplication": {
+      "Catalog": "string"
+    },
+    "partnercentral:CancelBusinessPlan": {
+      "Catalog": "string"
+    },
+    "partnercentral:CancelBusinessPlanSubmissionTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:CancelChannelContract": {
+      "catalog": "string"
+    },
+    "partnercentral:CancelChannelHandshake": {
+      "catalog": "string"
+    },
+    "partnercentral:CancelConnection": {
+      "Catalog": "string"
+    },
+    "partnercentral:CancelConnectionInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:CancelProfileUpdateTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateBenefitApplication": {
+      "Catalog": "string",
+      "FulfillmentTypes.*": "string"
+    },
+    "partnercentral:CreateBusinessPlan": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateBusinessPlanItem": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateCampaign": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateChannelContract": {
+      "catalog": "string"
+    },
+    "partnercentral:CreateChannelHandshake": {
+      "catalog": "string"
+    },
+    "partnercentral:CreateConnectionInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateCustomerAccount": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateDataSubscription": {
+      "catalog": "string"
+    },
+    "partnercentral:CreateEngagement": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateEngagementContext": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateEngagementInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateMarketplaceRevenueShare": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateMarketplaceRevenueShareAllocation": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateOpportunity": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreatePartner": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateProgramManagementAccount": {
+      "catalog": "string"
+    },
+    "partnercentral:CreateRelationship": {
+      "catalog": "string"
+    },
+    "partnercentral:CreateResourceSnapshot": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateResourceSnapshotJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateRevenueAttribution": {
+      "Catalog": "string"
+    },
+    "partnercentral:CreateSocialConnectionAuthorizationUrl": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeactivateCampaignAsset": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteBusinessPlanAttachment": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteBusinessPlanItem": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteCampaign": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteCampaignAsset": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteCustomerAccount": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteDataSubscription": {
+      "catalog": "string"
+    },
+    "partnercentral:DeleteProgramManagementAccount": {
+      "catalog": "string"
+    },
+    "partnercentral:DeleteRelationship": {
+      "catalog": "string"
+    },
+    "partnercentral:DeleteResourceSnapshotJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:DeleteSocialConnection": {
+      "Catalog": "string"
+    },
+    "partnercentral:DisassociateAwsTrainingCertificationEmailDomain": {
+      "Catalog": "string"
+    },
+    "partnercentral:DisassociateBenefitApplicationResource": {
+      "Catalog": "string"
+    },
+    "partnercentral:DisassociateBusinessPlan": {
+      "Catalog": "string"
+    },
+    "partnercentral:DisassociateOpportunity": {
+      "Catalog": "string",
+      "RelatedEntityType": "string"
+    },
+    "partnercentral:GetAllianceLeadContact": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetAwsOpportunitySummary": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBenefit": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBenefitAllocation": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBenefitApplication": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlan": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlanAttachment": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlanAttachmentImportTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlanItem": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlanItemSchema": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlanSettings": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetBusinessPlanSubmissionTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCampaign": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCampaignAsset": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCampaignAssetActivationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCampaignAssetExportTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCampaignTemplate": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetChannelContract": {
+      "catalog": "string"
+    },
+    "partnercentral:GetConnection": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetConnectionInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetConnectionPreferences": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCustomerAccount": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCustomerAccountBulkJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCustomerAccountBulkJobReportUrl": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetCustomerAccountStatistics": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetDataSubscription": {
+      "catalog": "string"
+    },
+    "partnercentral:GetEngagement": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetEngagementInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetMarketplaceRevenueShare": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetMarketplaceRevenueShareAllocation": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetOpportunity": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetOpportunityBulkJobReportUrl": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetPartner": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetProfileUpdateTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetProfileVisibility": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetProspectingFromEngagementTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetQualificationsAssociationDetails": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetQualificationsAssociationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetQualificationsDisassociationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetRelationship": {
+      "catalog": "string"
+    },
+    "partnercentral:GetResourceSnapshot": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetResourceSnapshotJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetRevenueAttribution": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetRevenueAttributionAllocation": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetRevenueAttributionAllocationsTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetSellingSystemSettings": {
+      "Catalog": "string"
+    },
+    "partnercentral:GetVerification": {
+      "VerificationType": "string"
+    },
+    "partnercentral:ListBenefitAllocations": {
+      "Catalog": "string",
+      "FulfillmentTypes.*": "string"
+    },
+    "partnercentral:ListBenefitApplications": {
+      "Catalog": "string",
+      "FulfillmentTypes.*": "string",
+      "Programs.*": "string"
+    },
+    "partnercentral:ListBenefits": {
+      "Catalog": "string",
+      "FulfillmentTypes.*": "string",
+      "Programs.*": "string"
+    },
+    "partnercentral:ListBusinessPlanAssociations": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListBusinessPlanAttachmentImportTasks": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListBusinessPlanAttachments": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListBusinessPlanHistory": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListBusinessPlanItems": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListBusinessPlanSubmissionTasks": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListBusinessPlans": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListCampaignAssets": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListCampaigns": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListChannelContracts": {
+      "catalog": "string"
+    },
+    "partnercentral:ListChannelHandshakes": {
+      "catalog": "string"
+    },
+    "partnercentral:ListConnectionInvitations": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListConnections": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListCustomerAccountBulkJobResults": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListCustomerAccountBulkJobs": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListDataSubscriptions": {
+      "catalog": "string"
+    },
+    "partnercentral:ListEngagementByAcceptingInvitationTasks": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListEngagementFromOpportunityTasks": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListEngagementGroups": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListEngagementInvitations": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListEngagementMembers": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListEngagementResourceAssociations": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListEngagements": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListMarketplaceRevenueShareAllocations": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListMarketplaceRevenueShares": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListOpportunities": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListOpportunityBulkJobResults": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListOpportunityBulkJobs": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListOpportunityFromEngagementTasks": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListPartners": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListProgramManagementAccounts": {
+      "catalog": "string"
+    },
+    "partnercentral:ListProspectingFromEngagementTasks": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListRelationships": {
+      "catalog": "string"
+    },
+    "partnercentral:ListResourceSnapshotJobs": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListResourceSnapshots": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListRevenueAttributionAllocations": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListRevenueAttributions": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListSocialConnections": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListSolutions": {
+      "Catalog": "string"
+    },
+    "partnercentral:ListTagsForResource": {
+      "catalog": "string"
+    },
+    "partnercentral:PutAllianceLeadContact": {
+      "Catalog": "string"
+    },
+    "partnercentral:PutBusinessPlanSettings": {
+      "Catalog": "string"
+    },
+    "partnercentral:PutProfileVisibility": {
+      "Catalog": "string"
+    },
+    "partnercentral:PutSellingSystemSettings": {
+      "Catalog": "string"
+    },
+    "partnercentral:RecallBenefitApplication": {
+      "Catalog": "string"
+    },
+    "partnercentral:RejectChannelHandshake": {
+      "catalog": "string"
+    },
+    "partnercentral:RejectConnectionInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:RejectEngagementInvitation": {
+      "Catalog": "string"
+    },
+    "partnercentral:SearchCampaignTemplates": {
+      "Catalog": "string"
+    },
+    "partnercentral:SearchCustomerAccounts": {
+      "Catalog": "string"
+    },
+    "partnercentral:SearchEngagements": {
+      "Catalog": "string"
+    },
+    "partnercentral:SearchOpportunities": {
+      "Catalog": "string"
+    },
+    "partnercentral:SendEmailVerificationCode": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartBusinessPlanAttachmentImportTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartBusinessPlanSubmissionTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartCampaignAssetActivationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartCampaignAssetExportTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartCustomerAccountBulkJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartEngagementByAcceptingInvitationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartEngagementFromOpportunityTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartOpportunityBulkJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartOpportunityFromEngagementTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartProfileUpdateTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartProspectingFromEngagementTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartQualificationsAssociationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartQualificationsDisassociationTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartResourceSnapshotJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:StartRevenueAttributionAllocationsTask": {
+      "Catalog": "string"
+    },
+    "partnercentral:StopResourceSnapshotJob": {
+      "Catalog": "string"
+    },
+    "partnercentral:SubmitBenefitApplication": {
+      "Catalog": "string"
+    },
+    "partnercentral:SubmitOpportunity": {
+      "Catalog": "string"
+    },
+    "partnercentral:TagResource": {
+      "catalog": "string"
+    },
+    "partnercentral:UntagResource": {
+      "catalog": "string"
+    },
+    "partnercentral:UpdateBenefitApplication": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateBusinessPlan": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateBusinessPlanItem": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateCampaign": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateCampaignAsset": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateConnectionPreferences": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateCustomerAccount": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateEngagementContext": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateMarketplaceRevenueShare": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateMarketplaceRevenueShareAllocation": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateOpportunity": {
+      "Catalog": "string"
+    },
+    "partnercentral:UpdateProgramManagementAccount": {
+      "catalog": "string"
+    },
+    "partnercentral:UpdateRelationship": {
+      "catalog": "string"
+    },
+    "partnercentral:UpdateRevenueAttribution": {
+      "Catalog": "string"
+    },
     "payment-cryptography:CreateKey": {
       "DeriveKeyUsage": "string",
       "KeyAttributes.KeyAlgorithm": "string",
@@ -16560,6 +21458,9 @@
     },
     "payment-cryptography:ImportKey": {
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string"
+    },
+    "pi:GetResourceMetrics": {
+      "MetricQueries.*.GroupBy.Dimensions.*": "string"
     },
     "quicksight:CreateAccountSubscription": {
       "Edition": "string"
@@ -16718,6 +21619,9 @@
     "redshift:GetClusterCredentialsWithIAM": {
       "DbName": "string",
       "DurationSeconds": "integer"
+    },
+    "refactor-spaces:CreateRoute": {
+      "UriPathRoute.SourcePath": "string"
     },
     "route53:ChangeResourceRecordSets": {
       "ChangeBatch.Changes.Change.Action": "string",
@@ -17319,6 +22223,12 @@
       "SubjectMode": "string",
       "TokenType": "string"
     },
+    "synthetics:DescribeCanaries": {
+      "Names.*": "string"
+    },
+    "synthetics:DescribeCanariesLastRun": {
+      "Names.*": "string"
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "restoreMode": "string"
     },
@@ -17340,6 +22250,38 @@
       "OutputEncryptionKMSKeyId": "string",
       "OutputKey": "string"
     },
+    "vpc-lattice:CreateListener": {
+      "protocol": "string"
+    },
+    "vpc-lattice:CreateService": {
+      "authType": "string"
+    },
+    "vpc-lattice:CreateServiceNetwork": {
+      "authType": "string"
+    },
+    "vpc-lattice:CreateServiceNetworkVpcAssociation": {
+      "dnsOptions.privateDnsPreference": "string",
+      "dnsOptions.privateDnsSpecifiedDomains.*": "string",
+      "securityGroupIds.*": "string"
+    },
+    "vpc-lattice:ListResourceEndpointAssociations": {
+      "?vpcEndpointId": "string"
+    },
+    "vpc-lattice:StartDomainVerification": {
+      "domainName": "string"
+    },
+    "vpc-lattice:UpdateResourceGateway": {
+      "securityGroupIds.*": "string"
+    },
+    "vpc-lattice:UpdateService": {
+      "authType": "string"
+    },
+    "vpc-lattice:UpdateServiceNetwork": {
+      "authType": "string"
+    },
+    "vpc-lattice:UpdateServiceNetworkVpcAssociation": {
+      "securityGroupIds.*": "string"
+    },
     "wafv2:DeleteLoggingConfiguration": {
       "LogScope": "string"
     },
@@ -17351,6 +22293,18 @@
     },
     "wafv2:PutLoggingConfiguration": {
       "LoggingConfiguration.LogScope": "string"
+    },
+    "wellarchitected:CreateWorkload": {
+      "JiraConfiguration.JiraProjectKey": "string"
+    },
+    "wellarchitected:UpdateGlobalSettings": {
+      "JiraConfiguration.JiraProjectKey": "string"
+    },
+    "wellarchitected:UpdateWorkload": {
+      "JiraConfiguration.JiraProjectKey": "string"
+    },
+    "workmail:AssumeImpersonationRole": {
+      "ImpersonationRoleId": "string"
     }
   },
   "omittedPlaces": {
@@ -17462,8 +22416,12 @@
     }
   },
   "protocols": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
+    "aoss:UpdateCollection": "json",
     "apigateway:CreateApi": "rest-json",
     "apigateway:CreateAuthorizer": "rest-json",
     "apigateway:CreateDeployment": "rest-json",
@@ -17477,7 +22435,14 @@
     "apigateway:UpdateAuthorizer": "rest-json",
     "apigateway:UpdateDomainName": "rest-json",
     "apigateway:UpdateRoute": "rest-json",
+    "apprunner:CreateService": "json",
+    "apprunner:CreateVpcIngressConnection": "json",
+    "apprunner:UpdateService": "json",
+    "apprunner:UpdateVpcIngressConnection": "json",
     "appsync:CreateGraphqlApi": "rest-json",
+    "arc-zonal-shift:CreatePracticeRunConfiguration": "rest-json",
+    "arc-zonal-shift:StartPracticeRun": "rest-json",
+    "arc-zonal-shift:StartZonalShift": "rest-json",
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementPaymentRequests": "smithy-rpc-v2-cbor",
@@ -17526,6 +22491,19 @@
     "bedrock:PutTrustedAccessProgramOrganizationEnrollment": "rest-json",
     "bedrock:PutTrustedAccessProgramProjectEnrollment": "rest-json",
     "bedrock:UpdateProject": "rest-json",
+    "billingconductor:UpdateBillingTransferPreference": "rest-json",
+    "cases:BatchCreateRelatedItem": "rest-json",
+    "cases:BatchUpdateCase": "rest-json",
+    "cases:CreateCase": "rest-json",
+    "cases:CreateRelatedItem": "rest-json",
+    "cases:StartMergeCases": "rest-json",
+    "cases:UpdateCase": "rest-json",
+    "cleanrooms-ml:StartAudienceGenerationJob": "rest-json",
+    "cloud9:CreateEnvironmentEC2": "json",
+    "cloud9:CreateEnvironmentMembership": "json",
+    "cloud9:DeleteEnvironmentMembership": "json",
+    "cloud9:DescribeEnvironmentMemberships": "json",
+    "cloud9:UpdateEnvironmentMembership": "json",
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",
@@ -17561,7 +22539,24 @@
     "codebuild:UpdateProjectVisibility": "smithy-rpc-v2-cbor",
     "codebuild:UpdateReportGroup": "smithy-rpc-v2-cbor",
     "codebuild:UpdateWebhook": "smithy-rpc-v2-cbor",
+    "codeconnections:CreateConnection": "smithy-rpc-v2-cbor",
+    "codeconnections:CreateHost": "smithy-rpc-v2-cbor",
+    "codeconnections:CreateSyncConfiguration": "smithy-rpc-v2-cbor",
+    "codeconnections:GetRepositorySyncStatus": "smithy-rpc-v2-cbor",
+    "codeconnections:ListConnections": "smithy-rpc-v2-cbor",
+    "codeconnections:UpdateHost": "smithy-rpc-v2-cbor",
+    "codeconnections:UpdateSyncConfiguration": "smithy-rpc-v2-cbor",
+    "codestar-connections:CreateConnection": "json",
+    "codestar-connections:CreateHost": "json",
+    "codestar-connections:CreateSyncConfiguration": "json",
+    "codestar-connections:GetRepositorySyncStatus": "json",
+    "codestar-connections:ListConnections": "json",
+    "codestar-connections:UpdateHost": "json",
+    "codestar-connections:UpdateSyncConfiguration": "json",
     "comprehend:DescribeFlywheelIteration": "smithy-rpc-v2-cbor",
+    "compute-optimizer:DeleteRecommendationPreferences": "smithy-rpc-v2-cbor",
+    "compute-optimizer:GetRecommendationPreferences": "smithy-rpc-v2-cbor",
+    "compute-optimizer:PutRecommendationPreferences": "smithy-rpc-v2-cbor",
     "connect:AssociatePhoneNumberContactFlow": "rest-json",
     "connect:AssociateTrafficDistributionGroupUser": "rest-json",
     "connect:ClaimPhoneNumber": "rest-json",
@@ -17616,8 +22611,41 @@
     "connect:UpdateContactSchedule": "rest-json",
     "connect:UpdateParticipantAuthentication": "rest-json",
     "connect:UpdatePhoneNumber": "rest-json",
+    "continuum:AssociateCollector": "rest-json",
+    "continuum:DisassociateCollector": "rest-json",
+    "continuum:GetCollectorDataAccessAuthorization": "rest-json",
+    "datapipeline:PollForTask": "json",
+    "deadline:AssociateMemberToFarm": "rest-json",
+    "deadline:AssociateMemberToFleet": "rest-json",
+    "deadline:AssociateMemberToJob": "rest-json",
+    "deadline:AssociateMemberToQueue": "rest-json",
+    "deadline:ListFarms": "rest-json",
+    "deadline:ListFleets": "rest-json",
+    "deadline:ListJobs": "rest-json",
+    "deadline:ListMemberships": "rest-json",
+    "deadline:ListQueues": "rest-json",
+    "devops-guru:ListAnomaliesForInsight": "rest-json",
+    "devops-guru:SearchInsights": "rest-json",
+    "ds-data:AddGroupMember": "rest-json",
+    "ds-data:CreateGroup": "rest-json",
+    "ds-data:CreateUser": "rest-json",
+    "ds-data:DeleteGroup": "rest-json",
+    "ds-data:DeleteUser": "rest-json",
+    "ds-data:DescribeGroup": "rest-json",
+    "ds-data:DescribeUser": "rest-json",
+    "ds-data:DisableUser": "rest-json",
+    "ds-data:ListGroupMembers": "rest-json",
+    "ds-data:ListGroups": "rest-json",
+    "ds-data:ListGroupsForMember": "rest-json",
+    "ds-data:ListUsers": "rest-json",
+    "ds-data:RemoveGroupMember": "rest-json",
+    "ds-data:SearchGroups": "rest-json",
+    "ds-data:SearchUsers": "rest-json",
+    "ds-data:UpdateGroup": "rest-json",
+    "ds-data:UpdateUser": "rest-json",
     "dsql:CreateCluster": "rest-json",
     "dsql:UpdateCluster": "rest-json",
+    "ebs:StartSnapshot": "rest-json",
     "ec2:ModifyAddressAttribute": "ec2",
     "ec2:ModifyApplicationStatusCheck": "ec2",
     "ec2:ModifyCapacityReservation": "ec2",
@@ -17726,6 +22754,8 @@
     "elasticache:ModifyCacheParameterGroup": "query",
     "elasticache:ModifyGlobalReplicationGroup": "query",
     "elasticache:ResetCacheParameterGroup": "query",
+    "elasticbeanstalk:CreateConfigurationTemplate": "query",
+    "elasticbeanstalk:UpdateEnvironment": "query",
     "elasticfilesystem:CreateFileSystem": "rest-json",
     "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
     "elasticloadbalancing:AttachLoadBalancerToSubnets": "query",
@@ -17748,11 +22778,18 @@
     "events:PutRule": "json",
     "events:PutTargets": "json",
     "events:UpdateEndpoint": "json",
+    "fsx:CreateVolumeFromBackup": "json",
+    "gameliftstreams:CreateStreamUrl": "rest-json",
+    "gameliftstreams:StartStreamSession": "rest-json",
+    "geo:BatchDeleteDevicePositionHistory": "rest-json",
+    "geo:BatchDeleteGeofence": "rest-json",
+    "geo:BatchGetDevicePosition": "rest-json",
     "glue:CreateConnection": "json",
     "glue:UpdateConnection": "json",
     "identitystore:UpdateIdentityStore": "json",
     "inspector2:CreateFindingsReport": "rest-json",
     "inspector2:CreateSbomExport": "rest-json",
+    "interconnect:CreateConnection": "smithy-rpc-v2-cbor",
     "iot:CloseTunnel": "json",
     "iot:CreateDomainConfiguration": "rest-json",
     "iot:GetConnection": "rest-json",
@@ -17761,6 +22798,8 @@
     "iot:SendDirectMessage": "rest-json",
     "iotjobsdata:DescribeJobExecution": "rest-json",
     "iotjobsdata:UpdateJobExecution": "rest-json",
+    "iotmanagedintegrations:CreateAccountAssociation": "rest-json",
+    "iotmanagedintegrations:CreateConnectorDestination": "rest-json",
     "kms:CreateGrant": "json",
     "kms:CreateKey": "json",
     "kms:Decapsulate": "json",
@@ -17803,6 +22842,14 @@
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
     "memorydb:CreateCluster": "smithy-rpc-v2-cbor",
     "memorydb:CreateMultiRegionCluster": "smithy-rpc-v2-cbor",
+    "neptune-graph:CreateGraph": "rest-json",
+    "neptune-graph:CreateGraphUsingImportTask": "rest-json",
+    "neptune-graph:RestoreGraphFromSnapshot": "rest-json",
+    "neptune-graph:UpdateGraph": "rest-json",
+    "networkmanager:CreateDirectConnectGatewayAttachment": "rest-json",
+    "networkmanager:CreateSiteToSiteVpnAttachment": "rest-json",
+    "networkmanager:CreateVpcAttachment": "rest-json",
+    "networkmanager:UpdateDirectConnectGatewayAttachment": "rest-json",
     "oam:CreateLink": "rest-json",
     "oam:UpdateLink": "rest-json",
     "organizations:DeregisterDelegatedAdministrator": "json",
@@ -17815,9 +22862,214 @@
     "organizations:ListDelegatedAdministrators": "json",
     "organizations:ListEffectivePolicyValidationErrors": "json",
     "organizations:RegisterDelegatedAdministrator": "json",
+    "osm:BatchGetEvent": "json",
+    "osm:CreateEvent": "json",
+    "osm:CreateMemory": "json",
+    "osm:DeleteEvent": "json",
+    "osm:DeleteMemory": "json",
+    "osm:GetEvent": "json",
+    "osm:GetMemory": "json",
+    "osm:ListEvents": "json",
+    "osm:ListMemories": "json",
+    "osm:SearchEvents": "json",
+    "osm:SearchMemories": "json",
+    "osm:UpdateMemory": "json",
+    "partnercentral:AcceptChannelHandshake": "json",
+    "partnercentral:AcceptConnectionInvitation": "json",
+    "partnercentral:AcceptEngagementInvitation": "json",
+    "partnercentral:AmendBenefitApplication": "json",
+    "partnercentral:AssignOpportunity": "json",
+    "partnercentral:AssociateAwsTrainingCertificationEmailDomain": "json",
+    "partnercentral:AssociateBenefitApplicationResource": "json",
+    "partnercentral:AssociateBusinessPlan": "json",
+    "partnercentral:AssociateOpportunity": "json",
+    "partnercentral:BatchCreateCampaignAsset": "smithy-rpc-v2-cbor",
+    "partnercentral:CancelBenefitApplication": "json",
+    "partnercentral:CancelBusinessPlan": "json",
+    "partnercentral:CancelBusinessPlanSubmissionTask": "json",
+    "partnercentral:CancelChannelContract": "json",
+    "partnercentral:CancelChannelHandshake": "json",
+    "partnercentral:CancelConnection": "json",
+    "partnercentral:CancelConnectionInvitation": "json",
+    "partnercentral:CancelProfileUpdateTask": "json",
+    "partnercentral:CreateBenefitApplication": "json",
+    "partnercentral:CreateBusinessPlan": "json",
+    "partnercentral:CreateBusinessPlanItem": "json",
+    "partnercentral:CreateCampaign": "smithy-rpc-v2-cbor",
+    "partnercentral:CreateChannelContract": "json",
+    "partnercentral:CreateChannelHandshake": "json",
+    "partnercentral:CreateConnectionInvitation": "json",
+    "partnercentral:CreateCustomerAccount": "json",
+    "partnercentral:CreateDataSubscription": "rest-json",
+    "partnercentral:CreateEngagement": "json",
+    "partnercentral:CreateEngagementContext": "json",
+    "partnercentral:CreateEngagementInvitation": "json",
+    "partnercentral:CreateMarketplaceRevenueShare": "smithy-rpc-v2-cbor",
+    "partnercentral:CreateMarketplaceRevenueShareAllocation": "smithy-rpc-v2-cbor",
+    "partnercentral:CreateOpportunity": "json",
+    "partnercentral:CreatePartner": "json",
+    "partnercentral:CreateProgramManagementAccount": "json",
+    "partnercentral:CreateRelationship": "json",
+    "partnercentral:CreateResourceSnapshot": "json",
+    "partnercentral:CreateResourceSnapshotJob": "json",
+    "partnercentral:CreateRevenueAttribution": "smithy-rpc-v2-cbor",
+    "partnercentral:CreateSocialConnectionAuthorizationUrl": "smithy-rpc-v2-cbor",
+    "partnercentral:DeactivateCampaignAsset": "smithy-rpc-v2-cbor",
+    "partnercentral:DeleteBusinessPlanAttachment": "json",
+    "partnercentral:DeleteBusinessPlanItem": "json",
+    "partnercentral:DeleteCampaign": "smithy-rpc-v2-cbor",
+    "partnercentral:DeleteCampaignAsset": "smithy-rpc-v2-cbor",
+    "partnercentral:DeleteCustomerAccount": "json",
+    "partnercentral:DeleteDataSubscription": "rest-json",
+    "partnercentral:DeleteProgramManagementAccount": "json",
+    "partnercentral:DeleteRelationship": "json",
+    "partnercentral:DeleteResourceSnapshotJob": "json",
+    "partnercentral:DeleteSocialConnection": "smithy-rpc-v2-cbor",
+    "partnercentral:DisassociateAwsTrainingCertificationEmailDomain": "json",
+    "partnercentral:DisassociateBenefitApplicationResource": "json",
+    "partnercentral:DisassociateBusinessPlan": "json",
+    "partnercentral:DisassociateOpportunity": "json",
+    "partnercentral:GetAllianceLeadContact": "json",
+    "partnercentral:GetAwsOpportunitySummary": "json",
+    "partnercentral:GetBenefit": "json",
+    "partnercentral:GetBenefitAllocation": "json",
+    "partnercentral:GetBenefitApplication": "json",
+    "partnercentral:GetBusinessPlan": "json",
+    "partnercentral:GetBusinessPlanAttachment": "json",
+    "partnercentral:GetBusinessPlanAttachmentImportTask": "json",
+    "partnercentral:GetBusinessPlanItem": "json",
+    "partnercentral:GetBusinessPlanItemSchema": "json",
+    "partnercentral:GetBusinessPlanSettings": "json",
+    "partnercentral:GetBusinessPlanSubmissionTask": "json",
+    "partnercentral:GetCampaign": "smithy-rpc-v2-cbor",
+    "partnercentral:GetCampaignAsset": "smithy-rpc-v2-cbor",
+    "partnercentral:GetCampaignAssetActivationTask": "smithy-rpc-v2-cbor",
+    "partnercentral:GetCampaignAssetExportTask": "smithy-rpc-v2-cbor",
+    "partnercentral:GetCampaignTemplate": "smithy-rpc-v2-cbor",
+    "partnercentral:GetChannelContract": "json",
+    "partnercentral:GetConnection": "json",
+    "partnercentral:GetConnectionInvitation": "json",
+    "partnercentral:GetConnectionPreferences": "json",
+    "partnercentral:GetCustomerAccount": "json",
+    "partnercentral:GetCustomerAccountBulkJob": "json",
+    "partnercentral:GetCustomerAccountBulkJobReportUrl": "json",
+    "partnercentral:GetCustomerAccountStatistics": "json",
+    "partnercentral:GetDataSubscription": "rest-json",
+    "partnercentral:GetEngagement": "json",
+    "partnercentral:GetEngagementInvitation": "json",
+    "partnercentral:GetMarketplaceRevenueShare": "smithy-rpc-v2-cbor",
+    "partnercentral:GetMarketplaceRevenueShareAllocation": "smithy-rpc-v2-cbor",
+    "partnercentral:GetOpportunity": "json",
+    "partnercentral:GetOpportunityBulkJobReportUrl": "json",
+    "partnercentral:GetPartner": "json",
+    "partnercentral:GetProfileUpdateTask": "json",
+    "partnercentral:GetProfileVisibility": "json",
+    "partnercentral:GetProspectingFromEngagementTask": "json",
+    "partnercentral:GetQualificationsAssociationDetails": "json",
+    "partnercentral:GetQualificationsAssociationTask": "json",
+    "partnercentral:GetQualificationsDisassociationTask": "json",
+    "partnercentral:GetRelationship": "json",
+    "partnercentral:GetResourceSnapshot": "json",
+    "partnercentral:GetResourceSnapshotJob": "json",
+    "partnercentral:GetRevenueAttribution": "smithy-rpc-v2-cbor",
+    "partnercentral:GetRevenueAttributionAllocation": "smithy-rpc-v2-cbor",
+    "partnercentral:GetRevenueAttributionAllocationsTask": "smithy-rpc-v2-cbor",
+    "partnercentral:GetSellingSystemSettings": "json",
+    "partnercentral:GetVerification": "json",
+    "partnercentral:ListBenefitAllocations": "json",
+    "partnercentral:ListBenefitApplications": "json",
+    "partnercentral:ListBenefits": "json",
+    "partnercentral:ListBusinessPlanAssociations": "json",
+    "partnercentral:ListBusinessPlanAttachmentImportTasks": "json",
+    "partnercentral:ListBusinessPlanAttachments": "json",
+    "partnercentral:ListBusinessPlanHistory": "json",
+    "partnercentral:ListBusinessPlanItems": "json",
+    "partnercentral:ListBusinessPlanSubmissionTasks": "json",
+    "partnercentral:ListBusinessPlans": "json",
+    "partnercentral:ListCampaignAssets": "smithy-rpc-v2-cbor",
+    "partnercentral:ListCampaigns": "smithy-rpc-v2-cbor",
+    "partnercentral:ListChannelContracts": "json",
+    "partnercentral:ListChannelHandshakes": "json",
+    "partnercentral:ListConnectionInvitations": "json",
+    "partnercentral:ListConnections": "json",
+    "partnercentral:ListCustomerAccountBulkJobResults": "json",
+    "partnercentral:ListCustomerAccountBulkJobs": "json",
+    "partnercentral:ListDataSubscriptions": "rest-json",
+    "partnercentral:ListEngagementByAcceptingInvitationTasks": "json",
+    "partnercentral:ListEngagementFromOpportunityTasks": "json",
+    "partnercentral:ListEngagementGroups": "json",
+    "partnercentral:ListEngagementInvitations": "json",
+    "partnercentral:ListEngagementMembers": "json",
+    "partnercentral:ListEngagementResourceAssociations": "json",
+    "partnercentral:ListEngagements": "json",
+    "partnercentral:ListMarketplaceRevenueShareAllocations": "smithy-rpc-v2-cbor",
+    "partnercentral:ListMarketplaceRevenueShares": "smithy-rpc-v2-cbor",
+    "partnercentral:ListOpportunities": "json",
+    "partnercentral:ListOpportunityBulkJobResults": "json",
+    "partnercentral:ListOpportunityBulkJobs": "json",
+    "partnercentral:ListOpportunityFromEngagementTasks": "json",
+    "partnercentral:ListPartners": "json",
+    "partnercentral:ListProgramManagementAccounts": "json",
+    "partnercentral:ListProspectingFromEngagementTasks": "json",
+    "partnercentral:ListRelationships": "json",
+    "partnercentral:ListResourceSnapshotJobs": "json",
+    "partnercentral:ListResourceSnapshots": "json",
+    "partnercentral:ListRevenueAttributionAllocations": "smithy-rpc-v2-cbor",
+    "partnercentral:ListRevenueAttributions": "smithy-rpc-v2-cbor",
+    "partnercentral:ListSocialConnections": "smithy-rpc-v2-cbor",
+    "partnercentral:ListSolutions": "json",
+    "partnercentral:ListTagsForResource": "rest-json",
+    "partnercentral:PutAllianceLeadContact": "json",
+    "partnercentral:PutBusinessPlanSettings": "json",
+    "partnercentral:PutProfileVisibility": "json",
+    "partnercentral:PutSellingSystemSettings": "json",
+    "partnercentral:RecallBenefitApplication": "json",
+    "partnercentral:RejectChannelHandshake": "json",
+    "partnercentral:RejectConnectionInvitation": "json",
+    "partnercentral:RejectEngagementInvitation": "json",
+    "partnercentral:SearchCampaignTemplates": "smithy-rpc-v2-cbor",
+    "partnercentral:SearchCustomerAccounts": "json",
+    "partnercentral:SearchEngagements": "json",
+    "partnercentral:SearchOpportunities": "json",
+    "partnercentral:SendEmailVerificationCode": "json",
+    "partnercentral:StartBusinessPlanAttachmentImportTask": "json",
+    "partnercentral:StartBusinessPlanSubmissionTask": "json",
+    "partnercentral:StartCampaignAssetActivationTask": "smithy-rpc-v2-cbor",
+    "partnercentral:StartCampaignAssetExportTask": "smithy-rpc-v2-cbor",
+    "partnercentral:StartCustomerAccountBulkJob": "json",
+    "partnercentral:StartEngagementByAcceptingInvitationTask": "json",
+    "partnercentral:StartEngagementFromOpportunityTask": "json",
+    "partnercentral:StartOpportunityBulkJob": "json",
+    "partnercentral:StartOpportunityFromEngagementTask": "json",
+    "partnercentral:StartProfileUpdateTask": "json",
+    "partnercentral:StartProspectingFromEngagementTask": "json",
+    "partnercentral:StartQualificationsAssociationTask": "json",
+    "partnercentral:StartQualificationsDisassociationTask": "json",
+    "partnercentral:StartResourceSnapshotJob": "json",
+    "partnercentral:StartRevenueAttributionAllocationsTask": "smithy-rpc-v2-cbor",
+    "partnercentral:StopResourceSnapshotJob": "json",
+    "partnercentral:SubmitBenefitApplication": "json",
+    "partnercentral:SubmitOpportunity": "json",
+    "partnercentral:TagResource": "rest-json",
+    "partnercentral:UntagResource": "rest-json",
+    "partnercentral:UpdateBenefitApplication": "json",
+    "partnercentral:UpdateBusinessPlan": "json",
+    "partnercentral:UpdateBusinessPlanItem": "json",
+    "partnercentral:UpdateCampaign": "smithy-rpc-v2-cbor",
+    "partnercentral:UpdateCampaignAsset": "smithy-rpc-v2-cbor",
+    "partnercentral:UpdateConnectionPreferences": "json",
+    "partnercentral:UpdateCustomerAccount": "json",
+    "partnercentral:UpdateEngagementContext": "json",
+    "partnercentral:UpdateMarketplaceRevenueShare": "smithy-rpc-v2-cbor",
+    "partnercentral:UpdateMarketplaceRevenueShareAllocation": "smithy-rpc-v2-cbor",
+    "partnercentral:UpdateOpportunity": "json",
+    "partnercentral:UpdateProgramManagementAccount": "json",
+    "partnercentral:UpdateRelationship": "json",
+    "partnercentral:UpdateRevenueAttribution": "smithy-rpc-v2-cbor",
     "payment-cryptography:CreateKey": "json",
     "payment-cryptography:ExportKey": "json",
     "payment-cryptography:ImportKey": "json",
+    "pi:GetResourceMetrics": "smithy-rpc-v2-cbor",
     "quicksight:CreateAccountSubscription": "rest-json",
     "rds:CopyDBSnapshot": "query",
     "rds:CreateBlueGreenDeployment": "query",
@@ -17849,6 +23101,7 @@
     "redshift:DisassociateDataShareConsumer": "query",
     "redshift:GetClusterCredentials": "query",
     "redshift:GetClusterCredentialsWithIAM": "query",
+    "refactor-spaces:CreateRoute": "rest-json",
     "route53:AssociateVPCWithHostedZone": "rest-xml",
     "route53:ChangeResourceRecordSets": "rest-xml",
     "route53:CreateHostedZone": "rest-xml",
@@ -17998,15 +23251,31 @@
     "sts:AssumeRole": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
+    "synthetics:DescribeCanaries": "rest-json",
+    "synthetics:DescribeCanariesLastRun": "rest-json",
     "timestream-influxdb:RestoreFromDbBackup": "json",
     "transcribe:StartCallAnalyticsJob": "smithy-rpc-v2-cbor",
     "transcribe:StartMedicalScribeJob": "smithy-rpc-v2-cbor",
     "transcribe:StartMedicalTranscriptionJob": "smithy-rpc-v2-cbor",
     "transcribe:StartTranscriptionJob": "smithy-rpc-v2-cbor",
+    "vpc-lattice:CreateListener": "rest-json",
+    "vpc-lattice:CreateService": "rest-json",
+    "vpc-lattice:CreateServiceNetwork": "rest-json",
+    "vpc-lattice:CreateServiceNetworkVpcAssociation": "rest-json",
+    "vpc-lattice:ListResourceEndpointAssociations": "rest-json",
+    "vpc-lattice:StartDomainVerification": "rest-json",
+    "vpc-lattice:UpdateResourceGateway": "rest-json",
+    "vpc-lattice:UpdateService": "rest-json",
+    "vpc-lattice:UpdateServiceNetwork": "rest-json",
+    "vpc-lattice:UpdateServiceNetworkVpcAssociation": "rest-json",
     "wafv2:DeleteLoggingConfiguration": "json",
     "wafv2:GetLoggingConfiguration": "json",
     "wafv2:ListLoggingConfigurations": "json",
-    "wafv2:PutLoggingConfiguration": "json"
+    "wafv2:PutLoggingConfiguration": "json",
+    "wellarchitected:CreateWorkload": "rest-json",
+    "wellarchitected:UpdateGlobalSettings": "rest-json",
+    "wellarchitected:UpdateWorkload": "rest-json",
+    "workmail:AssumeImpersonationRole": "json"
   },
   "callerAccountKeys": [
     "kms:CallerAccount"
@@ -19311,6 +24580,12 @@
       "kms:ReEncryptOnSameKey"
     ]
   },
+  "storedMembers": {
+    "lambda:Resource/WebFunctionAuthType": {
+      "resource": "web function endpoint",
+      "member": "authType"
+    }
+  },
   "elapsedKeys": {
     "kms:TrailingDaysWithoutKeyUsage": {
       "actions": [
@@ -19406,6 +24681,7 @@
     }
   },
   "entryLists": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
     "aws-marketplace:StartChangeSet": "ChangeSet",
     "bedrock-agentcore:BatchCreateMemoryRecords": "records",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
@@ -19777,6 +25053,30 @@
         },
         "arnOf": {
           "cluster": "cluster"
+        }
+      }
+    },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "elasticbeanstalk:FromSolutionStack": {
+        "type": "solutionstack",
+        "fill": {
+          "SolutionStackName": "SolutionStackName"
+        }
+      }
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "elasticbeanstalk:FromApplicationVersion": {
+        "type": "applicationversion",
+        "fill": {
+          "ApplicationName": "ApplicationName",
+          "VersionLabel": "VersionLabel"
+        }
+      },
+      "elasticbeanstalk:FromConfigurationTemplate": {
+        "type": "configurationtemplate",
+        "fill": {
+          "ApplicationName": "ApplicationName",
+          "TemplateName": "TemplateName"
         }
       }
     },

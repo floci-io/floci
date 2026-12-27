@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.core.storage.StorageBackend;
@@ -10,6 +9,11 @@ import tools.jackson.core.type.TypeReference;
 
 import java.util.List;
 import java.util.Optional;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.valuesInEveryAccount;
 
 /**
  * Wraps the storage backend for Lambda Event Source Mappings, keyed by UUID.
@@ -35,11 +39,7 @@ public class EsmStore {
     }
 
     public void saveForAccount(String accountId, EventSourceMapping esm) {
-        if (backend instanceof AccountAwareStorageBackend<EventSourceMapping> aware) {
-            aware.putForAccount(accountId, esm.getUuid(), esm);
-        } else {
-            backend.put(esm.getUuid(), esm);
-        }
+        putInAccount(backend, accountId, esm.getUuid(), esm);
     }
 
     public Optional<EventSourceMapping> get(String uuid) {
@@ -52,22 +52,16 @@ public class EsmStore {
 
     /** Returns all ESMs across all accounts — for use at startup outside request scope. */
     public List<EventSourceMapping> listAll() {
-        if (backend instanceof AccountAwareStorageBackend<EventSourceMapping> aware) {
-            return aware.scanAllAccounts();
-        }
-        return backend.scan(k -> true);
+        return valuesInEveryAccount(backend, k -> true);
     }
 
     public Optional<EventSourceMapping> getForAccount(String accountId, String uuid) {
-        if (backend instanceof AccountAwareStorageBackend<EventSourceMapping> aware) {
-            return aware.getForAccount(accountId, uuid);
-        }
-        return backend.get(uuid);
+        return getInAccount(backend, accountId, uuid);
     }
 
     /** As {@link #getForAccount}, also reading a pre-multi-account mapping of the default account in place. */
     public Optional<EventSourceMapping> readForAccount(String accountId, String uuid) {
-        return AccountAwareStorageBackend.readInAccount(backend, accountId, uuid);
+        return readInAccount(backend, accountId, uuid);
     }
 
     public List<EventSourceMapping> listByFunction(String functionKey) {

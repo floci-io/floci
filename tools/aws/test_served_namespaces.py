@@ -68,3 +68,10 @@ def test_the_catalog_floci_serves_from_is_read():
     served = s.served_namespaces()
     assert {"sqs", "s3", "s3express", "s3-object-lambda", "cloudwatch", "iot", "dynamodb"} <= set(served)
     assert "monitoring" not in served
+
+
+def test_the_reference_namespaces_are_every_one_of_the_vendored_index_and_hold_those_served(tmp_path):
+    index = tmp_path / "namespaces.json"
+    index.write_text(json.dumps({"serviceNamespaces": ["a2c", "s3"]}))
+    assert s.reference_namespaces(index) == ("a2c", "s3")
+    assert set(s.served_namespaces()) < set(s.reference_namespaces())

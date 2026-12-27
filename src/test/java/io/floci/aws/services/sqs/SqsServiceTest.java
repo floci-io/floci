@@ -13,12 +13,14 @@ import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SqsFifoQueues;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,6 +47,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
+import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
+import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
+import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
+import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -89,13 +97,13 @@ class SqsServiceTest {
 
     @Test
     void queueLookupKeepsTheStandardAndFifoNameLengthBoundary() {
-        for (String name : List.of("q".repeat(80), "q".repeat(75) + ".fifo")) {
-            Queue queue = sqsService.createQueue(name, null, "us-east-1");
-            assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(name, "us-east-1"));
+        for (Queue queue : List.of(sqsService.createQueue("q".repeat(80), null, "us-east-1"),
+                SqsFifoQueues.create(sqsService, "q".repeat(75) + ".fifo", "us-east-1"))) {
+            assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(queue.getQueueName(), "us-east-1"));
         }
-        String tooLong = "q".repeat(81);
-        sqsService.createQueue(tooLong, null, "us-east-1");
-        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(tooLong, "us-east-1"));
+        AwsException missing = assertThrows(AwsException.class,
+                () -> sqsService.getQueueUrl("q".repeat(81), "us-east-1"));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", missing.getErrorCode());
     }
 
     @Test
@@ -444,7 +452,7 @@ class SqsServiceTest {
                 () -> sqsService.sendMessage(standard.getQueueUrl(), "a\u0001", 1000, region));
         assertEquals("InvalidMessageContents", e.getErrorCode());
 
-        Queue fifo = sqsService.createQueue("body-characters-delay.fifo", null, region);
+        Queue fifo = SqsFifoQueues.create(sqsService, "body-characters-delay.fifo", region);
         e = assertThrows(AwsException.class,
                 () -> sqsService.sendMessage(fifo.getQueueUrl(), "a\u0001", 5, "g", "d", region));
         assertEquals("InvalidMessageContents", e.getErrorCode());
@@ -1400,7 +1408,7 @@ class SqsServiceTest {
 
     @Test
     void createFifoQueue() {
-        Queue queue = sqsService.createQueue("test-queue.fifo", null, "eu-west-1");
+        Queue queue = SqsFifoQueues.create(sqsService, "test-queue.fifo", "eu-west-1");
         assertTrue(queue.isFifo());
         assertEquals("true", queue.getAttributes().get("FifoQueue"));
         assertEquals("false", queue.getAttributes().get("ContentBasedDeduplication"));
@@ -1417,7 +1425,7 @@ class SqsServiceTest {
 
     @Test
     void createFifoQueueWithContentBasedDeduplicationFalse() {
-        Queue queue = sqsService.createQueue("test-queue.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "test-queue.fifo",
                 Map.of("ContentBasedDeduplication", "false"), "eu-west-1");
         assertTrue(queue.isFifo());
         assertEquals("false", queue.getAttributes().get("ContentBasedDeduplication"));
@@ -1425,22 +1433,99 @@ class SqsServiceTest {
 
     @Test
     void createFifoQueueWithoutContentBasedDeduplication() {
-        Queue queue = sqsService.createQueue("test-queue.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "test-queue.fifo",
                 Map.of("VisibilityTimeout", "60"), "eu-west-1");
         assertTrue(queue.isFifo());
         assertEquals("false", queue.getAttributes().get("ContentBasedDeduplication"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"test-queue", "bad!name.fifo", "dotted.name.fifo", ".fifo"})
+    void createFifoQueueRefusesANameWithoutTheSuffixOrWithOtherCharacters(String queueName) {
+        assertQueueNameRefused(queueName, Map.of("FifoQueue", "true"), SqsQueueNameRefusals.FIFO);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bad!name", "dotted.name", "with space", "a/b", "bad!name.fifo"})
+    void createQueueRefusesANameWithOtherCharacters(String queueName) {
+        assertQueueNameRefused(queueName, null, SqsQueueNameRefusals.STANDARD);
+    }
+
     @Test
-    void createFifoQueueWithoutSuffixFails() {
-        assertThrows(AwsException.class, () ->
-                sqsService.createQueue("test-queue", Map.of("FifoQueue", "true"), "eu-west-1"));
+    void createQueueRefusesAFifoNameWithoutFifoQueueTrue() {
+        assertQueueNameRefused("orders.fifo", null, SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("orders.fifo", Map.of("FifoQueue", "false"), SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("orders.fifo", Map.of("ContentBasedDeduplication", "true"),
+                SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("orders.fifo", Map.of("VisibilityTimeout", "-1"), SqsQueueNameRefusals.STANDARD);
+    }
+
+    @Test
+    void createQueueRefusesTheNameOfAnExistingFifoQueueWithoutFifoQueueTrue() {
+        Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", "eu-west-1");
+
+        assertQueueNameRefused("orders.fifo", null, SqsQueueNameRefusals.STANDARD);
+        assertEquals(queue.getQueueUrl(),
+                SqsFifoQueues.create(sqsService, "orders.fifo", "eu-west-1").getQueueUrl());
+    }
+
+    @Test
+    void aFifoQueueStoredWithoutTheAttributeKeepsWorking() {
+        String region = "us-east-1";
+        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
+        String queueUrl = SqsFifoQueues.create(new SqsService(store, 30, 1048576, BASE_URL, clock),
+                "legacy.fifo", region).getQueueUrl();
+        String storageKey = store.keys().iterator().next();
+        Queue stored = store.get(storageKey).orElseThrow();
+        stored.getAttributes().remove("FifoQueue");
+        store.put(storageKey, stored);
+        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
+
+        assertEquals(queueUrl, service.getQueueUrl("legacy.fifo", region));
+        assertNotNull(service.sendMessage(queueUrl, "body", 0, "group", "dedup", region).getSequenceNumber());
+        assertEquals("body", service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst().getBody());
+        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", region).getQueueUrl());
+    }
+
+    @Test
+    void createQueueTakesANameOf80CharactersAndRefuses81() {
+        String standard = "s".repeat(80);
+        String fifo = "f".repeat(75) + ".fifo";
+        Map<String, String> fifoQueue = Map.of("FifoQueue", "true");
+
+        assertEquals(standard, sqsService.createQueue(standard, null, "eu-west-1").getQueueName());
+        assertEquals(fifo, sqsService.createQueue(fifo, fifoQueue, "eu-west-1").getQueueName());
+
+        assertQueueNameRefused(standard + "s", null, SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("f" + fifo, fifoQueue, SqsQueueNameRefusals.FIFO);
+    }
+
+    @Test
+    void createQueueRefusesAMissingAndAnEmptyName() {
+        assertQueueNameRefused(null, null, SqsQueueNameRefusals.MISSING);
+        assertQueueNameRefused("", null, SqsQueueNameRefusals.EMPTY);
+    }
+
+    @Test
+    void createQueueChecksTheNameBeforeTheAttributes() {
+        assertQueueNameRefused("bad!name", Map.of("VisibilityTimeout", "-1"), SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("bad!name", Map.of("FifoQueue", "false"), SqsQueueNameRefusals.STANDARD);
+    }
+
+    private void assertQueueNameRefused(String queueName, Map<String, String> attributes, String message) {
+        int before = sqsService.listQueues(null, "eu-west-1").size();
+        AwsException refused = assertThrows(AwsException.class,
+                () -> sqsService.createQueue(queueName, attributes, "eu-west-1"));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(before, sqsService.listQueues(null, "eu-west-1").size());
     }
 
     @Test
     void sendMessageToFifoQueueRequiresGroupId() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("test.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "test.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
         assertThrows(AwsException.class, () ->
                 sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, null, null, region));
@@ -1449,7 +1534,7 @@ class SqsServiceTest {
     @Test
     void sendMessageToFifoQueueWithContentBasedDedup() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("test.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "test.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
         Message msg = sqsService.sendMessage(queue.getQueueUrl(), "Hello FIFO", 0, "group1", null, region);
         assertNotNull(msg.getMessageId());
@@ -1461,7 +1546,7 @@ class SqsServiceTest {
     @Test
     void receiveMessageFromContentBasedFifoQueueExposesSha256OfBodyAsDeduplicationId() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("sha.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "sha.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "Hello FIFO", 0, "group1", null, region);
         List<Message> received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
@@ -1473,7 +1558,7 @@ class SqsServiceTest {
     @Test
     void sendMessageToFifoQueueWithExplicitDedupId() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("test.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "test.fifo", region);
         Message msg = sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", "dedup-1", region);
         assertEquals("dedup-1", msg.getMessageDeduplicationId());
     }
@@ -1481,7 +1566,7 @@ class SqsServiceTest {
     @Test
     void fifoDeduplicationReturnsExistingMessage() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("test.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "test.fifo", region);
         Message msg1 = sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", "dedup-1", region);
         Message msg2 = sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", "dedup-1", region);
         assertEquals(msg1.getMessageId(), msg2.getMessageId());
@@ -1494,7 +1579,7 @@ class SqsServiceTest {
     @Test
     void fifoDeduplicationStillSuppressesMessageAfterOriginalIsDeleted() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("deleted-original.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "deleted-original.fifo", region);
         Message original = sqsService.sendMessage(
                 queue.getQueueUrl(), "original", 0, "group-a", "dedup-a", region);
 
@@ -1524,7 +1609,7 @@ class SqsServiceTest {
         RegionResolver regionResolver = new RegionResolver(region, "000000000000");
         SqsService initialService = new SqsService(queueStore, messageStore, dedupStore, identityStore,
                 30, 1048576, BASE_URL, regionResolver, false, null, clock);
-        Queue queue = initialService.createQueue("deleted-before-restart.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(initialService, "deleted-before-restart.fifo", region);
         Message original = initialService.sendMessage(
                 queue.getQueueUrl(), "original", 0, "group-a", "dedup-a", region);
         List<Message> received = initialService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
@@ -1543,7 +1628,7 @@ class SqsServiceTest {
     @Test
     void fifoDeduplicationExpiresAtTheFiveMinuteBoundary() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("expired-dedup.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "expired-dedup.fifo", region);
         sqsService.sendMessage(queue.getQueueUrl(), "original", 0, "group-a", "dedup-a", region);
 
         clock.advance(Duration.ofMinutes(5));
@@ -1560,7 +1645,7 @@ class SqsServiceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             for (int round = 0; round < 25; round++) {
-                Queue queue = sqsService.createQueue("expired-concurrent-" + round + ".fifo", null, region);
+                Queue queue = SqsFifoQueues.create(sqsService, "expired-concurrent-" + round + ".fifo", region);
                 String queueUrl = queue.getQueueUrl();
                 sqsService.sendMessage(queueUrl, "original", 0, "group-a", "dedup-a", region);
                 Message original = sqsService.receiveMessage(queueUrl, 1, 30, 0, region).getFirst();
@@ -1618,7 +1703,7 @@ class SqsServiceTest {
         SqsService service = new SqsService(new InMemoryStorage<>(), messageStore,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), 30, 1048576, BASE_URL,
                 new RegionResolver(region, "000000000000"), false, null, clock);
-        Queue queue = service.createQueue("unrelated-send.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(service, "unrelated-send.fifo", region);
         Message original = service.sendMessage(queue.getQueueUrl(), "original", 0,
                 "group-a", "dedup-a", region);
 
@@ -1648,7 +1733,7 @@ class SqsServiceTest {
         RegionResolver regionResolver = new RegionResolver(region, "000000000000");
         SqsService service = new SqsService(queueStore, messageStore, dedupStore, identityStore,
                 30, 1048576, BASE_URL, regionResolver, false, null, clock);
-        Queue queue = service.createQueue("concurrent-persist.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(service, "concurrent-persist.fifo", region);
         ExecutorService executor = Executors.newFixedThreadPool(8);
         try {
             List<Future<Message>> sent = new ArrayList<>();
@@ -1677,7 +1762,7 @@ class SqsServiceTest {
     @Test
     void contentBasedFifoDeduplicationStillSuppressesMessageAfterOriginalIsDeleted() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("content-deleted-original.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "content-deleted-original.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "same-body", 0, "group-a", null, region);
 
@@ -1697,7 +1782,7 @@ class SqsServiceTest {
         // from the same MessageGroupId (in order), up to MaxNumberOfMessages.
         // The group lock only blocks subsequent ReceiveMessage calls.
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("test.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "test.fifo", region);
         sqsService.sendMessage(queue.getQueueUrl(), "g1-msg1", 0, "group1", "d1", region);
         sqsService.sendMessage(queue.getQueueUrl(), "g1-msg2", 0, "group1", "d2", region);
         sqsService.sendMessage(queue.getQueueUrl(), "g2-msg1", 0, "group2", "d3", region);
@@ -1721,7 +1806,7 @@ class SqsServiceTest {
     @Test
     void fifoQueueRequiresDedupIdWhenContentBasedDisabled() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("test.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "test.fifo", region);
         // ContentBasedDeduplication is false by default
         assertThrows(AwsException.class, () ->
                 sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", null, region));
@@ -1757,7 +1842,7 @@ class SqsServiceTest {
     void queueLevelDelaySecondsAppliesToFifoQueue() {
         String region = "eu-west-1";
 
-        Queue queue = sqsService.createQueue("delay-fifo.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "delay-fifo.fifo",
                 Map.of("ContentBasedDeduplication", "true", "DelaySeconds", "1"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", null, region);
 
@@ -1778,7 +1863,7 @@ class SqsServiceTest {
         // newly sent, still-delayed message must not make an already-visible
         // message in the same group unreceivable.
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("delay-group-lock.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "delay-group-lock.fifo",
                 Map.of("ContentBasedDeduplication", "true", "DelaySeconds", "1"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "A", 0, "group1", null, region);
 
@@ -1795,7 +1880,7 @@ class SqsServiceTest {
     @Test
     void changingVisibilityRestartsTheFifoReceiptTimeout() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("visibility-change.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "visibility-change.fifo", region);
         String url = queue.getQueueUrl();
         sqsService.sendMessage(url, "message", 0, "group", "dedup", region);
         Message received = sqsService.receiveMessage(url, 1, 30, 0, region).getFirst();
@@ -1817,7 +1902,7 @@ class SqsServiceTest {
     @Test
     void fifoQueueRejectsNonZeroPerMessageDelaySeconds() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("fifo-rejects-per-msg.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "fifo-rejects-per-msg.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
 
         AwsException ex = assertThrows(AwsException.class,
@@ -1832,7 +1917,7 @@ class SqsServiceTest {
     @Test
     void fifoQueueAcceptsZeroOrAbsentPerMessageDelaySeconds() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("fifo-accepts-zero-delay.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "fifo-accepts-zero-delay.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
 
         sqsService.sendMessage(queue.getQueueUrl(), "zero", 0, "group1", null, region);
@@ -1882,7 +1967,8 @@ class SqsServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 30, 1048576, BASE_URL, new RegionResolver("us-east-1", "000000000000"), true, null);
 
-        Queue queue = service.createQueue("dedup-clear.fifo", Map.of("ContentBasedDeduplication", "true"), region);
+        Queue queue = SqsFifoQueues.create(service, "dedup-clear.fifo",
+                Map.of("ContentBasedDeduplication", "true"), region);
 
         // First send — message M1 added, dedup cache populated with "dedup-1"
         Message m1 = service.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", "dedup-1", region);
@@ -1910,7 +1996,7 @@ class SqsServiceTest {
     void purgeQueuePreservesFifoDeduplicationCacheByDefault() {
         String region = "eu-west-1";
         // Default service has clearFifoDeduplicationCacheOnPurge=false
-        Queue queue = sqsService.createQueue("dedup-preserve.fifo",
+        Queue queue = SqsFifoQueues.create(sqsService, "dedup-preserve.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
 
         // Send and then purge — messages are gone but dedup cache is intact
@@ -1938,7 +2024,7 @@ class SqsServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), dedupStore,
                 30, 1048576, BASE_URL, new RegionResolver("us-east-1", "000000000000"), true, null);
 
-        Queue queue = service.createQueue("dedup-store-clear.fifo",
+        Queue queue = SqsFifoQueues.create(service, "dedup-store-clear.fifo",
                 Map.of("ContentBasedDeduplication", "true"), region);
 
         // Send a message — dedup entry must be persisted to the store
@@ -2099,7 +2185,7 @@ class SqsServiceTest {
     @Test
     void fifoQueueGroupLockBlocksAcrossCallsButNotWithin() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("group-lock.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "group-lock.fifo", region);
         for (int i = 1; i <= 5; i++) {
             sqsService.sendMessage(queue.getQueueUrl(), "msg" + i, 0, "g1", "d" + i, region);
         }
@@ -2115,7 +2201,7 @@ class SqsServiceTest {
     @Test
     void fifoQueueGroupUnlocksAfterAllInFlightMessagesDeleted() {
         String region = "eu-west-1";
-        Queue queue = sqsService.createQueue("unlock-test.fifo", null, region);
+        Queue queue = SqsFifoQueues.create(sqsService, "unlock-test.fifo", region);
         sqsService.sendMessage(queue.getQueueUrl(), "msg1", 0, "g1", "d1", region);
         sqsService.sendMessage(queue.getQueueUrl(), "msg2", 0, "g1", "d2", region);
         sqsService.sendMessage(queue.getQueueUrl(), "msg3", 0, "g1", "d3", region);
@@ -2286,8 +2372,7 @@ class SqsServiceTest {
                 Map.of("RedrivePolicy", policy), "us-east-1"));
 
         assertEquals("InvalidParameterValue", ex.getErrorCode());
-        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
-                + "Reason: Dead letter target does not exist.", ex.getMessage());
+        assertEquals(redrivePolicyRefusal(policy, MISSING_TARGET), ex.getMessage());
         assertThrows(AwsException.class, () -> sqsService.getQueueUrl("orders", "us-east-1"));
     }
 
@@ -2301,11 +2386,108 @@ class SqsServiceTest {
                 Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy), "us-east-1"));
 
         assertEquals("InvalidParameterValue", ex.getErrorCode());
-        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
-                + "Reason: Dead letter target does not exist.", ex.getMessage());
+        assertEquals(redrivePolicyRefusal(policy, MISSING_TARGET), ex.getMessage());
         Map<String, String> stored = sqsService.getQueueAttributes(source.getQueueUrl(), List.of("All"), "us-east-1");
         assertFalse(stored.containsKey("RedrivePolicy"));
         assertEquals("30", stored.get("VisibilityTimeout"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not-json", "[]", "5", "null", "   "})
+    void redrivePolicyThatIsNotAJsonMapIsRefused(String policy) {
+        assertRedrivePolicyRefused("orders", policy, "InvalidAttributeValue", NOT_A_JSON_MAP);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "1001", "-1", "4294967297", "\"0\"", "\"1001\""})
+    void redrivePolicyWithAMaxReceiveCountOutOfRangeIsRefused(String count) {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+        String policy = "{\"deadLetterTargetArn\": \"" + queueArn("orders-dlq") + "\", \"maxReceiveCount\": " + count + "}";
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, countOutOfRange(count.replace("\"", ""))));
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "maxReceiveCount, {\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:orders-dlq\"}",
+            "deadLetterTargetArn, {\"maxReceiveCount\": 5}"})
+    void redrivePolicyWithoutAMandatoryAttributeIsRefused(String missing, String policy) {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue", redrivePolicyRefusal(policy,
+                "Redrive policy does not contain mandatory attribute: " + missing + "."));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders, orders-dlq.fifo", "orders.fifo, orders-dlq"})
+    void redrivePolicyNamingAQueueOfTheOtherTypeIsRefused(String sourceName, String dlqName) {
+        createQueueOfNamedType(dlqName, Map.of());
+        String policy = redrivePolicy(queueArn(dlqName));
+
+        assertRedrivePolicyRefused(sourceName, policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, OTHER_QUEUE_TYPE));
+    }
+
+    @Test
+    void redrivePolicyNamingAQueueInAnotherRegionIsRefusedEvenWhenBothRegionsHoldTheName() {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+        sqsService.createQueue("orders-dlq", null, "eu-west-1");
+        String policy = redrivePolicy(queueArn("orders-dlq").replace("us-east-1", "eu-west-1"));
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue", redrivePolicyRefusal(policy,
+                "Dead-letter target must be in same region as the source."));
+    }
+
+    @Test
+    void redrivePolicyNamingAMissingQueueIsRefusedWithThePolicyAsSent() {
+        String policy = redrivePolicy(queueArn("no-such-dlq")).replace(":\"", ": \"");
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, MISSING_TARGET));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "1000", "\"3\"", "\"1000\""})
+    void redrivePolicyWithAMaxReceiveCountInRangeIsStored(String count) {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+        String policy = "{\"deadLetterTargetArn\":\"" + queueArn("orders-dlq") + "\",\"maxReceiveCount\":" + count + "}";
+        Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), "us-east-1");
+        Queue updated = sqsService.createQueue("orders-updated", null, "us-east-1");
+        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), "us-east-1");
+
+        for (Queue queue : List.of(created, updated)) {
+            assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("RedrivePolicy"),
+                    "us-east-1").get("RedrivePolicy"));
+        }
+    }
+
+    /** A FIFO queue when the name ends in {@code .fifo}, otherwise a standard one. */
+    private Queue createQueueOfNamedType(String queueName, Map<String, String> attributes) {
+        return queueName.endsWith(".fifo")
+                ? SqsFifoQueues.create(sqsService, queueName, attributes, "us-east-1")
+                : sqsService.createQueue(queueName, attributes, "us-east-1");
+    }
+
+    /** SetQueueAttributes keeps the policy the queue had, and CreateQueue makes no queue. */
+    private void assertRedrivePolicyRefused(String queueName, String policy, String code, String message) {
+        String suffix = queueName.endsWith(".fifo") ? ".fifo" : "";
+        createQueueOfNamedType("kept-dlq" + suffix, Map.of());
+        String kept = redrivePolicy(queueArn("kept-dlq" + suffix));
+        String queueUrl = createQueueOfNamedType(queueName, Map.of("RedrivePolicy", kept)).getQueueUrl();
+        String createdName = "created-" + queueName;
+
+        for (Executable call : List.<Executable>of(
+                () -> sqsService.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", policy), "us-east-1"),
+                () -> createQueueOfNamedType(createdName, Map.of("RedrivePolicy", policy)))) {
+            AwsException refused = assertThrows(AwsException.class, call);
+            assertEquals(code, refused.getErrorCode());
+            assertEquals(message, refused.getMessage());
+            assertEquals(400, refused.getHttpStatus());
+        }
+        assertEquals(kept, sqsService.getQueueAttributes(queueUrl, List.of("RedrivePolicy"), "us-east-1")
+                .get("RedrivePolicy"));
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(createdName, "us-east-1"));
     }
 
     @Test
@@ -2526,14 +2708,6 @@ class SqsServiceTest {
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
         }
-    }
-
-    private static String redrivePolicy(String dlqArn) {
-        return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
-    }
-
-    private static String redrivePolicy(String dlqArn, int maxReceiveCount) {
-        return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"" + maxReceiveCount + "\"}";
     }
 
     private static List<String> bodies(List<Message> messages) {

@@ -10,10 +10,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The table name pattern of Glue's GetTables Expression, as AWS reads it: each {@code |} divides it into patterns of
- * their own, inside a group too, each {@code *} stands for any characters, and the rest of a pattern is a regular
- * expression for the whole name, in its case. A {@code *} or {@code |} that is escaped or in a character class stays
- * literal. Matched with RE2, whose size is bounded here and which does not backtrack.
+ * The table name pattern of Glue's GetTables Expression, as AWS reads it, which Floci's Athena ListTableMetadata
+ * shares: each {@code |} divides it into patterns of their own, inside a group too, each {@code *} stands for any
+ * characters, and the rest of a pattern is a regular expression for the whole name, in its case. A {@code *} or
+ * {@code |} that is escaped or in a character class stays literal. Matched with RE2, whose size is bounded here and
+ * which does not backtrack.
  */
 final class GlueTableExpression {
 

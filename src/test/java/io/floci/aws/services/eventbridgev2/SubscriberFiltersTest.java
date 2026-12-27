@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.pipes.FilterPatternCheck;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -55,7 +56,7 @@ class SubscriberFiltersTest {
     void aWildcardIsRejectedWithAwsMessage() {
         AwsException e = assertThrows(AwsException.class, () -> SubscriberFilters.validate(json(
                 "{\"Filters\":[" + filter("DATA", "{\"a\":[{\"wildcard\":\"x*\"}]}") + "]}")));
-        assertEquals(SubscriberFilters.WILDCARD_MESSAGE, e.getMessage());
+        assertEquals(FilterPatternCheck.WILDCARD_MESSAGE, e.getMessage());
     }
 
     @ParameterizedTest

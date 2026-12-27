@@ -16,8 +16,9 @@ import java.util.Map;
  *   {@code AppSyncHttpDataSourceSidecarIntegrationTest} and
  *   {@code EventBridgeAppSyncSidecarIntegrationTest} run the GraphQL sidecar and rely on it.</li>
  *   <li>{@code floci.services.iam.enforcement-enabled=true} evaluates every request against the
- *   caller's policies. All three classes check a decision it makes: the role an HTTP data source
- *   signs as, and the role an EventBridge target and a DynamoDB data source act as.</li>
+ *   caller's policies. Every class here checks a decision it makes: the role an HTTP data source
+ *   signs as, and the role an EventBridge target and a DynamoDB data source act as, the last in
+ *   {@code DynamoDbDataSourceIamIntegrationTest} on each native request its invoker sends.</li>
  *   <li>{@code floci.auth.validate-signatures=true} rejects a request whose SigV4 signature does not
  *   match its credentials. {@code AppSyncHttpDataSourceSidecarIntegrationTest} and
  *   {@code AwsIamHttpDataSourceIntegrationTest} check the signature an AWS_IAM HTTP data source
@@ -25,7 +26,9 @@ import java.util.Map;
  * </ul>
  *
  * <p>The namespace never reaches {@code AwsIamHttpDataSourceIntegrationTest}, which starts no
- * container, and the port is the one it already sends to. {@code EventBridgeAppSyncSidecarIntegrationTest}
+ * container, and the port is the one it already sends to. Neither reaches
+ * {@code DynamoDbDataSourceIamIntegrationTest}, which starts no container and sends no HTTP request,
+ * so signature validation never reaches it either. {@code EventBridgeAppSyncSidecarIntegrationTest}
  * sends every request through an SDK client, which signs it, so signature validation passes it.
  *
  * <p>A class joins if every setting here is either one it relies on or one that never reaches its

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -65,6 +67,30 @@ class CloudWatchLogsDescribeLimitModelTest {
             assertEquals(50, response.path("logStreams").size());
             assertTrue(response.has("nextToken"));
         }
+    }
+
+    @Test
+    void describeLogGroupsIdentifierCountKeepsTheModeledRange() {
+        for (int count : new int[] {1, 50}) {
+            assertEquals(200, handler.handle("DescribeLogGroups", identifiers(count), REGION).getStatus());
+        }
+        for (int count : new int[] {0, 51}) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> handler.handle("DescribeLogGroups", identifiers(count), REGION));
+            assertEquals("InvalidParameterException", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            String bound = count == 0 ? "greater than or equal to 1" : "less than or equal to 50";
+            assertTrue(error.getMessage().contains(bound));
+        }
+    }
+
+    private static JsonNode identifiers(int count) {
+        ObjectNode request = CloudWatchLogsHandlerTestSupport.MAPPER.createObjectNode();
+        ArrayNode identifiers = request.putArray("logGroupIdentifiers");
+        for (int i = 0; i < count; i++) {
+            identifiers.add(GROUP);
+        }
+        return request;
     }
 
     private static JsonNode request(String operation, String limit) {

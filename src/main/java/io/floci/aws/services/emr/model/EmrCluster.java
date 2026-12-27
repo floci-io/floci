@@ -64,6 +64,9 @@ public class EmrCluster {
     private String repoUpgradeOnBoot;
     // The realm of the cluster's KerberosAttributes, and nothing else of them: their passwords are never kept.
     private String kerberosRealm;
+    // Whether its KerberosAttributes named a CrossRealmTrustPrincipalPassword, which RunJobFlow checks against its
+    // security configuration; never the password. Null for a cluster stored before Floci kept it.
+    private Boolean kerberosCrossRealmTrust;
     // Its PlacementGroupConfigs and MonitoringConfiguration as given, raw JSON; null when none.
     private String placementGroups;
     private String monitoringConfiguration;
@@ -232,6 +235,11 @@ public class EmrCluster {
 
     public String getKerberosRealm() { return kerberosRealm; }
     public void setKerberosRealm(String kerberosRealm) { this.kerberosRealm = kerberosRealm; }
+
+    public Boolean getKerberosCrossRealmTrust() { return kerberosCrossRealmTrust; }
+    public void setKerberosCrossRealmTrust(Boolean kerberosCrossRealmTrust) {
+        this.kerberosCrossRealmTrust = kerberosCrossRealmTrust;
+    }
 
     public String getPlacementGroups() { return placementGroups; }
     public void setPlacementGroups(String placementGroups) { this.placementGroups = placementGroups; }

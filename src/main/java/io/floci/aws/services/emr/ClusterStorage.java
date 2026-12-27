@@ -217,7 +217,8 @@ public interface ClusterStorage {
      * as on a cluster with Floci's; and the properties of Floci's own its daemons' {@code
      * core-site.xml} gets after {@code fs.defaultFS},
      * those letting a server of an application act for its users, as Oozie's, Hue's and HiveServer2's do ({@link
-     * EmrOozie#PROXY_USER}, {@link EmrHue#PROXY_USER}, {@link EmrHiveServer2#PROXY_USER}); and the ports of the
+     * EmrOozie#PROXY_USER}, {@link EmrHue#PROXY_USER}, {@link EmrHiveServer2#PROXY_USER}); the properties its daemons'
+     * {@code hdfs-site.xml} gets after Floci's own, those its security configuration gave it; and the ports of the
      * servers of its applications that run on its primary node, in the node's network namespace ({@link
      * SparkJobRunner.Job#primaryNode}), Livy's, Zeppelin's, Oozie's and HiveServer2's, which the node publishes for
      * Floci. A primary node that works runs a DataNode as well.
@@ -225,17 +226,17 @@ public interface ClusterStorage {
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
                 boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,
                 FlinkHistory flinkHistory, List<Sidecar> sidecars, Map<String, String> coreSite,
-                List<Integer> serverPorts) {
+                Map<String, String> hdfsSite, List<Integer> serverPorts) {
 
         Yarn(int memoryMb, int vcores) {
             this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, List.of(),
-                    Map.of(), List.of());
+                    Map.of(), Map.of(), List.of());
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
             return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /**
@@ -245,43 +246,43 @@ public interface ClusterStorage {
         Yarn onNodes(List<Node> workers, int copies, String folder) {
             return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory,
-                    sidecars, coreSite, serverPorts);
+                    sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez, hbase, flinkHistory, sidecars, coreSite, serverPorts);
+                    timeline, tez, hbase, flinkHistory, sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
         Yarn withHbase(Hbase with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, with, flinkHistory, sidecars, coreSite, serverPorts);
+                    timelineServer, tezUi, with, flinkHistory, sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /** This YARN with its primary node running {@code with}, Flink's history server, or none where that is null. */
         Yarn withFlinkHistory(FlinkHistory with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, with, sidecars, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, with, sidecars, coreSite, hdfsSite, serverPorts);
         }
 
         /** This YARN with its primary node running {@code with} beside it, Hue and JupyterHub, where it has them. */
         Yarn withSidecars(List<Sidecar> with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, List.copyOf(with), coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, List.copyOf(with), coreSite, hdfsSite, serverPorts);
         }
 
         /**
@@ -306,13 +307,21 @@ public interface ClusterStorage {
         /** This YARN with {@code properties} in its daemons' {@code core-site.xml}. */
         Yarn withCoreSite(Map<String, String> properties) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, Map.copyOf(properties), serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, Map.copyOf(properties), hdfsSite,
+                    serverPorts);
+        }
+
+        /** This YARN with {@code properties} in its daemons' {@code hdfs-site.xml}, after Floci's own. */
+        Yarn withHdfsSite(Map<String, String> properties) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, Map.copyOf(properties),
+                    serverPorts);
         }
 
         /** This YARN with its primary node publishing {@code ports}, those of its applications' servers there. */
         Yarn withServerPorts(List<Integer> ports) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, List.copyOf(ports));
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, List.copyOf(ports));
         }
     }
 
@@ -498,10 +507,12 @@ public interface ClusterStorage {
      * private DNS name, a {@code core} node holds a DataNode beside its NodeManager, and {@code image} is the image its
      * own bootstrap left, which it runs from, null where it has none and runs from the steps' image. Its instance
      * group's or fleet's configurations may give it settings other than the primary node's: {@code hbase} is what a
-     * core node's region server runs with, null where it is {@link Yarn#hbase}, and {@code engine} what its query
-     * engine worker runs with, null where it is what the coordinator runs with.
+     * core node's region server runs with, null where it is {@link Yarn#hbase}, {@code engine} what its query engine
+     * worker runs with, null where it is what the coordinator runs with, and {@code hdfsSite} what its daemons'
+     * {@code hdfs-site.xml} gets after Floci's own, null where it is {@link Yarn#hdfsSite}.
      */
-    record Node(String id, String host, boolean core, String image, Hbase hbase, QueryEngine engine) {
+    record Node(String id, String host, boolean core, String image, Hbase hbase, QueryEngine engine,
+                Map<String, String> hdfsSite) {
 
         Node(String id, String host, boolean core) {
             this(id, host, core, null);
@@ -509,6 +520,10 @@ public interface ClusterStorage {
 
         Node(String id, String host, boolean core, String image) {
             this(id, host, core, image, null, null);
+        }
+
+        Node(String id, String host, boolean core, String image, Hbase hbase, QueryEngine engine) {
+            this(id, host, core, image, hbase, engine, null);
         }
     }
 

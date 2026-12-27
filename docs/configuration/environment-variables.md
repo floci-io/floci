@@ -309,6 +309,13 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED` | `true` | Deliver server access logs for the buckets whose `PutBucketLogging` configuration enables them |
 | `FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered to their target buckets |
 
+### S3 Vectors
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED` | `true` | Deliver server access logs for the vector buckets whose `PutVectorBucketLogging` configuration enables them |
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered to their target buckets |
+
 ### DynamoDB
 
 | Variable | Default | Description |

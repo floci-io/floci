@@ -621,6 +621,21 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * What a vector bucket's server access logs need, as the S3 User Guide gives it: "On the destination bucket, you
+     * need s3:ListBucket, s3:GetBucketLocation, s3:GetEncryptionConfiguration, and
+     * s3:GetBucketObjectLockConfiguration", and a policy "that grants s3:PutObject to the logging service principal".
+     */
+    @Test
+    void theFileGivesWhatAVectorBucketsServerAccessLogsNeed() {
+        assertEquals(List.of("s3:ListBucket", "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
+                        "s3:GetBucketObjectLockConfiguration"),
+                IamAuthorizedActions.callerRequests("s3vectors", "PutVectorBucketLogging").stream()
+                        .map(IamAuthorizedActions.RunRequest::action).toList());
+        assertEquals(new IamAuthorizedActions.ServiceDelivery("logging.s3.amazonaws.com", "s3:PutObject"),
+                IamAuthorizedActions.vectorBucketLogDelivery());
+    }
+
+    /**
      * The Amazon Cognito developer guide: "If your User pool Region matches at least one value in Amazon SES Region,
      * configure your sending authorization policy with the global service principal", and "If your Region is marked
      * as Alternate Region, configure your sending authorization policies with the Regional service principal"; its
@@ -1927,7 +1942,8 @@ class IamAuthorizedActionsTest {
                 "RETAIN": {"action": "iot:RetainPublish", "resource": "topic/${TopicName}"},
                 "SUBSCRIBE": {"action": "iot:Subscribe", "resource": "topicfilter/${TopicFilter}"},
                 "delivery": {"action": "iot:Receive", "resource": "topic/${TopicName}"}}},
-            "graphqlInvocation": {"action": "appsync:GraphQL"}""";
+            "graphqlInvocation": {"action": "appsync:GraphQL"},
+            "clientActions": {"lambda": {"webFunctionEndpoint": "lambda:InvokeWebFunctionEndpoint"}}""";
 
     /** What a service asks of others as an operation's caller, for a fixture that has to carry it. */
     private static final String CALLER_REQUESTS = """
@@ -2161,10 +2177,14 @@ class IamAuthorizedActionsTest {
         assertEquals("topic/a/b", retained.on("a/b"));
         assertEquals("topicfilter/a/#", IamAuthorizedActions.brokerAction("iot", BrokerCheck.SUBSCRIBE).on("a/#"));
         assertEquals("appsync:GraphQL", IamAuthorizedActions.graphqlAction());
+        assertEquals("lambda:InvokeWebFunctionEndpoint",
+                IamAuthorizedActions.clientAction("lambda", "webFunctionEndpoint"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.clientAction("lambda", "function"));
 
         for (String broken : List.of("\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": []}}",
                 "\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": [\"s3:GetObject\"]}}",
                 "\"graphqlInvocation\": {\"action\": \"GraphQL\"}}",
+                "\"clientActions\": {\"lambda\": {\"webFunctionEndpoint\": \"s3:GetObject\"}}}",
                 "\"brokerActions\": {\"iot\": {\"CONNECT\": {\"action\": \"iot:Connect\", "
                         + "\"resource\": \"client/${ClientId}\"}}}",
                 RUN_CHECKS.substring(RUN_CHECKS.indexOf("\"brokerActions\"")).replace("client/${ClientId}", "*"))) {

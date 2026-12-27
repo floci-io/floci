@@ -42,7 +42,34 @@ Limitations.
 | `GetRequestedServiceQuotaChange` | Returns a stored request by id, else `NoSuchResourceException` |
 | `ListRequestedServiceQuotaChangeHistoryByQuota` | Lists the stored requests for a service/quota pair, newest first |
 | `ListServices` | Lists the available services with their codes and names, supports pagination via MaxResults and NextToken |
+| `ListRequestedServiceQuotaChangeHistory` | Lists the stored requests of the Region, newest first, filtered by service, status and level |
+| `CreateSupportCase` | Gives a pending request a case ID and the status `CASE_OPENED` |
+| `ListTagsForResource` | Lists a quota's tags |
+| `TagResource` | Adds tags to a quota, up to fifty |
+| `UntagResource` | Removes tags from a quota by key |
+| `AssociateServiceQuotaTemplate` | Applies the template to accounts created from now on |
+| `DisassociateServiceQuotaTemplate` | Stops applying the template and keeps its requests |
+| `GetAssociationForServiceQuotaTemplate` | Returns `ASSOCIATED` or `DISASSOCIATED` |
+| `PutServiceQuotaIncreaseRequestIntoTemplate` | Adds a request to the template, or replaces its value; ten at most |
+| `GetServiceQuotaIncreaseRequestFromTemplate` | Returns one request of the template |
+| `DeleteServiceQuotaIncreaseRequestFromTemplate` | Removes a request from the template |
+| `ListServiceQuotaIncreaseRequestsInTemplate` | Lists the template's requests, filtered by service and Region |
+| `StartAutoManagement` | Stores the Automatic Management settings of the account and Region |
+| `UpdateAutoManagement` | Changes the settings a request has; an empty exclusion list clears it |
+| `StopAutoManagement` | Removes the settings |
+| `GetAutoManagementConfiguration` | Returns the settings, or the status `DISABLED` |
+| `StartQuotaUtilizationReport` | Creates a report, kept for fifteen minutes |
+| `GetQuotaUtilizationReport` | Returns a completed report without quotas |
 <!-- floci:actions:end -->
+
+## Quota request templates
+
+A template holds up to ten quota increases. While it is associated with the organization, each account created with
+`CreateAccount` gets its requests, in the Region each one names; `ListRequestedServiceQuotaChangeHistory` in the
+new account lists them. Disassociating keeps the requests.
+
+The template operations answer in `us-east-1`, to the management account, once trusted access for
+`servicequotas.amazonaws.com` is enabled in Organizations. Associating also needs an organization with all features.
 
 ## Limitations
 
@@ -53,7 +80,7 @@ Limitations.
   `RequestServiceQuotaIncrease` for the same quota in the same region is refused with
   `ResourceAlreadyExistsException`, matching AWS's one-open-request-per-quota rule. Nothing
   processes a request, however, so it stays `PENDING` and
-  never reaches `APPROVED`, `CASE_OPENED`, or `DENIED`. `PENDING` is what real AWS returns on
+  never reaches `APPROVED` or `DENIED`; only `CreateSupportCase` moves it, to `CASE_OPENED`. `PENDING` is what real AWS returns on
   creation, so a caller that reads the creation response sees faithful data; a caller that polls
   for completion will wait forever.
 - **Unknown service codes generate a quota catalog rather than failing.** This is deliberate, so
@@ -63,12 +90,13 @@ Limitations.
 - **A requested increase does not change the quota.** `GetServiceQuota` continues to return
   configured applied value or catalog value after a successful increase request. Increase
   requests do not update local configuration or enforce capacity limits.
-- `ListRequestedServiceQuotaChangeHistory` (the account-wide variant without a quota filter) is
-  not implemented.
-- `CaseId` is never returned; no support case is opened. `SupportCaseAllowed` in the request is
-  accepted and ignored, as the emulator has no case-opening path either way.
-- The quota-increase template operations (`PutServiceQuotaIncreaseRequestIntoTemplate` and
-  related) are not implemented.
+- **A support case is an ID.** `CreateSupportCase` gives a pending request a `CaseId` and the status
+  `CASE_OPENED`; there is no Support service to read the case from. `SupportCaseAllowed` in an increase
+  request is accepted and ignored.
+- **No quota usage is measured.** Automatic Management settings are stored, but nothing is notified or
+  adjusted, and a utilization report completes with no quotas in it.
+- **Every quota can be tagged.** AWS tags only quotas with an applied value; Floci reports every quota as
+  applied.
 
 ## Configuration
 

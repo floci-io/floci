@@ -131,6 +131,7 @@ services.redshift.RedshiftScheduledActionService	storage only
 services.redshift.RedshiftSnapshotCopyScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftSnapshotScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftTableRestoreService	storage only
+services.redshift.RedshiftUsageLimitService	storage only
 services.redshift.TempGroupGrantTracker	to do: temporary group grants
 services.redshift.TempRolePasswordTracker	to do: temporary role passwords
 services.redshift.spectrum.ExternalCatalogRegistry	storage only
@@ -160,12 +161,16 @@ services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
 services.rolesanywhere.RolesAnywhereService	storage only
 services.route53.Route53Service	to do: zone name counts
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
+services.s3vectors.S3VectorsAccessLogs	to do: access log records waiting for delivery
+services.sagemaker.SageMakerAsyncInference	to do: inferences waiting in a queue
 services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
 services.sagemaker.SageMakerTrainingRunner	to do: training containers
 services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a retry
 services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only
+services.servicequotas.QuotaMonitoringService	storage only
+services.servicequotas.ServiceQuotaTemplates	storage only
 services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only

@@ -6,6 +6,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -422,5 +424,31 @@ class BcmDataExportsIntegrationTest {
             .header("Authorization", AUTH).body(body)
         .when().post("/")
         .then();
+    }
+
+    @Test
+    void tablesAreListedAndRead() {
+        table("ListTables", "{\"MaxResults\":100,\"NextToken\":\"\"}").statusCode(200)
+            .body("Tables.TableName", hasItems("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS", "CARBON_EMISSIONS"))
+            .body("Tables.find { it.TableName == 'COST_AND_USAGE_REPORT' }.TableProperties"
+                    + ".find { it.Name == 'TIME_GRANULARITY' }.DefaultValue", equalTo("HOURLY"))
+            .body("Tables.find { it.TableName == 'COST_AND_USAGE_DASHBOARD' }.TableProperties",
+                    equalTo(List.of(Map.of())))
+            .body("NextToken", nullValue());
+        table("GetTable", "{\"TableName\":\"COST_AND_USAGE_REPORT\","
+                + "\"TableProperties\":{\"INCLUDE_RESOURCES\":\"TRUE\"}}").statusCode(200)
+            .body("TableProperties.INCLUDE_RESOURCES", equalTo("TRUE"))
+            .body("TableProperties.TIME_GRANULARITY", equalTo("HOURLY"))
+            .body("Schema.find { it.Name == 'line_item_resource_id' }.Type", equalTo("string"));
+        table("GetTable", "{\"TableName\":\"NO_SUCH_TABLE\"}").statusCode(400)
+            .body("__type", containsString("ValidationException"));
+        table("GetTable", "{}").statusCode(400).body("__type", containsString("ValidationException"));
+    }
+
+    private static ValidatableResponse table(String action, String body) {
+        return given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSBillingAndCostManagementDataExports." + action)
+            .header("Authorization", AUTH).body(body)
+        .when().post("/").then();
     }
 }

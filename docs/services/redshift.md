@@ -171,6 +171,10 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyScheduledAction` | Change the role, schedule, target, window, description or `Enable` of an action; a new schedule, or enabling a disabled action, restarts the count from now |
 | `DeleteScheduledAction` | Remove an action |
 | `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations` |
+| `CreateUsageLimit` | Create a usage limit on a cluster for a `FeatureType` (`spectrum`, `concurrency-scaling`, `cross-region-datasharing`, `extra-compute-for-automatic-optimization`) with its `LimitType`, a positive `Amount`, a `Period` (`daily`, `weekly`, `monthly`; default `monthly`), a `BreachAction` (`log`, `emit-metric`, `disable`; default `log`) and tags. A limit type that does not belong to the feature is `InvalidUsageLimit`, and a second identical limit is `UsageLimitAlreadyExists` |
+| `ModifyUsageLimit` | Change the `Amount`, the `BreachAction` or both of a limit; the feature type, limit type and period stay as created. A change that would make it identical to another limit of the cluster is `InvalidUsageLimit` |
+| `DeleteUsageLimit` | Remove a limit; `UsageLimitNotFound` when there is none |
+| `DescribeUsageLimits` | List the limits of the Region filtered by `UsageLimitId`, `ClusterIdentifier`, `FeatureType`, `TagKeys` and `TagValues`, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
@@ -467,6 +471,17 @@ See AWS's [date and time functions](https://docs.aws.amazon.com/redshift/latest/
 A scheduled action pauses or resumes a provisioned cluster on a schedule. A background sweep runs the latest invocation that came due since it last looked, once, so a long downtime does not replay missed invocations and nothing before an action was created, rescheduled or enabled again runs. With IAM enforcement on, the action's role has to trust `scheduler.redshift.amazonaws.com` and allow `redshift:PauseCluster` or `redshift:ResumeCluster` on the cluster. A failing invocation, such as pausing a cluster that is already paused, is logged and the sweep goes on. Actions are removed with their cluster. Only `PauseCluster` and `ResumeCluster` targets are supported. A cron schedule whose invocations are less than one hour apart is refused with `InvalidSchedule`, as in AWS. Memory storage forgets actions on restart.
 
 In a CloudFormation stack, `AWS::Redshift::ScheduledAction` creates a real scheduled action. `Ref` returns its name; `Fn::GetAtt` supports `State` and `NextInvocations`, a list, both read when the stack provisions the resource. Changing `ScheduledActionName` replaces the action. Every other property updates it in place through `ModifyScheduledAction`, so a property removed from the template keeps its last value, which is what the resource handler AWS publishes does. A failed stack update puts the action back as it was, and stack deletion removes it. A `ResizeCluster` target fails the resource with `ScheduledActionTypeUnsupported`. The attributes follow the [CloudFormation resource schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-scheduledaction.html).
+
+## Usage limits
+
+A usage limit caps how much of a feature a provisioned cluster may use in a period: data scanned by Redshift Spectrum or cross-Region data sharing, or time spent on concurrency scaling or on extra compute for automatic optimization. Floci stores a limit and returns it as created. It does not meter those features, so a limit is never breached: no `BreachAction` runs, no CloudWatch metric is emitted and `Period` resets nothing.
+
+- **Feature and limit type.** `spectrum` and `cross-region-datasharing` take `data-scanned`; `concurrency-scaling` and `extra-compute-for-automatic-optimization` take `time`. Any other pair, or an `Amount` below 1, is `InvalidUsageLimit`. A value outside a parameter's list is `InvalidParameterValue`.
+- **Duplicates.** A cluster can hold several limits of one feature. A limit with the same feature, period, amount and breach action as an existing one of that cluster is `UsageLimitAlreadyExists`. AWS does not publish its rule, so Floci refuses only an identical limit. `ModifyUsageLimit` refuses a change into one with `InvalidUsageLimit`, the fault that operation models.
+- **Lookups.** `DescribeUsageLimits` with a `UsageLimitId` that names nothing returns an empty list, and with an unknown `ClusterIdentifier` returns `ClusterNotFound`. `ModifyUsageLimit` and `DeleteUsageLimit` return `UsageLimitNotFound`.
+- **Tags.** `CreateTags`, `DeleteTags` and `DescribeTags` take a limit's ARN, `arn:aws:redshift:<region>:<account>:usagelimit:<usage-limit-id>`, and `DescribeTags` lists limits under the resource type `usagelimit`.
+- **Lifetime.** Limits belong to the Region of their cluster and are removed with it.
+- **Not modeled.** The quota on the number of limits of a feature (`LimitExceededFault`) and the cluster state check (`InvalidClusterState`) are not applied: a paused cluster takes a limit.
 
 ## Automated snapshots
 

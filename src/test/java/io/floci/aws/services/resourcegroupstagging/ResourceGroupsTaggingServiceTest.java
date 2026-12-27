@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -788,6 +789,23 @@ class ResourceGroupsTaggingServiceTest {
 
         assertTrue(handler.tagged.isEmpty());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, IOT_ARN));
+    }
+
+    @Test
+    void everyRegionsResourcesAreListedOnce() {
+        String away = "arn:aws:sqs:eu-west-1:000000000000:q2";
+        ResourceGroupsTaggingService service = service(List.of(provider(
+                resource(INSTANCE_ARN, "ec2:instance", Map.of("a", "1")), globalRole(Map.of("a", "2")))), List.of());
+        service.tagResources(List.of(away), Map.of("a", "3"), "eu-west-1");
+
+        List<ResourceGroupsTaggingService.TaggedResource> resources = service.taggedResources(List.of());
+
+        // GetResources leaves the role out in every Region, and so does this.
+        assertEquals(Map.of(INSTANCE_ARN, REGION, away, "eu-west-1"), resources.stream()
+                .collect(Collectors.toMap(ResourceGroupsTaggingService.TaggedResource::arn,
+                        ResourceGroupsTaggingService.TaggedResource::region)));
+        assertEquals(List.of(INSTANCE_ARN), service.taggedResources(List.of("ec2:instance")).stream()
+                .map(ResourceGroupsTaggingService.TaggedResource::arn).toList());
     }
 
     private static ResourceGroupsTaggingService service(List<ResourceProvider> providers, List<TagHandler> handlers) {

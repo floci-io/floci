@@ -116,6 +116,7 @@ quarkus:
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
+        - text/snowball/*
         - floci/version.properties
         - org/apache/velocity/runtime/defaults/*.properties
         # DriverManager finds the JDBC drivers through ServiceLoader, and the MySQL
@@ -754,6 +755,8 @@ floci:
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
       aurora-auto-pause-enabled: true             # FLOCI_SERVICES_RDS_AURORA_AUTO_PAUSE_ENABLED; pause a MinCapacity=0 Aurora cluster after SecondsUntilAutoPause without connections
       aurora-resume-delay-millis: 0               # FLOCI_SERVICES_RDS_AURORA_RESUME_DELAY_MILLIS; hold the first connection this long while a paused cluster resumes (Aurora takes about 15000)
+    pi:
+      enabled: true                               # FLOCI_SERVICES_PI_ENABLED; requires RDS
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180
@@ -1340,6 +1343,8 @@ floci:
         image: "node:22-alpine"
     s3vectors:
       enabled: true
+      server-access-logs-enabled: true       # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for vector buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
     s3tables:
       enabled: true
     iot:

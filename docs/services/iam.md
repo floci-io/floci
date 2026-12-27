@@ -2749,16 +2749,9 @@ except that S3 answers `Access Denied` alone to a caller outside the bucket owne
 `UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.
 
-A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
-Secrets Manager, Elastic Load Balancing, ECR,
-Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud
-Map, ACM, CodePipeline, CodeBuild, Amazon Managed Service for Apache Flink (Kinesis Data Analytics v2),
-Application Auto Scaling, AWS Budgets, Cost and Usage Reports, Service Quotas, Amazon Textract, Amazon Translate, Amazon Athena,
-AWS Data Exports, AWS Pricing Calculator, Cost Explorer, CloudTrail, Global Accelerator, Amazon
-Timestream for InfluxDB, Amazon Redshift, the Amazon Redshift Data API, AWS Payment Cryptography, AWS DataSync, Amazon EMR,
-Amazon Rekognition, IAM Identity Center, Amazon Inspector, Amazon Macie, AWS Fault Injection Service, AWS Resource
-Access Manager, CloudWatch Observability Access Manager, AWS Resource Explorer, AWS Account Management, AWS Control
-Catalog, Amazon OpenSearch Service, IAM Access Analyzer, AWS Security Hub, Amazon GuardDuty, Lambda, AWS Glue, Amazon SQS, Amazon SNS, Amazon Kinesis Data Streams, Amazon EventBridge Pipes, Aurora DSQL, STS, Amazon EKS, AWS Batch, AWS AppSync, AWS Backup, AWS Resource Groups, Amazon CloudWatch Logs, Amazon CloudWatch, Amazon Comprehend, AWS Config, AWS DMS, Amazon ElastiCache, AWS Identity Store, Amazon MemoryDB, Amazon Route 53 Resolver, Amazon SageMaker, Amazon Transcribe, AWS Transfer Family, Amazon EFS, Amazon SES, AWS AppConfig, AWS CodeArtifact, Amazon CodeGuru Reviewer, AWS Network Firewall, AWS Organizations, AWS WAF, Amazon Lightsail and AWS Elastic Beanstalk they come from a table generated from AWS's Service Reference and botocore, `src/main/resources/aws/iam-request-resources.json`, which gives each
+A request is checked against the resources it names. They come from a table generated from AWS's Service
+Reference and botocore, `src/main/resources/aws/iam-request-resources.json`, which reads every service the
+Service Reference has, served by Floci or not, but those it lists as not read yet with their reason, and gives each
 operation's action, the resource types that action acts on with their ARN formats, and the request
 members that name them: a member holding a resource's ARN, which counts when it matches the format
 of a type the action acts on, or members filling the variables of a type's format. Nothing in it is
@@ -2916,7 +2909,10 @@ on instead, in the ARN's account or the caller's and in the ARN's Region or the 
 tag handlers keep the ARN's account in the request's Region), and the request is refused if any is
 denied; one of a type AWS owns, whose ARN's account is `aws` (an IAM Identity Center application
 provider), is checked in that account alone, and so is one its service acts on in the account the ARN names
-(the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns). A
+(the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns), and
+one of an action the owner's resource policy grants another account, which a vendored source of its service lists
+(`RESOURCE_POLICY_SOURCES`; SNS's topic actions, from its developer guide): the generated request resources mark
+those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. A
 request leaving out an optional member holding the ARN of a resource its service then uses one of its own for
 is checked on the one the service finds: Resource Explorer's `Search` and `ListResources` with no `ViewArn`
 on the Region's default view. An action whose row the Service Authorization Reference splits into scenarios, one
@@ -3320,7 +3316,12 @@ you must also have secretsmanager:ListSecrets") when it carries the member the w
 always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names; one it
 needs for each thing ("you must have secretsmanager:GetSecretValue for each secret") is an action the authorized-actions
 table gives the operation on each entry of the type the words name (`perEntry`), which its handler checks on each
-secret it reads, answering a denied one in the response's `Errors`. An operation the Service Reference lists as
+secret it reads, answering a denied one in the response's `Errors`. What Secrets Manager's cross-account replication
+needs is given by its user guide's permissions, which another script vendors
+(`tools/aws/fetch_secretsmanager_cross_account_replication.py`): an action on the operation's own secret is one of its
+companions, carrying the name of the policy it attaches or removes as `secretsmanager:PolicyName`, and the accept on
+the replica and the use of each secret's key are requests Secrets Manager makes as the caller
+(`crossAccountReplication`). An operation the Service Reference lists as
 authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
 request named after the action, by its name or by its name past the operation's, calls for it when the request sets
 it. A structure so named is checked as the action on what it names, read as the action's own operation reads its
@@ -4055,7 +4056,7 @@ when the caller may not pass the role.
   which member of an update names the role.
 - Not read: an operation whose request names no role (CloudWatch Logs `StartQuery`, for one); and
   one the botocore models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
-  Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
+  Kinesis Analytics `ImportSnapshot`), whose role
   the generator reads as soon as a release that has it is pinned. A REST service is read once
   Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
@@ -5145,6 +5146,14 @@ floci populates:
   `aws:RequestTag/<key>`: the S3 User Guide says "When you create a table bucket with tags, this condition key acts on
   the tags in the request". `requestTagKeys` in `iam-tag-on-create.json` gives it, from the guide's page vendored by
   `tools/aws/fetch_s3tables_tag_keys.py`.
+- A key a service's guide says holds the resource containing the one an action operates on holds the ARN of that
+  resource, read from the ARN of the one the action acts on (`containerKeys`): Elastic Beanstalk's
+  `elasticbeanstalk:InApplication`, which the developer guide says "Specifies the application that contains the
+  resource that the action operates on", vendored by `tools/aws/fetch_elasticbeanstalk_conditions.py`, holds the ARN
+  of the application an application version, a configuration template or an environment is in; where names holding a
+  `/` let the resource's ARN be read more than one way, the one Floci holds the resource in or, for one not made yet,
+  the one of those Floci holds, and none where it holds neither (`StoredResourceArns.holds`). The guide's keys
+  constraining an input parameter are read from the request (`elasticbeanstalk:FromApplicationVersion`, below).
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
@@ -5234,6 +5243,13 @@ floci populates:
   a config naming its template by its name is checked on that template where that config gives no id, past configs
   naming theirs by id, and one giving both is read by its id, as Floci's handler reads it. The rows are generated by
   `tools/aws/regen_iam_request_resources.py` from botocore's documentation of the two members.
+- A resource named by its id where its ARN holds its name: an optional member named as the one filling the type's name
+  but as an id, whose botocore documentation calls it an ID, names the resource its service finds by that id when the
+  request leaves the name out. Elastic Beanstalk's `TerminateEnvironment` naming its environment by `EnvironmentId`
+  ("The ID of the environment to terminate") is checked on `environment/<application>/<name>` of the environment of
+  that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
+  environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
+  nothing.
 - A fleet's launch templates and overrides: botocore documents the `Overrides` of each of CreateFleet's
   `LaunchTemplateConfigs` as "Any parameters that you specify override the same parameters in the launch template.", so
   `CreateFleet` is checked on each config's launch template, by its `LaunchTemplateId`, and on each override's subnet,
@@ -5590,9 +5606,19 @@ floci populates:
   requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
   whether the request was sent using TLS". It is on every request
   the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
-  itself. A check whose `aws:ViaAWSService` is true has none, since the guide says of the key that on
-  a call a service makes on a caller's behalf "certain network-specific authorization context is
-  redacted"; the generated `iam-global-condition-keys.json` marks each key whose entry says so. Nor
+  itself. A check whose `aws:ViaAWSService` is true, a call a service makes with forward access sessions,
+  takes none from its own connection. It carries the address the caller's request was decided on, as the IAM User
+  Guide's forward access sessions page says: "A FAS request can occur after an initial request reaches a public AWS
+  service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". One after a
+  request made through a VPC endpoint carries none, and is decided through no endpoint, as the page says the values
+  of `aws:SourceVpce`, `aws:SourceVpc` and `aws:VpcSourceIp` "from the initial request are not used in FAS requests":
+  neither the endpoint's keys nor its policy apply to it. The generated `iam-global-condition-keys.json` marks each
+  key the page names `forwardedCallConnection` (`same` or `notUsed`), reading its `aws:SourceIP` as `aws:SourceIp`
+  as the Condition element page says "Context key names are not case-sensitive". A request decided on its address for
+  some of its own resources and not others gives its forwarded calls none, and the checks of what else it needs (a
+  routed resource in another Region, a companion action, the tagging action) leave what its own resources gave. Any
+  other key the guide says a call a service makes on a caller's behalf has "redacted" (`redactedOnServiceCalls`) is
+  left out of such a call. Nor
   does a request Floci makes for a service, such as a Redshift `COPY` or a CloudFront origin read,
   or a check made off a request. A local client usually connects from a loopback or private address,
   which AWS never offers, since "aws:SourceIp works only for public IP address ranges", so a public
@@ -6085,6 +6111,25 @@ floci populates:
   it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
   `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
   in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
+- `elasticbeanstalk:FromApplicationVersion`, `elasticbeanstalk:FromConfigurationTemplate` and
+  `elasticbeanstalk:FromSolutionStack`: the ARN of the application version, the configuration template and the
+  solution stack a request names. The
+  [developer guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.iam.policies.actions.html) says
+  the first "Specifies an application version as a dependency or a constraint on an input parameter", and its examples
+  that "The FromApplicationVersion condition constrains the VersionLabel parameter" and "The FromConfigurationTemplate
+  condition constrains the TemplateName parameter" of the `UpdateEnvironment` they allow. On an `UpdateEnvironment`
+  they hold the version its `VersionLabel` names and the template its `TemplateName` names, in the application its
+  `ApplicationName` names or, where it names the environment alone, in the application of the environment checked,
+  read from that environment's ARN; where names holding a `/` let it be read more than one way, the application is
+  the one Floci holds the environment in. AWS's evaluation suite, its checks run against AWS, allows a
+  `CreateConfigurationTemplate` under `elasticbeanstalk:FromSolutionStack` holding the ARN of the stack its
+  `SolutionStackName` names, `arn:aws:elasticbeanstalk:us-east-1::solutionstack/` followed by the name.
+  `tools/aws/fetch_elasticbeanstalk_conditions.py` vendors both, with each key's resource type and its ARN from the
+  Service Reference, into `tools/aws/sources/elasticbeanstalk-condition-keys.json`, and the resource is in the
+  `arnKeyResources` section of `request-condition-keys.json`. The Service Reference lists the three keys on
+  `CreateEnvironment` and `UpdateConfigurationTemplate` too, the first two on `CreateConfigurationTemplate`, and three
+  more `From` keys (`FromApplication`, `FromEnvironment`, `FromPlatform`); no vendored source names the member any of
+  those is read from, so a request carries none of them.
 - `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId`: the actor and the session an AgentCore memory request
   names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
   `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or

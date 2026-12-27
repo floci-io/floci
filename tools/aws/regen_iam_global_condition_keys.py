@@ -32,6 +32,12 @@ pages say they serve a resource only in the Region it is in. This file takes, fo
   principal's behalf its entry says it holds, `chain` for each of them in order, `first` or `last`. A key that page
   names which the global condition keys page has no entry for, whose entry gives it another value on such a call, or
   whose entry says none of the chain, is refused;
+- `forwardedCallConnection`, when the forward access sessions page says what of the initial request's connection a
+  call made with them carries under it: `same` for the value the initial request carried, which it says of one
+  that reached a public endpoint, `notUsed` for none, which it says of the values of one made through a VPC endpoint.
+  The page's names are read as the keys they spell whatever their case, which the Condition element page says they
+  match (`aws:SourceIP` is `aws:SourceIp`). A key it names which the global condition keys page has no entry for, or
+  names in both, is refused;
 - `throughEndpoint`, `only` for a key in the context of a request made through a VPC endpoint only, `never` for one
   left out of it. A key taking its value from the endpoint that is not `only` is refused;
 - `supportedNamespaces` and `exceptActions`, the IAM service namespaces of the services its entry says support it, and
@@ -152,10 +158,32 @@ def forwarded_call_service_keys(source: dict) -> set[str]:
     return set(named)
 
 
+def forwarded_call_connections(source: dict) -> dict[str, str]:
+    """What the forward access sessions page says a call made with them carries of the initial request's connection
+    under each key it names: `same`, the value the initial request carried, or `notUsed`, none. The page's spelling is
+    read as the key it names whatever its case, as the Condition element page says a key's name matches; one naming a
+    key the global condition keys page does not describe, or one key both ways, is refused."""
+    if not source.get("keyNameCase", {}).get("sentence"):
+        raise ValueError("the Condition element page no longer says a key's name matches whatever its case")
+    by_case = {key.casefold(): key for key in source["keys"]}
+    found: dict[str, str] = {}
+    for reading in ("same", "notUsed"):
+        for named in source["forwardedConnection"][reading]["keys"]:
+            key = by_case.get(named.casefold())
+            if key is None:
+                raise ValueError(f"the forward access sessions page names {named}, which the page has no entry for")
+            if found.get(key, reading) != reading:
+                raise ValueError(f"the forward access sessions page says a call made with them both carries the "
+                                 f"initial request's {key} and does not")
+            found[key] = reading
+    return found
+
+
 def global_keys(source: dict) -> dict[str, dict]:
     """Every key, with what the source says of when a request carries it and what it takes its value from."""
     anonymous = anonymous_values(source)
     forwarded_service = forwarded_call_service_keys(source)
+    forwarded_connection = forwarded_call_connections(source)
     unknown = sorted(set(anonymous) - set(source["keys"]))
     if unknown:
         raise ValueError(f"the principal key values table gives {unknown} values, which the page has no entry for")
@@ -205,6 +233,8 @@ def global_keys(source: dict) -> dict[str, dict]:
                 raise ValueError(f"{key} holds the service principal of the service making a call with forward "
                                  "access sessions, but its entry does not say which of the services in the chain")
             out["forwardedCallService"] = entry["chainPosition"]["position"]
+        if key in forwarded_connection:
+            out["forwardedCallConnection"] = forwarded_connection[key]
         if "throughEndpoint" in entry:
             out["throughEndpoint"] = "only" if entry["throughEndpoint"]["included"] else "never"
         if out.get("valueFrom") in source["valueSources"]["endpoint"] and out.get("throughEndpoint") != "only":
@@ -383,7 +413,9 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
                     "`forwardedCallService` marks one the forward access sessions page says such a call holds the "
                     "service principal of the service that made it in, by which of the services in the chain that "
                     "made requests on the principal's behalf it holds: `chain` each of them in order, `first` or "
-                    "`last`. "
+                    "`last`; `forwardedCallConnection` is what that page says such a call carries of the initial "
+                    "request's connection under it: `same`, the value the initial request carried, or `notUsed`, "
+                    "none. "
                     "`principalTypes` is the aws:PrincipalType the principal key values table gives each principal, "
                     "named as its row names it. `calledInResourceRegion` names the services that serve a resource "
                     "only in its own Region. `throughEndpoint` says a key is in the context of a request made "

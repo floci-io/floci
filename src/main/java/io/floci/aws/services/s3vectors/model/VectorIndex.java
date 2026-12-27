@@ -16,6 +16,7 @@ public class VectorIndex {
     private String vectorBucketName;
     private Object encryptionConfiguration;
     private List<String> nonFilterableMetadataKeys = List.of();
+    private List<TextSearchConfiguration> textSearchConfigurations = List.of();
     private int dimension;
     private String dataType;
     private String distanceMetric;
@@ -54,6 +55,11 @@ public class VectorIndex {
 
     public List<String> getNonFilterableMetadataKeys() { return nonFilterableMetadataKeys; }
     public void setNonFilterableMetadataKeys(List<String> keys) { this.nonFilterableMetadataKeys = keys; }
+
+    public List<TextSearchConfiguration> getTextSearchConfigurations() { return textSearchConfigurations; }
+    public void setTextSearchConfigurations(List<TextSearchConfiguration> configurations) {
+        this.textSearchConfigurations = configurations;
+    }
 
     public int getDimension() { return dimension; }
     public void setDimension(int dimension) { this.dimension = dimension; }

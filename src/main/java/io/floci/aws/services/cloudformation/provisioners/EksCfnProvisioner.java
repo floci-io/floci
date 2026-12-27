@@ -601,9 +601,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
+        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot),
+                Ec2Tags.touchedKeys(snapshot));
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
                 || snapshot.has("upgradePolicy"))) {

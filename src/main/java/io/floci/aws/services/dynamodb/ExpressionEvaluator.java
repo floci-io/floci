@@ -15,6 +15,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -144,7 +145,7 @@ final class ExpressionEvaluator {
                 while (i < len && isNameChar(expression.charAt(i))) i++;
                 String word = expression.substring(start, i);
 
-                String wordLower = word.toLowerCase();
+                String wordLower = word.toLowerCase(Locale.ROOT);
                 switch (wordLower) {
                     case "and" -> tokens.add(new Token(TokenType.AND, word, start));
                     case "or" -> tokens.add(new Token(TokenType.OR, word, start));
@@ -741,7 +742,7 @@ final class ExpressionEvaluator {
     private static void validateFunction(FunctionCallExpr f, String exprType,
                                          JsonNode names, JsonNode values) {
         requireKnownFunction(f.functionName(), exprType);
-        String name = f.functionName().toLowerCase();
+        String name = f.functionName().toLowerCase(Locale.ROOT);
         boolean searchCondition = isSearchCondition(exprType);
         if (name.equals("size") && !searchCondition) {
             throw functionNotAllowed(exprType, f.functionName());
@@ -911,7 +912,7 @@ final class ExpressionEvaluator {
 
     private static boolean evaluateFunction(FunctionCallExpr func, JsonNode item,
                                              JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        String funcLower = func.functionName().toLowerCase();
+        String funcLower = func.functionName().toLowerCase(Locale.ROOT);
         return switch (funcLower) {
             case "attribute_exists" -> {
                 if (func.args().isEmpty()) yield false;

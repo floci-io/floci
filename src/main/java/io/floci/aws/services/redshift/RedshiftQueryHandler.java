@@ -21,6 +21,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotCopyGrant;
 import io.floci.aws.services.redshift.model.SnapshotSchedule;
 import io.floci.aws.services.redshift.model.TableRestoreStatus;
+import io.floci.aws.services.redshift.model.UsageLimit;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -39,6 +40,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -66,6 +68,7 @@ public class RedshiftQueryHandler {
     private final RedshiftResourcePolicies resourcePolicies;
     private final RedshiftScheduledActionService scheduledActions;
     private final RedshiftTableRestoreService tableRestores;
+    private final RedshiftUsageLimitService usageLimits;
 
     @Inject
     public RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
@@ -74,7 +77,8 @@ public class RedshiftQueryHandler {
                                 RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer,
                                 RedshiftResourcePolicies resourcePolicies,
                                 RedshiftScheduledActionService scheduledActions,
-                                RedshiftTableRestoreService tableRestores) {
+                                RedshiftTableRestoreService tableRestores,
+                                RedshiftUsageLimitService usageLimits) {
         this.service = service;
         this.credentialBroker = credentialBroker;
         this.config = config;
@@ -84,12 +88,13 @@ public class RedshiftQueryHandler {
         this.resourcePolicies = resourcePolicies;
         this.scheduledActions = scheduledActions;
         this.tableRestores = tableRestores;
+        this.usageLimits = usageLimits;
     }
 
     RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
                          EmulatorConfig config, RedshiftIamDbUserResolver iamDbUserResolver,
                          RegionResolver regionResolver) {
-        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null);
+        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
@@ -931,6 +936,28 @@ public class RedshiftQueryHandler {
         case "DescribeScheduledActions" -> {
             return describeScheduledActionsResponse(params);
         }
+        case "CreateUsageLimit" -> {
+            Long amount = longParam(params, "Amount");
+            if (amount == null) {
+                throw new AwsException("InvalidParameterValue", "Amount is required", 400);
+            }
+            UsageLimit limit = usageLimits.createUsageLimit(requireParam(params, "ClusterIdentifier"),
+                    requireParam(params, "FeatureType"), requireParam(params, "LimitType"), amount,
+                    params.getFirst("Period"), params.getFirst("BreachAction"), parseTags(params));
+            return usageLimitResponse(action, limit);
+        }
+        case "ModifyUsageLimit" -> {
+            UsageLimit limit = usageLimits.modifyUsageLimit(requireParam(params, "UsageLimitId"),
+                    longParam(params, "Amount"), params.getFirst("BreachAction"));
+            return usageLimitResponse(action, limit);
+        }
+        case "DeleteUsageLimit" -> {
+            usageLimits.deleteUsageLimit(requireParam(params, "UsageLimitId"));
+            return emptyResponse(action);
+        }
+        case "DescribeUsageLimits" -> {
+            return describeUsageLimitsResponse(params);
+        }
         case "CreateSnapshotSchedule" -> {
             Map<String, String> tags = parseTags(params);
             boolean dryRun = Boolean.TRUE.equals(booleanParam(params, "DryRun"));
@@ -1575,6 +1602,60 @@ public class RedshiftQueryHandler {
         return xml.build();
     }
 
+    private Response describeUsageLimitsResponse(MultivaluedMap<String, String> params) {
+        PaginatedResult<UsageLimit> page = usageLimits.describeUsageLimits(
+                params.getFirst("UsageLimitId"), params.getFirst("ClusterIdentifier"), params.getFirst("FeatureType"),
+                memberList(params, "TagKeys"), memberList(params, "TagValues"),
+                intParam(params, "MaxRecords"), params.getFirst("Marker"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeUsageLimitsResponse")
+                  .start("DescribeUsageLimitsResult")
+                    .start("UsageLimits");
+        for (UsageLimit limit : page.items()) {
+            xml.start("member").raw(buildUsageLimitFields(limit)).end("member");
+        }
+        xml.end("UsageLimits");
+        if (page.nextToken() != null) {
+            xml.elem("Marker", page.nextToken());
+        }
+        String body = xml
+                  .end("DescribeUsageLimitsResult")
+                  .start("ResponseMetadata")
+                    .elem("RequestId", "test-req-id")
+                  .end("ResponseMetadata")
+                .end("DescribeUsageLimitsResponse")
+                .build();
+        return Response.ok(body).type(MediaType.APPLICATION_XML).build();
+    }
+
+    // Create/ModifyUsageLimit return the UsageLimit members directly inside the Result.
+    private static Response usageLimitResponse(String operation, UsageLimit limit) {
+        String xml = new XmlBuilder()
+                .start(operation + "Response")
+                  .start(operation + "Result")
+                    .raw(buildUsageLimitFields(limit))
+                  .end(operation + "Result")
+                  .start("ResponseMetadata")
+                    .elem("RequestId", "test-req-id")
+                  .end("ResponseMetadata")
+                .end(operation + "Response")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private static String buildUsageLimitFields(UsageLimit limit) {
+        return new XmlBuilder()
+                .elem("UsageLimitId", limit.getUsageLimitId())
+                .elem("ClusterIdentifier", limit.getClusterIdentifier())
+                .elem("FeatureType", limit.getFeatureType())
+                .elem("LimitType", limit.getLimitType())
+                .elem("Amount", limit.getAmount())
+                .elem("Period", limit.getPeriod())
+                .elem("BreachAction", limit.getBreachAction())
+                .raw(tagsXml(limit.getTags()))
+                .build();
+    }
+
     private static Response emptyResponse(String operation) {
         String xml = new XmlBuilder()
                 .start(operation + "Response")
@@ -1943,12 +2024,22 @@ public class RedshiftQueryHandler {
     }
 
     private static Integer intParam(MultivaluedMap<String, String> params, String name) {
+        return integerParam(params, name, Integer::valueOf);
+    }
+
+    private static Long longParam(MultivaluedMap<String, String> params, String name) {
+        return integerParam(params, name, Long::valueOf);
+    }
+
+    /** A whole-number parameter read with {@code parse}, null when the request leaves it out. */
+    private static <T extends Number> T integerParam(MultivaluedMap<String, String> params, String name,
+                                                     Function<String, T> parse) {
         String raw = params.getFirst(name);
         if (raw == null || raw.isBlank()) {
             return null;
         }
         try {
-            return Integer.valueOf(raw);
+            return parse.apply(raw);
         } catch (NumberFormatException e) {
             throw new AwsException("InvalidParameterValue", name + " must be an integer.", 400);
         }

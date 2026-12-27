@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 // Takes a free port and releases it before dialing it, so it holds the ports lock exclusively.
@@ -44,8 +45,8 @@ class SageMakerRuntimeControllerTest {
         endpoint.invokePort = closedPort();
         when(service.endpoint("000000000000", "us-east-1", "gone")).thenReturn(Optional.of(endpoint));
 
-        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver,
-                JacksonConfig.jsonMapper())
+        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service),
+                mock(SageMakerAsyncInference.class), regionResolver, JacksonConfig.jsonMapper())
                 .invoke("gone", "text/plain", null, null, mock(HttpHeaders.class),
                         "hello".getBytes(StandardCharsets.UTF_8));
 
@@ -56,12 +57,30 @@ class SageMakerRuntimeControllerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void anAsyncBodyOverTheModeledSizeIsRefused() {
+        SageMakerAsyncInference asyncInference = mock(SageMakerAsyncInference.class);
+        RegionResolver regionResolver = mock(RegionResolver.class);
+
+        Response response = new SageMakerRuntimeController(mock(SageMakerRuntimeInvoker.class), asyncInference,
+                regionResolver, JacksonConfig.jsonMapper())
+                .invokeAsync("churn", mock(HttpHeaders.class), new byte[128_001]);
+
+        assertEquals(400, response.getStatus());
+        Map<String, Object> body = (Map<String, Object>) response.getEntity();
+        assertEquals("ValidationError", body.get("__type"));
+        assertEquals("Invalid parameter at 'Body' failed to satisfy constraint: "
+                + "'Member must have length less than or equal to 128000'", body.get("message"));
+        verifyNoInteractions(asyncInference);
+    }
+
+    @Test
     void aContainerServerErrorKeepsItsStatusAndMessage() {
         SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
         when(invoker.invoke(any(), any(), any(), any())).thenThrow(new SageMakerModelErrorException(500, "boom"));
 
-        Response response = new SageMakerRuntimeController(invoker, mock(RegionResolver.class),
-                JacksonConfig.jsonMapper())
+        Response response = new SageMakerRuntimeController(invoker, mock(SageMakerAsyncInference.class),
+                mock(RegionResolver.class), JacksonConfig.jsonMapper())
                 .invoke("broken", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(424, response.getStatus());
@@ -78,8 +97,8 @@ class SageMakerRuntimeControllerTest {
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         when(service.endpoint("000000000000", "us-east-1", "missing")).thenReturn(Optional.empty());
 
-        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver,
-                JacksonConfig.jsonMapper())
+        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service),
+                mock(SageMakerAsyncInference.class), regionResolver, JacksonConfig.jsonMapper())
                 .invoke("missing", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(400, response.getStatus());

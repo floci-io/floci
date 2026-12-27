@@ -237,6 +237,7 @@ import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
+import fetch_elasticbeanstalk_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_emr_containers_conditions
@@ -386,7 +387,13 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # version's API reference gives the member of an API's request that is the address a row names, and the guide's page
 # on transactional email and AWS's data perimeter examples name the member of v2's SendEmail `ses:FromAddress` and
 # `ses:Recipients` restrict; tools/aws/fetch_ses_address_conditions.py vendors them, each read in the model of the
-# client whose API it is read on (`client`).
+# client whose API it is read on (`client`). And granted for Elastic Beanstalk: its developer guide's list of condition
+# keys gives `elasticbeanstalk:FromApplicationVersion` and `elasticbeanstalk:FromConfigurationTemplate` as "a
+# dependency or a constraint on an input parameter", their examples saying each "constrains the VersionLabel parameter"
+# and "the TemplateName parameter" of the UpdateEnvironment they allow, and AWS's evaluation suite grants
+# CreateConfigurationTemplate under `elasticbeanstalk:FromSolutionStack` the ARN of the solution stack its
+# `SolutionStackName` names; tools/aws/fetch_elasticbeanstalk_conditions.py vendors them with each key's resource type
+# and its ARN from the Service Reference, and `vendored_service` reads them (`resources`).
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -417,6 +424,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_kms_attestation}],
     "ecs": [{"model": "ecs", "source": REPO_ROOT / "tools/aws/sources/ecs-condition-keys.json",
              "fetcher": fetch_ecs_conditions}],
+    "elasticbeanstalk": [{"model": "elasticbeanstalk", "source": fetch_elasticbeanstalk_conditions.OUTPUT,
+                          "fetcher": fetch_elasticbeanstalk_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
             "fetcher": fetch_s3_conditions}],
     "s3express": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3express-condition-keys.json",
@@ -560,7 +569,7 @@ def vendored_service(namespace: str) -> dict:
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, operation_values, forms, headers, api_values = {}, {}, {}, {}, {}
-    forwarded, forwarded_only = {}, set()
+    forwarded, forwarded_only, stored_members = {}, set(), {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -577,7 +586,7 @@ def vendored_service(namespace: str) -> dict:
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "operationValues": operation_values, "forms": forms,
                            "headers": headers, "apiValues": api_values, "clients": clients,
-                           "byClient": by_client}, granted["model"])
+                           "byClient": by_client, "storedMembers": stored_members}, granted["model"])
         for entry in document.get("forwarded", []):
             # A key the page says holds a value only on a call a service makes for a principal.
             if "value" in entry:
@@ -593,7 +602,7 @@ def vendored_service(namespace: str) -> dict:
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
             "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values,
-            "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only),
+            "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only), "storedMembers": stored_members,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client}
 
 
@@ -680,6 +689,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                 continue
         if "stored" in entry:
             stored.append(entry["key"])
+            readings["storedMembers"][entry["key"]] = {"resource": entry["stored"], "member": entry["member"]}
             continue
         if "version" in entry:
             member = f"{{{entry['member']}}}{entry['separator']}{{{entry['version']}}}"
@@ -714,7 +724,7 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "forwarded": {},
-              "forwardedOnly": frozenset(), "clients": {}, "byClient": {}}
+              "forwardedOnly": frozenset(), "clients": {}, "byClient": {}, "storedMembers": {}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -935,10 +945,22 @@ def _sent_name(member: dict, name: str, protocol: str) -> str:
     return sent
 
 
+@functools.lru_cache(maxsize=1)
+def _parsed(path: Path, _modified: int, _size: int) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _request_resources() -> dict:
+    """The generated request-resources table (`REQUEST_RESOURCES`), parsed once for as long as the file is the same:
+    it is asked for once for each of its hundreds of namespaces. Callers only read it."""
+    stat = REQUEST_RESOURCES.stat()
+    return _parsed(REQUEST_RESOURCES, stat.st_mtime_ns, stat.st_size)
+
+
 @functools.cache
 def _request_resource_rows() -> dict[str, list[dict]]:
     """Each operation's rows in the generated request-resources table (`REQUEST_RESOURCES`)."""
-    operations = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["operations"]
+    operations = _request_resources()["operations"]
     return {operation: entry.get("resources", []) for operation, entry in operations.items()}
 
 
@@ -1034,7 +1056,7 @@ def attribute_keys(namespace: str, reference: dict, models: dict[str, dict]) -> 
 
 def named_namespaces() -> dict[str, list[str]]:
     """The namespaces read by name, with the SDK clients each is read from."""
-    return json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["namespaces"]
+    return _request_resources()["namespaces"]
 
 
 @functools.cache
@@ -1043,7 +1065,7 @@ def parts() -> dict[str, dict[str, list[str]]]:
     (`kms:ReEncryptFrom` and `kms:ReEncryptTo`, ReEncrypt's), with each such operation and the members of its request
     the part's resources are named in (ReEncryptFrom's `SourceKeyId`)."""
     found: dict[str, dict[str, list[str]]] = {}
-    for operation, entry in json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["operations"].items():
+    for operation, entry in _request_resources()["operations"].items():
         for action in entry.get("actions") or {}:
             found.setdefault(action, {})[operation] = [
                 member for resource in entry.get("resources", []) if resource.get("action") == action
@@ -2383,7 +2405,10 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     own resources give none takes the variable every resource of its namespace filling one from a member of that name
     fills, for a type of that one variable (`ecs:cluster`, RunTask's `cluster`, which its resources fill nothing
     from), unless a vendored page gives the key its resource type (`resources`), whose one variable the member then
-    fills (`emr-containers:JobTemplateArn`, StartJobRun's `jobTemplateId`). A page giving the key a resource type of
+    fills (`emr-containers:JobTemplateArn`, StartJobRun's `jobTemplateId`), or, for a type of several variables, the
+    one the action's own resources do not fill, the others filled as they fill them (`_paged_beside`:
+    `elasticbeanstalk:FromApplicationVersion`, UpdateEnvironment's `VersionLabel` in its `ApplicationName`). A page
+    giving the key a resource type of
     another service (`namespace`) gives the key that type, which that service finds by what the member gives, with
     nothing filled (`ecs:namespace`, CreateService's `serviceConnectConfiguration.namespace`, a Cloud Map namespace's
     name or ARN). A page giving the type of a key whose member is a format of members gives it the format's first
@@ -2393,7 +2418,7 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
     whose ARN the request resources table gives otherwise or with more than one variable, fail the run rather than
     leaving its key no resource."""
-    table = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+    table = _request_resources()
     formats, operations = table["arnFormats"], table["operations"]
     arn_keys = {key for key, types in key_types.items() if {"ARN", "ArrayOfARN"} & set(types)}
     filled: dict[str, dict[str, set[str]]] = {}
@@ -2469,10 +2494,11 @@ def _key_resource(action: str, key: str, member: str, formats: dict[str, str], r
     paged = None
     if page is not None:
         own = _own_variables(formats.get(page["type"], ""))
-        if formats.get(page["type"]) != page["arn"] or len(own) != 1:
+        if formats.get(page["type"]) != page["arn"] or not own:
             raise ValueError(f"a vendored page gives {key} the ARN of {page['type']}, {page['arn']}, which the request "
-                             f"resources table gives as {formats.get(page['type'])}, not that ARN of one variable")
-        paged = {"type": page["type"], "fill": {own[0]: member}}
+                             f"resources table gives as {formats.get(page['type'])}, not that ARN")
+        paged = {"type": page["type"], "fill": {own[0]: member}} if len(own) == 1 \
+            else _paged_beside(action, key, member, page["type"], own, resources)
     joined, referenced = set(), []
     for resource in resources:
         fill = resource.get("fill") or {}
@@ -2518,6 +2544,37 @@ def _key_resource(action: str, key: str, member: str, formats: dict[str, str], r
         if named is not None and _own_variables(formats[named]) == [variable] else None
 
 
+def _paged_beside(action: str, key: str, member: str, type_: str, own: list[str], resources: list[dict]) -> dict:
+    """The resource of a vendored page's type of several variables (`_key_resource`) `key`'s `member` names for
+    `action`: the variables the action's own resources fill, each from one member, filled from those members, with their
+    `arnOf` and `defaults`, and the one other variable from `member` (`elasticbeanstalk:FromApplicationVersion`,
+    UpdateEnvironment's `VersionLabel`, a version of the application its `ApplicationName` names, which the condition
+    resolver fills from the environment the request is checked on where the request leaves it out). A type of more than
+    one variable the action's resources do not fill, a variable they fill from two members or from `member`, fail the
+    run."""
+    fill: dict[str, str] = {}
+    kept: dict[str, dict[str, str]] = {}
+    for variable in own:
+        fillings = {resource["fill"][variable] for resource in resources
+                    if resource.get("action", action) == action and variable in (resource.get("fill") or {})}
+        if len(fillings) > 1 or member in fillings:
+            raise ValueError(f"{action}'s resources fill {variable} of {type_}, whose ARN a vendored page gives {key}, "
+                             f"from {sorted(fillings)}, not from one member other than {member}")
+        if fillings:
+            fill[variable] = fillings.pop()
+            for resource in resources:
+                for part in ("arnOf", "defaults"):
+                    if fill[variable] in (resource.get(part) or {}):
+                        kept.setdefault(part, {})[fill[variable]] = resource[part][fill[variable]]
+    rest = [variable for variable in own if variable not in fill]
+    if len(rest) != 1:
+        raise ValueError(f"{action}'s resources leave {rest} of {type_}, whose ARN a vendored page gives {key}, "
+                         f"unfilled, not the one variable {member} fills")
+    fill[rest[0]] = member
+    return {"type": type_, "fill": {variable: fill[variable] for variable in own},
+            **{part: dict(sorted(given.items())) for part, given in sorted(kept.items())}}
+
+
 def _fits(arn_format: str, arn: str) -> bool:
     """Whether `arn` is of the ARN format, each variable one ARN part or path segment."""
     pattern = "".join("[^:/]+" if part.startswith("${") else re.escape(part)
@@ -2535,7 +2592,7 @@ def qualifier_members(action: str, given: dict, model: dict) -> dict:
     generator fills that type's last variable (`_filling`: `name`), the key holding its value as it is. The evidence's
     member holding the versions must be among the ARNs read. A page whose example fits no such type, or several, or an
     operation the table reads no ARN of the type for, fails the generation."""
-    table = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+    table = _request_resources()
     namespace, operation = action.split(":", 1)
     formats = table["arnFormats"].get(namespace, {})
     unqualified = given["example"][:-len(":" + given["qualifier"])]
@@ -2666,8 +2723,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
     `memberDefaults`, `memberValues`, `apiValues`, `forwardedValues`, `memberNames`, `namePrefixes`, `qualifiers`,
-    `sameResourceKeys`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and
-    botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
+    `sameResourceKeys`, `storedMembers`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give,
+    and botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
     too (`available_keys`) or has a member another has not (`apis_carrying`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
@@ -2677,7 +2734,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
-    the operation's parts are checked on the same resource, `elapsedKeys` the keys holding the time since a date of the
+    the operation's parts are checked on the same resource, `storedMembers` the resource whose stored member each key
+    holds, with that member, `elapsedKeys` the keys holding the time since a date of the
     resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a completion takes from what its upload
     recorded (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
@@ -2880,6 +2938,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "sameResourceKeys": {action: same for action, keys in sorted(actions.items())
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
+            "storedMembers": {key: dict(entry) for namespace in sorted(SERVICES)
+                              for key, entry in sorted(SERVICES[namespace]["storedMembers"].items())
+                              if any(key in keys for keys in actions.values())},
             "elapsedKeys": elapsed_keys(actions, data),
             "uploadKeys": upload_keys(members, actions, data),
             "entryLists": entry_lists(members, data, key_types),

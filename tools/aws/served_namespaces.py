@@ -11,8 +11,9 @@ A client of a served scope may sign an operation of its own for another service,
 `s3-object-lambda`). Each such name is read as well, as its scope is, so the operations a served client makes through
 that service are read too, served or not.
 
-The IAM tables that read the namespaces Floci serves (tag-on-create, passed roles, request resources) read these, so a
-service Floci adds is read as soon as the tables are regenerated, and their `--check` fails until they are.
+The IAM tables that read the namespaces Floci serves (tag-on-create, passed roles) read these, so a service
+Floci adds is read as soon as the tables are regenerated, and their `--check` fails until they are. The request
+resources table reads every namespace AWS has instead (`reference_namespaces`).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 REST_ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
+REFERENCE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
 
 # A `descriptor(` call: not the method's own declaration, `ServiceDescriptor descriptor(`.
 DESCRIPTOR_CALL_RE = re.compile(r"(?<!ServiceDescriptor )\bdescriptor\(")
@@ -65,3 +67,8 @@ def served_namespaces(catalog: Path = CATALOG, authorized: Path = AUTHORIZED_ACT
     served |= {name for model in models if model.get("credentialScope") in served
                for name in (model.get("signedElsewhere") or {}).values()}
     return tuple(sorted({scopes.get(scope, scope) for scope in served}))
+
+
+def reference_namespaces(path: Path = REFERENCE_NAMESPACES) -> tuple[str, ...]:
+    """Every namespace the Service Reference has, served by Floci or not, from its vendored index."""
+    return tuple(json.loads(path.read_text(encoding="utf-8"))["serviceNamespaces"])

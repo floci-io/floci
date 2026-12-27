@@ -3,9 +3,11 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
@@ -185,7 +187,7 @@ class SqsCfnProvisionerTest {
         ObjectNode redrive = mapper.createObjectNode();
         redrive.set("deadLetterTargetArn", getAtt);
         redrive.put("maxReceiveCount", 5);
-        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo");
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo").put("FifoQueue", true);
         props.set("RedrivePolicy", redrive);
 
         provisioner.provision(r, props, ctx());
@@ -206,13 +208,35 @@ class SqsCfnProvisionerTest {
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         String serializedRedrive =
                 "{\"maxReceiveCount\":5,\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:000000000000:my-stack-Dlq.fifo\"}";
-        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo");
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo").put("FifoQueue", true);
         props.put("RedrivePolicy", serializedRedrive);
 
         provisioner.provision(r, props, ctx());
 
         Map<String, String> attrs = capturedCreateQueueAttributes("orders.fifo");
         assertEquals(serializedRedrive, attrs.get("RedrivePolicy"));
+    }
+
+    /** Against the real SqsService, which refuses a broken policy: the shapes templates and CDK send stay valid. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": 5}",
+            "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": {\"Fn::Sub\": \"5\"}}",
+            "{\"Fn::Join\": [\"\", [\"{\\\"deadLetterTargetArn\\\":\\\"\", \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"\\\",\\\"maxReceiveCount\\\":5}\"]]}"})
+    void queueDeploysWithEachFormOfRedrivePolicyATemplateSends(String redrivePolicy) {
+        SqsService realSqs = SqsServiceFactory.createInMemory("http://localhost:4566",
+                new RegionResolver("us-east-1", "000000000000"));
+        SqsCfnProvisioner realProvisioner = new SqsCfnProvisioner(realSqs);
+        realProvisioner.provision(resource("AWS::SQS::Queue", "Dlq"),
+                mapper.createObjectNode().put("QueueName", "Dlq"), templateCtx());
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
+        props.set("RedrivePolicy", mapper.readTree(redrivePolicy));
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
+
+        realProvisioner.provision(r, props, templateCtx());
+
+        assertEquals(List.of(r.getPhysicalId()), realSqs.listDeadLetterSourceQueues(
+                "http://localhost:4566/000000000000/Dlq", "us-east-1"));
     }
 
     @Test

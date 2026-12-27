@@ -67,11 +67,6 @@ public class OpenSearchController {
         this.objectMapper = objectMapper;
     }
 
-    /** For {@link ElasticsearchController}, which delegates the domain operations only. */
-    OpenSearchController(OpenSearchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
-        this(service, null, regionResolver, objectMapper);
-    }
-
     @POST
     @Path("/opensearch/domain")
     public Response createDomain(@Context HttpHeaders headers, String body) {
@@ -407,7 +402,7 @@ public class OpenSearchController {
                                              @PathParam("engineVersion") String engineVersion) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = response.putArray("InstanceTypeDetails");
-        for (String instanceType : OpenSearchInstanceTypes.listAll()) {
+        for (String instanceType : OpenSearchInstanceTypes.listFor(engineVersion)) {
             OpenSearchInstanceTypes.InstanceTypeSpec spec = OpenSearchInstanceTypes.specOf(instanceType);
             ObjectNode detail = objectMapper.createObjectNode();
             detail.put("InstanceType", spec.instanceType());
@@ -427,6 +422,7 @@ public class OpenSearchController {
     public Response describeInstanceTypeLimits(@Context HttpHeaders headers,
                                                 @PathParam("engineVersion") String engineVersion,
                                                 @PathParam("instanceType") String instanceType) {
+        OpenSearchInstanceTypes.requireSupported(instanceType, engineVersion);
         OpenSearchInstanceTypes.InstanceTypeSpec spec = OpenSearchInstanceTypes.specOf(instanceType);
         if (spec == null) {
             // Generic fallback so freshly announced types don't 404 here.
@@ -519,14 +515,17 @@ public class OpenSearchController {
             JsonNode req = objectMapper.readTree(body);
             String domainName = JsonNodes.asText(req.path("DomainName"), null);
             String targetVersion = JsonNodes.asText(req.path("TargetVersion"), null);
-            Domain domain = service.upgradeDomain(domainName, targetVersion,
-                    regionResolver.resolveRegion(headers));
+            boolean checkOnly = JsonNodes.asBoolean(req.path("PerformCheckOnly"), false);
+            String region = regionResolver.resolveRegion(headers);
+            Domain domain = checkOnly
+                    ? service.requireUpgradable(domainName, targetVersion, region)
+                    : service.upgradeDomain(domainName, targetVersion, region);
 
             ObjectNode response = objectMapper.createObjectNode();
             response.put("UpgradeId", UUID.randomUUID().toString());
             response.put("DomainName", domain.getDomainName());
-            response.put("TargetVersion", domain.getEngineVersion());
-            response.put("PerformCheckOnly", false);
+            response.put("TargetVersion", targetVersion);
+            response.put("PerformCheckOnly", checkOnly);
             return Response.ok(response).build();
         } catch (AwsException e) {
             throw e;

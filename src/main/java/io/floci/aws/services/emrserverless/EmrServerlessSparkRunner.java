@@ -109,7 +109,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private static final String SPARK_LOG4J2_VARIABLE = "FLOCI_SPARK_LOG4J2";
     private static final String MAPRED_SITE_VARIABLE = "FLOCI_MAPRED_SITE";
     // The copies of a block a cluster's core nodes keep, as an hdfs-site.xml property: there, as the image's own says two
-    // and a Hadoop client reads hdfs-site.xml after core-site.xml.
+    // and a Hadoop client reads hdfs-site.xml after core-site.xml; and the properties its primary node's daemons take
+    // from its security configuration (Storage#hdfsSite), which its HDFS's clients need too.
     private static final String HDFS_SITE_VARIABLE = "FLOCI_HDFS_SITE";
     // Where a step on its cluster's YARN finds the ResourceManager, as a yarn-site.xml property, a Hadoop client reading
     // yarn-site.xml after core-site.xml.
@@ -769,9 +770,13 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                                         Optional.of(instance), job.accountId())));
                     }
                 }
-                if (job.storage() != null && job.storage().replication() > 0) {
-                    container.withEnv(HDFS_SITE_VARIABLE, siteProperty("dfs.replication",
-                            String.valueOf(job.storage().replication())));
+                Map<String, String> hdfsSite = new LinkedHashMap<>();
+                if (job.storage().replication() > 0) {
+                    hdfsSite.put("dfs.replication", String.valueOf(job.storage().replication()));
+                }
+                hdfsSite.putAll(job.storage().hdfsSite());
+                if (!hdfsSite.isEmpty()) {
+                    container.withEnv(HDFS_SITE_VARIABLE, siteProperties(hdfsSite));
                 }
                 if (!job.hadoopLog4j().isEmpty()) {
                     container.withEnv(HADOOP_LOG4J_VARIABLE, hadoopLog4jFile(job));
@@ -1861,6 +1866,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 + "</value></property>";
     }
 
+    /** The properties of a Hadoop {@code *-site.xml} ({@link #siteProperty}), one to a line. */
+    public static String siteProperties(Map<String, String> site) {
+        return site.entrySet().stream().map(property -> siteProperty(property.getKey(), property.getValue()))
+                .collect(Collectors.joining("\n"));
+    }
+
     // A wrapper's script: the lines of each part, in order, then what it runs.
     @SafeVarargs
     private static String wrapper(List<String>... parts) {
@@ -1937,7 +1948,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // A cluster's HDFS, as Hadoop settings: its NameNode, on the cluster's primary node, which hdfs:// paths without a
     // host, and paths without a scheme, lead to, and, as it is a client that says how many copies of a block it writes
-    // and the image's hdfs-site.xml says two, the copies its core nodes keep; none before it runs.
+    // and the image's hdfs-site.xml says two, the copies its core nodes keep; then those its clients take as its
+    // primary node's daemons do (Storage#hdfsSite), the cipher its block transfers are encrypted with among them; none
+    // before it runs.
     private static List<SparkSetting> hdfsSettings(Storage storage) {
         if (storage == null || storage.hdfsHost() == null) {
             return List.of();
@@ -1947,6 +1960,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         if (storage.replication() > 0) {
             settings.add(new SparkSetting("dfs.replication", String.valueOf(storage.replication())));
         }
+        storage.hdfsSite().forEach((name, value) -> settings.add(new SparkSetting(name, value)));
         return settings;
     }
 

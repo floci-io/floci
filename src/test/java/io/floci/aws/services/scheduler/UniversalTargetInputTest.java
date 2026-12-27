@@ -1,14 +1,14 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.scheduler.model.SqsParameters;
+import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UniversalTargetInputTest {
 
@@ -130,7 +130,18 @@ class UniversalTargetInputTest {
             "ec2:allocateAddress|null",
             "ec2:allocateAddress|' '"})
     void aValidInputIsAccepted(String action, String input) {
-        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(PREFIX + action, input));
+        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(new Target(PREFIX + action, null, input, null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs:sendMessage", "sqs:nope"})
+    void parametersOfATemplatedTargetAreRefusedBeforeTheActionAndTheInput(String action) {
+        Target target = new Target(PREFIX + action, null, null, null);
+        target.setSqsParameters(new SqsParameters("g"));
+        assertRefused("Parameters SqsParameters not supported for the target.", target);
+
+        target.setArn("arn:aws:scheduler:::foo");
+        assertRefused("scheduler is not a supported service for a target.", target);
     }
 
     private static void assertReason(String reason, String action, String input) {
@@ -138,9 +149,10 @@ class UniversalTargetInputTest {
     }
 
     private static void assertRefused(String message, String arn, String input) {
-        AwsException refused = assertThrows(AwsException.class, () -> UniversalTargetInput.requireValid(arn, input));
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+        assertRefused(message, new Target(arn, null, input, null));
+    }
+
+    private static void assertRefused(String message, Target target) {
+        assertValidationException(message, () -> UniversalTargetInput.requireValid(target));
     }
 }

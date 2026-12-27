@@ -1297,6 +1297,11 @@ def test_an_xml_member_outside_the_body_carries_no_value():
     assert request_members("route53", xml_model(location="uri"), ROUTE53_ACTIONS) == {}
 
 
+def test_a_key_on_what_a_resource_is_configured_with_names_the_stored_member():
+    assert json.loads(OUTPUT.read_text())["storedMembers"] == {
+        "lambda:Resource/WebFunctionAuthType": {"resource": "web function endpoint", "member": "authType"}}
+
+
 def test_the_vendored_table_covers_its_namespaces():
     document = json.loads(OUTPUT.read_text())
     assert validate(document) == []
@@ -2083,17 +2088,44 @@ def test_a_vendored_page_gives_an_arn_key_the_resource_its_actions_own_resources
     paged({"svc:TemplateArn": {"type": "template", "arn": template}})
     assert r.arn_key_resources(members, key_types) == {
         "svc:StartJobRun": {"svc:TemplateArn": {"type": "template", "fill": {"TemplateId": "templateId"}}}}
-    # A page's ARN the table gives otherwise, or of a type of two variables, is refused.
+    # A page's ARN the table gives otherwise, or of a type of two variables the action's resources fill neither of, is
+    # refused.
     paged({"svc:TemplateArn": {"type": "template", "arn": template.replace("template/", "templates/")}})
     with pytest.raises(ValueError, match="which the request resources table gives as"):
         r.arn_key_resources(members, key_types)
     paged({"svc:TemplateArn": {"type": "service", "arn": SERVICE_ARN}})
-    with pytest.raises(ValueError, match="not that ARN of one variable"):
+    with pytest.raises(ValueError, match="unfilled, not the one variable templateId fills"):
         r.arn_key_resources(members, key_types)
     # So is a page naming another resource than the action's own resources do.
     paged({"svc:cluster": {"type": "template", "arn": template}})
     with pytest.raises(ValueError, match="and a vendored page as"):
         r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["cluster"]}}, key_types)
+
+
+def test_a_vendored_page_s_type_of_two_variables_takes_the_one_the_action_s_resources_fill_as_they_do(monkeypatch,
+                                                                                                      tmp_path):
+    import regen_request_condition_keys as r
+    cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}, "arnOf": {"cluster": "cluster"},
+               "defaults": {"cluster": "cluster"}, "apis": ["json/2014-11-13"]}
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:RunTask": {"resources": [cluster]},
+        "svc:TwoClusters": {"resources": [cluster, {**cluster, "fill": {"ClusterName": "other"}}]}}))
+    key_types = {"svc:FromService": ["ARN"]}
+    monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": {
+        "svc:FromService": {"type": "service", "arn": SERVICE_ARN}}})
+
+    # The member fills the variable the action's own resources leave, the other filled from the member they fill it
+    # from, with its arnOf and defaults (Elastic Beanstalk's FromApplicationVersion, a version in the request's
+    # application).
+    assert r.arn_key_resources({"svc:RunTask": {"svc:FromService": ["serviceName"]}}, key_types) == {
+        "svc:RunTask": {"svc:FromService": {"type": "service",
+                                            "fill": {"ClusterName": "cluster", "ServiceName": "serviceName"},
+                                            "arnOf": {"cluster": "cluster"}, "defaults": {"cluster": "cluster"}}}}
+    # A variable they fill from two members, or from the key's own member, is refused.
+    with pytest.raises(ValueError, match="not from one member other than serviceName"):
+        r.arn_key_resources({"svc:TwoClusters": {"svc:FromService": ["serviceName"]}}, key_types)
+    with pytest.raises(ValueError, match="not from one member other than cluster"):
+        r.arn_key_resources({"svc:RunTask": {"svc:FromService": ["cluster"]}}, key_types)
 
 
 def test_a_vendored_page_gives_an_arn_key_the_type_of_another_service_that_finds_what_it_names(monkeypatch, tmp_path):
@@ -2182,10 +2214,19 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id",
-        "s3express:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:SecretId",
-        "ses:MailManagerRuleSetArn", "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 64
+        "elasticbeanstalk:FromApplicationVersion", "elasticbeanstalk:FromConfigurationTemplate",
+        "elasticbeanstalk:FromSolutionStack", "emr-containers:JobTemplateArn",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id", "s3express:x-amz-server-side-encryption-aws-kms-key-id",
+        "secretsmanager:SecretId", "ses:MailManagerRuleSetArn", "ses:MailManagerTrafficPolicyArn"]
+    assert sum(len(keys) for keys in resources.values()) == 67
+    # The version and template an environment update names in its application, and the stack a template is made on.
+    assert resources["elasticbeanstalk:UpdateEnvironment"] == {
+        "elasticbeanstalk:FromApplicationVersion": {"type": "applicationversion", "fill": {
+            "ApplicationName": "ApplicationName", "VersionLabel": "VersionLabel"}},
+        "elasticbeanstalk:FromConfigurationTemplate": {"type": "configurationtemplate", "fill": {
+            "ApplicationName": "ApplicationName", "TemplateName": "TemplateName"}}}
+    assert resources["elasticbeanstalk:CreateConfigurationTemplate"] == {"elasticbeanstalk:FromSolutionStack": {
+        "type": "solutionstack", "fill": {"SolutionStackName": "SolutionStackName"}}}
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {
@@ -2312,7 +2353,8 @@ def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypa
 
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
-    assert document["entryLists"] == {"aws-marketplace:StartChangeSet": "ChangeSet",
+    assert document["entryLists"] == {"acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
+                                      "aws-marketplace:StartChangeSet": "ChangeSet",
                                       "bedrock-agentcore:BatchCreateMemoryRecords": "records",
                                       "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
                                       "bedrock-agentcore:BatchUpdateMemoryRecords": "records",

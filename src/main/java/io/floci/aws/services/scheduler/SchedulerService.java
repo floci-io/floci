@@ -532,6 +532,7 @@ public class SchedulerService implements StoredResourceArns {
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
         requireValidPartitionKey(req.getTarget().getKinesisParameters());
+        SchedulerRequestShapes.checkParameters(req.getTarget());
         String input = req.getTarget().getInput();
         if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
@@ -548,10 +549,12 @@ public class SchedulerService implements StoredResourceArns {
         }
         String targetArn = req.getTarget().getArn();
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
-            UniversalTargetInput.requireValid(targetArn, input);
+            UniversalTargetInput.requireValid(req.getTarget());
         } else {
             TemplatedTargetArn.requireValid(targetArn, region);
-            TemplatedTargetInput.requireValid(targetArn, input);
+            TemplatedTargetInput.requireJson(targetArn, input);
+            TemplatedTargetParameters.requireValid(req.getTarget());
+            TemplatedTargetInput.requireTaskOverride(targetArn, input);
         }
         if ("FLEXIBLE".equals(flexibleTimeWindowMode)
                 && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {

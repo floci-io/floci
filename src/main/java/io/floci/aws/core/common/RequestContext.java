@@ -2,6 +2,9 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.context.RequestScoped;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -32,6 +35,10 @@ public class RequestContext {
     private RequestMfaClaim mfaClaim;
     private AuthorizedValues authorizedValues;
     private boolean apiRequest;
+    /** The keys a call made for this request with forward access sessions carries, null until set. */
+    private Map<String, List<String>> forwardedConnectionKeys;
+    /** Whether the request's own resources were decided, so its other checks leave those keys as they are. */
+    private boolean forwardedConnectionKeysSettled;
 
     public String getAccountId() {
         return accountId;
@@ -122,6 +129,59 @@ public class RequestContext {
 
     public void setApiRequest(boolean apiRequest) {
         this.apiRequest = apiRequest;
+    }
+
+    /**
+     * The keys of this request's connection that a call a service makes for it with forward access sessions carries
+     * the same value of ({@link IamConditionContextResolver#forwardedConnectionKeys}), as IAM decided the request on
+     * them; none until it did.
+     */
+    public Map<String, List<String>> getForwardedConnectionKeys() {
+        return forwardedConnectionKeys == null ? Map.of() : forwardedConnectionKeys;
+    }
+
+    /**
+     * Takes {@code keys} as the ones IAM decided the request on for one of its resources: a key keeps its value only
+     * while each resource was decided with that same value, so one the request carried for some resources and not
+     * others is carried by none of its forwarded calls. Nothing once they are settled
+     * ({@link #settleForwardedConnectionKeys}).
+     */
+    public void decidedOnForwardedConnectionKeys(Map<String, List<String>> keys) {
+        if (forwardedConnectionKeysSettled) {
+            return;
+        }
+        if (forwardedConnectionKeys == null) {
+            forwardedConnectionKeys = Map.copyOf(keys);
+            return;
+        }
+        Map<String, List<String>> agreed = new HashMap<>(forwardedConnectionKeys);
+        agreed.entrySet().removeIf(kept -> !kept.getValue().equals(keys.get(kept.getKey())));
+        forwardedConnectionKeys = Map.copyOf(agreed);
+    }
+
+    /**
+     * Keeps the keys as the request's own resources were decided on them, those of the initial request a forwarded
+     * call follows ("subsequent FAS requests use the same aws:SourceIP condition key value"): the checks made after
+     * them, of what else the request needs (a routed resource in another Region, a companion, the tagging action),
+     * leave them as they are, so a forwarded call the filter decides and one asked after the request was answered
+     * carry the same values.
+     */
+    public void settleForwardedConnectionKeys() {
+        forwardedConnectionKeysSettled = true;
+    }
+
+    /**
+     * Runs {@code body} with {@code keys} as the ones a forwarded call carries ({@link #getForwardedConnectionKeys}),
+     * restoring what this scope held afterwards: a check asked after its request was answered, in another scope.
+     */
+    public <T> T callWithForwardedConnectionKeys(Map<String, List<String>> keys, Supplier<T> body) {
+        Map<String, List<String>> previous = forwardedConnectionKeys;
+        forwardedConnectionKeys = keys;
+        try {
+            return body.get();
+        } finally {
+            forwardedConnectionKeys = previous;
+        }
     }
 
     /**
