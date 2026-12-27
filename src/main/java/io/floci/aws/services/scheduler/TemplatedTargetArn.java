@@ -1,7 +1,6 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -31,30 +30,22 @@ final class TemplatedTargetArn {
 
     static void requireValid(String targetArn, String region) {
         if (!AwsArnUtils.isArn(targetArn)) {
-            throw wrongFormat(targetArn);
+            throw TargetErrors.wrongArnFormat(targetArn);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         if (!UniversalTargetServices.hasTemplatedTarget(arn.service())) {
-            throw validation(arn.service() + " is not a supported service for a target.");
+            throw TargetErrors.unsupportedService(arn.service());
         }
         if (!region.equals(arn.region())) {
-            throw validation("The target ARN provided does not match the current region " + region + ".");
+            throw TargetErrors.validation("The target ARN provided does not match the current region " + region + ".");
         }
         Pattern resource = RESOURCES.get(arn.service());
         if (resource == null || !resource.matcher(arn.resource()).matches()
                 || !ACCOUNT.matcher(arn.accountId()).matches() || !PARTITION.matcher(arn.partition()).matches()) {
-            throw wrongFormat(targetArn);
+            throw TargetErrors.wrongArnFormat(targetArn);
         }
         if ("sns".equals(arn.service()) && arn.resource().endsWith(".fifo")) {
-            throw validation("SNS FIFO is not a supported service for a target.");
+            throw TargetErrors.unsupportedService("SNS FIFO");
         }
-    }
-
-    private static AwsException wrongFormat(String targetArn) {
-        return validation("Parameter " + targetArn + " is not valid. Reason: Provided Arn is not in correct format.");
-    }
-
-    private static AwsException validation(String message) {
-        return new AwsException("ValidationException", message, 400);
     }
 }
