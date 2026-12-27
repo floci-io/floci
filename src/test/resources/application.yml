@@ -638,6 +638,8 @@ floci:
       enabled: true
     signer:
       enabled: true
+    amplify:
+      enabled: true
     rolesanywhere:
       enabled: true
     xray:

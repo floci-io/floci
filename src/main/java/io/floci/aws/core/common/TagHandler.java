@@ -151,7 +151,7 @@ public interface TagHandler {
 
     /**
      * Whether a successful path-based TagResource or UntagResource answers with the body {@code {}} in place of
-     * none. EventBridge Scheduler does.
+     * none. EventBridge Scheduler does. A 204 has no body either way.
      */
     default boolean emptyObjectOnSuccess() {
         return false;

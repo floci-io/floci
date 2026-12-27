@@ -9,6 +9,7 @@ config.TlsCertificateManager	no account state: the hostnames of Floci's own serv
 core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
 services.accessanalyzer.AccessAnalyzerService	storage only
 services.account.AccountService	storage only
+services.amplify.AmplifyService	storage only
 services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
 services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records

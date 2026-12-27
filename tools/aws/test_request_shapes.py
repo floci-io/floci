@@ -21,6 +21,7 @@ import pytest
 
 import regen_account_shapes
 import regen_amp_shapes
+import regen_amplify_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
@@ -582,6 +583,33 @@ def test_each_payment_cryptography_script_runs_the_shared_main_with_every_operat
 def vendored(script) -> tuple[str, ...]:
     """The operations a generator's file carries, which is `OPERATIONS` unless it names more."""
     return getattr(script, "VENDORED", None) or script.OPERATIONS
+
+
+def test_the_amplify_script_runs_the_shared_main_with_every_operation(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
+
+    assert regen_amplify_shapes.main(["--check"]) == 0
+    assert calls == [(["--check"], {
+        "script": regen_amplify_shapes.__file__,
+        "model": Path("amplify/2017-07-25"),
+        "output": r.REPO_ROOT / "src/main/resources/aws/amplify-request-shapes.json",
+        "description": regen_amplify_shapes.__doc__,
+        "constraints": True,
+        "sensitive": True,
+        "prepare": regen_amplify_shapes.prepare,
+    })]
+
+
+def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
+    shapes = {name: {"type": "string", "enum": sorted(order)}
+              for name, order in regen_amplify_shapes.ENUM_ORDERS.items()}
+    prepared = regen_amplify_shapes.prepare({"shapes": shapes})
+    assert {name: shape["enum"] for name, shape in prepared["shapes"].items()} == regen_amplify_shapes.ENUM_ORDERS
+
+    shapes["Stage"] = {"type": "string", "enum": ["PRODUCTION", "NEW"]}
+    with pytest.raises(SystemExit, match="Stage"):
+        regen_amplify_shapes.prepare({"shapes": shapes})
 
 
 @pytest.mark.parametrize("script", [
