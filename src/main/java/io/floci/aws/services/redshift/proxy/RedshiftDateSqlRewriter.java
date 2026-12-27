@@ -19,6 +19,10 @@ import java.util.Set;
  *       {@code pg_catalog.datediff} can resolve them.</li>
  *   <li>Bare {@code SYSDATE} becomes {@code pg_catalog.sysdate()} (or {@code sysdate()} when
  *       already qualified with {@code pg_catalog.}).</li>
+ *   <li>Dollar-quoted ({@code $$ ... $$} or {@code $tag$ ... $tag$}) SQL and PL/pgSQL bodies of
+ *       {@code CREATE [OR REPLACE] PROCEDURE}, {@code CREATE [OR REPLACE] FUNCTION}, and
+ *       {@code DO} blocks are rewritten recursively. Ordinary dollar-quoted string literals and
+ *       bodies of other languages (such as {@code plpythonu} or {@code c}) are left untouched.</li>
  * </ul>
  * Tokenization is delegated to {@link RedshiftAuditSql#tokens(String)}, so string literals, escape
  * strings, dollar-quoted strings, line/block comments (including nested block comments), and quoted
@@ -69,6 +73,10 @@ public final class RedshiftDateSqlRewriter {
             "greatest", "least", "coalesce", "nullif", "check"
     );
 
+    private static final Set<String> PLPGSQL_EXPRESSION_LEADING_KEYWORDS = Set.of(
+            "if", "elsif", "elseif", "while", "perform"
+    );
+
     private static final Set<String> FROM_EXPRESSION_FUNCTIONS = Set.of(
             "extract", "trim", "substring"
     );
@@ -81,6 +89,16 @@ public final class RedshiftDateSqlRewriter {
             "global", "local", "temp", "temporary", "unlogged"
     );
 
+    private enum RoutineKind {
+        NONE,
+        CREATE_ROUTINE,
+        DO_BLOCK
+    }
+
+    private record RoutineContext(RoutineKind kind, boolean isPlpgsql) {
+        private static final RoutineContext NONE = new RoutineContext(RoutineKind.NONE, false);
+    }
+
     private record Replacement(int start, int end, String text) {
     }
 
@@ -88,6 +106,10 @@ public final class RedshiftDateSqlRewriter {
     }
 
     static String rewrite(String sql) {
+        return rewrite(sql, false);
+    }
+
+    private static String rewrite(String sql, boolean inPlpgsqlBody) {
         if (sql == null || sql.isEmpty() || !mightContainDateSyntax(sql)) {
             return sql;
         }
@@ -106,8 +128,10 @@ public final class RedshiftDateSqlRewriter {
         boolean inUpdate = false;
         boolean inUpdateSet = false;
         boolean sawRename = false;
+        boolean inDeclare = false;
         int stmtEnd = findStatementEnd(tokens, 0);
         boolean pgCatalogTableAlias = hasPgCatalogTableAlias(tokens, 0, stmtEnd);
+        RoutineContext routineContext = detectRoutineContext(tokens, 0, stmtEnd);
 
         for (int i = 0; i < tokens.size(); i++) {
             Token tok = tokens.get(i);
@@ -132,6 +156,7 @@ public final class RedshiftDateSqlRewriter {
                 sawRename = false;
                 stmtEnd = findStatementEnd(tokens, i + 1);
                 pgCatalogTableAlias = hasPgCatalogTableAlias(tokens, i + 1, stmtEnd);
+                routineContext = detectRoutineContext(tokens, i + 1, stmtEnd);
                 continue;
             }
 
@@ -198,8 +223,16 @@ public final class RedshiftDateSqlRewriter {
                     inCreateTable = false;
                 }
 
+                if (inPlpgsqlBody && word.equals("declare")) {
+                    inDeclare = true;
+                } else if (inPlpgsqlBody && word.equals("begin")) {
+                    inDeclare = false;
+                }
+
                 if (word.equals("update")
-                        && (prev == null || isSymbol(prev, ";") || isSymbol(prev, ")") || isWord(prev, "do"))) {
+                        && (prev == null || isSymbol(prev, ";") || isSymbol(prev, ")") || isWord(prev, "do")
+                                || (inPlpgsqlBody && (isWord(prev, "begin") || isWord(prev, "then")
+                                        || isWord(prev, "else") || isWord(prev, "loop") || isSymbol(prev, ">"))))) {
                     inUpdate = true;
                     inUpdateSet = false;
                 } else if (inUpdate && word.equals("set")) {
@@ -211,6 +244,21 @@ public final class RedshiftDateSqlRewriter {
 
                 if (word.equals("rename")) {
                     sawRename = true;
+                }
+            } else if (depth == 0 && tok.kind() == Kind.STRING) {
+                if (routineContext.kind() == RoutineKind.DO_BLOCK
+                        || (routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as"))) {
+                    String delimiter = extractDollarDelimiter(tok.text());
+                    if (delimiter != null) {
+                        String inner = tok.text().substring(delimiter.length(), tok.text().length() - delimiter.length());
+                        String rewrittenInner = rewrite(inner, routineContext.isPlpgsql());
+                        if (!rewrittenInner.equals(inner)) {
+                            replacements.add(new Replacement(
+                                    tok.start() + delimiter.length(),
+                                    tok.end() - delimiter.length(),
+                                    rewrittenInner));
+                        }
+                    }
                 }
             } else if (depth == 0 && inInsertInto && tok.kind() == Kind.IDENTIFIER) {
                 if (prev != null && !isSymbol(prev, ".")) {
@@ -230,7 +278,7 @@ public final class RedshiftDateSqlRewriter {
                 if (!skipRenameTarget) {
                     boolean inFromExpr = Boolean.TRUE.equals(fromExprParenStack.peek());
                     maybeRewriteSysdate(tokens, i, depth, !colNameListDepths.isEmpty(), inFromExpr,
-                            inCreateTable, inUpdateSet, pgCatalogTableAlias, replacements);
+                            inCreateTable, inUpdateSet, pgCatalogTableAlias, inPlpgsqlBody, inDeclare, replacements);
                 }
             }
         }
@@ -276,6 +324,8 @@ public final class RedshiftDateSqlRewriter {
             boolean inCreateTable,
             boolean inUpdateSet,
             boolean pgCatalogTableAlias,
+            boolean inPlpgsqlBody,
+            boolean inDeclare,
             List<Replacement> replacements) {
         Token tok = tokens.get(i);
         Token prev = i > 0 ? tokens.get(i - 1) : null;
@@ -286,6 +336,17 @@ public final class RedshiftDateSqlRewriter {
             return;
         }
         if (inColNameList) {
+            return;
+        }
+        if (inDeclare && depth == 0 && (prev == null || isWord(prev, "declare") || isSymbol(prev, ";"))) {
+            return;
+        }
+        if (inPlpgsqlBody && isSymbol(next, ":") && i + 2 < tokens.size() && isSymbol(tokens.get(i + 2), "=")) {
+            return;
+        }
+        if (inPlpgsqlBody && depth == 0 && isSymbol(next, "=")
+                && (prev == null || isSymbol(prev, ";") || isWord(prev, "begin")
+                        || isWord(prev, "then") || isWord(prev, "else") || isWord(prev, "loop"))) {
             return;
         }
 
@@ -333,14 +394,95 @@ public final class RedshiftDateSqlRewriter {
                         || prev.kind() == Kind.IDENTIFIER) {
                     return;
                 }
-                if (prev.kind() == Kind.WORD && !EXPRESSION_LEADING_KEYWORDS.contains(lower(prev))) {
-                    return;
+                if (prev.kind() == Kind.WORD) {
+                    String prevLower = lower(prev);
+                    boolean allowed = EXPRESSION_LEADING_KEYWORDS.contains(prevLower)
+                            || (inPlpgsqlBody && (PLPGSQL_EXPRESSION_LEADING_KEYWORDS.contains(prevLower)
+                                    || ("next".equals(prevLower) && isWord(prev2, "return"))));
+                    if (!allowed) {
+                        return;
+                    }
                 }
             }
         }
 
         String replacement = pgCatalogQualified ? "sysdate()" : "pg_catalog.sysdate()";
         replacements.add(new Replacement(tok.start(), tok.end(), replacement));
+    }
+
+    private static RoutineContext detectRoutineContext(List<Token> tokens, int start, int end) {
+        int idx = start;
+        while (idx < end && tokens.get(idx).kind() == Kind.INVALID) {
+            idx++;
+        }
+        if (idx >= end) {
+            return RoutineContext.NONE;
+        }
+
+        RoutineKind kind;
+        boolean isProcedure = false;
+        if (isWord(tokens.get(idx), "do")) {
+            kind = RoutineKind.DO_BLOCK;
+        } else if (isWord(tokens.get(idx), "create")) {
+            int cursor = idx + 1;
+            if (cursor + 1 < end && isWord(tokens.get(cursor), "or") && isWord(tokens.get(cursor + 1), "replace")) {
+                cursor += 2;
+            }
+            if (cursor < end && isWord(tokens.get(cursor), "procedure")) {
+                kind = RoutineKind.CREATE_ROUTINE;
+                isProcedure = true;
+            } else if (cursor < end && isWord(tokens.get(cursor), "function")) {
+                kind = RoutineKind.CREATE_ROUTINE;
+            } else {
+                return RoutineContext.NONE;
+            }
+        } else {
+            return RoutineContext.NONE;
+        }
+
+        int d = 0;
+        boolean sawLanguage = false;
+        boolean isPlpgsql = false;
+        for (int j = idx; j < end; j++) {
+            Token t = tokens.get(j);
+            if (isSymbol(t, "(")) {
+                d++;
+            } else if (isSymbol(t, ")")) {
+                if (d > 0) {
+                    d--;
+                }
+            } else if (d == 0 && isWord(t, "language") && j + 1 < end) {
+                Token langTok = tokens.get(j + 1);
+                if (langTok.kind() == Kind.WORD || langTok.kind() == Kind.IDENTIFIER) {
+                    String lang = langTok.identifier().toLowerCase(Locale.ROOT);
+                    if (!"plpgsql".equals(lang) && !"sql".equals(lang)) {
+                        return RoutineContext.NONE;
+                    }
+                    isPlpgsql = "plpgsql".equals(lang);
+                    sawLanguage = true;
+                }
+            }
+        }
+
+        if (!sawLanguage) {
+            isPlpgsql = kind == RoutineKind.DO_BLOCK || isProcedure;
+        }
+        return new RoutineContext(kind, isPlpgsql);
+    }
+
+    private static String extractDollarDelimiter(String text) {
+        if (text.length() < 4 || text.charAt(0) != '$') {
+            return null;
+        }
+        int close = text.indexOf('$', 1);
+        if (close < 0) {
+            return null;
+        }
+        String delimiter = text.substring(0, close + 1);
+        if (text.length() < delimiter.length() * 2 || !text.endsWith(delimiter)) {
+            return null;
+        }
+        return delimiter;
     }
 
     private static boolean isPgCatalogQualified(List<Token> tokens, int i) {

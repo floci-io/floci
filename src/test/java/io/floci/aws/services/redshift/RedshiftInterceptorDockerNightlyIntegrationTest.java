@@ -927,5 +927,43 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
         } finally {
             c.setAutoCommit(previousAutoCommit);
         }
+
+        try (Statement s = c.createStatement()) {
+            String procSuffix = UUID.randomUUID().toString().substring(0, 8);
+            String procTable = "proc_date_rows_" + procSuffix;
+            String procName = "proc_date_test_" + procSuffix;
+            String fnName = "fn_date_test_" + procSuffix;
+            s.execute("CREATE TEMP TABLE " + procTable + " (added timestamp, diff bigint, created_at timestamp)");
+            s.execute("CREATE OR REPLACE PROCEDURE " + procName
+                    + "(p_start DATE, OUT p_added TIMESTAMP, OUT p_diff BIGINT) AS $$ "
+                    + "DECLARE v_now TIMESTAMP := SYSDATE; "
+                    + "BEGIN "
+                    + "p_added := DATEADD(day, 5, p_start); "
+                    + "p_diff := DATEDIFF(day, p_start, p_added); "
+                    + "IF SYSDATE >= TIMESTAMP '2000-01-01 00:00:00' THEN "
+                    + "INSERT INTO " + procTable + " VALUES (p_added, p_diff, v_now); "
+                    + "END IF; "
+                    + "END; $$ LANGUAGE plpgsql");
+            try (ResultSet rs = s.executeQuery("CALL " + procName + "(DATE '2025-01-10', NULL, NULL)")) {
+                assertTrue(rs.next());
+                assertEquals("2025-01-15 00:00:00", rs.getString(1));
+                assertEquals(5L, rs.getLong(2));
+            }
+            try (ResultSet rs = s.executeQuery("SELECT added::text, diff, created_at FROM " + procTable)) {
+                assertTrue(rs.next());
+                assertEquals("2025-01-15 00:00:00", rs.getString(1));
+                assertEquals(5L, rs.getLong(2));
+                assertNotNull(rs.getTimestamp(3));
+            }
+            s.execute("DO $$ BEGIN PERFORM DATEADD(day, 1, SYSDATE); END; $$");
+            s.execute("CREATE OR REPLACE FUNCTION " + fnName + "(p_start DATE) RETURNS TIMESTAMP LANGUAGE sql AS $$ "
+                    + "SELECT DATEADD(day, 1, p_start); $$");
+            try (ResultSet rs = s.executeQuery("SELECT " + fnName + "(DATE '2025-01-10')::text")) {
+                assertTrue(rs.next());
+                assertEquals("2025-01-11 00:00:00", rs.getString(1));
+            }
+            s.execute("DROP PROCEDURE " + procName + "(DATE, TIMESTAMP, BIGINT)");
+            s.execute("DROP FUNCTION " + fnName + "(DATE)");
+        }
     }
 }
