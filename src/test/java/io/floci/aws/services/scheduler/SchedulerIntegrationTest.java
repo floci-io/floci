@@ -7,6 +7,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
@@ -1587,5 +1589,55 @@ class SchedulerIntegrationTest {
             .statusCode(400)
             .header("x-amzn-ErrorType", containsString("ValidationException"))
             .body("Message", equalTo("The target ARN provided does not match the current region us-east-1."));
+    }
+
+    @Test
+    @Order(54)
+    void createScheduleWithEventBridgeV2ParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted(
+                            ",\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"my.app\"}"))
+                    .when().post("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutEventsV2Parameters", equalTo(Map.of("DetailType", "run", "Source", "my.app")))
+                    .body("Target.EventBridgePutRawEventsParameters", nullValue());
+
+            given().contentType("application/json").body(body.formatted(
+                            ",\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"shop\"}}"))
+                    .when().put("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of("app", "shop")))
+                    .body("Target.EventBridgePutEventsV2Parameters", nullValue());
+
+            given().contentType("application/json").body(body.formatted(
+                            ",\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{}"))
+                    .when().put("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of()));
+        } finally {
+            given().when().delete("/schedules/v2-bus");
+        }
+    }
+
+    @ParameterizedTest
+    @Order(55)
+    @CsvSource(delimiter = '|', value = {
+            "'' | EventBridgePutEventsV2Parameters or EventBridgePutRawEventsParameters",
+            "',\"EventBridgePutRawEventsParameters\":{}' | Input"})
+    void createScheduleForAnEventBridgeV2BusWithoutWhatItNeedsReturns400(String parameters, String missing) {
+        given().contentType("application/json").body("""
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """.formatted(parameters))
+                .when().post("/schedules/v2-bus-missing").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("Parameters not valid due to the following reason: Parameters " + missing
+                        + " must be specified."));
     }
 }

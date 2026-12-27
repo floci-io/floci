@@ -552,6 +552,7 @@ public class SchedulerService implements StoredResourceArns {
         } else {
             TemplatedTargetArn.requireValid(targetArn, region);
             TemplatedTargetInput.requireValid(targetArn, input);
+            TemplatedTargetParameters.requireValid(req.getTarget());
         }
         if ("FLEXIBLE".equals(flexibleTimeWindowMode)
                 && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {

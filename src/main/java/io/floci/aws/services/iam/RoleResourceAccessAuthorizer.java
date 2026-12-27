@@ -99,14 +99,13 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, for a JSON request, with
-     * {@code roles} finding the roles the request passes, a task definition's among them.
+     * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, with {@code roles} finding the
+     * roles the request passes, a task definition's among them.
      */
-    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+    public Optional<String> requestRefusal(String roleArn, String operation, SentRequest request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
-        SentRequest sent = SentRequest.json(request);
-        return roleRefusal(roleArn, operation, sent, region, accountId,
-                resourceArns.requestChecks(operation, sent, partition, region, accountId, roles));
+        return roleRefusal(roleArn, operation, request, region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, roles));
     }
 
     /**

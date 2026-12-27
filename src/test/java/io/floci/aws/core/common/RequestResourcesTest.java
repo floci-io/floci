@@ -994,6 +994,18 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aSentRequestIsReadAsTheServiceItIsSentToReadsIt() throws Exception {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/a1b2c3d4e5f6g7h8i9j0k1l2m";
+        SentRequest request = SentRequest.json(JacksonConfig.jsonMapper().readTree(
+                "{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"my.app\"}]}"));
+
+        assertEquals(List.of(bus), RequestResources.ofRequest("events:PutEvents", request.sentTo("eventsv2"), "aws",
+                "us-east-1", "000000000000", EVENTS));
+        assertEquals(List.of("arn:aws:events:us-east-1:000000000000:event-bus/default"), RequestResources.ofRequest(
+                "events:PutEvents", request.sentTo("events"), "aws", "us-east-1", "000000000000", EVENTS));
+    }
+
+    @Test
     void endpointDeletionReadsDistinctEndpointsUsingItsActualQueryListName() throws Exception {
         List<String> expected = List.of(
                 "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-11111111",

@@ -11,6 +11,8 @@ import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgeParameters;
+import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
+import io.floci.aws.services.scheduler.model.EventBridgePutRawEventsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.NetworkConfiguration;
@@ -312,6 +314,16 @@ public class SchedulerController {
                     t.put("EventBridgeParameters", eb);
                 }
             }
+            if (s.getTarget().getEventBridgePutEventsV2Parameters() != null) {
+                Map<String, Object> parameters = new HashMap<>();
+                parameters.put("DetailType", s.getTarget().getEventBridgePutEventsV2Parameters().detailType());
+                parameters.put("Source", s.getTarget().getEventBridgePutEventsV2Parameters().source());
+                t.put("EventBridgePutEventsV2Parameters", parameters);
+            }
+            if (s.getTarget().getEventBridgePutRawEventsParameters() != null) {
+                t.put("EventBridgePutRawEventsParameters",
+                        Map.of("Metadata", s.getTarget().getEventBridgePutRawEventsParameters().metadata()));
+            }
             r.put("Target", t);
         }
         if (s.getDescription() != null) {
@@ -452,6 +464,20 @@ public class SchedulerController {
         if (node.has("KinesisParameters") && !node.get("KinesisParameters").isNull()) {
             target.setKinesisParameters(
                     new KinesisParameters(JsonNodes.asText(node.get("KinesisParameters").path("PartitionKey"), null)));
+        }
+        if (node.path("EventBridgePutEventsV2Parameters").isObject()) {
+            JsonNode parameters = node.get("EventBridgePutEventsV2Parameters");
+            target.setEventBridgePutEventsV2Parameters(new EventBridgePutEventsV2Parameters(
+                    JsonNodes.asText(parameters.path("DetailType"), null),
+                    JsonNodes.asText(parameters.path("Source"), null)));
+        }
+        if (node.path("EventBridgePutRawEventsParameters").isObject()) {
+            Map<String, String> metadata = new HashMap<>();
+            for (Map.Entry<String, JsonNode> entry
+                    : node.get("EventBridgePutRawEventsParameters").path("Metadata").properties()) {
+                metadata.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null));
+            }
+            target.setEventBridgePutRawEventsParameters(new EventBridgePutRawEventsParameters(metadata));
         }
         if (node.has("EventBridgeParameters") && !node.get("EventBridgeParameters").isNull()) {
             JsonNode ebNode = node.get("EventBridgeParameters");

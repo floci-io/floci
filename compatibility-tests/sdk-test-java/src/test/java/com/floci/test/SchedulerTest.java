@@ -331,6 +331,38 @@ class SchedulerTest {
     }
 
     @Test
+    @Order(18)
+    @DisplayName("CreateSchedule - with the EventBridge V2 bus parameters")
+    void createScheduleWithEventBridgeV2Parameters() {
+        Target target = Target.builder()
+                .arn("arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m")
+                .roleArn("arn:aws:iam::000000000000:role/r")
+                .input("{}")
+                .build();
+        scheduler.createSchedule(r -> r.name("v2-bus-schedule")
+                .scheduleExpression("rate(10 minutes)")
+                .flexibleTimeWindow(w -> w.mode(FlexibleTimeWindowMode.OFF))
+                .target(target.toBuilder()
+                        .eventBridgePutEventsV2Parameters(p -> p.detailType("run").source("my.app")).build()));
+
+        try {
+            Target events = scheduler.getSchedule(r -> r.name("v2-bus-schedule")).target();
+            assertThat(events.eventBridgePutEventsV2Parameters().detailType()).isEqualTo("run");
+            assertThat(events.eventBridgePutEventsV2Parameters().source()).isEqualTo("my.app");
+
+            scheduler.updateSchedule(r -> r.name("v2-bus-schedule")
+                    .scheduleExpression("rate(10 minutes)")
+                    .flexibleTimeWindow(w -> w.mode(FlexibleTimeWindowMode.OFF))
+                    .target(target.toBuilder()
+                            .eventBridgePutRawEventsParameters(p -> p.metadata(Map.of("app", "shop"))).build()));
+            Target raw = scheduler.getSchedule(r -> r.name("v2-bus-schedule")).target();
+            assertThat(raw.eventBridgePutRawEventsParameters().metadata()).containsExactly(Map.entry("app", "shop"));
+        } finally {
+            scheduler.deleteSchedule(r -> r.name("v2-bus-schedule"));
+        }
+    }
+
+    @Test
     @Order(19)
     @DisplayName("CreateSchedule - with RetryPolicy")
     void createScheduleWithRetryPolicy() {

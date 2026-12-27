@@ -962,7 +962,7 @@ public final class RequestResources {
         Map<String, String> form = readForm(table, operation, request.form());
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
-                : routedAt(table.operations().get(operation), null);
+                : servedBy(request.endpoint(), routedAt(table.operations().get(operation), null));
         List<String> rows = resources == null || resources.isEmpty() ? List.of()
                 : withKeyed(named(operation, resources, formats(table, operation), form, request.body(), partition,
                         region, accountId, stored), keyed(table, operation,
@@ -2122,10 +2122,12 @@ public final class RequestResources {
         List<RequestResourceMembers.Resource> routed = routedAt(resources, IamActionRegistry.matchedPath(ctx));
         String endpoint = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 && claim.service() != null ? claim.service().externalKey() : null;
-        if (endpoint == null) {
-            return routed;
-        }
-        return routed.stream().filter(resource -> resource.endpoint() == null
+        return servedBy(endpoint, routed);
+    }
+
+    private static List<RequestResourceMembers.Resource> servedBy(String endpoint,
+                                                                  List<RequestResourceMembers.Resource> resources) {
+        return endpoint == null ? resources : resources.stream().filter(resource -> resource.endpoint() == null
                 || resource.endpoint().equals(endpoint)).toList();
     }
 
