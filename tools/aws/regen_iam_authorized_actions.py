@@ -299,6 +299,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   each namespace its own actions, each once, the latter's with their ARN formats; and `exporterGrants` gives each
   exporter's request member its actions, each once with a resource type, its ARN format and the member it is decided
   for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster policy with actions of another namespace;
+  `resourcePolicyActions` the only actions the policy of a type of resource may allow, and `brokerActions` what a
+  message broker checks for each request of a client;
   and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
@@ -467,6 +469,12 @@ PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
 # from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
 # them. The Regions are read by the names partitions.json gives.
 COGNITO_SES_SENDERS = REPO_ROOT / "tools/aws/sources/cognito-ses-senders.json"
+# The Amazon Bedrock user guide's sentences on the actions the resource-based policy of a guardrail and of a guardrail
+# profile may allow: tools/aws/fetch_bedrock_guardrail_policies.py copies them.
+BEDROCK_GUARDRAIL_POLICIES = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-policies.json"
+# The AWS IoT Core developer guide's sentences on what the message broker checks each MQTT policy action for:
+# tools/aws/fetch_iot_broker_permissions.py copies them.
+IOT_BROKER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iot-broker-permissions.json"
 # The Amazon SES developer guide's sentences on where a send request carries configuration overrides, what a request
 # containing one requires beside its own action and the keys that action is checked with, and its categories table:
 # tools/aws/fetch_ses_override_permissions.py copies them.
@@ -2226,6 +2234,12 @@ def load_cognito_ses_senders(source: Path = COGNITO_SES_SENDERS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_iot_broker_permissions(source: Path = IOT_BROKER_PERMISSIONS) -> dict:
+    """The vendored AWS IoT Core developer guide's sentences on what the message broker checks each policy action for.
+    The file is required: without it the broker would admit a client's requests whatever its policies say."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ses_override_permissions(source: Path = SES_OVERRIDE_PERMISSIONS) -> dict:
     """The vendored Amazon SES developer guide's sentences on what a send request carrying a configuration override
     needs beside its own action. The file is required: without it a request would override its tracking whatever its
@@ -3058,6 +3072,127 @@ def exporter_grants(documents: list[dict], source: dict, model: dict | None = No
                              f"cluster's {clusters[0]}, not one variable")
         grant["name"] = added[0]
     return {exporter["member"]: grants}
+
+
+def _reference_types(document: dict, action: str, origin: str) -> dict[str, str]:
+    """The ARN format of each resource type the reference gives `action` of the document's namespace; an action the
+    reference does not hold, which `origin` names, fails the generation."""
+    namespace, name = action.split(":", 1)
+    held = {each.get("Name"): each for each in document.get("Actions") or []}
+    if namespace != document.get("Name") or name not in held:
+        raise ValueError(f"{origin} names {action}, which the reference does not hold")
+    formats = {each["Name"]: (each.get("ARNFormats") or [""])[0] for each in document.get("Resources") or []}
+    return {each["Name"]: formats.get(each["Name"], "") for each in held[name].get("Resources") or []}
+
+
+def resource_policy_actions(documents: list[dict], source: dict,
+                            models: dict[str, dict] | None = None) -> dict[str, dict[str, list[str]]]:
+    """The only actions a resource's own policy may allow, by the namespace and the reference's type of the resource,
+    in the order the source lists them. From the Amazon Bedrock user guide (`source`, `BEDROCK_GUARDRAIL_POLICIES`):
+    "Guardrails only supports the bedrock:ApplyGuardrail and bedrock:GetGuardrail actions in RBPs. For
+    guardrail-profile resources, only ApplyGuardrail is supported." From botocore's documentation of a request member
+    naming the action an operation grants, where it closes the list (`GRANTABLE_RE`: Signer's AddProfilePermission):
+    those of the one type the reference gives the operation's own action. botocore's model of each client is read once
+    (`models` by client, botocore's own unless given). A policy's action the reference does not hold, or a guide's
+    action it does not check on the type, fails the generation; a namespace the reference does not hold gives none."""
+    found: dict[str, dict[str, list[str]]] = {}
+    by_name = {document.get("Name"): document for document in documents}
+    for policy in source["policies"]:
+        document = by_name.get(policy["actions"][0].split(":", 1)[0])
+        if document is None:
+            continue
+        for action in policy["actions"]:
+            if policy["type"] not in _reference_types(document, action, "the Amazon Bedrock user guide"):
+                raise ValueError(f"the Amazon Bedrock user guide gives a {policy['type']}'s policy {action}, which "
+                                 f"the reference does not check on one")
+        found.setdefault(document["Name"], {})[policy["type"]] = list(policy["actions"])
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
+                for held in shapes[spec["input"]["shape"]].get("members", {}).values():
+                    listed = GRANTABLE_RE.search(held.get("documentation") or "")
+                    if listed is None:
+                        continue
+                    origin = f"botocore's documentation of {namespace}:{name}"
+                    actions = GRANTABLE_ITEM_RE.findall(held["documentation"][listed.end():].split("</ul>", 1)[0])
+                    if not actions or len(set(actions)) != len(actions):
+                        raise ValueError(f"{origin} lists {actions} as the actions it grants, not each once")
+                    for action in actions:
+                        _reference_types(document, action, origin)
+                    types = sorted(_reference_types(document, f"{namespace}:{name}", origin))
+                    if len(types) != 1 or found.get(namespace, {}).get(types[0], actions) != actions:
+                        raise ValueError(f"{origin} grants {actions} on {types}, not on one type given them once")
+                    found.setdefault(namespace, {})[types[0]] = actions
+    return {namespace: dict(sorted(types.items())) for namespace, types in sorted(found.items())}
+
+
+def broker_actions(documents: list[dict], source: dict) -> dict[str, dict[str, dict[str, str]]]:
+    """What a message broker checks for a client's request, by its namespace and the MQTT request (`CONNECT`,
+    `PUBLISH`, `SUBSCRIBE`), a flag of a message published (`RETAIN`), or a message's delivery (`delivery`), as the
+    AWS IoT Core developer guide says (`source`, `load_iot_broker_permissions`): the action, and the resource it is
+    checked on, the one variable of the reference's ARN format of the action's one resource type standing for the
+    client ID, the topic or the topic filter (`topic/${TopicName}`). An action the reference does not hold or gives
+    another shape fails the generation; a namespace it does not hold gives none."""
+    by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for entry in source["actions"]:
+        namespace = entry["action"].split(":", 1)[0]
+        if namespace not in by_name:
+            continue
+        formats = list(_reference_types(by_name[namespace], entry["action"],
+                                        "the AWS IoT Core developer guide").values())
+        resource = formats[0].split(":", 5)[-1] if len(formats) == 1 else ""
+        if BROKER_RESOURCE_RE.fullmatch(resource) is None:
+            raise ValueError(f"the reference gives {entry['action']}, which the AWS IoT Core developer guide says the "
+                             f"broker checks, the resources {formats}, not one named by one variable")
+        found.setdefault(namespace, {})[entry.get("request") or entry.get("flag") or "delivery"] = {
+            "action": entry["action"], "resource": resource}
+    return {namespace: dict(sorted(checks.items())) for namespace, checks in sorted(found.items())}
+
+
+def published_flag_companions(documents: list[dict], source: dict | None,
+                              models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a request publishing a message with a flag set needs beside its own, as the AWS IoT Core developer
+    guide says ("Represents the permission to publish an MQTT message with the RETAIN flag set", `source`,
+    `load_iot_broker_permissions`): an operation of the action the broker checks for a PUBLISH, whose request in
+    botocore's model of its client (`models` by client, botocore's own unless given) has a boolean member documented as
+    setting that flag ("whether to set the RETAIN flag when the message is published"), needs the flag's action where
+    the member is true, on the operation's own resources."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    checks = broker_actions(documents, source) if source is not None else {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        flags = {entry["flag"]: entry["action"] for entry in (source or {}).get("actions", [])
+                 if "flag" in entry and entry["action"].startswith(f"{namespace}:")}
+        published = checks.get(namespace, {}).get("PUBLISH", {}).get("action")
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for operation in document.get("Operations") or [] if flags else []:
+            name = operation.get("Name")
+            if f"{namespace}:{name}" != published:
+                continue
+            for flag, action in flags.items():
+                members = {("?" + held.get("locationName", member) if held.get("location") == "querystring" else member,
+                            held.get("location") in (None, "querystring"))
+                           for shapes, spec in _client_requests(namespace, operation, models, {}, data)
+                           for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                           if shapes[held["shape"]]["type"] == "boolean"
+                           and f"whether to set the {flag} flag" in _plain(held.get("documentation") or "")}
+                types, own = _own_types(actions, action.split(":", 1)[1], name)
+                if len(members) != 1 or not all(read for _, read in members) or not own or types != own:
+                    raise ValueError(f"botocore gives {namespace}:{name} the members {sorted(members)} for the {flag} "
+                                     f"flag, which {action} is needed for on {types}: not one, on its own resources")
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": action, "member": next(iter(members))[0], "values": ["true"],
+                     "callerPolicyWhenChained": False})
+        if flags and namespace not in found:
+            raise ValueError(f"the reference lists no operation {published}, whose request sets the flags "
+                             f"{sorted(flags)} the AWS IoT Core developer guide says the broker checks")
+    return found
 
 
 def cluster_policy_refusals(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
@@ -6999,7 +7134,7 @@ def companions(documents: list[dict], page: dict | None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
                vended: dict | None = None, secret_keys: dict | None = None,
-               global_tables: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               global_tables: dict | None = None, broker: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -7034,6 +7169,8 @@ def companions(documents: list[dict], page: dict | None,
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
     invokes there and the DynamoDB developer guide's global tables security pages (`global_tables`,
     `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
+    And the action a request publishing a message with a flag set needs (`broker`, `IOT_BROKER_PERMISSIONS`,
+    `published_flag_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
@@ -7061,7 +7198,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
-                                  *destination_region_companions(documents, global_tables, models).items()]:
+                                  *destination_region_companions(documents, global_tables, models).items(),
+                                  *published_flag_companions(documents, broker, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions, kind_companions):
@@ -7273,6 +7411,13 @@ REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is 
 REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
                              r"<ul>(?P<list>.*?)</ul>", re.S)
 REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
+# botocore's documentation of a request member naming an action, with the closed list of those a principal can be
+# granted by it (`resource_policy_actions`: Signer's AddProfilePermission, "You can designate the following actions to an
+# account."), and an item of the list opening with its action.
+GRANTABLE_RE = re.compile(r"You can designate the following actions to an account\.")
+# What a message broker checks an action on: a type and the one variable naming it (`topic/${TopicName}`).
+BROKER_RESOURCE_RE = re.compile(r"[a-z]+/\$\{[A-Z][A-Za-z]+\}")
+GRANTABLE_ITEM_RE = re.compile(r"<li>\s*(?:<p>\s*)?<code>(?P<action>[a-z0-9-]+:[A-Z][A-Za-z]+)</code>")
 # A sentence of the operation's saying what it does with a thing of a kind needs an action beside its own ("To create a
 # data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.").
 KIND_RE = re.compile(r"\bTo [a-z]+ (?:an? |the )?(?P<words>[a-z]+(?: [a-z]+)*), you must have the "
@@ -7595,7 +7740,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
         deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions(),
         secret_keys=load_secretsmanager_kms_permissions(),
-        global_tables=load_dynamodb_global_tables_permissions())
+        global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -8022,6 +8167,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                              forwarded_uses=forwarded_uses),
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
+        "resourcePolicyActions": resource_policy_actions(
+            documents, load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)),
+        "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -8633,6 +8781,12 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "once on a resource type with its ARN format and the member it is decided for, one on the "
                         "resource the exporter names and each other with the one variable its format adds to that "
                         "one's")
+    if not _resource_policy_actions_hold(document.get("resourcePolicyActions", {})):
+        problems.append("resourcePolicyActions is not a map from a namespace to the actions of its own the policy of "
+                        "each resource type may allow")
+    if not _broker_actions_hold(document.get("brokerActions", {})):
+        problems.append("brokerActions is not a map from a namespace to the action of its own a broker checks for each "
+                        "MQTT request, flag and delivery, and the resource it is checked on")
     if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
         problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
                         "whose policy may not allow actions of another namespace, with that namespace")
@@ -8917,6 +9071,30 @@ def _exporter_grants_hold(grants: object) -> bool:
                    for entry in entries if "name" in entry):
             return False
     return True
+
+
+def _resource_policy_actions_hold(policies: object) -> bool:
+    """Whether the resource policy actions section gives each of a namespace's resource types the actions of that
+    namespace its policy may allow, each once."""
+    return isinstance(policies, dict) and all(
+        re.fullmatch(r"[a-z][a-z0-9-]*", str(namespace)) and isinstance(types, dict) and types
+        and all(HEADER_NAME_RE.match(str(name)) and isinstance(actions, list) and actions
+                and len(set(map(str, actions))) == len(actions)
+                and all(ACTION_RE.match(str(action)) and str(action).startswith(f"{namespace}:") for action in actions)
+                for name, actions in types.items())
+        for namespace, types in policies.items())
+
+
+def _broker_actions_hold(brokers: object) -> bool:
+    """Whether the broker section gives a namespace an action of its own and the resource it is checked on for each
+    MQTT request, flag and delivery."""
+    return isinstance(brokers, dict) and all(
+        re.fullmatch(r"[a-z][a-z0-9-]*", str(namespace)) and isinstance(checks, dict) and checks
+        and all(re.fullmatch(r"[A-Z]+|delivery", str(kind)) and isinstance(check, dict)
+                and set(check) == {"action", "resource"} and ACTION_RE.match(str(check["action"]))
+                and str(check["action"]).startswith(f"{namespace}:")
+                and BROKER_RESOURCE_RE.fullmatch(str(check["resource"])) for kind, check in checks.items())
+        for namespace, checks in brokers.items())
 
 
 def _cluster_policy_refusals_hold(refusals: object) -> bool:
@@ -9501,6 +9679,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_ses_deed_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_iot_broker_permissions
+                if fetch_iot_broker_permissions.stale(load_iot_broker_permissions(),
+                                                      fetch_iot_broker_permissions.fetch_all()):
+                    print(f"error: {IOT_BROKER_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_iot_broker_permissions.PAGE} does (run tools/aws/fetch_iot_broker_permissions.py)",
+                          file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_cognito_ses_senders
                 if fetch_cognito_ses_senders.stale(load_cognito_ses_senders(),
                                                    fetch_cognito_ses_senders.fetch_url(fetch_cognito_ses_senders.PAGE)):
@@ -9637,8 +9823,10 @@ def main(argv: list[str] | None = None) -> int:
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)
             prompt_permissions = load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)
             guardrail_permissions = load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS)
+            guardrail_policies = load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)
             if args.source_dir is None:
                 import fetch_bedrock_guardrail_permissions
+                import fetch_bedrock_guardrail_policies
                 import fetch_bedrock_prompt_permissions
                 import fetch_bedrock_reranking_permissions
                 import fetch_bedrock_scope_permissions
@@ -9647,7 +9835,8 @@ def main(argv: list[str] | None = None) -> int:
                         (scope_permissions, fetch_bedrock_scope_permissions, BEDROCK_SCOPE_PERMISSIONS),
                         (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS),
                         (guardrail_permissions, fetch_bedrock_guardrail_permissions,
-                         BEDROCK_GUARDRAIL_PERMISSIONS)):
+                         BEDROCK_GUARDRAIL_PERMISSIONS),
+                        (guardrail_policies, fetch_bedrock_guardrail_policies, BEDROCK_GUARDRAIL_POLICIES)):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -9763,6 +9952,9 @@ def main(argv: list[str] | None = None) -> int:
                                                          run_requests=run_requests, forwarded_uses=forwarded_uses),
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
+                    "resourcePolicyActions": resource_policy_actions(
+                        documents, load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)),
+                    "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

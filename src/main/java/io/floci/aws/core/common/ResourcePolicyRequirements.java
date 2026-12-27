@@ -42,8 +42,11 @@ public final class ResourcePolicyRequirements {
     record Requirement(String actionPrefix, Type type) {
     }
 
-    /** A permission, lowercased, which the policy of a resource of {@code type} does not give. */
-    record NotEffective(String action, Type type) {
+    /**
+     * A permission, lowercased, which the policy of a resource of {@code type} does not give; {@code givenByGrant}
+     * when a grant on the resource gives it to the principals it names.
+     */
+    record NotEffective(String action, Type type, boolean givenByGrant) {
     }
 
     /**
@@ -96,6 +99,15 @@ public final class ResourcePolicyRequirements {
         String namespace = colon < 0 ? null : action.substring(0, colon).toLowerCase(Locale.ROOT);
         return namespace != null
                 && Holder.TABLE.granted().stream().anyMatch(type -> type.namespace().equals(namespace));
+    }
+
+    /**
+     * Whether {@code action} is a permission a grant itself gives the principals it names, as {@code kms:RetireGrant}
+     * is ("Principals specified in the grant can retire a grant without the kms:RetireGrant permission").
+     */
+    public static boolean givenByGrant(String action) {
+        return action != null && Holder.TABLE.notEffective().stream().anyMatch(
+                permission -> permission.givenByGrant() && permission.action().equalsIgnoreCase(action));
     }
 
     /**
@@ -186,7 +198,8 @@ public final class ResourcePolicyRequirements {
                         + "it as an action");
             }
             notEffective.add(new NotEffective(action.toLowerCase(Locale.ROOT),
-                    type(permission, formats, "says a policy does not give " + action + " on")));
+                    type(permission, formats, "says a policy does not give " + action + " on"),
+                    permission.path("givenByGrant").asBoolean(false)));
         }
         Set<String> unsupported = new HashSet<>();
         for (JsonNode service : root.path("unsupported")) {

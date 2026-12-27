@@ -248,6 +248,36 @@ class IotMqttTopicAuthorizationIntegrationTest {
     }
 
     @Test
+    void aRetainedPublishNeedsRetainPublishOnItsTopicBesidePublish() throws Exception {
+        String topic = "retaining/" + System.nanoTime();
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"iot:Connect","Resource":"*"},
+                {"Effect":"Allow","Action":[%s],"Resource":"arn:aws:iot:*:*:topic/%s"}]}""";
+        IotDeviceIdentity publishes = IotDeviceIdentity.provision(true, cleanup);
+        publishes.attachNewPolicy(policy.formatted("\"iot:Publish\"", topic), cleanup);
+        IotDeviceIdentity retains = IotDeviceIdentity.provision(true, cleanup);
+        retains.attachNewPolicy(policy.formatted("\"iot:Publish\",\"iot:RetainPublish\"", topic), cleanup);
+        byte[] payload = "x".getBytes(StandardCharsets.UTF_8);
+
+        MqttClient refused = connectTls(publishes, "pub-" + System.nanoTime());
+        try {
+            refused.publish(topic, payload, 1, false);
+            assertThrows(MqttException.class, () -> refused.publish(topic, payload, 1, true));
+            assertFalse(refused.isConnected());
+        } finally {
+            closeV3(refused);
+        }
+        MqttClient allowed = connectTls(retains, "pub-" + System.nanoTime());
+        try {
+            allowed.publish(topic, payload, 1, true);
+            assertTrue(allowed.isConnected());
+        } finally {
+            closeV3(allowed);
+        }
+    }
+
+    @Test
     void aNewDefaultPolicyVersionAppliesToAnEstablishedSession() throws Exception {
         String prefix = "revoke/" + System.nanoTime();
         IotDeviceIdentity device = IotDeviceIdentity.provision(true, cleanup);

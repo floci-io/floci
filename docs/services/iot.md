@@ -326,7 +326,10 @@ the policies the authorizer returned at connect. The resources are
 
 A denied publish is neither recorded, nor evaluated by topic rules, nor delivered. A connection the
 broker closes for a denial ends with the lifecycle `disconnectReason` `AUTH_ERROR`. A plaintext session
-that names no authorizer, or a WebSocket session signed with SigV4, is not restricted. `iot:RetainPublish` is not evaluated.
+that names no authorizer, or a WebSocket session signed with SigV4, is not restricted.
+
+A message published with the RETAIN flag, and a retained will, need `iot:RetainPublish` on the topic beside
+`iot:Publish`. So does an HTTP `Publish` with `retain=true` when IAM enforcement is on.
 
 ### Endpoint address
 
