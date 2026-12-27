@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
@@ -32,6 +33,7 @@ import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.FlociLabels;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -58,6 +60,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -146,6 +149,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String NODE_COMPONENT = SparkJobRunner.Storage.NODE_COMPONENT;
     private static final String NODE_HOST_LABEL = "io.floci.emr.node-host";
     private static final String NODE_CORE_LABEL = "io.floci.emr.node-core";
+    // What a node's container runs, a primary node's or a core or task node's (primarySpec, nodeSpec): one found
+    // running with another, as one an earlier Floci started or one from before a setting changed, starts again on its
+    // data.
+    static final String NODE_SPEC_LABEL = FlociLabels.key("emr.node-spec");
     private static final String NODE_HOST_VARIABLE = "FLOCI_NODE_HOST";
     private static final String NODE_CORE_VARIABLE = "FLOCI_NODE_CORE";
     // Set on a primary node whose cluster was created with core nodes, which hold its DataNodes and NodeManagers in its
@@ -1111,7 +1118,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         && inStepsNamespace(name, shared ? network : name,
                                 shared || primaryAlone(hiveMetastore, yarn) || clusterSubnet(clusterId) == null
                                         ? null : network,
-                                imageId)
+                                imageId, primarySpec(shared, hiveMetastore, yarn))
                         && metadataKnown(clusterId, name)
                         && (shared || hiveMetastore == null && !hbaseOnS3(yarn) || sessionCurrent(name, name));
                 // Known before it starts, so a teardown while it starts removes it.
@@ -1260,11 +1267,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // A cluster's core and task nodes: one wanted and not running in the image starts, on the data its volume keeps,
-    // one no longer wanted is decommissioned on a thread of its own, and one being decommissioned that is wanted again
-    // carries on. A core node found only as its volume, as a shutdown leaves one it cut off while it was
-    // decommissioned, starts again on its data to be decommissioned, so HDFS moves its blocks; a task node's volume
-    // goes, as it holds none. The names of those wanted.
+    // A cluster's core and task nodes: one wanted and not running in the image, or running other daemons (nodeSpec),
+    // starts, on the data its volume keeps, one no longer wanted is decommissioned on a thread of its own, and one
+    // being decommissioned that is wanted again carries on. A core node found only as its volume, as a shutdown leaves
+    // one it cut off while it was decommissioned, starts again on its data to be decommissioned, so HDFS moves its
+    // blocks; a task node's volume goes, as it holds none. The names of those wanted.
     private List<String> reconcileNodes(NodeRequest request, long teardown) {
         String clusterId = request.clusterId();
         Map<String, Container> present = nodeContainers(clusterId);
@@ -1281,6 +1288,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     || !joins(container.getNetworkSettings() != null ? container.getNetworkSettings().getNetworks()
                             : null, clusterSubnet(clusterId) != null ? request.joinedNetwork() : null)
                     || !metadataKnown(clusterId, name)
+                    || container.getLabels() == null
+                    || !nodeSpec(request.yarn(), node.core()).equals(container.getLabels().get(NODE_SPEC_LABEL))
                     || node.core() && hbaseOnS3(request.yarn()) && !sessionCurrent(name, hdfsName(clusterId))) {
                 startNode(request, node.host(), node.core(), imageOf(request, node), name, teardown);
             } else {
@@ -1350,6 +1359,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         Map<String, String> labels = labels(clusterId, request.accountId(), request.region(), NODE_COMPONENT);
         labels.put(NODE_HOST_LABEL, host);
         labels.put(NODE_CORE_LABEL, String.valueOf(core));
+        labels.put(NODE_SPEC_LABEL, nodeSpec(yarn, core));
         ContainerBuilder.Builder spec = containerBuilder.newContainer(imageId)
                 .withName(name)
                 .withUser("root")
@@ -1749,15 +1759,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // Whether the HDFS container found running is in the namespace the steps run in, as its network mode says: the
-    // cluster's own network, the host's, or the same container's, and of the image they run in; one a process with
-    // another docker-network left, or one of another image, an earlier Floci's in the Hive image, goes, and starts
-    // again on its data.
-    private boolean inStepsNamespace(String name, String stepsNetwork, String joinedNetwork, String imageId) {
+    // cluster's own network, the host's, or the same container's, of the image they run in, and runs what spec says
+    // (primarySpec); one a process with another docker-network left, one of another image, an earlier Floci's in the
+    // Hive image, or one that runs other daemons, goes, and starts again on its data.
+    private boolean inStepsNamespace(String name, String stepsNetwork, String joinedNetwork, String imageId,
+                                     String spec) {
         InspectContainerResponse container = lifecycleManager.getDockerClient().inspectContainerCmd(name).exec();
         HostConfig hostConfig = container.getHostConfig();
         String networkMode = hostConfig != null ? hostConfig.getNetworkMode() : null;
+        Map<String, String> labels = container.getConfig() != null ? container.getConfig().getLabels() : null;
         return Objects.equals(namespaceOf(networkMode), namespaceOf(stepsNetwork))
                 && imageId.equals(container.getImageId())
+                && labels != null && spec.equals(labels.get(NODE_SPEC_LABEL))
                 && joins(container.getNetworkSettings() != null ? container.getNetworkSettings().getNetworks() : null,
                         joinedNetwork);
     }
@@ -1766,6 +1779,114 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // its cluster's network alone is not; true where it need not be.
     private static boolean joins(Map<String, ContainerNetwork> networks, String joinedNetwork) {
         return joinedNetwork == null || networks != null && networks.containsKey(joinedNetwork);
+    }
+
+    /**
+     * What a cluster's primary node runs, as its container's {@link #NODE_SPEC_LABEL} keeps it: this Floci's version,
+     * its script, and the settings of the cluster's YARN and metastore that choose its daemons and how they run; in a
+     * namespace the steps share, where none of those daemons runs, the version and script alone. Settings a resize
+     * changes, the nodes, the copies of a block and whether the primary node works, are no part of it, so a resize
+     * keeps the node.
+     */
+    static String primarySpec(boolean shared, HiveMetastore hiveMetastore, Yarn yarn) {
+        StringBuilder spec = spec(HDFS_SCRIPT);
+        specPart(spec, "shared", shared);
+        if (shared) {
+            return Digests.sha256Hex(spec.toString());
+        }
+        yarnSpec(spec, yarn, true);
+        if (yarn != null) {
+            specPart(spec, "sparkHistory", yarn.sparkHistory());
+            specPart(spec, "timelineServer", yarn.timelineServer());
+            specPart(spec, "tezUi", yarn.tezUi());
+            specPart(spec, "flinkHistory", yarn.flinkHistory() == null ? null : yarn.flinkHistory().webPort());
+            specPart(spec, "flinkHistoryEnvironment",
+                    yarn.flinkHistory() == null ? null : yarn.flinkHistory().environment());
+            specPart(spec, "sidecarPorts", yarn.sidecars().stream().map(Sidecar::port).toList());
+            specPart(spec, "serverPorts", yarn.serverPorts());
+        }
+        specPart(spec, "metastore", hiveMetastore != null);
+        if (hiveMetastore != null) {
+            specPart(spec, "metastoreRole", hiveMetastore.role());
+            specPart(spec, "metastoreSettings", hiveMetastore.settings());
+            specPart(spec, "metastoreHdfs", hiveMetastore.hdfs());
+            specPart(spec, "queryEnginePort", hiveMetastore.queryEngine() == null ? null
+                    : EmrQueryEngine.port(hiveMetastore.queryEngine().config()));
+        }
+        return Digests.sha256Hex(spec.toString());
+    }
+
+    /**
+     * What a cluster's core node, or task node, runs, as {@link #primarySpec} says for its primary node, from the
+     * settings of the cluster's YARN that its daemons read: HBase's on a core node alone, which runs a region server.
+     */
+    static String nodeSpec(Yarn yarn, boolean core) {
+        StringBuilder spec = spec(NODE_SCRIPT);
+        specPart(spec, "core", core);
+        yarnSpec(spec, yarn, core);
+        return Digests.sha256Hex(spec.toString());
+    }
+
+    // A node's spec as it starts: this Floci's version, which a change in how Floci starts the node's daemons comes
+    // with, and the node's script.
+    private static StringBuilder spec(String script) {
+        StringBuilder spec = new StringBuilder();
+        specPart(spec, "version", FlociVersion.current());
+        specPart(spec, "script", script);
+        return spec;
+    }
+
+    // The settings of a cluster's YARN that its primary and its other nodes read alike, HBase's where the node runs
+    // HBase's daemons.
+    private static void yarnSpec(StringBuilder spec, Yarn yarn, boolean hbaseDaemons) {
+        specPart(spec, "yarn", yarn != null);
+        if (yarn == null) {
+            return;
+        }
+        specPart(spec, "memoryMb", yarn.memoryMb());
+        specPart(spec, "vcores", yarn.vcores());
+        specPart(spec, "hadoopFolder", yarn.hadoopFolder());
+        specPart(spec, "coreSite", yarn.coreSite());
+        ClusterStorage.Hbase hbase = hbaseDaemons ? yarn.hbase() : null;
+        specPart(spec, "hbase", hbase != null);
+        if (hbase != null) {
+            specPart(spec, "hbaseSite", hbase.site());
+            specPart(spec, "hbaseLog4j2", hbase.log4j2());
+            specPart(spec, "hbaseEnvironment", hbase.environment());
+            specPart(spec, "zookeeperConfig", hbase.zookeeperConfig());
+            specPart(spec, "hbaseS3", hbase.s3());
+            specPart(spec, "hbaseRole", hbase.role());
+            specPart(spec, "phoenix", hbase.phoenix() != null);
+            if (hbase.phoenix() != null) {
+                specPart(spec, "phoenixSite", hbase.phoenix().site());
+                specPart(spec, "phoenixLog4j2", hbase.phoenix().log4j2());
+            }
+        }
+    }
+
+    // One setting of a node's spec, each name, value, key and entry's value with its length before it, so no value
+    // reads as another setting or entry, and a map's entries in the order of their keys, as an equal map another
+    // process holds may give them in another order.
+    private static void specPart(StringBuilder spec, String name, Object value) {
+        lengthFirst(spec, name);
+        if (value instanceof Map<?, ?> map) {
+            spec.append('{').append(map.size()).append(':');
+            for (Map.Entry<?, ?> entry : new TreeMap<>(map).entrySet()) {
+                lengthFirst(spec, String.valueOf(entry.getKey()));
+                lengthFirst(spec, entry.getValue() == null ? null : String.valueOf(entry.getValue()));
+            }
+        } else {
+            lengthFirst(spec, value == null ? null : String.valueOf(value));
+        }
+    }
+
+    // Text with its length before it, null as a mark no text has.
+    private static void lengthFirst(StringBuilder spec, String text) {
+        if (text == null) {
+            spec.append('~');
+        } else {
+            spec.append(text.length()).append(':').append(text);
+        }
     }
 
     // The namespace a network mode puts a container in, the same for a container's name and its id: the network,
@@ -1888,7 +2009,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withNamedVolume(metricsCollector, SparkJobRunner.Storage.METRICS_COLLECTOR)
                 .withDockerNetwork(Optional.of(shared ? network : name))
                 .withLogRotation()
-                .withLabels(labels(clusterId, accountId, region, HDFS_COMPONENT));
+                .withLabels(labels(clusterId, accountId, region, HDFS_COMPONENT))
+                .withLabel(NODE_SPEC_LABEL, primarySpec(shared, hiveMetastore, yarn));
         if (!shared) {
             // Its core and task nodes reach it by its name on the network, which a new address does not change.
             spec.withDnsName(host);

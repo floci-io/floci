@@ -756,7 +756,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   setting for the address it listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays
   on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, and the
   servers of its Livy, Zeppelin and Oozie, which share its network, reach Floci at its address on the cluster's network.
-  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
+  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci
+  started on the cluster's network alone starts again, on its data. So does a node found running that runs other
+  daemons, or other settings of theirs, than its cluster now asks for, as one another version of Floci started, or one
+  from before a setting of Floci's turned on a history server, the Tez UI or HBase; a resize keeps a node. When Floci
+  runs in a container, that container joins the network of each cluster
   with Hive too, as `floci`, which is how the metastore reaches Floci's S3, and leaves it when the HDFS container
   goes. The cluster's first step starts it, and waits for it: a step whose cluster's HDFS is not ready within two
   minutes fails ("The step could not start: The HDFS of EMR cluster ... did not start within 120 seconds"). If its
