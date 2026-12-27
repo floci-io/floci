@@ -172,6 +172,47 @@ class RedshiftBootstrapSqlTest {
         assertFalse(body.contains("AT TIME ZONE 'UTC'"));
     }
 
+    @Test
+    void dateaddAndDatediffConvertTimestamptzInTheSessionTimeZoneAndReturnTimestamp() throws IOException {
+        String sql = bootstrap();
+        String dateaddTz = "pg_catalog.dateadd(datepart text, amount bigint, value timestamp with time zone)";
+        String dateaddTzHeader = functionHeader(sql, dateaddTz);
+        assertTrue(dateaddTzHeader.contains("RETURNS timestamp without time zone"));
+        assertTrue(dateaddTzHeader.contains("STABLE"));
+        assertTrue(functionBody(sql, dateaddTz).contains("value::timestamp without time zone"));
+
+        String datediffTz = "pg_catalog.datediff(\n"
+                + "    datepart text,\n"
+                + "    start_val timestamp with time zone,\n"
+                + "    end_val timestamp with time zone\n"
+                + ")";
+        String datediffTzHeader = functionHeader(sql, datediffTz);
+        assertTrue(datediffTzHeader.contains("STABLE"));
+        String datediffTzBody = functionBody(sql, datediffTz);
+        assertTrue(datediffTzBody.contains("start_val::timestamp without time zone"));
+        assertTrue(datediffTzBody.contains("end_val::timestamp without time zone"));
+        assertFalse(datediffTzBody.contains("AT TIME ZONE"));
+    }
+
+    @Test
+    void dateaddAndDatediffTextOverloadsAreStable() throws IOException {
+        String sql = bootstrap();
+        for (String signature : List.of(
+                "pg_catalog.dateadd(datepart text, amount bigint, value text)",
+                "pg_catalog.datediff(datepart text, start_val text, end_val text)")) {
+            String header = functionHeader(sql, signature);
+            assertTrue(header.contains("STABLE"), signature);
+            assertFalse(header.contains("IMMUTABLE"), signature);
+        }
+    }
+
+    private static String functionHeader(String sql, String signature) {
+        int start = sql.indexOf("CREATE OR REPLACE FUNCTION " + signature);
+        assertTrue(start >= 0, signature);
+        int open = sql.indexOf("$floci$", start);
+        return sql.substring(start, open);
+    }
+
     private static String functionBody(String sql, String signature) {
         int start = sql.indexOf("CREATE OR REPLACE FUNCTION " + signature);
         assertTrue(start >= 0, signature);

@@ -857,10 +857,22 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
             }
 
             s.execute("SET TIME ZONE 'America/New_York'");
-            try (ResultSet rs = s.executeQuery(
-                    "SELECT datediff(day, '2025-01-01 23:00:00', '2025-01-02 01:00:00')")) {
+            try (ResultSet rs = s.executeQuery("""
+                    SELECT
+                        datediff(day, '2025-01-01 23:00:00', '2025-01-02 01:00:00'),
+                        datediff(day, TIMESTAMPTZ '2025-01-01 23:00:00-05', TIMESTAMPTZ '2025-01-02 01:00:00-05'),
+                        dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 23:00:00-05')::text,
+                        pg_typeof(dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 23:00:00-05'))::text,
+                        dateadd(year, 1, TIMESTAMPTZ '2024-02-29 23:00:00-05')::text,
+                        dateadd(day, 1, 'today')::date = current_date + 1
+                    """)) {
                 assertTrue(rs.next());
                 assertEquals(1L, rs.getLong(1));
+                assertEquals(1L, rs.getLong(2));
+                assertEquals("2025-01-02 00:00:00", rs.getString(3));
+                assertEquals("timestamp without time zone", rs.getString(4));
+                assertEquals("2025-03-01 23:00:00", rs.getString(5));
+                assertTrue(rs.getBoolean(6));
             } finally {
                 s.execute("SET TIME ZONE 'UTC'");
             }

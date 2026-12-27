@@ -902,7 +902,7 @@ GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;
 -- 20. Date and time functions PostgreSQL does not have. Each takes a TIMESTAMP and has a TIMESTAMPTZ form that
 -- reads the value in the session time zone, as Redshift's implicit conversion does. Each has a DATE form too: a
 -- DATE would otherwise resolve to the TIMESTAMPTZ one, and a midnight the session time zone skips would move it.
--- An untyped literal resolves to the TIMESTAMPTZ form, except in CONVERT_TIMEZONE, as its own comments say.
+-- An untyped literal resolves to the TIMESTAMPTZ form, except in CONVERT_TIMEZONE, DATEADD, and DATEDIFF.
 
 -- The start of the current statement, not of the transaction as now() is, in whole seconds.
 CREATE OR REPLACE FUNCTION pg_catalog.getdate()
@@ -1189,23 +1189,13 @@ RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value text)
-RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
     SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value timestamp with time zone)
-RETURNS timestamp with time zone LANGUAGE plpgsql STABLE STRICT AS $floci$
-DECLARE
-    unit text := floci_internal.normalize_datepart(datepart);
-    result timestamp with time zone := value + floci_internal.dateadd_interval(unit, amount);
-BEGIN
-    IF unit IN ('year', 'decade', 'century', 'millennium')
-            AND EXTRACT(MONTH FROM value) = 2 AND EXTRACT(DAY FROM value) = 29
-            AND EXTRACT(MONTH FROM result) = 2 AND EXTRACT(DAY FROM result) = 28 THEN
-        RETURN result + interval '1 day';
-    END IF;
-    RETURN result;
-END
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value time without time zone)
@@ -1286,7 +1276,7 @@ RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val text, end_val text)
-RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
     SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
 $floci$;
 
@@ -1294,8 +1284,12 @@ CREATE OR REPLACE FUNCTION pg_catalog.datediff(
     datepart text,
     start_val timestamp with time zone,
     end_val timestamp with time zone
-) RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT pg_catalog.datediff(datepart, start_val AT TIME ZONE 'UTC', end_val AT TIME ZONE 'UTC')
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp without time zone,
+        end_val::timestamp without time zone
+    )
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.datediff(

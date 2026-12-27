@@ -51,13 +51,6 @@ public final class RedshiftDateSqlRewriter {
             "timezone", "timezone_hour", "timezone_minute"
     );
 
-    private static final Set<String> NON_ALIAS_CLAUSE_KEYWORDS = Set.of(
-            "where", "group", "having", "order", "limit", "offset", "fetch",
-            "union", "intersect", "except", "join", "inner", "left", "right",
-            "full", "cross", "natural", "on", "using", "set", "values",
-            "returning", "into", "for", "window", "qualify"
-    );
-
     private static final Set<String> DECLARATION_PREV_KEYWORDS = Set.of(
             "as", "column", "table", "view", "schema", "index", "sequence", "database",
             "function", "procedure", "constraint", "trigger", "type", "domain", "role",
@@ -388,8 +381,7 @@ public final class RedshiftDateSqlRewriter {
                             && isIdentToken(tokens.get(cursor + 1))) {
                         cursor += 2;
                     }
-                    if (cursor < end && isWord(tokens.get(cursor), "pg_catalog")
-                            && !NON_ALIAS_CLAUSE_KEYWORDS.contains(lower(tokens.get(cursor)))) {
+                    if (cursor < end && isWord(tokens.get(cursor), "pg_catalog")) {
                         return true;
                     }
                 }
