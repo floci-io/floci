@@ -274,7 +274,7 @@ public class SchedulerService implements StoredResourceArns {
     public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
-        validateScheduleRequest(req);
+        validateScheduleRequest(req, region);
         getScheduleGroup(effectiveGroup, region); // verify group exists
         validateExpression(req);
 
@@ -316,7 +316,7 @@ public class SchedulerService implements StoredResourceArns {
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
-        validateScheduleRequest(req);
+        validateScheduleRequest(req, region);
         Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
         validateExpression(req);
 
@@ -478,7 +478,7 @@ public class SchedulerService implements StoredResourceArns {
         return groupName;
     }
 
-    private void validateScheduleRequest(ScheduleRequest req) {
+    private void validateScheduleRequest(ScheduleRequest req, String region) {
         if (req.getScheduleExpression() == null || req.getScheduleExpression().isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("scheduleExpression"));
@@ -550,6 +550,7 @@ public class SchedulerService implements StoredResourceArns {
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
             UniversalTargetInput.requireValid(targetArn, input);
         } else {
+            TemplatedTargetArn.requireValid(targetArn, region);
             TemplatedTargetInput.requireValid(targetArn, input);
         }
         if ("FLEXIBLE".equals(flexibleTimeWindowMode)

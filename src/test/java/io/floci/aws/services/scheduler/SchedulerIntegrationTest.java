@@ -899,7 +899,7 @@ class SchedulerIntegrationTest {
                 {
                     "ScheduleExpression": "rate(1 hour)",
                     "FlexibleTimeWindow": {"Mode": "OFF"},
-                    "Target": {"Arn": "arn:t", "RoleArn": "arn:aws:iam::000000000000:role/r"}
+                    "Target": {"Arn": "arn:aws:sqs:us-east-1:000000000000:queue", "RoleArn": "arn:aws:iam::000000000000:role/r"}
                 }
                 """)
         .when()
@@ -1229,6 +1229,27 @@ class SchedulerIntegrationTest {
 
     @Test
     @Order(33)
+    void createScheduleWithATargetOfAnotherRegionReturns400() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "ScheduleExpression": "rate(1 hour)",
+                    "FlexibleTimeWindow": {"Mode": "OFF"},
+                    "Target": {"Arn": "arn:aws:sqs:eu-west-1:000000000000:queue",
+                               "RoleArn": "arn:aws:iam::000000000000:role/r"}
+                }
+                """)
+        .when()
+            .post("/schedules/other-region-target")
+        .then()
+            .statusCode(400)
+            .header("x-amzn-ErrorType", containsString("ValidationException"))
+            .body("Message", equalTo("The target ARN provided does not match the current region us-east-1."));
+    }
+
+    @Test
+    @Order(33)
     void updateScheduleNotFoundReturns404() {
         given()
             .contentType("application/json")
@@ -1236,7 +1257,7 @@ class SchedulerIntegrationTest {
                 {
                     "ScheduleExpression": "rate(1 hour)",
                     "FlexibleTimeWindow": {"Mode": "OFF"},
-                    "Target": {"Arn": "arn:t", "RoleArn": "arn:aws:iam::000000000000:role/r"}
+                    "Target": {"Arn": "arn:aws:sqs:us-east-1:000000000000:queue", "RoleArn": "arn:aws:iam::000000000000:role/r"}
                 }
                 """)
         .when()
