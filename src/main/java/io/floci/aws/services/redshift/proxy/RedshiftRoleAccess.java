@@ -83,6 +83,39 @@ public final class RedshiftRoleAccess {
     }
 
     /**
+     * Parses a comma-separated sequence of IAM role ARNs with no whitespace and no length limit.
+     *
+     * @throws IllegalArgumentException when {@code raw} is blank or any segment is not a valid IAM role ARN
+     */
+    public static List<String> parseRoleArns(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException(
+                    "IAM Role '" + raw + "' could not be assumed: malformed ARN");
+        }
+        String[] segments = raw.split(",", -1);
+        List<String> roles = new ArrayList<>(segments.length);
+        for (String segment : segments) {
+            if (segment.isEmpty() || !segment.equals(segment.trim())) {
+                throw new IllegalArgumentException(
+                        "IAM Role '" + raw + "' could not be assumed: malformed ARN");
+            }
+            AwsArnUtils.Arn parsed;
+            try {
+                parsed = AwsArnUtils.parse(segment);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "IAM Role '" + segment + "' could not be assumed: malformed ARN", e);
+            }
+            if (!AwsArnShapes.isIamRole(parsed)) {
+                throw new IllegalArgumentException(
+                        "IAM Role '" + segment + "' could not be assumed: not an IAM role ARN");
+            }
+            roles.add(segment);
+        }
+        return List.copyOf(roles);
+    }
+
+    /**
      * Parsed sequence of 1 to {@link #MAX_ROLE_CHAIN_LENGTH} IAM role ARNs separated by commas with no whitespace.
      */
     public record RoleChain(List<String> roleArns) {
@@ -95,33 +128,16 @@ public final class RedshiftRoleAccess {
         }
 
         public static RoleChain parse(String raw) {
-            if (raw == null || raw.isBlank()) {
+            List<String> roles;
+            try {
+                roles = parseRoleArns(raw);
+            } catch (IllegalArgumentException e) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                        "IAM Role '" + raw + "' could not be assumed: malformed ARN", null);
+                        e.getMessage(), e.getCause());
             }
-            String[] segments = segments(raw);
-            if (segments.length > MAX_ROLE_CHAIN_LENGTH) {
+            if (roles.size() > MAX_ROLE_CHAIN_LENGTH) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                         "IAM Role chain exceeds maximum of " + MAX_ROLE_CHAIN_LENGTH + " roles", null);
-            }
-            List<String> roles = new ArrayList<>(segments.length);
-            for (String segment : segments) {
-                if (segment.isEmpty() || !segment.equals(segment.trim())) {
-                    throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                            "IAM Role '" + raw + "' could not be assumed: malformed ARN", null);
-                }
-                AwsArnUtils.Arn parsed;
-                try {
-                    parsed = AwsArnUtils.parse(segment);
-                } catch (IllegalArgumentException e) {
-                    throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                            "IAM Role '" + segment + "' could not be assumed: malformed ARN", e);
-                }
-                if (!AwsArnShapes.isIamRole(parsed)) {
-                    throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                            "IAM Role '" + segment + "' could not be assumed: not an IAM role ARN", null);
-                }
-                roles.add(segment);
             }
             return new RoleChain(roles);
         }
