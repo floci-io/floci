@@ -419,6 +419,44 @@ class EmrDockerRunnerNightlyIntegrationTest {
     }
 
     @Test
+    void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
+        String securityConfiguration = "docker-runner-in-transit-" + System.nanoTime();
+        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", securityConfiguration)
+                .put("SecurityConfiguration", """
+                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                        "CertificateProviderType": "PEM", "S3Object": "s3://certificates/artifacts/certs.zip"}}}}""")
+                .toString()).then().statusCode(200);
+        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + securityConfiguration + "\"}"));
+        put("side/rpc.py", """
+                import sys
+                from pyspark.sql import SparkSession
+                spark = SparkSession.builder.getOrCreate()
+                sc = spark.sparkContext
+                keys = sc.parallelize(range(1000), 4).map(lambda x: (x % 7, 1)).reduceByKey(lambda a, b: a + b).count()
+                conf = sc.getConf()
+                where = " ".join([sc.master, conf.get("spark.authenticate"), conf.get("spark.network.crypto.enabled"),
+                                  str(keys)])
+                spark.createDataFrame([(where,)], ["value"]).coalesce(1).write.text(sys.argv[1])
+                """);
+        startCluster("[]", null, "", securityConfiguration);
+
+        // Its driver, in the step's container, authenticates its executors, on the primary node, with Spark's AES-based
+        // protocol, which logs each one it lets in, and the step fails without one.
+        String logged = "printf '%s\\n' 'rootLogger.level = warn' 'rootLogger.appenderRef.stdout.ref = console'"
+                + " 'appender.console.type = Console' 'appender.console.name = console'"
+                + " 'appender.console.layout.type = PatternLayout' 'appender.console.layout.pattern = %p %c{1}: %m%n'"
+                + " 'logger.crypto.name = org.apache.spark.network.crypto' 'logger.crypto.level = debug'"
+                + " > /tmp/floci-rpc-log4j2.properties"
+                + " && spark-submit --driver-java-options"
+                + " -Dlog4j.configurationFile=file:/tmp/floci-rpc-log4j2.properties "
+                + s3Uri("side/rpc.py") + " " + s3Uri("rpc/") + " > /tmp/floci-rpc.log 2>&1;"
+                + " grep -q 'AuthRpcHandler: Authorization successful' /tmp/floci-rpc.log";
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", logged));
+        assertEquals("yarn true true 7\n", partFiles("rpc/"));
+    }
+
+    @Test
     void aClustersSparkEnvExportReachesItsSparkStepsDriver() {
         put("side/env.py", """
                 import os, sys
