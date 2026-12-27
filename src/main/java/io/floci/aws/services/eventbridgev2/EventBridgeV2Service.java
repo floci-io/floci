@@ -1032,6 +1032,12 @@ public class EventBridgeV2Service implements Resettable {
         return publish(eventBusArn, region, drafts);
     }
 
+    /** As {@link #putRawEvents(JsonNode, String, RawEvents.OpenFormat)}, for a request without a schema registry. */
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region) {
+        return putRawEvents(request, region, (registry, contentType, data) ->
+                RawEvents.Entry.refused("SchemaRegistryConfiguration is required for open-format events"));
+    }
+
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
     public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat) {
         EventBridgeV2RequestShapes.check("PutRawEvents", request);

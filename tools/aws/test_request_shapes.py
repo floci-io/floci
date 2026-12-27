@@ -69,6 +69,7 @@ import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
 import regen_s3vectors_shapes
+import regen_scheduler_shapes
 import regen_securityhub_shapes
 import regen_sesv2_shapes
 import regen_stepfunctions_shapes
@@ -658,6 +659,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_amp_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
+    regen_scheduler_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,
