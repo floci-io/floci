@@ -91,6 +91,8 @@
 # model by tools/aws/regen_servicequotas_shapes.py.
 # src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event, resource
 # policy and metric operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
+# src/main/resources/aws/wafv2-api-key-request-shapes.json, the WAFv2 request constraints of the API key operations, is
+# generated from botocore's WAFv2 model by tools/aws/regen_wafv2_api_key_shapes.py.
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
 # src/main/resources/aws/control-catalog-request-shapes.json, the AWS Control Catalog request constraints of the
@@ -600,6 +602,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_resource_groups_shapes.py
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
 	$(PYTHON) tools/aws/regen_wafv2_shapes.py
+	$(PYTHON) tools/aws/regen_wafv2_api_key_shapes.py
 	$(PYTHON) tools/aws/regen_ecr_shapes.py
 	$(PYTHON) tools/aws/regen_kms_shapes.py
 	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
@@ -744,6 +747,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_wafv2_shapes.py --check || { \
+		echo "error: WAFv2 request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_wafv2_api_key_shapes.py --check || { \
 		echo "error: WAFv2 request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}

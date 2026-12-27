@@ -79,6 +79,7 @@ import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
 import regen_tagging_shapes
+import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
 import request_shapes as r
@@ -567,6 +568,7 @@ def test_build_constraints_output_is_stable():
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
     (regen_resource_groups_shapes, "resource-groups/2017-11-27", "resource-groups-request-shapes.json", {}),
     (regen_logs_delivery_shapes, "logs/2014-03-28", "logs-delivery-request-shapes.json", {}),
+    (regen_wafv2_api_key_shapes, "wafv2/2019-07-29", "wafv2-api-key-request-shapes.json", {}),
     (regen_wafv2_shapes, "wafv2/2019-07-29", "wafv2-request-shapes.json", {"prepare": regen_wafv2_shapes.prepare}),
     (regen_codeartifact_shapes, "codeartifact/2018-09-22", "codeartifact-request-shapes.json",
      {"extend": regen_codeartifact_shapes.readings}),
@@ -698,6 +700,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_sagemaker_endpoint_config_shapes,
     regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,
+    regen_wafv2_api_key_shapes,
     regen_wafv2_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
