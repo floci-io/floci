@@ -1025,10 +1025,7 @@ public class NativeDynamoDbJsonHandler {
 
     private static void addOlderEnumError(JsonNode node, String member, String path, List<String> allowed,
             List<String> validationErrors) {
-        String value = textOrNull(node, member);
-        if (value != null && !allowed.contains(value)) {
-            validationErrors.add(SmithyValidationErrors.notInEnum(value, path, allowed));
-        }
+        addIfPresent(validationErrors, DynamoDbLegacyWriteEntries.enumError(node, member, path, allowed));
     }
 
     // DynamoDB refuses bad Base64 while it reads the request.

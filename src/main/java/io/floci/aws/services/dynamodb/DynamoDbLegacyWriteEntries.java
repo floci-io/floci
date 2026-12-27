@@ -194,9 +194,17 @@ final class DynamoDbLegacyWriteEntries {
     }
 
     private static void requireInEnum(JsonNode entry, String member, String path, List<String> allowed) {
-        if (entry.has(member) && !allowed.contains(JsonNodes.asText(entry.get(member)))) {
-            throw invalid(SmithyValidationErrors.notInEnum(JsonNodes.asText(entry.get(member)), path, allowed));
+        String error = enumError(entry, member, path, allowed);
+        if (error != null) {
+            throw invalid(error);
         }
+    }
+
+    static String enumError(JsonNode entry, String member, String path, List<String> allowed) {
+        if (!entry.hasNonNull(member) || allowed.contains(JsonNodes.asText(entry.get(member)))) {
+            return null;
+        }
+        return SmithyValidationErrors.notInEnum(JsonNodes.asText(entry.get(member)), path, allowed);
     }
 
     private static AwsException invalidParameter(String problem) {
