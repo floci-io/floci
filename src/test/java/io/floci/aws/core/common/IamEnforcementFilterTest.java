@@ -2244,6 +2244,8 @@ class IamEnforcementFilterTest {
         when(request.getMediaType()).thenReturn(MediaType.APPLICATION_FORM_URLENCODED_TYPE);
         when(actionRegistry.resolve("sts", request)).thenReturn("sts:GetFederationToken");
         when(iamService.isKnownAccessKey("ASIASESSION")).thenReturn(true);
+        when(iamService.sessionTokenRefusal("ASIASESSION", "sts:GetFederationToken"))
+                .thenReturn(Optional.of(IamService.sessionCredentialRefusal("GetFederationToken")));
 
         newFilter().filter(request);
 

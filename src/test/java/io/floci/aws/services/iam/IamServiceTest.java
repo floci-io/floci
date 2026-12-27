@@ -1051,6 +1051,12 @@ class IamServiceTest {
         // and GetSessionToken from it, and both operations turn it away themselves.
         assertTrue(service.sessionTokenRefusal("ASIAROLESESSION", "iam:ListUsers").isEmpty());
         assertTrue(service.sessionTokenRefusal("ASIAROLESESSION", "sts:GetAccessKeyInfo").isEmpty());
+        // An operation called with long-term credentials alone takes no session at all.
+        for (String session : List.of("ASIAROLESESSION", "ASIAFEDERATED")) {
+            assertEquals("Cannot call GetFederationToken with session credentials",
+                    service.sessionTokenRefusal(session, "sts:GetFederationToken").orElseThrow());
+        }
+        assertTrue(service.sessionTokenRefusal(aliceKey, "sts:GetFederationToken").isEmpty());
         // A federated session carries limits of its own, as the Deny in the context it resolves to.
         assertTrue(service.sessionTokenRefusal("ASIAFEDERATED", "iam:ListUsers").isEmpty());
         // A long-term key carries none, and neither does a key no session matches.

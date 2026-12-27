@@ -148,7 +148,7 @@ class StsFederationCallerEnforcementIntegrationTest {
                 () -> request(issued, "GetFederationToken", Map.of("Name", "refused")).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + session
-                + " action=sts:GetFederationToken, which a session credential cannot call"), logged);
+                + " action=sts:GetFederationToken, which its session credential cannot call"), logged);
     }
 
     /** What a GetSessionToken session cannot reach is refused by the filter, and logged naming the user. */
@@ -161,7 +161,7 @@ class StsFederationCallerEnforcementIntegrationTest {
                 () -> request(issued, "ListUsers", Map.of()).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + user
-                + " action=iam:ListUsers, which its GetSessionToken session cannot call"), logged);
+                + " action=iam:ListUsers, which its session credential cannot call"), logged);
     }
 
     private String identityOf(Credentials caller) throws Exception {
