@@ -1,11 +1,14 @@
 {
   "_source": {
     "generator": "tools/aws/regen_s3vectors_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "CreateIndex": "CreateIndexInput",
-    "CreateVectorBucket": "CreateVectorBucketInput"
+    "CreateVectorBucket": "CreateVectorBucketInput",
+    "PutVectorBucketDefaultIndexMode": "PutVectorBucketDefaultIndexModeInput",
+    "QueryVectors": "QueryVectorsInput",
+    "UpdateIndexMode": "UpdateIndexModeInput"
   },
   "shapes": {
     "AnalyzerStatus": {
@@ -14,6 +17,9 @@
         "ACTIVE",
         "BUILDING"
       ]
+    },
+    "Boolean": {
+      "type": "boolean"
     },
     "CreateIndexInput": {
       "type": "structure",
@@ -64,12 +70,34 @@
         "cosine"
       ]
     },
+    "Document": {
+      "type": "structure",
+      "members": {}
+    },
     "EncryptionConfiguration": {
       "type": "structure",
       "members": {
         "sseType": "SseType",
         "kmsKeyArn": "KmsKeyArn"
       }
+    },
+    "Float": {
+      "type": "float"
+    },
+    "Float32VectorData": {
+      "type": "list",
+      "member": "Float"
+    },
+    "IndexArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]/index/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "IndexMode": {
+      "type": "string",
+      "enum": [
+        "CLASSIC",
+        "ENHANCED"
+      ]
     },
     "IndexName": {
       "type": "string",
@@ -121,6 +149,64 @@
       "max": 10,
       "member": "MetadataKey"
     },
+    "PutVectorBucketDefaultIndexModeInput": {
+      "type": "structure",
+      "required": [
+        "defaultIndexMode"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "defaultIndexMode": "IndexMode"
+      }
+    },
+    "QueryText": {
+      "type": "structure",
+      "required": [
+        "text",
+        "metadataKey"
+      ],
+      "members": {
+        "text": "QueryTextString",
+        "metadataKey": "MetadataKey"
+      }
+    },
+    "QueryTextList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "QueryText"
+    },
+    "QueryTextString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "QueryVectorsInput": {
+      "type": "structure",
+      "required": [
+        "topK"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "topK": "TopK",
+        "queryVector": "VectorData",
+        "filter": "Document",
+        "queryMode": "IndexMode",
+        "returnMetadata": "Boolean",
+        "returnDistance": "Boolean",
+        "queryTexts": "QueryTextList",
+        "returnScores": "Boolean",
+        "nextToken": "QueryVectorsNextToken"
+      }
+    },
+    "QueryVectorsNextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
     "SseType": {
       "type": "string",
       "enum": [
@@ -156,6 +242,22 @@
         "status": "AnalyzerStatus"
       }
     },
+    "TopK": {
+      "type": "integer",
+      "min": 1
+    },
+    "UpdateIndexModeInput": {
+      "type": "structure",
+      "required": [
+        "indexMode"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "indexMode": "IndexMode"
+      }
+    },
     "VectorBucketArn": {
       "type": "string",
       "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
@@ -164,6 +266,12 @@
       "type": "string",
       "min": 3,
       "max": 63
+    },
+    "VectorData": {
+      "type": "structure",
+      "members": {
+        "float32": "Float32VectorData"
+      }
     }
   }
 }
