@@ -12,6 +12,7 @@ import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
+import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
@@ -453,6 +454,28 @@ class SchedulerServiceTest {
         request.setScheduleExpressionTimezone("x");
         assertEquals("Invalid timezone x.", assertThrows(AwsException.class,
                 () -> service.createSchedule(request, REGION)).getMessage());
+    }
+
+    @Test
+    void aMessageGroupIdHoldsOneTo128Characters() {
+        Target target = new Target("arn:aws:sqs:us-east-1:000000000000:orders.fifo",
+                "arn:aws:iam::000000000000:role/r", null, null);
+        ScheduleRequest request = newRequest("group-id", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                target);
+        String path = "' at 'target.sqsParameters.messageGroupId' failed to satisfy constraint: Member must ";
+        String tooLong = "g".repeat(129);
+
+        target.setSqsParameters(new SqsParameters(""));
+        assertEquals("1 validation error detected: Value '" + path + "have length greater than or equal to 1",
+                refusal(request));
+        target.setSqsParameters(new SqsParameters(tooLong));
+        assertEquals("1 validation error detected: Value '" + tooLong + path
+                + "have length less than or equal to 128", refusal(request));
+
+        target.setSqsParameters(new SqsParameters("g".repeat(128)));
+        service.createSchedule(request, REGION);
+        assertEquals("g".repeat(128), service.getSchedule("group-id", null, REGION).getTarget().getSqsParameters()
+                .getMessageGroupId());
     }
 
     @Test

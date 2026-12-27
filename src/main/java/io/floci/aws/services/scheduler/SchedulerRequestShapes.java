@@ -67,6 +67,9 @@ final class SchedulerRequestShapes {
             request.putObject("EcsParameters")
                     .put("TaskDefinitionArn", target.getEcsParameters().getTaskDefinitionArn());
         }
+        if (target.getSqsParameters() != null) {
+            request.putObject("SqsParameters").put("MessageGroupId", target.getSqsParameters().getMessageGroupId());
+        }
         SageMakerPipelineParameters pipeline = target.getSageMakerPipelineParameters();
         if (pipeline != null && pipeline.pipelineParameterList() != null) {
             ArrayNode parameters = request.putObject("SageMakerPipelineParameters").putArray("PipelineParameterList");
