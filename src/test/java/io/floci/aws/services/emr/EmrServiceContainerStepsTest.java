@@ -1267,6 +1267,50 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersSparkStepsEncryptTheirRpcWithAesAsItsSecurityConfigurationsInTransitEncryptionSaidAsItWasCreated() {
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": %s, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("in-transit", inTransit.formatted("true"), REGION);
+        service.createSecurityConfiguration("in-transit-off", inTransit.formatted("false"), REGION);
+        EmrCluster requested = cluster("encrypted", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("in-transit");
+        EmrCluster encrypted = service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("in-transit", REGION);
+        service.createSecurityConfiguration("in-transit", "{}", REGION);
+        fixture.runLastStepThread();
+        // A setting its own Configurations name takes the place of the security configuration's.
+        service.createSecurityConfiguration("in-transit-own", inTransit.formatted("true"), REGION);
+        EmrCluster own = cluster("own", true, sparkStep("own", "CONTINUE"));
+        own.setSecurityConfiguration("in-transit-own");
+        own.setConfigurations("[{\"Classification\": \"spark-defaults\", \"Properties\": "
+                + "{\"spark.network.crypto.enabled\": \"false\"}}]");
+        service.runJobFlow(own, REGION);
+        fixture.runLastStepThread();
+        EmrCluster off = cluster("off", true, sparkStep("off", "CONTINUE"));
+        off.setSecurityConfiguration("in-transit-off");
+        service.runJobFlow(off, REGION);
+        fixture.runLastStepThread();
+
+        Map<String, String> first = runner.jobs.get(0).sparkDefaults();
+        assertEquals(List.of("true", "true"), List.of(first.get("spark.authenticate"),
+                first.get("spark.network.crypto.enabled")));
+        Map<String, String> second = runner.jobs.get(1).sparkDefaults();
+        assertEquals(List.of("true", "false"), List.of(second.get("spark.authenticate"),
+                second.get("spark.network.crypto.enabled")));
+        // In-transit encryption off gives none.
+        assertFalse(runner.jobs.get(2).sparkDefaults().containsKey("spark.authenticate"));
+        assertFalse(runner.jobs.get(2).sparkDefaults().containsKey("spark.network.crypto.enabled"));
+        assertEquals(Map.of("spark.authenticate", "true", "spark.network.crypto.enabled", "true"),
+                EmrService.SPARK_RPC_ENCRYPTION);
+        // EMR sets them on the cluster, not in the Configurations it gives back.
+        String configurations = service.describeCluster(encrypted.getId()).getConfigurations();
+        assertTrue(configurations == null || !configurations.contains("spark.authenticate"));
+    }
+
+    @Test
     void aClustersStepsWriteToS3EncryptedAsItsSecurityConfigurationSaidAsItWasCreated() {
         service.createSecurityConfiguration("s3-kms", """
                 {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,

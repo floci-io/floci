@@ -873,6 +873,156 @@
       "StartRecommendation",
       "UpdateAgentInsight"
     ],
+    "chime": [
+      "AcceptDelegate",
+      "ActivateUsers",
+      "AddDomain",
+      "AddOrUpdateGroups",
+      "AssociatePhoneNumberWithUser",
+      "AssociatePhoneNumbersWithVoiceConnectorGroup",
+      "AssociateSigninDelegateGroupsWithAccount",
+      "AssociateVoiceConnectorConnect",
+      "AuthorizeDirectory",
+      "BatchCreateRoomMembership",
+      "BatchDeletePhoneNumber",
+      "BatchSuspendUser",
+      "BatchUnsuspendUser",
+      "BatchUpdatePhoneNumber",
+      "BatchUpdateUser",
+      "ConnectDirectory",
+      "CreateAccount",
+      "CreateApiKey",
+      "CreateAppInstance",
+      "CreateAppInstanceBot",
+      "CreateAppInstanceUser",
+      "CreateBot",
+      "CreateCDRBucket",
+      "CreateConnectAnalyticsConnector",
+      "CreateConnectCallTransferConnector",
+      "CreateMediaCapturePipeline",
+      "CreateMediaConcatenationPipeline",
+      "CreateMediaInsightsPipelineConfiguration",
+      "CreateMediaLiveConnectorPipeline",
+      "CreateMediaPipelineKinesisVideoStreamPool",
+      "CreateMeeting",
+      "CreateMeetingWithAttendees",
+      "CreatePhoneNumberOrder",
+      "CreateRoom",
+      "CreateRoomMembership",
+      "CreateSipMediaApplication",
+      "CreateUser",
+      "CreateVoiceConnector",
+      "CreateVoiceProfile",
+      "CreateVoiceProfileDomain",
+      "DeleteAccount",
+      "DeleteAccountOpenIdConfig",
+      "DeleteApiKey",
+      "DeleteCDRBucket",
+      "DeleteDelegate",
+      "DeleteDomain",
+      "DeleteEventsConfiguration",
+      "DeleteGroups",
+      "DeletePhoneNumber",
+      "DeleteRoom",
+      "DeleteRoomMembership",
+      "DeleteSipRule",
+      "DeleteVoiceConnectorGroup",
+      "DisassociatePhoneNumberFromUser",
+      "DisassociatePhoneNumbersFromVoiceConnectorGroup",
+      "DisassociateSigninDelegateGroupsFromAccount",
+      "DisassociateVoiceConnectorConnect",
+      "DisconnectDirectory",
+      "GetAccount",
+      "GetAccountResource",
+      "GetAccountSettings",
+      "GetAccountWithOpenIdConfig",
+      "GetBot",
+      "GetCDRBucket",
+      "GetDomain",
+      "GetEventsConfiguration",
+      "GetGlobalSettings",
+      "GetMeetingDetail",
+      "GetMessagingSessionEndpoint",
+      "GetPhoneNumber",
+      "GetPhoneNumberOrder",
+      "GetPhoneNumberSettings",
+      "GetRetentionSettings",
+      "GetRoom",
+      "GetSipRule",
+      "GetTelephonyLimits",
+      "GetUser",
+      "GetUserActivityReportData",
+      "GetUserByEmail",
+      "GetUserSettings",
+      "GetVoiceConnectorGroup",
+      "InviteDelegate",
+      "InviteUsers",
+      "InviteUsersFromProvider",
+      "ListAccountUsageReportData",
+      "ListAccounts",
+      "ListApiKeys",
+      "ListAvailableVoiceConnectorRegions",
+      "ListBots",
+      "ListCDRBucket",
+      "ListCallingRegions",
+      "ListDelegates",
+      "ListDirectories",
+      "ListDomains",
+      "ListGroups",
+      "ListMediaCapturePipelines",
+      "ListMediaInsightsPipelineConfigurations",
+      "ListMediaPipelineKinesisVideoStreamPools",
+      "ListMediaPipelines",
+      "ListMeetingEvents",
+      "ListMeetings",
+      "ListMeetingsReportData",
+      "ListPhoneNumberOrders",
+      "ListPhoneNumbers",
+      "ListRoomMemberships",
+      "ListRooms",
+      "ListSipMediaApplications",
+      "ListSupportedPhoneNumberCountries",
+      "ListUsers",
+      "ListVoiceConnectorGroups",
+      "ListVoiceConnectors",
+      "ListVoiceProfileDomains",
+      "LogoutUser",
+      "PutEventsConfiguration",
+      "PutRetentionSettings",
+      "RedactConversationMessage",
+      "RedactRoomMessage",
+      "RegenerateSecurityToken",
+      "RenameAccount",
+      "RenewDelegate",
+      "ResetAccountResource",
+      "ResetPersonalPIN",
+      "RestorePhoneNumber",
+      "RetrieveDataExports",
+      "SearchAvailablePhoneNumbers",
+      "StartDataExport",
+      "StartMeetingTranscription",
+      "StopMeetingTranscription",
+      "SubmitSupportRequest",
+      "SuspendUsers",
+      "UnauthorizeDirectory",
+      "UpdateAccount",
+      "UpdateAccountOpenIdConfig",
+      "UpdateAccountResource",
+      "UpdateAccountSettings",
+      "UpdateBot",
+      "UpdateCDRSettings",
+      "UpdateGlobalSettings",
+      "UpdatePhoneNumber",
+      "UpdatePhoneNumberSettings",
+      "UpdateRoom",
+      "UpdateRoomMembership",
+      "UpdateSupportedLicenses",
+      "UpdateUser",
+      "UpdateUserLicenses",
+      "UpdateUserSettings",
+      "ValidateAccountResource",
+      "ValidateE911Address"
+    ],
     "cloudfront": [
       "CreateAnycastIpList",
       "CreateCachePolicy",
@@ -2217,6 +2367,43 @@
       "ListTrustedIdentityPropagationApplicationsForConsole",
       "PutConsoleAuthorizationConfiguration",
       "PutResourcePermissionStatement"
+    ],
+    "sms-voice": [
+      "CarrierLookup",
+      "CreateConfigurationSet",
+      "CreateConfigurationSetEventDestination",
+      "CreateNotifyConfiguration",
+      "CreateOptOutList",
+      "CreateProtectConfiguration",
+      "CreateRcsAgent",
+      "CreateRegistration",
+      "CreateRegistrationAttachment",
+      "CreateVerifiedDestinationNumber",
+      "DeleteAccountDefaultProtectConfiguration",
+      "DeleteConfigurationSetEventDestination",
+      "DeleteMediaMessageSpendLimitOverride",
+      "DeleteNotifyMessageSpendLimitOverride",
+      "DeleteRcsMessageSpendLimitOverride",
+      "DeleteTextMessageSpendLimitOverride",
+      "DeleteVoiceMessageSpendLimitOverride",
+      "DescribeAccountAttributes",
+      "DescribeAccountLimits",
+      "DescribeNotifyTemplates",
+      "DescribeRegistrationFieldDefinitions",
+      "DescribeRegistrationSectionDefinitions",
+      "DescribeRegistrationTypeDefinitions",
+      "DescribeSpendLimits",
+      "GetConfigurationSetEventDestinations",
+      "ListAvailablePhoneNumbers",
+      "ListConfigurationSets",
+      "ListNotifyCountries",
+      "RequestSenderId",
+      "SetMediaMessageSpendLimitOverride",
+      "SetNotifyMessageSpendLimitOverride",
+      "SetRcsMessageSpendLimitOverride",
+      "SetTextMessageSpendLimitOverride",
+      "SetVoiceMessageSpendLimitOverride",
+      "UpdateConfigurationSetEventDestination"
     ],
     "sso-oauth": [],
     "xray": [
@@ -3664,6 +3851,28 @@
       ],
       "PutDeliverySource": [
         {
+          "action": "amplifygen3:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Environment"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "appmonetization:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "apps"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "bedrock:AllowVendedLogDeliveryForResource",
           "member": "resourceArn",
           "on": [
@@ -3699,6 +3908,17 @@
           "callerPolicyWhenChained": false
         },
         {
+          "action": "codewhisperer:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "customization"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "config:AllowVendedLogDeliveryForResource",
           "member": "resourceArn",
           "on": [
@@ -3706,6 +3926,17 @@
           ],
           "types": [
             "ConfigurationRecorder"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "context:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "agent-context"
           ],
           "callerPolicyWhenChained": false
         },
@@ -3744,6 +3975,61 @@
           "callerPolicyWhenChained": false
         },
         {
+          "action": "gamelift:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "gameSessionQueue"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "identity-sync:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "SyncProfileResource"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "pcs:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "qbusiness:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "application"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "route53globalresolver:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "global-resolver"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "s3:AllowVendedLogDeliveryForResource",
           "member": "resourceArn",
           "on": [
@@ -3775,6 +4061,51 @@
           "types": [
             "mailmanager-ingress-point",
             "mailmanager-rule-set"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "shield:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "protection"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wisdom:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Assistant"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "workmail:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "organization"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "workspaces:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "account",
+            "workspaceimage"
           ],
           "callerPolicyWhenChained": false
         }
@@ -4177,6 +4508,61 @@
         {
           "action": "s3tables:PutTableBucketStorageClass",
           "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "s3vectors": {
+      "ListVectors": [
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnData",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnMetadata",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "QueryVectors": [
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "filter",
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "queryTexts",
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnMetadata",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
           "callerPolicyWhenChained": false
         }
       ]

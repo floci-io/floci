@@ -29,7 +29,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [SQS](sqs.md) | `POST /` with `Action=` param | Query / JSON | 23 |
 | [SNS](sns.md) | `POST /` with `Action=` param | Query / JSON | 40 |
 | [S3](s3.md) | `/{bucket}/{key}` | REST XML | 60 |
-| [S3 Vectors](s3vectors.md) | `POST /{OperationName}` | REST JSON | 20 |
+| [S3 Vectors](s3vectors.md) | `POST /{OperationName}` | REST JSON | 21 |
 | [S3 Tables](s3tables.md) | `/buckets`, `/namespaces/*`, `/tables/*`, `/tag/*` | REST JSON | 36 |
 | [DynamoDB](dynamodb.md) | `POST /` + `X-Amz-Target: DynamoDB_20120810.*` | JSON 1.1 | 62 |
 | [DynamoDB Streams](dynamodb.md#streams) | `POST /` + `X-Amz-Target: DynamoDBStreams_20120810.*` | JSON 1.1 | 4 |
@@ -114,7 +114,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [ACM](acm.md) | `POST /` + `X-Amz-Target: CertificateManager.*` | JSON 1.1 | 16 |
 | [ECR](ecr.md) | `POST /` + `X-Amz-Target: AmazonEC2ContainerRegistry_V20150921.*` (control plane) and `/v2/...` (data plane proxied to `registry:2`) | JSON 1.1 + OCI Distribution | 49 |
 | [AWS Resource Groups](resource-groups.md) | `/groups`, `/groups-list`, `/get-group`, `/get-group-query`, `/delete-group`, `/group-resources`, `/list-group-resources`, `/update-group`, `/update-group-query`, `/get-group-configuration`, `/put-group-configuration`, `/ungroup-resources`, `/resources/*`, `/get-account-settings`, `/update-account-settings` | REST JSON | 18 |
-| [Resource Groups Tagging API](resource-groups-tagging.md) | `POST /` + `X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*` | JSON 1.1 | 5 |
+| [Resource Groups Tagging API](resource-groups-tagging.md) | `POST /` + `X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*` | JSON 1.1 | 7 |
 | [Resource Explorer](resource-explorer.md) | `POST /{OperationName}`, rewritten to `/_re2/*` for the four paths S3 Vectors also claims | REST JSON | 32 |
 | [SES](ses.md) | `POST /` with `Action=` param | Query | 70 |
 | [SES v2](ses.md#v2) | `/v2/email/*` | REST JSON | 103 |
@@ -139,7 +139,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [CodePipeline](codepipeline.md) | `POST /` + `X-Amz-Target: CodePipeline_20150709.*` | JSON 1.1 | 44 |
 | [AWS Amplify](amplify.md) | `/apps`, `/webhooks`, `/artifacts`, `/tags/{resourceArn}` | REST JSON | 37 |
 | [AWS Amplify UI Builder](amplifyuibuilder.md) | `/app/{appId}/environment/{environmentName}`, `/export/app`, `/tags/{resourceArn}` | REST JSON | 23 |
-| [AWS Signer](signer.md) | `/signing-profiles`, `/signing-jobs`, `/signing-platforms`, `/revocations` | REST JSON | 18 |
+| [AWS Signer](signer.md) | `/signing-profiles`, `/signing-jobs`, `/signing-platforms`, `/revocations` | REST JSON | 19 |
 | [IAM Roles Anywhere](rolesanywhere.md) | `/trustanchors`, `/profiles`, `/crls`, `/subjects`, `/put-notifications-settings`, `/reset-notifications-settings` | REST JSON | 30 |
 | [AWS Network Firewall](network-firewall.md) | `POST /` + `X-Amz-Target: NetworkFirewall_20201112.*` | JSON 1.0 | 30 |
 | [AWS Service Catalog](service-catalog.md) | `POST /` + `X-Amz-Target: AWS242ServiceCatalogService.*` | JSON 1.1 | 90 |

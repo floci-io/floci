@@ -2547,11 +2547,11 @@ def with_a_create() -> dict:
 
 @pytest.mark.parametrize("change, problem", [
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(types=["pool"]), "not resource types"),
-    (lambda d: d["operations"]["svc:A"]["resources"][0].update(arn="a.b.c.d"), "no member"),
+    (lambda d: d["operations"]["svc:A"]["resources"][0].update(arn="a..d"), "no member"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(arn="a[][]"), "no member"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "Ids[][]"}),
      "no member"),
-    (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "a.b.c.d"}),
+    (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "a..d"}),
      "no member"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "SessionId",
                                                                      "when": {"Ids[]": ["a"]}}), "no member's values"),
@@ -2561,8 +2561,8 @@ def with_a_create() -> dict:
      "not resource types"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "SessionId",
                                                                      "before": "#"}), "neither an ARN member"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A.B.C.Names[]"), "no variables"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A.B.C.Name"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A..Names[]"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A..Name"), "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"Other": "x"}), "fixes"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"GroupName": "x"}), "fixes"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"GroupId": 1}), "fixes"),
@@ -2570,9 +2570,9 @@ def with_a_create() -> dict:
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(fixed={"GroupId": "x"}), "neither an ARN member"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(made=False), "not true"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(made="true"), "not true"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Values[]"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[][]"),
      "no variables"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Value.Item.Name"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[]..Name"),
      "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupId="Groups[].Id"), "more than one list"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(arnOf={"Groups[].Name": "thing"}), "types of one variable"),
@@ -6417,7 +6417,7 @@ def test_a_statement_resource_names_its_member_verb_and_every_variable_of_its_ty
             "names": {"TableName": "table", "IndexName": "index"}}
     assert r._resource_problems("dynamodb:BatchExecuteStatement", good, {"index", "table"}, TABLES_FORMATS) == []
     for bad in (dict(good, verb="select"), dict(good, names={"TableName": "table"}),
-                dict(good, statement="a.b.c.d"), dict(good, types=["stream"])):
+                dict(good, statement="a..d"), dict(good, types=["stream"])):
         assert r._resource_problems("dynamodb:BatchExecuteStatement", bad, {"index", "table"}, TABLES_FORMATS)
 
 
@@ -8563,13 +8563,46 @@ def test_a_member_may_pass_one_structure_before_a_list_of_structures():
     for good in ("Config.Specs[].ImageId", "Config.Specs[].Groups[].GroupId", "Config.Specs[].Placement.GroupName"):
         assert r.FILL_PATH_RE.match(good), good
     assert r.FIND_PATH_RE.match("Config.Configs[].Spec.Name") and r.WHEN_PATH_RE.match("Config.Configs[].Spec.Id")
-    # A list of structures past two structures is still none.
-    assert not r.FILL_PATH_RE.match("A.B.Specs[].ImageId") and not r.FIND_PATH_RE.match("A.B.Specs[].ImageId")
+    # No service finds a resource by a list of structures past two structures.
+    assert not r.FIND_PATH_RE.match("A.B.Specs[].ImageId")
     # A list of strings in a structure, or in a structure inside one, names one resource for each: ImportInstance's
     # security groups, CreateFleet's reserved capacity. No service finds a resource by one.
     assert r.FILL_PATH_RE.match("Config.Names[]") and not r.FIND_PATH_RE.match("Config.Names[]")
-    assert r.FILL_PATH_RE.match("Options.Target.Ids[]") and not r.FILL_PATH_RE.match("Options.Target.Ids[].Id")
-    assert not r.FILL_PATH_RE.match("A.B.C.Ids[]")
+    assert r.FILL_PATH_RE.match("Options.Target.Ids[]")
+
+
+def test_a_member_filling_a_variable_or_holding_an_arn_is_one_at_any_depth():
+    # IoT SiteWise's CreateComputationModel, Continuum's CreateEnvironment and Cloud Directory's BatchRead.
+    for good in ("computationModelDataBinding{}.list[].assetProperty.assetId",
+                 "configuration.codeConfiguration.sourceConfiguration.repositorySources[].integrationId",
+                 "Operations[].GetLinkAttributes.TypedLinkSpecifier.TypedLinkFacet.SchemaArn", "A.B.Specs[].ImageId",
+                 "A.B.C.Ids[]"):
+        assert r.FILL_PATH_RE.match(good) and r.ARN_PATH_RE.match(good), good
+    for bad in ("", ".A", "A.", "A..B", "Ids[][]", "Ids[", "A[]B", "Map{}[]", "1A"):
+        assert not r.FILL_PATH_RE.match(bad), bad
+
+
+def test_a_type_its_own_arn_member_names_is_not_filled_from_another_types_arn():
+    # Cloud Directory's UpgradePublishedSchema.
+    kinds = ["developmentSchema", "publishedSchema"]
+    arns = [{"types": kinds, "arn": "DevelopmentSchemaArn"}, {"types": kinds, "arn": "PublishedSchemaArn"}]
+    filled = {"type": "publishedSchema", "fill": {"SchemaName": "DevelopmentSchemaArn", "Version": "MinorVersion"},
+              "arnOf": {"DevelopmentSchemaArn": "developmentSchema"}}
+    assert r.without_named_by_own_arn([*arns, filled]) == arns
+    # One the request makes, one no member gives the ARN of, one filled from no ARN, and one whose member takes a name
+    # too (ECS's StopTask) are kept.
+    task = [{"types": ["task"], "arn": "task"}, {"type": "task", "fill": {"ClusterName": "cluster", "TaskId": "task"},
+                                                 "arnOf": {"cluster": "cluster"}}]
+    for kept in (task, [*arns, {**filled, "made": True}], [arns[0], filled],
+                 [*arns, {"type": "publishedSchema", "fill": {"SchemaName": "Name"}}]):
+        assert r.without_named_by_own_arn(kept) == kept
+
+
+def test_an_action_name_may_hold_a_hyphen_between_its_words():
+    # VPC Lattice's AssociateViaAWSService-EventsAndStates.
+    assert r.ACTION_NAME_RE.match("vpc-lattice:AssociateViaAWSService-EventsAndStates")
+    for bad in ("svc:Get-", "svc:-Get", "svc:Get--It"):
+        assert not r.ACTION_NAME_RE.match(bad), bad
 
 
 def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_template_config():
@@ -9329,9 +9362,14 @@ def test_a_record_forwarded_request_no_page_or_model_gives_whole_is_refused(monk
 def test_the_policy_actions_are_each_action_of_a_namespace_read_with_the_types_it_acts_on():
     documents = [{"Name": "svc", "Actions": [
         {"Name": "Put", "Resources": [{"Name": "thing"}, {"Name": "group"}, {"Name": "thing"}]},
-        {"Name": "List"}, {"Name": "Get", "Resources": []}]},
+        {"Name": "List"}, {"Name": "Get", "Resources": []},
+        {"Name": "Tag", "Resources": [{"Name": "thing"}, {"Name": "unformatted"}, {"Name": "unlisted"}]}],
+        "Resources": [{"Name": "thing", "ARNFormats": ["arn:thing"]}, {"Name": "group", "ARNFormats": ["arn:group"]},
+                      {"Name": "unformatted"}]},
         {"Name": "other", "Actions": [{"Name": "Skipped"}]}]
-    assert r.policy_actions(documents, {"svc"}) == {"svc": {"Get": [], "List": [], "Put": ["group", "thing"]}}
+    # A type the reference gives no ARN format is one no policy can name a resource of.
+    assert r.policy_actions(documents, {"svc"}) == {
+        "svc": {"Get": [], "List": [], "Put": ["group", "thing"], "Tag": ["thing"]}}
 
 
 def test_the_policy_condition_keys_hold_a_placeholder_as_the_parts_of_the_name_around_it():
@@ -9398,3 +9436,11 @@ def test_a_member_naming_the_other_secret_of_a_step_names_no_resource_of_the_ope
     # No step of the guide, and no guide.
     assert r.other_step_members(models, "secretsmanager:GetSecretValue") == set()
     assert r.other_step_members(models, "svc:CreateSecret") == set()
+
+
+def test_an_operation_of_a_namespace_the_file_does_not_have_is_added_unless_it_says_it_leaves_it_out():
+    vendored = {"operations": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {"left": "why"}, "arnFormats": {}}
+    upstream = {operation: {"action": operation, "types": [], "clients": []}
+                for operation in ("left:Get", "new:Get", "svc:Get")}
+
+    assert r.verify_against(vendored, upstream, {}) == ([], ["new:Get", "svc:Get"])

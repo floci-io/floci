@@ -29,7 +29,8 @@ import java.util.regex.Pattern;
  * wording, {@link #violations} collects all of them in the Smithy wording.
  *
  * <p>Paths start with the operation name: {@code PutReplicationConfiguration.replicationConfiguration.rules[]},
- * with {@code []} for a list element and {@code .key} for a map key.
+ * with {@code []} for a list element and {@code .key} for a map key. A service whose {@link Messages#element} says
+ * otherwise has the elements {@link #check} names by their index.
  */
 public final class RequestConstraintCheck {
 
@@ -61,6 +62,11 @@ public final class RequestConstraintCheck {
          */
         default AwsException union(String path) {
             return type(path, "union");
+        }
+
+        /** The path of the element at {@code index} of the list at {@code path}, for a service that names it so. */
+        default String element(String path, int index) {
+            return path + "[]";
         }
     }
 
@@ -386,8 +392,8 @@ public final class RequestConstraintCheck {
                 }
             }
             case "list" -> {
-                for (JsonNode item : value) {
-                    checkValue(JsonNodes.asText(shape.get("member")), item, path + "[]");
+                for (int i = 0; i < value.size(); i++) {
+                    checkValue(JsonNodes.asText(shape.get("member")), value.get(i), messages.element(path, i));
                 }
             }
             case "map" -> {

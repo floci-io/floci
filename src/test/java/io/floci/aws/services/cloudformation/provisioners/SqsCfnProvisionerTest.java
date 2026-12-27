@@ -187,7 +187,7 @@ class SqsCfnProvisionerTest {
         ObjectNode redrive = mapper.createObjectNode();
         redrive.set("deadLetterTargetArn", getAtt);
         redrive.put("maxReceiveCount", 5);
-        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo");
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo").put("FifoQueue", true);
         props.set("RedrivePolicy", redrive);
 
         provisioner.provision(r, props, ctx());
@@ -208,7 +208,7 @@ class SqsCfnProvisionerTest {
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         String serializedRedrive =
                 "{\"maxReceiveCount\":5,\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:000000000000:my-stack-Dlq.fifo\"}";
-        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo");
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders.fifo").put("FifoQueue", true);
         props.put("RedrivePolicy", serializedRedrive);
 
         provisioner.provision(r, props, ctx());

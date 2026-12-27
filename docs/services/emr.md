@@ -269,6 +269,14 @@ Floci logs a warning that its block transfers are not encrypted. Its other HDFS 
 Privacy", "requires that Kerberos authentication is enabled" ("Encryption in transit"), and Floci runs no KDC, so RPC is
 not encrypted. Nor are the volumes: the nodes' disks are Docker's, so neither its instance store nor EBS encryption
 (`EnableEbsEncryption`), with LUKS or with the key it names, applies.
+A security configuration's in-transit encryption, where `EnableInTransitEncryption` is true, turns on the part of it
+that needs no certificate: "spark.authenticate is automatically set to true and uses AES-based encryption for RPC
+connections" (Management Guide, "Understanding in-transit encryption"), so the cluster's `spark-defaults` get
+`spark.authenticate` and `spark.network.crypto.enabled`, under the cluster's own, and its Spark steps' driver and
+executors authenticate and encrypt what they send each other with Spark's AES-based protocol. That is as the
+configuration stood when `RunJobFlow` created the cluster. The TLS of the endpoints its certificates
+(`TLSCertificateConfiguration`) are for, the web interfaces of YARN, HDFS and Spark's history server among them, is not
+applied, and its certificates are not read; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master

@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsService;
+import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
@@ -82,7 +83,7 @@ class S3VectorsCfnProvisionerTest {
                     return bucket;
                 });
         when(service.createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
-                anyList(), any(), anyMap(), eq(REGION))).thenAnswer(invocation -> {
+                anyList(), anyList(), any(), anyMap(), eq(REGION))).thenAnswer(invocation -> {
                     VectorIndex index = new VectorIndex(invocation.getArgument(1),
                             BUCKET_ARN + "/index/" + invocation.getArgument(1), invocation.getArgument(0),
                             invocation.getArgument(2), invocation.getArgument(3), invocation.getArgument(4));
@@ -134,7 +135,7 @@ class S3VectorsCfnProvisionerTest {
         stubCreates();
         provisioner.provision(resource("Index"), encryptionProps("Index", configuration), context(null));
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), Map.of("sseType", "aws:kms"), Map.of(), REGION);
+                List.of(), List.of(), Map.of("sseType", "aws:kms"), Map.of(), REGION);
     }
 
     static Stream<String> invalidKmsKeyArns() {
@@ -173,7 +174,7 @@ class S3VectorsCfnProvisionerTest {
         Map<String, String> expected = Map.of("sseType", "aws:kms", "kmsKeyArn", key);
         verify(service).createVectorBucket("my-bucket", expected, Map.of(), REGION);
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), expected, Map.of(), REGION);
+                List.of(), List.of(), expected, Map.of(), REGION);
     }
 
     @ParameterizedTest
@@ -187,7 +188,7 @@ class S3VectorsCfnProvisionerTest {
         Map<String, String> expected = config.isNull() ? null : Map.of("sseType", "AES256");
         verify(service).createVectorBucket("my-bucket", expected, Map.of(), REGION);
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), null, Map.of(), REGION);
+                List.of(), List.of(), null, Map.of(), REGION);
     }
 
     private static ObjectNode encryptionProps(String type, JsonNode configuration) throws Exception {
@@ -206,7 +207,7 @@ class S3VectorsCfnProvisionerTest {
         provisioner.provision(resource, props, context(null));
 
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of("text"), null, Map.of(), REGION);
+                List.of("text"), List.of(), null, Map.of(), REGION);
         assertEquals(INDEX_ARN, resource.getPhysicalId());
         assertEquals(INDEX_ARN, resource.getAttributes().get("IndexArn"));
         assertEquals(CREATION_TIME.toString(), resource.getAttributes().get("CreationTime"));
@@ -269,7 +270,7 @@ class S3VectorsCfnProvisionerTest {
             provisioner.provision(resource("Index"), props, context(null));
         }
         verify(service, times(2)).createIndex(eq("sthree-logs"), eq("my-index"), eq(3), eq("float32"), eq("cosine"),
-                anyList(), any(), anyMap(), eq(REGION));
+                anyList(), anyList(), any(), anyMap(), eq(REGION));
 
         AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"),
                 props("{\"VectorBucketName\":\"sthree-logs\"}"), context(null)));
@@ -416,7 +417,7 @@ class S3VectorsCfnProvisionerTest {
         assertTrue(provisioner.completeUpdate(resource).complete());
         provisioner.clearUpdate(resource);
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), null, Map.of(), REGION);
+                List.of(), List.of(), null, Map.of(), REGION);
         verifyNoMoreInteractions(service);
     }
 
@@ -470,7 +471,7 @@ class S3VectorsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(service).replaceIndexTags("my-bucket", "my-index", Map.of("old", "value"), REGION);
         verify(service, times(1)).createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
-                anyList(), any(), anyMap(), eq(REGION));
+                anyList(), anyList(), any(), anyMap(), eq(REGION));
     }
 
     @Test
@@ -492,6 +493,54 @@ class S3VectorsCfnProvisionerTest {
         assertEquals(props.deepCopy().put("Dimension", 4).toString(),
                 resource.getAttributes().get("__FlociS3VectorsProperties"));
         verify(service).deleteIndex("my-bucket", oldArn.substring(oldArn.lastIndexOf('/') + 1), REGION);
+    }
+
+    @Test
+    void textSearchIsAppliedInPlaceAndRolledBack() throws Exception {
+        stubCreates();
+        StackResource resource = resource("Index");
+        ObjectNode original = indexProps();
+        original.set("MetadataConfiguration", MAPPER.readTree("""
+                {"TextSearchConfigurations":[{"MetadataKey":"title"}]}"""));
+        provisioner.provision(resource, original, context(null));
+        List<TextSearchConfiguration> title = List.of(new TextSearchConfiguration("title", null));
+        verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
+                List.of(), title, null, Map.of(), REGION);
+
+        VectorIndex stored = new VectorIndex("my-index", INDEX_ARN, "my-bucket", 3, "float32", "cosine");
+        stored.setCreationTime(CREATION_TIME);
+        stored.setTextSearchConfigurations(title);
+        when(service.getIndex("my-bucket", "my-index", REGION)).thenReturn(stored);
+        ObjectNode changed = original.deepCopy();
+        changed.set("MetadataConfiguration", MAPPER.readTree("""
+                {"TextSearchConfigurations":[{"MetadataKey":"body","Language":"en"}]}"""));
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, changed, context(INDEX_ARN));
+        assertEquals(INDEX_ARN, resource.getPhysicalId());
+        verify(service).replaceTextSearch("my-bucket", "my-index",
+                List.of(new TextSearchConfiguration("body", "en")), REGION);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service).replaceTextSearch("my-bucket", "my-index", title, REGION);
+    }
+
+    @Test
+    void refusedTextSearchKeysLeaveTheIndexsTagsAsTheyWere() throws Exception {
+        stubCreates();
+        StackResource resource = resource("Index");
+        provisioner.provision(resource, indexProps(), context(null));
+        VectorIndex stored = new VectorIndex("my-index", INDEX_ARN, "my-bucket", 3, "float32", "cosine");
+        when(service.getIndex("my-bucket", "my-index", REGION)).thenReturn(stored);
+        doThrow(new AwsException("ValidationException", "refused", 400)).when(service)
+                .requireTextSearch(stored, List.of(new TextSearchConfiguration("title", null)));
+        ObjectNode changed = indexProps();
+        changed.set("MetadataConfiguration", MAPPER.readTree("""
+                {"TextSearchConfigurations":[{"MetadataKey":"title"}]}"""));
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource, changed, context(INDEX_ARN));
+
+        assertEquals("refused", updated.getStatusReason());
+        verify(service, never()).replaceIndexTags(anyString(), anyString(), anyMap(), anyString());
+        verify(service, never()).replaceTextSearch(anyString(), anyString(), any(), anyString());
     }
 
     @ParameterizedTest
@@ -528,7 +577,7 @@ class S3VectorsCfnProvisionerTest {
         if (index) {
             verify(service).replaceIndexTags("my-bucket", "my-index", Map.of("version", "second"), REGION);
             verify(service, times(2)).createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
-                    anyList(), any(), anyMap(), eq(REGION));
+                    anyList(), anyList(), any(), anyMap(), eq(REGION));
         } else {
             verify(service).replaceBucketTags("my-bucket", Map.of("version", "second"), REGION);
             verify(service, times(2)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));

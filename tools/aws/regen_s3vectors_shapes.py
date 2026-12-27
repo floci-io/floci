@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Vendor the S3 Vectors request constraints of the operations taking an encryption configuration, an index mode or
-a logging status from botocore's Apache-2.0 service model.
+"""Vendor the S3 Vectors request constraints of the operations taking an encryption configuration, an index mode, a
+logging status, a metadata configuration or a query from botocore's Apache-2.0 service model.
 
 S3VectorsRequestShapes checks those members through RequestConstraintCheck using the model's types, bounds, patterns
 and enums.
@@ -26,6 +26,7 @@ OPERATIONS = (
     "PutVectorBucketLogging",
     "QueryVectors",
     "UpdateIndexMode",
+    "UpdateMetadataConfiguration",
 )
 
 
