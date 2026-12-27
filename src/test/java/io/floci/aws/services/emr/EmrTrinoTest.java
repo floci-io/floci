@@ -176,23 +176,27 @@ class EmrTrinoTest {
         Map<String, String> own = Map.of("internal-communication.shared-secret", "mine");
 
         assertEquals("mine", TRINO.config(own, true, "s3cret").get(EmrTrino.SHARED_SECRET));
-        assertEquals("mine", TRINO.workerConfig(own, PRIMARY, "s3cret").get(EmrTrino.SHARED_SECRET));
+        assertEquals("mine", TRINO.workerConfig(own, PRIMARY, 8889, "s3cret").get(EmrTrino.SHARED_SECRET));
     }
 
     @Test
     void aWorkerFindsTheCoordinatorOnThePrimaryNodeAndTakesTheClustersTrinoConfig() {
         assertEquals(List.of("coordinator=false", "http-server.http.port=8889",
                 "discovery.uri=http://ip-10-0-0-1.ec2.internal:8889", "internal-communication.shared-secret=s3cret"),
-                List.of(EmrQueryEngine.properties(TRINO.workerConfig(Map.of(), PRIMARY, "s3cret")).split("\n")));
+                List.of(EmrQueryEngine.properties(TRINO.workerConfig(Map.of(), PRIMARY, 8889, "s3cret")).split("\n")));
         // "configuration properties must be set on the coordinator and all worker nodes": a port of the cluster's own
-        // is every node's, the coordinator's discovery with it.
+        // is every node's, the coordinator's discovery with it; one its node's group gives it alone leaves the
+        // coordinator where it is.
         Map<String, String> classification = new LinkedHashMap<>();
         classification.put("http-server.http.port", "8890");
         classification.put("query.max-memory-per-node", "512MB");
         assertEquals(List.of("coordinator=false", "http-server.http.port=8890",
                 "discovery.uri=http://ip-10-0-0-1.ec2.internal:8890", "internal-communication.shared-secret=s3cret",
                 "query.max-memory-per-node=512MB"),
-                List.of(EmrQueryEngine.properties(TRINO.workerConfig(classification, PRIMARY, "s3cret")).split("\n")));
+                List.of(EmrQueryEngine.properties(TRINO.workerConfig(classification, PRIMARY, 8890, "s3cret"))
+                        .split("\n")));
+        assertEquals("http://ip-10-0-0-1.ec2.internal:8889",
+                TRINO.workerConfig(classification, PRIMARY, 8889, "s3cret").get("discovery.uri"));
     }
 
     @Test

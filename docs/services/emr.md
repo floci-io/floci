@@ -270,18 +270,28 @@ properties over its own, and its nested configurations are merged the same way; 
 stay. `OVERWRITE`, the default, replaces them. `MERGE` is "supported for Amazon EMR releases 5.35.0 and 6.6.0 and
 later"; on an earlier release it is refused with `ValidationException`, in Floci's wording, and a type that is neither
 with the framework's enum message.
-A master group's `Configurations`, given at creation or by `ModifyInstanceGroups`, reach the primary node: its daemons,
-the servers of its applications and the steps, which run there, take the cluster's `Configurations` with the group's
-over them, as "You can only override, and not delete, cluster configurations that were specified during cluster
-creation": a property the group names takes the place of the cluster's in its classification, and the cluster's others
-stay. A reconfiguration starts again at once each of the cluster's Livy, Zeppelin and Oozie servers and its HiveServer2
-whose settings it changes, as "Amazon EMR restarts the applications to allow the new configurations to take effect", the
-others running on; one that had ended starts again where its settings change. A primary node that runs is brought to
-them at once, as a step would bring it: the Hue or JupyterHub beside it whose settings they change starts again, and so
-does the node itself, on its data, where they change a daemon it runs or a port it publishes, the Hive metastore's
-settings or a server's port for one. A step started after it runs with them. HBase and the query engine, whose daemons
-run on the core and task nodes too, take the cluster's `Configurations` alone, as the core and task nodes do: a core or
-task group's `Configurations` are kept and given back, and change nothing.
+A group's `Configurations`, given at creation or by `ModifyInstanceGroups`, reach its nodes, as "You can specify a
+separate configuration for each instance group (master, core, and task)": what runs there takes the cluster's
+`Configurations` with the group's over them, as "You can only override, and not delete, cluster configurations that were
+specified during cluster creation": a property the group names takes the place of the cluster's in its classification,
+and the cluster's others stay. The master group's reach the primary node: its daemons, HBase's master, ZooKeeper,
+Phoenix's Query Server and the query engine's coordinator among them, the servers of its applications and the steps,
+which run there. A reconfiguration of the master group starts again at once each of the cluster's Livy, Zeppelin and
+Oozie servers and its HiveServer2 whose settings it changes, as "Amazon EMR restarts the applications to allow the new
+configurations to take effect", the others running on; one that had ended starts again where its settings change. A
+primary node that runs is brought to them at once, as a step would bring it: the Hue or JupyterHub beside it whose
+settings they change starts again, and so does the node itself, on its data, where they change a daemon it runs or a
+port it publishes, the Hive metastore's settings, HBase's or a server's port for one, and the query engine's
+coordinator, with its workers, where they change its own. A step started after it runs with them. A core or task group's
+reach a core node's HBase region server and each node's query engine worker: a reconfiguration of the group reaches its
+nodes as a resize does, and starts each again where it changes what it runs with, a core node on its data. What else a
+core or task node runs, its DataNode and NodeManager, takes Floci's settings, so the group's other classifications
+change nothing there, and HDFS keeps the copies of a block the cluster's own `hdfs-site` gives it, whatever a group's
+says. What HBase's master and its region servers share is the primary node's on every node: whether HBase keeps its data
+on S3 or in the cluster's HDFS, its `hbase.rootdir` and its `hbase.wal.dir`. A worker finds the coordinator at the port
+the primary node's settings give it, whatever port its own group gives the worker. HBase on S3, and Presto, which does
+not run where it is asked to authenticate, run or not as the primary node's settings say, and a query engine that a
+reconfiguration of the master group refuses is removed, with its workers.
 A managed scaling policy, from `PutManagedScalingPolicy` or `RunJobFlow`, takes a `UtilizationPerformanceIndex` of 1,
 25, 50, 75 or 100 only, as the Management Guide's "Advanced Scaling for Amazon EMR" says: "If you set the index to
 values other than these, it results in a validation error." One outside the model's 1 to 100 is refused with the

@@ -1352,7 +1352,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .map(located -> {
                     EmrCluster cluster = located.cluster();
                     EmrQueryEngine engine = queryEngineOf(cluster);
-                    Map<String, String> config = EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+                    Map<String, String> config = EmrSparkSteps.engineConfig(engine, primaryConfigurations(cluster),
                             SNAPSHOT_MAPPER);
                     return new QueryEngineCluster(located.accountId(), located.region(), cluster.getId(),
                             cluster.getState(), engine, EmrQueryEngine.port(config), engine.refusal(config));
@@ -1374,7 +1374,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     String notRun = hbaseRefusal(cluster);
                     return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
                             cluster.getId(), cluster.getState(),
-                            EmrHbase.masterUiPort(EmrSparkSteps.hbaseSite(cluster.getConfigurations(),
+                            EmrHbase.masterUiPort(EmrSparkSteps.hbaseSite(primaryConfigurations(cluster),
                                     SNAPSHOT_MAPPER)),
                             notRun != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
                                     EmrHbase.APPLICATION, notRun)
@@ -1469,7 +1469,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                                 located.cluster().getApplications(), SNAPSHOT_MAPPER))
                 .map(located -> {
                     EmrCluster cluster = located.cluster();
-                    String configurations = cluster.getConfigurations();
+                    String configurations = primaryConfigurations(cluster);
                     String notRun = hbaseRefusal(cluster);
                     Map<String, String> site = new LinkedHashMap<>(EmrSparkSteps.hbaseSite(configurations,
                             SNAPSHOT_MAPPER));
@@ -2720,16 +2720,26 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * creation" (Release Guide, "Reconfigure an instance group in a running cluster"). So a property the group names
      * takes the place of the cluster's of its classification, and the rest of the cluster's stay, as a MERGE
      * reconfiguration keeps them ({@link #mergedConfigurations}). The cluster's alone where the group has none, or it
-     * runs instance fleets. HBase and the query engine, whose daemons run on its core and task nodes too, read the
-     * cluster's.
+     * runs instance fleets. HBase's master, ZooKeeper, Phoenix's Query Server and the query engine's coordinator run
+     * there too; a core or task node's region server and worker read its own group's ({@link #groupConfigurations}).
      */
     static String primaryConfigurations(EmrCluster cluster) {
         for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
-            if (isMasterGroup(group) && group.getConfigurations() != null) {
-                return mergedConfigurations(cluster.getConfigurations(), group.getConfigurations());
+            if (isMasterGroup(group)) {
+                return groupConfigurations(cluster, group);
             }
         }
         return cluster.getConfigurations();
+    }
+
+    /**
+     * The configurations the nodes of an instance group run with, "a separate configuration for each instance group
+     * (master, core, and task)" (API Reference, {@code InstanceGroup}): the cluster's, with the group's over them, as
+     * {@link #primaryConfigurations} has them for its master group; the cluster's alone where the group has none.
+     */
+    static String groupConfigurations(EmrCluster cluster, EmrInstanceGroup group) {
+        return group.getConfigurations() == null ? cluster.getConfigurations()
+                : mergedConfigurations(cluster.getConfigurations(), group.getConfigurations());
     }
 
     /**
@@ -4723,11 +4733,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork) && runningEngineOf(cluster) != null;
     }
 
-    // The query engine a cluster runs (queryEngineOf), but none where it does not run with the cluster's
-    // <engine>-config (EmrQueryEngine.refusal), as nothing of it starts then, its image not even pulled.
+    // The query engine a cluster runs (queryEngineOf), but none where it does not run with its coordinator's
+    // <engine>-config, its primary node's (EmrQueryEngine.refusal), as nothing of it starts then, its image not even
+    // pulled: the coordinator is what clients reach.
     private EmrQueryEngine runningEngineOf(EmrCluster cluster) {
         EmrQueryEngine engine = queryEngineOf(cluster);
-        return engine == null || engine.refusal(EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+        return engine == null || engine.refusal(EmrSparkSteps.engineConfig(engine, primaryConfigurations(cluster),
                 SNAPSHOT_MAPPER)) != null ? null : engine;
     }
 
@@ -4752,15 +4763,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 : engine.image(engineSettings.get(engine).imageTemplate(), cluster.getReleaseLabel());
     }
 
-    // A cluster's query engine as its storage starts it, from the engine's settings and the cluster's classifications
-    // for it, its workers on nodes of its own where it has them (engineOwnNodes); null where it runs none.
+    // A cluster's query engine as its storage starts it, from the engine's settings and its coordinator's
+    // classifications for it, its primary node's, its workers on nodes of its own where it has them (engineOwnNodes);
+    // null where it runs none.
     private ClusterStorage.QueryEngine queryEngine(EmrCluster cluster, String accountId, String region) {
+        return queryEngineWith(cluster, primaryConfigurations(cluster),
+                engineOwnNodes(cluster) ? currentNodes(cluster, accountId, region) : null);
+    }
+
+    // A cluster's query engine as a node of it runs it, from the engine's settings and these classifications for it,
+    // its workers on ownNodes, null where they run on its YARN's; null where it runs none.
+    private ClusterStorage.QueryEngine queryEngineWith(EmrCluster cluster, String configurations,
+                                                       Supplier<List<ClusterStorage.Node>> ownNodes) {
         EmrQueryEngine engine = runningEngineOf(cluster);
         if (engine == null) {
             return null;
         }
         EngineSettings settings = engineSettings.get(engine);
-        String configurations = cluster.getConfigurations();
         return new ClusterStorage.QueryEngine(engine, engineImage(cluster), settings.memoryMb(),
                 EmrSparkSteps.engineConnectors(engine, configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER),
@@ -4769,8 +4788,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.engineEnvironment(engine, configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.engineExchangeManager(engine, configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.enginePasswordAuthenticator(engine, configurations, SNAPSHOT_MAPPER),
-                cluster.getBootstrapImage(), settings.maxWorkers(), settings.workerMemoryMb(),
-                engineOwnNodes(cluster) ? currentNodes(cluster, accountId, region) : null);
+                cluster.getBootstrapImage(), settings.maxWorkers(), settings.workerMemoryMb(), ownNodes);
     }
 
     /**
@@ -4794,10 +4812,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return installsFlociHbase(cluster) && hbaseRefusal(cluster) == null;
     }
 
-    // Why HBase does not run with a cluster's hbase and hbase-site classifications (EmrHbase.refusal); null where it
-    // runs.
+    // Why HBase does not run with a cluster's hbase and hbase-site classifications, its primary node's, where its
+    // master runs (EmrHbase.refusal); null where it runs.
     private static String hbaseRefusal(EmrCluster cluster) {
-        String configurations = cluster.getConfigurations();
+        String configurations = primaryConfigurations(cluster);
         return EmrHbase.refusal(cluster.getReleaseLabel(),
                 EmrSparkSteps.hbaseProperties(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER));
@@ -4958,13 +4976,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasFlink());
     }
 
-    // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role, and
-    // Phoenix's classifications where it runs Phoenix (ClusterStorage.Hbase); null where it runs none.
+    // What a cluster's HBase runs with on its primary node, its master's, ZooKeeper's and Phoenix's Query Server's
+    // (hbaseOf with its classifications); null where it runs none.
     private ClusterStorage.Hbase hbaseOf(EmrCluster cluster) {
+        return hbaseOf(cluster, primaryConfigurations(cluster));
+    }
+
+    // What a cluster's HBase runs with on a node with these classifications, them and, for HBase on S3, its instance
+    // profile's role, and Phoenix's where it runs Phoenix (ClusterStorage.Hbase); null where it runs none.
+    private ClusterStorage.Hbase hbaseOf(EmrCluster cluster, String configurations) {
         if (!withHbase(cluster)) {
             return null;
         }
-        String configurations = cluster.getConfigurations();
         boolean s3 = EmrHbase.onS3(EmrSparkSteps.hbaseProperties(configurations, SNAPSHOT_MAPPER));
         return new ClusterStorage.Hbase(EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.hbaseLog4j2(configurations, SNAPSHOT_MAPPER),
@@ -4976,7 +4999,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // The variables a step on a cluster with Floci's HBase runs with, as EMR's run on its primary node, where HBase's
-    // configuration is: the cluster's hbase-site.xml, its ZooKeeper on the primary node, with its log properties and
+    // configuration is: the primary node's hbase-site.xml, its ZooKeeper there, with its log properties and
     // the variables its hbase-env exports, so its hbase shell reaches the cluster's HBase; none on another cluster. For
     // HBase on S3, Floci's S3 where the step's environment says it reaches it, which Hadoop reads as HBase starts. On a
     // cluster with Phoenix, its phoenix-hbase-site after it, which Phoenix's clients read, and the primary node's name,
@@ -5037,8 +5060,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         if (engine != null) {
             variables.put(engine.serverVariable(), EmrQueryEngine.server(masterPrivateDnsName(cluster),
-                    EmrQueryEngine.port(EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
-                            SNAPSHOT_MAPPER))));
+                    EmrQueryEngine.port(EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER))));
         }
         return variables;
     }
@@ -5262,7 +5284,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // NodeManager daemons", and "Task nodes don't run the Data Node daemon". No more than the setting allows, core
     // nodes first, as they hold HDFS, and no fewer core nodes than HDFS keeps copies, as "Amazon EMR will not allow
     // clusters to scale core nodes below dfs.replication". A fleet's unit of capacity is one node. Neither kind is
-    // built past the setting, however many a cluster asks for.
+    // built past the setting, however many a cluster asks for. A group's nodes run what its configurations give them
+    // (nodeSettings); a fleet's, the cluster's.
     List<ClusterStorage.Node> workerNodes(EmrCluster cluster) {
         int floor = coreFloor(cluster);
         List<ClusterStorage.Node> core = new ArrayList<>();
@@ -5272,7 +5295,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (isCore || "TASK".equals(group.getInstanceGroupType())) {
                 addNodes(cluster, groupNumber(cluster.getInstanceGroups(), group),
                         nodesOf(isCore, group.getRequestedInstanceCount(), floor), isCore, isCore ? core : task,
-                        maxWorkerNodes, group.getTerminatedOrdinals());
+                        maxWorkerNodes, group.getTerminatedOrdinals(), nodeSettings(cluster, group, isCore));
             }
         }
         for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
@@ -5280,7 +5303,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (number > 0) {
                 boolean isCore = "CORE".equals(fleet.getInstanceFleetType());
                 addNodes(cluster, number, nodesOf(isCore, fleetCapacity(fleet), floor), isCore, isCore ? core : task,
-                        maxWorkerNodes, List.of());
+                        maxWorkerNodes, List.of(), NodeSettings.AS_PRIMARY);
             }
         }
         List<ClusterStorage.Node> nodes = new ArrayList<>(core);
@@ -5330,17 +5353,61 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return (long) fleet.getTargetOnDemandCapacity() + fleet.getTargetSpotCapacity();
     }
 
-    // Up to count nodes of the group, as long as the list holds fewer than limit, none at an ordinal terminated holds.
+    // Up to count nodes of the group, as long as the list holds fewer than limit, none at an ordinal terminated holds,
+    // each running what settings say.
     private static void addNodes(EmrCluster cluster, int group, long count, boolean core,
-                                 List<ClusterStorage.Node> nodes, int limit, List<Integer> terminated) {
+                                 List<ClusterStorage.Node> nodes, int limit, List<Integer> terminated,
+                                 NodeSettings settings) {
         PrimitiveIterator.OfLong ordinals = ordinalsFrom(terminated, 1);
         for (long k = 1; k <= count && nodes.size() < limit; k++) {
             long ordinal = ordinals.nextLong();
             String id = group + "-" + ordinal;
             nodes.add(new ClusterStorage.Node(id,
                     AwsRegions.ec2PrivateIpDnsName(privateIpAddress(group, ordinal), cluster.getRegion()), core,
-                    cluster.getNodeBootstrapImages().get(id)));
+                    cluster.getNodeBootstrapImages().get(id), settings.hbase(), settings.engine()));
         }
+    }
+
+    // What the nodes of a core or task group run with where its configurations (groupConfigurations) make it other
+    // than what the primary node runs (primaryConfigurations): a core node's region server, the HBase of the cluster
+    // on a node with them, and a node's query engine worker, the engine as such a node runs it.
+    private NodeSettings nodeSettings(EmrCluster cluster, EmrInstanceGroup group, boolean core) {
+        String configurations = groupConfigurations(cluster, group);
+        String primary = primaryConfigurations(cluster);
+        if (Objects.equals(configurations, primary)) {
+            return NodeSettings.AS_PRIMARY;
+        }
+        ClusterStorage.Hbase primaryHbase = hbaseOf(cluster, primary);
+        ClusterStorage.Hbase hbase = core && primaryHbase != null
+                ? regionServerHbase(hbaseOf(cluster, configurations), primaryHbase) : null;
+        ClusterStorage.QueryEngine engine = queryEngineWith(cluster, configurations, null);
+        return new NodeSettings(hbase == null || hbase.equals(primaryHbase) ? null : hbase,
+                engine == null || engine.equals(queryEngineWith(cluster, primary, null)) ? null : engine);
+    }
+
+    // What a core node's region server runs with where its group's classifications give it own: those, but where
+    // HBase keeps its data, which its master and every region server share, as the primary node's say: on S3 or in the
+    // cluster's HDFS, with the role it reaches S3 as, and its root folder and write-ahead logs (EmrHbase.SHARED_SITE).
+    private static ClusterStorage.Hbase regionServerHbase(ClusterStorage.Hbase own, ClusterStorage.Hbase primary) {
+        Map<String, String> site = new LinkedHashMap<>(own.site());
+        for (String shared : EmrHbase.SHARED_SITE) {
+            String value = primary.site().get(shared);
+            if (value == null) {
+                site.remove(shared);
+            } else {
+                site.put(shared, value);
+            }
+        }
+        return new ClusterStorage.Hbase(site, own.log4j2(), own.environment(), own.zookeeperConfig(), primary.s3(),
+                primary.role(), own.phoenix());
+    }
+
+    // What a core or task node runs that differs from what the primary node runs (ClusterStorage.Node): the HBase its
+    // region server runs with, and its query engine worker's, each null where it is the primary node's.
+    private record NodeSettings(ClusterStorage.Hbase hbase, ClusterStorage.QueryEngine engine) {
+
+        // A node that runs as the primary node does.
+        static final NodeSettings AS_PRIMARY = new NodeSettings(null, null);
     }
 
     // The core nodes a cluster keeps, however few it asks for: as many as HDFS keeps copies, or as it was provisioned

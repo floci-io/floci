@@ -230,17 +230,18 @@ final class EmrTrino implements EmrQueryEngine {
     }
 
     /**
-     * A worker's {@code config.properties}: no coordinator, on the cluster's {@link #port}, finding the coordinator
-     * on the primary node named {@code primaryHost} at that port; the cluster's {@code secret}; and the cluster's
+     * A worker's {@code config.properties}: no coordinator, on Trino's {@link #PORT}, finding the coordinator on the
+     * primary node named {@code primaryHost} at {@code coordinatorPort}; the cluster's {@code secret}; and its node's
      * {@code trino-config} after these, as "configuration properties must be set on the coordinator and all worker
      * nodes" unless Trino says otherwise of one.
      */
     @Override
-    public Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret) {
+    public Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, int coordinatorPort,
+                                            String secret) {
         Map<String, String> config = new LinkedHashMap<>();
         config.put("coordinator", "false");
         config.put("http-server.http.port", String.valueOf(PORT));
-        config.put("discovery.uri", EmrQueryEngine.server(primaryHost, EmrQueryEngine.port(classification)));
+        config.put("discovery.uri", EmrQueryEngine.server(primaryHost, coordinatorPort));
         config.put(SHARED_SECRET, secret);
         config.putAll(classification);
         return config;

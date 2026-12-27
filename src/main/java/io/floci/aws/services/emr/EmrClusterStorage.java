@@ -767,6 +767,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Map<String, EngineCluster> engineClusters = new ConcurrentHashMap<>();
     // What each query engine worker this process started was started from, by container name.
     private final Map<String, WorkerStart> workerStarts = new ConcurrentHashMap<>();
+    // What the region server of each core node this process started runs with, by container name, which it starts
+    // with again while it is decommissioned.
+    private final Map<String, ClusterStorage.Hbase> regionServers = new ConcurrentHashMap<>();
     // Where each cluster's query engine gets its shared secret from.
     private final SecureRandom secrets = new SecureRandom();
     // What each cluster's last step started its nodes from, which a resize starts new ones from.
@@ -1149,6 +1152,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (queryEngine != null) {
                 startQueryEngine(clusterId, accountId, region, containerId, host, engineImageId, hiveMetastore.role(),
                         queryEngine, queryEngine.workers(yarn), teardown, stopped);
+            } else {
+                stopQueryEngine(clusterId);
             }
             // The servers of its applications and those beside it run in the node's network namespace, as on that node
             // on EMR, so they reach Floci as the node does: as the steps do where it is on their network too, else at
@@ -1285,15 +1290,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             wanted.add(name);
             changed |= leaving.remove(name) != null;
             Container container = present.get(name);
+            ClusterStorage.Hbase hbase = regionServer(request.yarn(), node);
             if (container == null || !"running".equals(container.getState())
                     || !imageOf(request, node).equals(container.getImageId())
                     || !joins(container.getNetworkSettings() != null ? container.getNetworkSettings().getNetworks()
                             : null, clusterSubnet(clusterId) != null ? request.joinedNetwork() : null)
                     || !metadataKnown(clusterId, name)
                     || container.getLabels() == null
-                    || !nodeSpec(request.yarn(), node.core()).equals(container.getLabels().get(NODE_SPEC_LABEL))
-                    || node.core() && hbaseOnS3(request.yarn()) && !sessionCurrent(name, hdfsName(clusterId))) {
-                startNode(request, node.host(), node.core(), imageOf(request, node), name, teardown);
+                    || !nodeSpec(request.yarn(), node.core(), hbase).equals(container.getLabels().get(NODE_SPEC_LABEL))
+                    || hbase != null && hbase.s3() && !sessionCurrent(name, hdfsName(clusterId))) {
+                startNode(request, node.host(), node.core(), imageOf(request, node), name, teardown, hbase);
             } else {
                 runningNodes.add(name);
             }
@@ -1314,7 +1320,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // HDFS too, and runs only until HDFS has moved its blocks.
             Draining node = draining(volume.getValue(), null);
             if (node.core()) {
-                startNode(request, node.host(), true, request.imageId(), name, teardown);
+                startNode(request, node.host(), true, request.imageId(), name, teardown, drainingRegionServer(request,
+                        name));
                 leaving.put(name, node);
                 changed = true;
             } else {
@@ -1343,10 +1350,27 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return node.image() != null ? node.image() : request.imageId();
     }
 
-    // A node's container, started on the data its volume keeps, from imageId; one whose start a teardown passed goes,
-    // as the teardown's sweep may have looked before it was there.
+    // The HBase a node's region server runs with, on a core node of a cluster that runs HBase: its own, where its
+    // group's configurations give it one, else the primary node's; null where it runs none.
+    private static ClusterStorage.Hbase regionServer(Yarn yarn, Node node) {
+        if (!node.core() || yarn.hbase() == null) {
+            return null;
+        }
+        return node.hbase() != null ? node.hbase() : yarn.hbase();
+    }
+
+    // The HBase a core node no longer wanted runs its region server with while it is decommissioned: what it last
+    // started with, else the primary node's, as one an earlier process started; null where the cluster runs no HBase.
+    private ClusterStorage.Hbase drainingRegionServer(NodeRequest request, String name) {
+        Yarn yarn = request.yarn();
+        return yarn.hbase() == null ? null : regionServers.getOrDefault(name, yarn.hbase());
+    }
+
+    // A node's container, started on the data its volume keeps, from imageId, a core node's region server running with
+    // hbase, null for none; one whose start a teardown passed goes, as the teardown's sweep may have looked before it
+    // was there.
     private void startNode(NodeRequest request, String host, boolean core, String imageId, String name,
-                           long teardown) {
+                           long teardown, ClusterStorage.Hbase hbase) {
         String clusterId = request.clusterId();
         Yarn yarn = request.yarn();
         // Known before it starts, so a teardown while it starts removes it.
@@ -1361,7 +1385,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         Map<String, String> labels = labels(clusterId, request.accountId(), request.region(), NODE_COMPONENT);
         labels.put(NODE_HOST_LABEL, host);
         labels.put(NODE_CORE_LABEL, String.valueOf(core));
-        labels.put(NODE_SPEC_LABEL, nodeSpec(yarn, core));
+        labels.put(NODE_SPEC_LABEL, nodeSpec(yarn, core, hbase));
+        if (hbase != null) {
+            regionServers.put(name, hbase);
+        } else {
+            regionServers.remove(name);
+        }
         ContainerBuilder.Builder spec = containerBuilder.newContainer(imageId)
                 .withName(name)
                 .withUser("root")
@@ -1393,16 +1422,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         if (core) {
             spec.withEnv(NODE_CORE_VARIABLE, "1");
-            if (yarn.hbase() != null) {
-                hbaseEnvironment(spec, yarn, EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(),
-                        request.host(), yarn.hbase().zookeeperPort(), yarn.replication(),
-                        hbaseS3(yarn.hbase(), request.region(), hdfsName(clusterId)), runsPhoenix(yarn)), host));
-            }
-            if (hbaseOnS3(yarn)) {
-                // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
-                String endpoint = flociEndpointOn(hdfsName(clusterId));
-                spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
-                        newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId()));
+            if (hbase != null) {
+                // Reaching ZooKeeper where the primary node runs it.
+                int zookeeperPort = yarn.hbase().zookeeperPort();
+                hbaseEnvironment(spec, hbase, zookeeperPort, EmrHbase.daemonSite(EmrHbase.site(hbase.site(),
+                        request.host(), zookeeperPort, yarn.replication(),
+                        hbaseS3(hbase, request.region(), hdfsName(clusterId)), hbase.phoenix() != null), host));
+                if (hbase.s3()) {
+                    // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
+                    String endpoint = flociEndpointOn(hdfsName(clusterId));
+                    spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
+                            newSession(name, hbase.role(), request.accountId(), endpoint), request.accountId()));
+                }
             }
         }
         if (yarn.hadoopFolder() != null) {
@@ -1426,15 +1457,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // The settings with which a node's HBase daemons reach Floci's S3, where the cluster's hbase classification puts
     // HBase's root folder: Floci at its address on the cluster's network, named so, as the metastore reaches it; null
-    // where the cluster's HDFS holds the folder. Their credentials are in the node's environment (hbaseOnS3).
+    // where the cluster's HDFS holds the folder. Their credentials are in the node's environment (hbaseOnS3, and
+    // startNode for a core node's).
     private Map<String, String> hbaseS3(ClusterStorage.Hbase hbase, String region, String network) {
         return hbase.s3() ? EmrServerlessSparkRunner.s3Settings(region, flociEndpointOn(network)) : null;
     }
 
-    // Whether a cluster's HBase keeps its root folder in S3, so the nodes that run its daemons, its primary node and
-    // core nodes, reach Floci's S3 with a session of the cluster's instance profile's role in their environment, as
-    // EMR's daemons run with the instance profile's credentials: S3A finds them there, as no instance metadata may
-    // serve the nodes.
+    // Whether a cluster's HBase keeps its root folder in S3 as its primary node runs it, so the node reaches Floci's S3
+    // with a session of the cluster's instance profile's role in its environment, as EMR's daemons run with the
+    // instance profile's credentials: S3A finds them there, as no instance metadata may serve the nodes. A core node's
+    // region server does the same where what it runs with says so (startNode).
     private static boolean hbaseOnS3(Yarn yarn) {
         return yarn != null && yarn.hbase() != null && yarn.hbase().s3();
     }
@@ -1457,16 +1489,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return network != null && !primaryAlone(hiveMetastore, yarn) && clusterSubnet(clusterId) != null;
     }
 
-    // What a node's HBase daemons run with: the cluster's hbase-env exports, before Floci's own, site as their
-    // hbase-site.xml and the cluster's hbase-log4j2 after the image's log properties.
-    private static void hbaseEnvironment(ContainerBuilder.Builder spec, Yarn yarn, Map<String, String> site) {
-        spec.withEnv(EmrHbase.environment(yarn.hbase().environment()))
+    // What a node's HBase daemons run with, hbase's: its hbase-env exports, before Floci's own, site as their
+    // hbase-site.xml, ZooKeeper at zookeeperPort, and its hbase-log4j2 after the image's log properties.
+    private static void hbaseEnvironment(ContainerBuilder.Builder spec, ClusterStorage.Hbase hbase, int zookeeperPort,
+                                         Map<String, String> site) {
+        spec.withEnv(EmrHbase.environment(hbase.environment()))
                 .withEnv(EmrHbase.DAEMONS_VARIABLE, "1")
                 .withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(site))
-                .withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, String.valueOf(yarn.hbase().zookeeperPort()))
+                .withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, String.valueOf(zookeeperPort))
                 .withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, String.valueOf(EmrHbase.masterUiPort(site)));
-        if (!yarn.hbase().log4j2().isEmpty()) {
-            spec.withEnv(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(yarn.hbase().log4j2()));
+        if (!hbase.log4j2().isEmpty()) {
+            spec.withEnv(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(hbase.log4j2()));
         }
     }
 
@@ -1653,7 +1686,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             LOG.infov("The core node {0} of EMR cluster {1} stopped before HDFS moved its blocks, and starts again on"
                     + " its data", node.host(), request.clusterId());
             startNode(request, node.host(), true, node.imageId() != null ? node.imageId() : request.imageId(), name,
-                    teardown);
+                    teardown, drainingRegionServer(request, name));
             return false;
         }
         return node.hdfsDone() && onPrimary(request.clusterId(), "curl -sf -m 5 \"" + RESOURCE_MANAGER_NODES
@@ -1706,6 +1739,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // Its address goes only now, so no other container is given it while this one is there.
         releaseNodeAddress(name);
         releaseSession(name);
+        regionServers.remove(name);
         runningNodes.remove(name);
         archivedLogs.remove(name);
         return !withVolume || lifecycleManager.removeVolume(name);
@@ -1796,7 +1830,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (shared) {
             return Digests.sha256Hex(spec.toString());
         }
-        yarnSpec(spec, yarn, true);
+        yarnSpec(spec, yarn, yarn != null ? yarn.hbase() : null);
         if (yarn != null) {
             specPart(spec, "sparkHistory", yarn.sparkHistory());
             specPart(spec, "timelineServer", yarn.timelineServer());
@@ -1820,12 +1854,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     /**
      * What a cluster's core node, or task node, runs, as {@link #primarySpec} says for its primary node, from the
-     * settings of the cluster's YARN that its daemons read: HBase's on a core node alone, which runs a region server.
+     * settings of the cluster's YARN that its daemons read, and {@code hbase}, what a core node's region server runs
+     * with, null for none, with the port of the primary node's ZooKeeper, which it reaches.
      */
-    static String nodeSpec(Yarn yarn, boolean core) {
+    static String nodeSpec(Yarn yarn, boolean core, ClusterStorage.Hbase hbase) {
         StringBuilder spec = spec(NODE_SCRIPT);
         specPart(spec, "core", core);
-        yarnSpec(spec, yarn, core);
+        yarnSpec(spec, yarn, hbase);
+        specPart(spec, "zookeeperPort", hbase != null && yarn.hbase() != null ? yarn.hbase().zookeeperPort() : null);
         return Digests.sha256Hex(spec.toString());
     }
 
@@ -1838,9 +1874,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return spec;
     }
 
-    // The settings of a cluster's YARN that its primary and its other nodes read alike, HBase's where the node runs
-    // HBase's daemons.
-    private static void yarnSpec(StringBuilder spec, Yarn yarn, boolean hbaseDaemons) {
+    // The settings of a cluster's YARN that its primary and its other nodes read alike, and those of hbase, what the
+    // node's HBase daemons run with, null where it runs none.
+    private static void yarnSpec(StringBuilder spec, Yarn yarn, ClusterStorage.Hbase hbase) {
         specPart(spec, "yarn", yarn != null);
         if (yarn == null) {
             return;
@@ -1849,7 +1885,6 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         specPart(spec, "vcores", yarn.vcores());
         specPart(spec, "hadoopFolder", yarn.hadoopFolder());
         specPart(spec, "coreSite", yarn.coreSite());
-        ClusterStorage.Hbase hbase = hbaseDaemons ? yarn.hbase() : null;
         specPart(spec, "hbase", hbase != null);
         if (hbase != null) {
             specPart(spec, "hbaseSite", hbase.site());
@@ -2098,7 +2133,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         yarn.hbase().zookeeperPort(), yarn.replication(), hbaseS3(yarn.hbase(), region, name),
                         runsPhoenix(yarn));
                 Map<String, String> site = EmrHbase.daemonSite(clusterSite, host);
-                hbaseEnvironment(spec, yarn, site);
+                hbaseEnvironment(spec, yarn.hbase(), yarn.hbase().zookeeperPort(), site);
                 spec.withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
                                 EmrHbase.zookeeperConfig(yarn.hbase().zookeeperConfig())))
                         .withLoopbackPortBinding(EmrHbase.masterUiPort(site), 0);
@@ -2161,7 +2196,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // named host, in a container of its own that shares that node's network, as a daemon of the node does, reaching
     // Floci's S3 and Glue with a session for role, as the metastore does, and a worker on each of workers, core and
     // task nodes, the same way (engineWorkers): one there is kept when it runs on this primary node with a session of
-    // this process's, else another starts, with a shared secret of its own, which its workers then share. Until the
+    // this process's and the settings queryEngine has, else another starts, with a shared secret of its own, which its
+    // workers then share. Until the
     // coordinator and each worker have become ready they are waited for, as the step that asks runs the engine's CLI at
     // once: one an earlier step or a resize started too, which has not passed its health check yet.
     private void startQueryEngine(String clusterId, String accountId, String region, String primary, String host,
@@ -2171,7 +2207,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         String name = engineName(clusterId, engine);
         String network = CONTAINER_NETWORK_PREFIX
                 + lifecycleManager.getDockerClient().inspectContainerCmd(primary).exec().getId();
-        if (!engineCurrent(name, network) || !engineClusters.containsKey(clusterId)) {
+        EngineCluster running = engineClusters.get(clusterId);
+        if (!engineCurrent(name, network) || running == null || !running.queryEngine().runsAs(queryEngine)) {
             removeEngine(name);
             EngineCluster run = new EngineCluster(accountId, region, host, role, queryEngine, imageId, newSecret());
             engineClusters.put(clusterId, run);
@@ -2180,15 +2217,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // Known before it starts, so a teardown while it starts removes it.
             runningEngines.add(name);
             try {
-                ContainerBuilder.Builder spec = engineSpec(clusterId, run, name, network, queryEngine.memoryMb(),
-                                endpoint, credentials.orElse(null))
+                ContainerBuilder.Builder spec = engineSpec(clusterId, run, queryEngine, name, network,
+                                queryEngine.memoryMb(), endpoint, credentials.orElse(null))
                         .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.config(
                                 queryEngine.config(), !workers.isEmpty(), run.secret())))
                         .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(queryEngine.node()));
                 engine.catalogs(queryEngine.connectors(), "localhost", endpoint, region)
                         .forEach((catalog, properties) -> spec.withEnv(EmrQueryEngine.CATALOG_PREFIX + catalog,
                                 EmrQueryEngine.properties(properties)));
-                startEngine(clusterId, run, spec, queryEngine.bootstrapImage(), queryEngine.memoryMb(),
+                startEngine(clusterId, run, queryEngine, spec, queryEngine.bootstrapImage(), queryEngine.memoryMb(),
                         engineWho(clusterId, engine), engine.prefix() + ".memory-mb");
             } catch (RuntimeException e) {
                 releaseSession(name);
@@ -2215,14 +2252,34 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
+    // Removes cluster clusterId's query engine, its workers and then its coordinator, where this process runs one the
+    // cluster runs no more, as the coordinator's settings now refuse it: failing closed, as it would no longer keep out
+    // who the cluster means it to. A removal Docker refuses is thrown, the engine kept known, so the next start of the
+    // cluster's storage tries again.
+    private void stopQueryEngine(String clusterId) {
+        EngineCluster run = engineClusters.get(clusterId);
+        if (run == null) {
+            return;
+        }
+        for (String name : List.copyOf(runningEngines)) {
+            if (workerOf(clusterId, name)) {
+                removeEngine(name);
+            }
+        }
+        removeEngine(engineName(clusterId, run.queryEngine().engine()));
+        engineClusters.remove(clusterId, run);
+        LOG.infov("Removed the {0}, which the cluster runs no more", engineWho(clusterId, run.queryEngine().engine()));
+    }
+
     // A worker on each of nodes, cluster clusterId's core and task nodes that run one, in a container of its own that
     // shares the node's network, as a daemon of the node does, or, where the cluster's engine has nodes of its own
     // (QueryEngine.ownNodes), whose nodes run nothing else, on the cluster's network at its node's host name, reaching
     // Floci's S3 and Glue with a session for the cluster's role, as the coordinator does: one there is kept when it
     // runs there now, with the shared secret of the coordinator now running, the files of the image its node has now,
-    // and a session of this process's, else another starts, as one started before its node's own bootstrap ended has
-    // the cluster's files; one on a node no longer among them goes, as its node is decommissioned or leaves. None where
-    // this process runs no coordinator for the cluster. One it starts has yet to become ready.
+    // what its node runs it with (workerEngine), and a session of this process's, else another starts, as one started
+    // before its node's own bootstrap ended has the cluster's files; one on a node no longer among them goes, as its
+    // node is decommissioned or leaves. None where this process runs no coordinator for the cluster. One it starts has
+    // yet to become ready.
     private void engineWorkers(String clusterId, List<Node> nodes, long teardown) {
         EngineCluster run = engineClusters.get(clusterId);
         if (run == null) {
@@ -2248,8 +2305,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     continue;
                 }
             }
-            if (engineCurrent(name, network)
-                    && new WorkerStart(run.secret(), workerImage(run, node)).equals(workerStarts.get(name))) {
+            if (engineCurrent(name, network) && new WorkerStart(run.secret(), workerImage(run, node),
+                    workerEngine(run, node)).equals(workerStarts.get(name))) {
                 continue;
             }
             removeEngine(name);
@@ -2271,23 +2328,24 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // where it takes its node's host name and instance metadata: as the coordinator, but a worker finding it on the
     // primary node, at the address of its node's host, with the memory a worker gets, its catalogs' metastore on the
     // primary node, the files its password authenticator names copied from the image its node's own bootstrap actions
-    // left, else the cluster's.
+    // left, else the cluster's, and what its node runs it with (workerEngine).
     private void startWorker(String clusterId, EngineCluster run, Node node, String name, String network) {
-        QueryEngine queryEngine = run.queryEngine();
+        QueryEngine queryEngine = workerEngine(run, node);
         EmrQueryEngine engine = queryEngine.engine();
         String endpoint = flociEndpointOn(hdfsName(clusterId));
         Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), endpoint);
         // Known before it starts, so a teardown while it starts removes it.
         runningEngines.add(name);
-        workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node)));
+        workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node), queryEngine));
         try {
-            ContainerBuilder.Builder spec = engineSpec(clusterId, run, name, network, queryEngine.workerMemoryMb(),
-                            endpoint, credentials.orElse(null))
+            ContainerBuilder.Builder spec = engineSpec(clusterId, run, queryEngine, name, network,
+                            queryEngine.workerMemoryMb(), endpoint, credentials.orElse(null))
                     .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.workerConfig(
-                            queryEngine.config(), run.host(), run.secret())))
+                            queryEngine.config(), run.host(), EmrQueryEngine.port(run.queryEngine().config()),
+                            run.secret())))
                     .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(engine.workerNode(
                             queryEngine.node(), node.host())));
-            if (queryEngine.ownNodes() != null) {
+            if (run.queryEngine().ownNodes() != null) {
                 // Its node's host name, which the coordinator reaches it by on the cluster's network, and its node's
                 // instance metadata, as it is all its node runs.
                 spec.withDnsName(node.host());
@@ -2299,7 +2357,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             engine.catalogs(queryEngine.connectors(), run.host(), endpoint, run.region())
                     .forEach((catalog, properties) -> spec.withEnv(EmrQueryEngine.CATALOG_PREFIX + catalog,
                             EmrQueryEngine.properties(properties)));
-            startEngine(clusterId, run, spec, workerImage(run, node), queryEngine.workerMemoryMb(),
+            startEngine(clusterId, run, queryEngine, spec, workerImage(run, node), queryEngine.workerMemoryMb(),
                     workerWho(clusterId, node.host(), engine), engine.prefix() + ".worker-memory-mb");
         } catch (RuntimeException e) {
             releaseSession(name);
@@ -2312,11 +2370,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // A query engine's container named so, the coordinator's or a worker's, from the cluster's engine image in network
     // with memoryMb, reaching Floci's S3 and Glue at endpoint with credentials, null where there are none, with what
-    // every node of the cluster's engine has: its environment, log properties, exchange manager and password
-    // authenticator. Its configuration, node properties and catalogs are its own, the caller's to add.
-    private ContainerBuilder.Builder engineSpec(String clusterId, EngineCluster run, String name, String network,
-                                                int memoryMb, String endpoint, SessionCreds credentials) {
-        QueryEngine queryEngine = run.queryEngine();
+    // every node of the engine has, as queryEngine, what its node runs it with, gives it: its environment, log
+    // properties, exchange manager and password authenticator. Its configuration, node properties and catalogs are
+    // its own, the caller's to add.
+    private ContainerBuilder.Builder engineSpec(String clusterId, EngineCluster run, QueryEngine queryEngine,
+                                                String name, String network, int memoryMb, String endpoint,
+                                                SessionCreds credentials) {
         EmrQueryEngine engine = queryEngine.engine();
         ContainerBuilder.Builder spec = containerBuilder.newContainer(run.imageId())
                 .withName(name)
@@ -2345,17 +2404,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return spec;
     }
 
-    // Starts a query engine's container from spec, the files its password authenticator names copied in first from
-    // image, where there is one, none larger than memoryMb, the setting named so, lets the container read: who names
-    // it, as "Trino of EMR cluster j-1".
-    private void startEngine(String clusterId, EngineCluster run, ContainerBuilder.Builder spec, String image,
-                             int memoryMb, String who, String setting) {
-        List<String> files = run.queryEngine().engine().authenticatorFiles(run.queryEngine().passwordAuthenticator());
+    // Starts a query engine's container from spec, the files the password authenticator queryEngine has names copied
+    // in first from image, where there is one, none larger than memoryMb, the setting named so, lets the container
+    // read: who names it, as "Trino of EMR cluster j-1".
+    private void startEngine(String clusterId, EngineCluster run, QueryEngine queryEngine,
+                             ContainerBuilder.Builder spec, String image, int memoryMb, String who, String setting) {
+        List<String> files = queryEngine.engine().authenticatorFiles(queryEngine.passwordAuthenticator());
         if (files.isEmpty() || image == null) {
             lifecycleManager.createAndStart(spec.build());
         } else {
             lifecycleManager.createAndStart(spec.build(), container -> copyAuthenticatorFiles(clusterId,
-                    run.accountId(), run.region(), run.queryEngine().engine(), container, image, files, memoryMb, who,
+                    run.accountId(), run.region(), queryEngine.engine(), container, image, files, memoryMb, who,
                     setting));
         }
     }
@@ -2375,9 +2434,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return node.image() != null ? node.image() : run.queryEngine().bootstrapImage();
     }
 
-    // What a query engine worker was started from: the shared secret of its coordinator, and the image its password
-    // authenticator's files came from (workerImage).
-    private record WorkerStart(String secret, String image) {
+    // What a query engine worker on node runs with: its own, where its group's configurations give it one, else what
+    // the coordinator runs with.
+    private static QueryEngine workerEngine(EngineCluster run, Node node) {
+        return node.engine() != null ? node.engine() : run.queryEngine();
+    }
+
+    // What a query engine worker was started from: the shared secret of its coordinator, the image its password
+    // authenticator's files came from (workerImage), and what it runs with (workerEngine).
+    private record WorkerStart(String secret, String image, QueryEngine queryEngine) {
     }
 
     // What a cluster's query engine workers start from: the account and Region of the cluster, its primary node's host,

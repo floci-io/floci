@@ -2162,6 +2162,127 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersHbaseRunsWithItsMasterGroupsConfigurationsOnThePrimaryNodeAndItsCoreGroupsOnTheCoreNodes() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"60\", \"hbase.rpc.timeout\": \"90000\"}}]");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"70\"}}]");
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"80\"}}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, group("CORE", 1), task)));
+        EmrCluster cluster = withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The primary node's master, and the step, which runs there, take its master group's over the cluster's.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "70", "hbase.rpc.timeout", "90000"),
+                yarn.hbase().site());
+        assertTrue(runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.regionserver.handler.count</name><value>70</value></property>"));
+        // The core node's region server the cluster's, as its group has none; a task node runs none.
+        assertEquals(List.of("1-1", "2-1"), yarn.nodes().stream().map(ClusterStorage.Node::id).toList());
+        assertEquals(Map.of("hbase.regionserver.handler.count", "60", "hbase.rpc.timeout", "90000"),
+                yarn.nodes().get(0).hbase().site());
+        assertNull(yarn.nodes().get(1).hbase());
+
+        // Its HBase's start as the cluster becomes ready.
+        runStepThreads();
+        String core = cluster.getInstanceGroups().get(1).getId();
+        withHbase.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(core,
+                null, "[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"90\"}}]", null)));
+        runStepThreads();
+
+        // A reconfiguration of its core group reaches its nodes as a resize does, its region server taking the
+        // group's over the cluster's; one that makes them the primary node's leaves it to that.
+        ClusterStorage.Node node = fixture.clusterStorage.resizes.get(0).nodes().get(0);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "90", "hbase.rpc.timeout", "90000"),
+                node.hbase().site());
+        withHbase.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(core,
+                null, "[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"70\"}}]", null)));
+        runStepThreads();
+        assertNull(fixture.clusterStorage.resizes.get(1).nodes().get(0).hbase());
+    }
+
+    // Runs each step thread waiting, and those they start, up to ten.
+    private void runStepThreads() {
+        for (int k = 0; k < 10 && fixture.stepThreadsWaiting() > 0; k++) {
+            fixture.runStepThread();
+        }
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aCoreGroupsRegionServerKeepsItsClustersHbaseWhereThePrimaryNodeSaysItKeepsItsData() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrCluster requested = cluster("hbase-s3", true, sparkStep("hbase", "CONTINUE"));
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3);
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("[{\"Classification\": \"hbase\", \"Properties\": {\"hbase.emr.storageMode\": "
+                + "\"hdfs\"}}, {\"Classification\": \"hbase-site\", \"Properties\": {\"hbase.rootdir\": "
+                + "\"s3://other/hbase/\", \"hbase.regionserver.handler.count\": \"90\"}}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), core)));
+        withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Its own handlers, on S3 at the cluster's root folder, as HBase's master and every region server share it.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        ClusterStorage.Hbase regionServer = yarn.nodes().get(0).hbase();
+        assertEquals(Map.of("hbase.rootdir", "s3://tables/hbase/", "hbase.regionserver.handler.count", "90"),
+                regionServer.site());
+        assertTrue(regionServer.s3());
+        assertEquals(yarn.hbase().role(), regionServer.role());
+    }
+
+    @Test
+    void aClustersTrinoCoordinatorRunsWithItsMasterGroupsConfigurationsAndEachWorkerWithItsNodesGroups() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SHOW CATALOGS"));
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        requested.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory-per-node\": \"1GB\"}}]");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"http-server.http.port\": \"8890\"}}]");
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory-per-node\": \"2GB\"}}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, group("CORE", 1), task)));
+        EmrCluster cluster = withTrino.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The coordinator on the primary node, which the step's CLI reaches at the port its master group names.
+        assertEquals(Map.of("query.max-memory-per-node", "1GB", "http-server.http.port", "8890"),
+                fixture.clusterStorage.metastores.get(0).queryEngine().config());
+        String host = fixture.clusterStorage.hdfs.get(0).get(1);
+        assertEquals("http://" + host + ":8890", runner.jobs.get(0).environment().get("FLOCI_TRINO_SERVER"));
+        assertEquals(8890, withTrino.queryEngineCluster(cluster.getId()).orElseThrow().port());
+        // A worker runs with its node's group's over the cluster's: the core node's, whose group has none, the
+        // cluster's alone, as the coordinator's are not; the task node's, its group's.
+        List<ClusterStorage.Node> nodes = fixture.clusterStorage.yarns.get(0).nodes();
+        assertEquals(Map.of("query.max-memory-per-node", "1GB"), nodes.get(0).engine().config());
+        assertEquals(Map.of("query.max-memory-per-node", "2GB"), nodes.get(1).engine().config());
+        assertNull(nodes.get(1).hbase());
+    }
+
+    @Test
     void aClusterWithHbaseOnS3RunsItThereAndItsStepsReachFlocisS3WhereTheirEnvironmentSays() {
         IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
