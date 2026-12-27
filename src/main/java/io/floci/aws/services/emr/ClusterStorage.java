@@ -192,6 +192,16 @@ public interface ClusterStorage {
         static List<Node> workers(List<Node> nodes, int maxWorkers) {
             return List.copyOf(nodes.subList(0, Math.max(0, Math.min(maxWorkers, nodes.size()))));
         }
+
+        /** Whether {@code other} runs a node of the engine as this does: all of it but the nodes each reads. */
+        boolean runsAs(QueryEngine other) {
+            return other != null && withOwnNodes(null).equals(other.withOwnNodes(null));
+        }
+
+        private QueryEngine withOwnNodes(Supplier<List<Node>> nodes) {
+            return new QueryEngine(engine, image, memoryMb, connectors, config, node, log, environment,
+                    exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, nodes);
+        }
     }
 
     /**
@@ -201,9 +211,10 @@ public interface ClusterStorage {
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
      * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
      * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
-     * one with Tez; the HBase its nodes run, null for none; the Flink history server its primary node runs, as on a
-     * cluster with Floci's Flink, null for none; the servers its primary node runs beside it, each in a container of
-     * its own, Hue and JupyterHub, as on a cluster with Floci's; and the properties of Floci's own its daemons' {@code
+     * one with Tez; the HBase its primary node runs, and its core nodes but one whose own differs ({@link
+     * Node#hbase}), null for none; the Flink history server its primary node runs, as on a cluster with Floci's Flink,
+     * null for none; the servers its primary node runs beside it, each in a container of its own, Hue and JupyterHub,
+     * as on a cluster with Floci's; and the properties of Floci's own its daemons' {@code
      * core-site.xml} gets after {@code fs.defaultFS},
      * those letting a server of an application act for its users, as Oozie's, Hue's and HiveServer2's do ({@link
      * EmrOozie#PROXY_USER}, {@link EmrHue#PROXY_USER}, {@link EmrHiveServer2#PROXY_USER}); and the ports of the
@@ -485,12 +496,19 @@ public interface ClusterStorage {
     /**
      * A core or task node of a cluster: {@code id} tells its container from its cluster's others, {@code host} is its
      * private DNS name, a {@code core} node holds a DataNode beside its NodeManager, and {@code image} is the image its
-     * own bootstrap left, which it runs from, null where it has none and runs from the steps' image.
+     * own bootstrap left, which it runs from, null where it has none and runs from the steps' image. Its instance
+     * group's configurations may give it settings other than the primary node's: {@code hbase} is what a core node's
+     * region server runs with, null where it is {@link Yarn#hbase}, and {@code engine} what its query engine worker
+     * runs with, null where it is what the coordinator runs with.
      */
-    record Node(String id, String host, boolean core, String image) {
+    record Node(String id, String host, boolean core, String image, Hbase hbase, QueryEngine engine) {
 
         Node(String id, String host, boolean core) {
             this(id, host, core, null);
+        }
+
+        Node(String id, String host, boolean core, String image) {
+            this(id, host, core, image, null, null);
         }
     }
 

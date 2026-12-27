@@ -104,9 +104,11 @@ interface EmrQueryEngine {
 
     /**
      * A worker's {@code config.properties}: no coordinator, finding it on the primary node named {@code primaryHost} at
-     * the cluster's {@link #port}, the cluster's {@code secret}, and the cluster's {@code <engine>-config} after these.
+     * {@code coordinatorPort}, the port the coordinator's {@code <engine>-config} gives it ({@link #port}), the
+     * cluster's {@code secret}, and its node's {@code <engine>-config} after these.
      */
-    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret);
+    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, int coordinatorPort,
+                                     String secret);
 
     /**
      * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's {@code host},
