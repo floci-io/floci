@@ -1629,6 +1629,68 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void sqsMessageGroupIdHasContextAttributesReplaced() {
+        Target target = new Target();
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:orders.fifo");
+        target.setInput("{}");
+        target.setSqsParameters(new SqsParameters("<aws.scheduler.execution-id>.<aws.scheduler.attempt-number>"));
+
+        String request = invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 2);
+
+        verify(sqsService).sendMessage(anyString(), eq("{}"), isNull(), eq(EXECUTION_ID + ".2"), isNull(),
+                eq("us-east-1"));
+        assertTrue(request.contains("\"MessageGroupId\":\"" + EXECUTION_ID + ".2\""), request);
+        assertEquals("<aws.scheduler.execution-id>.<aws.scheduler.attempt-number>",
+                target.getSqsParameters().getMessageGroupId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void eventBridgeDetailTypeAndSourceHaveContextAttributesReplaced() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/default");
+        target.setInput("{}");
+        target.setEventBridgeParameters(new EventBridgeParameters("d <aws.scheduler.scheduled-time>",
+                "s.<aws.scheduler.attempt-number>"));
+
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
+
+        ArgumentCaptor<List<Map<String, Object>>> entries = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(entries.capture(), eq("us-east-1"));
+        assertEquals("d 2026-04-21T09:17:54Z", entries.getValue().getFirst().get("DetailType"));
+        assertEquals("s.1", entries.getValue().getFirst().get("Source"));
+    }
+
+    @Test
+    void targetArnIsNotSearchedForContextAttributes() {
+        Target target = new Target();
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:orders-<aws.scheduler.attempt-number>");
+        target.setInput("<aws.scheduler.attempt-number>");
+
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
+
+        verify(sqsService).sendMessage(
+                eq("http://localhost:4566/000000000000/orders-<aws.scheduler.attempt-number>"), eq("1"), isNull(),
+                isNull(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void ecsGroupHasContextAttributesReplaced() {
+        Target target = new Target();
+        target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/c");
+        EcsParameters ecs = new EcsParameters();
+        ecs.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/t:1");
+        ecs.setGroup("g:<aws.scheduler.execution-id>");
+        target.setEcsParameters(ecs);
+
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
+
+        ArgumentCaptor<RunTaskRequest> request = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(request.capture(), eq("us-east-1"));
+        assertEquals("g:" + EXECUTION_ID, request.getValue().getGroup());
+    }
+
+    @Test
     void materializedRequestUsesTheSameContextAttributes() {
         Target target = new Target();
         target.setArn("arn:aws:lambda:us-east-1:000000000000:function:fn");

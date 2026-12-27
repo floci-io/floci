@@ -96,8 +96,8 @@ an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
 
-Floci replaces the Scheduler context attributes in the target's `Input`, and in the `PartitionKey` of a Kinesis
-target, on every invocation, for templated and universal (`aws-sdk`) targets alike:
+Floci replaces the Scheduler context attributes in the target's `Input` and in its parameters, such as
+`SqsParameters.MessageGroupId`, on every invocation, for templated and universal (`aws-sdk`) targets alike:
 `<aws.scheduler.schedule-arn>` with the schedule ARN,
 `<aws.scheduler.scheduled-time>` with the occurrence's scheduled time in UTC
 to the second (for example `2026-04-21T09:17:54Z`), `<aws.scheduler.execution-id>`

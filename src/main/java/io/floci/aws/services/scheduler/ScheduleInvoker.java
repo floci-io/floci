@@ -90,6 +90,7 @@ public class ScheduleInvoker {
 
     private static final Logger LOG = Logger.getLogger(ScheduleInvoker.class);
 
+    private static final String CONTEXT_PREFIX = "<aws.scheduler.";
     static final String CONTEXT_SCHEDULE_ARN = "<aws.scheduler.schedule-arn>";
     static final String CONTEXT_SCHEDULED_TIME = "<aws.scheduler.scheduled-time>";
     static final String CONTEXT_EXECUTION_ID = "<aws.scheduler.execution-id>";
@@ -181,20 +182,20 @@ public class ScheduleInvoker {
     }
 
     /**
-     * Delivers one attempt of the occurrence of {@code schedule} scheduled at {@code scheduledAt}
+     * Delivers one attempt of the occurrence of {@code stored} scheduled at {@code scheduledAt}
      * to its target and returns the JSON request that was sent (see {@link #materializeRequest}).
      * {@code executionId} and the 1-based {@code attemptNumber} fill the context attributes of
-     * the target's {@code Input} and of a Kinesis target's {@code PartitionKey}.
+     * the target's {@code Input} and parameters.
      */
-    public String invoke(Schedule schedule, Instant scheduledAt, String executionId, int attemptNumber) {
-        Target target = schedule.getTarget();
-        if (target == null || target.getArn() == null) {
+    public String invoke(Schedule stored, Instant scheduledAt, String executionId, int attemptNumber) {
+        if (stored.getTarget() == null || stored.getTarget().getArn() == null) {
             return "{}";
         }
+        Schedule schedule = withContext(stored, scheduledAt, executionId, attemptNumber);
+        Target target = schedule.getTarget();
         String arn = target.getArn();
         String region = regionResolver.regionOf(schedule.getArn());
-        Attempt attempt = new Attempt(scheduledAt, executionId, attemptNumber);
-        String input = attempt.replaceContext(schedule, target.getInput());
+        String input = target.getInput();
         if (isUniversalTarget(arn)) {
             if (assumesRole(schedule)) {
                 invokeUniversalTarget(schedule, AwsArnUtils.parse(arn).resourceAfterType(), input, region);
@@ -208,9 +209,9 @@ public class ScheduleInvoker {
         // ECS checks its own RunTask request, in the ECS API's form; an unsupported target is refused below.
         if (kind != TargetKind.UNSUPPORTED && kind != TargetKind.ECS_RUN_TASK) {
             if (!assumesRole(schedule)) {
-                return templatedTargetRequest(schedule, kind, payload, attempt);
+                return templatedTargetRequest(schedule, kind, payload, executionId);
             }
-            requireTemplated(schedule, kind, checkedRequest(schedule, kind, payload, attempt), targetRegion);
+            requireTemplated(schedule, kind, checkedRequest(schedule, kind, payload, executionId), targetRegion);
         }
         switch (kind) {
             case SQS -> {
@@ -244,7 +245,7 @@ public class ScheduleInvoker {
             }
             case KINESIS -> {
                 requireEnabled("kinesis");
-                String partitionKey = partitionKey(schedule, attempt);
+                String partitionKey = partitionKey(target, executionId);
                 String violation = SmithyValidationErrors.lengthOutOfRange("partitionKey", partitionKey, 1, 256);
                 if (violation != null) {
                     throw SmithyValidationErrors.validationException(violation);
@@ -263,7 +264,7 @@ public class ScheduleInvoker {
             case UNSUPPORTED ->
                     throw new UnsupportedOperationException("Scheduler: unsupported target ARN type: " + arn);
         }
-        return templatedTargetRequest(schedule, kind, payload, attempt);
+        return templatedTargetRequest(schedule, kind, payload, executionId);
     }
 
     /**
@@ -277,19 +278,20 @@ public class ScheduleInvoker {
     }
 
     /** The request {@link #invoke(Schedule, Instant, String, int)} sends for the same attempt. */
-    public String materializeRequest(Schedule schedule, Instant scheduledAt, String executionId,
+    public String materializeRequest(Schedule stored, Instant scheduledAt, String executionId,
                                      int attemptNumber) {
-        Target target = schedule.getTarget();
-        if (target == null || target.getArn() == null) {
+        if (stored.getTarget() == null || stored.getTarget().getArn() == null) {
             return "{}";
         }
-        Attempt attempt = new Attempt(scheduledAt, executionId, attemptNumber);
-        String input = attempt.replaceContext(schedule, target.getInput());
+        Schedule schedule = withContext(stored, scheduledAt, executionId, attemptNumber);
+        Target target = schedule.getTarget();
+        String input = target.getInput();
         if (isUniversalTarget(target.getArn())) {
             return universalTargetRequest(input);
         }
         TargetKind kind = TargetKind.of(target);
-        return templatedTargetRequest(schedule, kind, templatedPayload(kind, schedule, input, scheduledAt), attempt);
+        return templatedTargetRequest(schedule, kind, templatedPayload(kind, schedule, input, scheduledAt),
+                executionId);
     }
 
     static String formatScheduledTime(Instant scheduledAt) {
@@ -301,19 +303,27 @@ public class ScheduleInvoker {
         return UUID.randomUUID().toString();
     }
 
-    /** One attempt, {@code number} from 1, of the occurrence scheduled at {@code scheduledAt}. */
-    private record Attempt(Instant scheduledAt, String executionId, int number) {
-
-        /** {@code text}, a setting of {@code schedule}'s target, with the Scheduler context attributes replaced. */
-        String replaceContext(Schedule schedule, String text) {
-            if (text == null || text.indexOf('<') < 0) {
-                return text;
+    /**
+     * {@code schedule} with the Scheduler context attributes replaced in its target's {@code Input} and parameters, for
+     * the attempt {@code attemptNumber}, from 1, of the occurrence scheduled at {@code scheduledAt}. The target's own
+     * ARNs stay as stored.
+     */
+    private Schedule withContext(Schedule schedule, Instant scheduledAt, String executionId, int attemptNumber) {
+        try {
+            String json = objectMapper.writeValueAsString(schedule);
+            if (!json.contains(CONTEXT_PREFIX)) {
+                return schedule;
             }
-            return text
+            Schedule replaced = objectMapper.readValue(json
                     .replace(CONTEXT_SCHEDULE_ARN, schedule.getArn() == null ? "" : schedule.getArn())
                     .replace(CONTEXT_SCHEDULED_TIME, scheduledAt == null ? "" : formatScheduledTime(scheduledAt))
                     .replace(CONTEXT_EXECUTION_ID, executionId == null ? "" : executionId)
-                    .replace(CONTEXT_ATTEMPT_NUMBER, String.valueOf(number));
+                    .replace(CONTEXT_ATTEMPT_NUMBER, String.valueOf(attemptNumber)), Schedule.class);
+            replaced.getTarget().setArn(schedule.getTarget().getArn());
+            replaced.getTarget().setRoleArn(schedule.getTarget().getRoleArn());
+            return replaced;
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Schedule " + schedule.getArn() + " does not read back from its JSON", e);
         }
     }
 
@@ -378,7 +388,7 @@ public class ScheduleInvoker {
         return validJsonOrString(input != null ? input : "{}");
     }
 
-    private String templatedTargetRequest(Schedule schedule, TargetKind kind, String payload, Attempt attempt) {
+    private String templatedTargetRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
         Target target = schedule.getTarget();
         String arn = target.getArn();
         Map<String, Object> request = new TreeMap<>();
@@ -403,13 +413,13 @@ public class ScheduleInvoker {
             case ECS_RUN_TASK -> request.putAll(sdkObject(ecsRunTaskRequest(schedule, payload)));
             case STEP_FUNCTIONS -> {
                 request.put("Input", payload);
-                request.put("Name", attempt.executionId());
+                request.put("Name", executionId);
                 request.put("StateMachineArn", arn);
             }
             case EVENT_BRIDGE -> request.put("Entries", List.of(eventBridgeEntry(target, payload)));
             case KINESIS -> {
                 request.put("Data", payload);
-                request.put("PartitionKey", partitionKey(schedule, attempt));
+                request.put("PartitionKey", partitionKey(target, executionId));
                 request.put("StreamARN", arn);
             }
             case FIREHOSE -> {
@@ -424,9 +434,9 @@ public class ScheduleInvoker {
     }
 
     /** The target's partition key, or the execution id for a target without {@code KinesisParameters}. */
-    private static String partitionKey(Schedule schedule, Attempt attempt) {
-        KinesisParameters kinesis = schedule.getTarget().getKinesisParameters();
-        return kinesis == null ? attempt.executionId() : attempt.replaceContext(schedule, kinesis.getPartitionKey());
+    private static String partitionKey(Target target, String executionId) {
+        KinesisParameters kinesis = target.getKinesisParameters();
+        return kinesis == null ? executionId : kinesis.getPartitionKey();
     }
 
     private static String deliveryStreamName(String arn) {
@@ -647,10 +657,10 @@ public class ScheduleInvoker {
      * read: the SDK request Scheduler sends, in the API's own members where they differ (Step Functions'
      * camelCase), as a universal target's is.
      */
-    private JsonNode checkedRequest(Schedule schedule, TargetKind kind, String payload, Attempt attempt) {
+    private JsonNode checkedRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
         JsonNode sent;
         try {
-            sent = objectMapper.readTree(templatedTargetRequest(schedule, kind, payload, attempt));
+            sent = objectMapper.readTree(templatedTargetRequest(schedule, kind, payload, executionId));
         } catch (JacksonException e) {
             throw new IllegalStateException("Scheduler built a target request that is not JSON", e);
         }
