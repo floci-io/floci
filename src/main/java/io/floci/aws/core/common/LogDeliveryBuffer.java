@@ -22,6 +22,9 @@ import java.util.function.Function;
  */
 public final class LogDeliveryBuffer<K, R> {
 
+    /** The most records a service keeps for one log's next delivery. */
+    public static final int MAX_PENDING_RECORDS = 100_000;
+
     private static final Logger LOG = Logger.getLogger(LogDeliveryBuffer.class);
 
     /** Writes one log's records, delivered at {@code now}. */

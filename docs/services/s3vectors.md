@@ -11,7 +11,7 @@ shape, so the AWS SDK and CLI `s3vectors` clients work without modification.
 
 | Category | Operations |
 |---|---|
-| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy, PutVectorBucketDefaultIndexMode |
+| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy, PutVectorBucketDefaultIndexMode, PutVectorBucketLogging, GetVectorBucketLogging |
 | **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex, UpdateIndexMode |
 | **Vectors** | PutVectors, GetVectors, ListVectors, DeleteVectors, QueryVectors |
 | **Tags** | TagResource, UntagResource, ListTagsForResource |
@@ -70,6 +70,48 @@ index's own mode.
 
 Floci filters before it ranks in either mode, so a filtered query of a `CLASSIC` index never misses a
 match as it can on AWS.
+
+## Server access logs
+
+A vector bucket whose `PutVectorBucketLogging` configuration enables logging has the requests made to it and
+its indexes delivered to a general purpose bucket, every
+`FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` (60 by default) and when Floci shuts
+down. S3 Vectors delivers most of them within a few hours. An empty `vectorBucketLoggingStatus` turns logging
+off.
+
+```bash
+aws s3api create-bucket --bucket my-logs --endpoint-url http://localhost:4566
+
+aws s3vectors put-vector-bucket-logging --vector-bucket-name my-vectors \
+  --vector-bucket-logging-status '{"loggingEnabled":{"targetBucket":"my-logs","targetPrefix":"logs/",
+    "targetObjectKeyFormat":{"partitionedPrefix":{"partitionDateSource":"EventTime"}}}}' \
+  --endpoint-url http://localhost:4566
+```
+
+The target bucket must be in the vector bucket's account and Region, without SSE-KMS or DSSE-KMS default
+encryption and without Object Lock, and the prefix has at most 800 bytes; anything else is a
+`ValidationException`, whose wording is Floci's. Records are dropped while the target bucket is missing, stops
+meeting those requirements, or has Requester Pays enabled.
+
+Each line holds the 28 fields of the
+[S3 Vectors server access log format](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-server-logs.html),
+and the log objects are keyed
+`[TargetPrefix][AccountId]/[Region]/[VectorBucket]/YYYY/MM/DD/YYYY-MM-DD-hh-mm-ss-[UniqueString]`. By
+`EventTime` each object holds one day's requests and its time is that day's midnight; by `DeliveryTime` it is
+the time of delivery. As in S3 Vectors, a request that creates, lists or deletes vector buckets is not logged,
+nor is one that fails authentication or input validation, while one IAM denies is. The cipher suite and source
+Region fields are always `-`.
+
+With [IAM enforcement](iam.md) on, the caller of `PutVectorBucketLogging` also needs `s3:ListBucket`,
+`s3:GetBucketLocation`, `s3:GetEncryptionConfiguration` and `s3:GetBucketObjectLockConfiguration` on the target
+bucket, and the logs are written only when the target bucket's policy grants `s3:PutObject` to
+`logging.s3.amazonaws.com`. Both come from the S3 User Guide
+(`tools/aws/sources/s3vectors-server-logs.json`, copied by `tools/aws/fetch_s3vectors_server_logs.py`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED` | `true` | Deliver server access logs for the vector buckets whose logging configuration enables them |
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered |
 
 ## Resource configuration
 
@@ -157,7 +199,8 @@ Resources:
 ```
 
 Omitted names are generated in lowercase. Tag changes preserve resource identity
-and vector data, including removing tags dropped from the template. Other property
+and vector data, including removing tags dropped from the template. A vector bucket's
+`LoggingConfiguration` is applied, changed and removed in place too. Other property
 changes replace the resource; a custom-named resource needs a different name when
 replacement would otherwise reuse its existing identity. Replacement cleanup and
 rollback use the normal CloudFormation lifecycle and honor `UpdateReplacePolicy`.

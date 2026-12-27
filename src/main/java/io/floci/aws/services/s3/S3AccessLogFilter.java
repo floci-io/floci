@@ -34,8 +34,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-
 /**
  * Records each request to a bucket that logs in that bucket's server access log ({@link S3AccessLogs}), under the
  * name S3 records its operation under ({@link S3AccessLogOperations}). A copy is also recorded in the log of the
@@ -232,16 +230,12 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
         if (accessKeyId == null) {
             return null;
         }
-        if (AccountResolver.isAccountId(accessKeyId)) {
-            return AwsCanonicalUserId.forAccount(accessKeyId);
-        }
-        if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return AwsCanonicalUserId.forAccount(regionResolver.getAccountId());
-        }
-        return iamService.resolveCallerArns(accessKeyId)
-                .map(IamService.CallerArns::callerArn)
-                .map(arn -> arn.endsWith(":root") ? AwsCanonicalUserId.forAccount(AwsArnUtils.parse(arn).accountId())
-                        : arn)
+        return AccountResolver.rootAccountOf(accessKeyId, regionResolver.getAccountId())
+                .map(AwsCanonicalUserId::forAccount)
+                .or(() -> iamService.resolveCallerArns(accessKeyId)
+                        .map(IamService.CallerArns::callerArn)
+                        .map(arn -> arn.endsWith(":root")
+                                ? AwsCanonicalUserId.forAccount(AwsArnUtils.parse(arn).accountId()) : arn))
                 .orElse(null);
     }
 

@@ -7402,6 +7402,10 @@
       "us-west-2": "797873946194"
     }
   },
+  "vectorBucketLogDelivery": {
+    "service": "logging.s3.amazonaws.com",
+    "action": "s3:PutObject"
+  },
   "cognitoSesSenders": {
     "member": "EmailSendingAccount",
     "value": "COGNITO_DEFAULT",
@@ -8726,6 +8730,42 @@
               "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
             ],
             "endpoint": "dynamodb"
+          }
+        ]
+      }
+    },
+    "s3vectors": {
+      "PutVectorBucketLogging": {
+        "s3": [
+          {
+            "action": "s3:ListBucket",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetBucketLocation",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetEncryptionConfiguration",
+            "arnFormats": [
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetBucketObjectLockConfiguration",
+            "arnFormats": [
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
           }
         ]
       }

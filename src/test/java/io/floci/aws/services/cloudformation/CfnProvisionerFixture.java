@@ -207,6 +207,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesService;
+import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -414,7 +415,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new WaitConditionCfnProvisioner(waitConditionSignals, reachableEndpoint, objectMapper));
             }
             if (s3VectorsService != null) {
-                discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
+                discovered.add(new S3VectorsCfnProvisioner(s3VectorsService,
+                        Mockito.mock(S3VectorsAccessLogs.class)));
             }
             if (s3TablesService != null) {
                 discovered.add(new S3TablesCfnProvisioner(s3TablesService));
