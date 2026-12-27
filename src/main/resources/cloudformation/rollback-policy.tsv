@@ -1,3 +1,7 @@
+AWS::Amplify::App	own
+AWS::Amplify::Branch	own
+AWS::Amplify::Domain	own
+AWS::Amplify::Webhook	own
 AWS::ApiGateway::Account	none:the update keeps a property the template drops
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own

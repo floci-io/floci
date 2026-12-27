@@ -1,3 +1,7 @@
+AWS::Amplify::App	AppId,AppName,Arn,DefaultDomain	AccessToken,AutoBranchCreationConfig,BasicAuthConfig,BuildSpec,CacheConfig,ComputeRoleArn,CustomHeaders,CustomRules,Description,EnableBranchAutoDeletion,EnvironmentVariables,IAMServiceRole,JobConfig,Name,OauthToken,Platform,Repository,Tags
+AWS::Amplify::Branch	Arn	AppId,Backend,BasicAuthConfig,BranchName,BuildSpec,ComputeRoleArn,Description,EnableAutoBuild,EnablePerformanceMode,EnablePullRequestPreview,EnableSkewProtection,EnvironmentVariables,Framework,PullRequestEnvironmentName,Stage,Tags
+AWS::Amplify::Domain	Arn,Certificate,CertificateRecord,DomainStatus,StatusReason,UpdateStatus	AppId,AutoSubDomainCreationPatterns,AutoSubDomainIAMRole,CertificateSettings,DomainName,EnableAutoSubDomain,SubDomainSettings
+AWS::Amplify::Webhook	Arn,WebhookId,WebhookUrl	AppId,BranchName,Description,Tags
 AWS::ApiGateway::Account	Id	CloudWatchRoleArn
 AWS::ApiGateway::ApiKey	APIKeyId	CustomerId,Description,Enabled,GenerateDistinctId,Name,StageKeys,Tags,Value
 AWS::ApiGateway::Authorizer	AuthorizerId	AuthType,AuthorizerCredentials,AuthorizerResultTtlInSeconds,AuthorizerUri,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name,ProviderARNs,RestApiId,Type

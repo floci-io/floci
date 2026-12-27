@@ -26,6 +26,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -86,6 +87,19 @@ public class AmplifyDomainService {
     public ObjectNode get(String appId, String name, String region) {
         AmplifyRequestShapes.check("GetDomainAssociation", request(appId, name));
         return describe(require(appId, name, region));
+    }
+
+    /** The domain as it is stored, for {@link #restore}. */
+    public Optional<DomainAssociation> find(String appId, String name, String region) {
+        return domains.find(region, appId, name);
+    }
+
+    /** Puts {@code prior} back in place of what an update made of it. */
+    public void restore(DomainAssociation prior) {
+        synchronized (amplify.lock(prior.region())) {
+            require(prior.appId(), prior.domainName(), prior.region());
+            domains.put(prior);
+        }
     }
 
     public PaginatedResult<ObjectNode> list(String appId, Integer maxResults, String nextToken, String region) {

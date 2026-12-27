@@ -249,6 +249,12 @@ public final class CfnRollback {
 
     public static final String APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayValidatorUpdateSnapshot";
 
+    /**
+     * The Amplify app, branch, domain or webhook as it was stored before an in-place update, so a failed stack update
+     * can put it back. Written and spent by {@code AmplifyCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUpdateSnapshot";
+
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
     /**

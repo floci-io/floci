@@ -185,6 +185,18 @@ curl -H "Host: www.example.org" http://localhost:4566/
 - A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain.
 - An app has at most 5 domains, and a domain at most 50 subdomains. A host belongs to one app at a time.
 
+### CloudFormation
+
+`AWS::Amplify::App`, `Branch`, `Domain` and `Webhook` take every property of their resource schemas. `Ref` returns the
+ARN of each.
+
+- `Fn::GetAtt` has `AppId`, `AppName`, `Arn` and `DefaultDomain` for an app, `Arn` for a branch, `Arn`, `WebhookId` and
+  `WebhookUrl` for a webhook, and `Arn`, `Certificate`, `CertificateRecord`, `DomainStatus`, `StatusReason` and
+  `UpdateStatus` for a domain. `UpdateStatus` is there once the domain has been updated.
+- An update leaves a property that the template drops as it was, as AWS's resource handlers do. Tags follow the template.
+- A new `AppId`, `BranchName` or `DomainName` replaces the resource.
+- A stack does not wait for a domain to become `AVAILABLE`. On AWS an update of a domain waits for that.
+
 ## Not Implemented
 
 - A `200` rule whose target is another host (a reverse proxy) is answered with `502`.
@@ -202,7 +214,7 @@ curl -H "Host: www.example.org" http://localhost:4566/
 - For a custom domain: an HTTPS certificate for its hosts, the `autoSubDomainIAMRole`, and the `FAILED` status, such as
   AWS answers for `example.com`. Its `cloudfront.net` name leads nowhere.
 - A web ACL on an app.
-- CloudFormation's `AWS::Amplify` resource types.
+- CloudFormation does not add its `aws:cloudformation:` tags to an app or a branch.
 
 ## Configuration
 
