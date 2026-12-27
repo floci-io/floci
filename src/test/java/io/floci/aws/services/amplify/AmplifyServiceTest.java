@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.amplify.AmplifyService.HostedApp;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
@@ -264,6 +265,33 @@ class AmplifyServiceTest {
         assertError("ResourceNotFoundException", 404,
                 () -> service.listTags(REGION, arn.replace("arn:aws:", "arn:aws-cn:")));
         assertTrue(service.listTags(REGION, arn).isEmpty());
+    }
+
+    @Test
+    void pinnedIdIsRefusedInAnotherRegionToo() {
+        JsonNode body = json("{\"name\":\"site\",\"tags\":{\"floci:override-id\":\"dpinned2\"}}");
+        service.createApp(body, REGION);
+
+        assertError("BadRequestException", 400, () -> service.createApp(body, "eu-west-1"));
+    }
+
+    @Test
+    void siteHostNamesTheOlderOfTwoBranchesWithItsLabel() {
+        String appId = app("{\"name\":\"site\"}").getAppId();
+        Branch older = service.createBranch(appId, json("{\"branchName\":\"feature/a\"}"), REGION);
+        service.createBranch(appId, json("{\"branchName\":\"feature-a\"}"), REGION);
+        service.changeBranch(REGION, appId, older, branch -> branch.setCreateTime(1));
+
+        for (String domain : List.of("com", "localhost", "localhost.floci.io:4566")) {
+            HostedApp hosted = service.hostedApp("Feature-A." + appId + ".amplifyapp." + domain).orElseThrow();
+            assertEquals("feature/a", service.hostedBranch(hosted).orElseThrow().branch().getBranchName());
+        }
+        HostedApp unknown = service.hostedApp("other." + appId + ".amplifyapp.com").orElseThrow();
+        assertTrue(service.hostedBranch(unknown).isEmpty());
+        for (String host : List.of("main.dnone.amplifyapp.com", "pages.amplifyapp.com",
+                "main." + appId + ".amplifyapp.com.s3.localhost.floci.io")) {
+            assertTrue(service.hostedApp(host).isEmpty(), host);
+        }
     }
 
     @Test

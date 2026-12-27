@@ -55,7 +55,8 @@ runs the deployments of manually deployed apps.
 - `customHeaders` is answered as the JSON list of its rules, whether it was sent as YAML or JSON.
 - An app's default domain is `<appId>.amplifyapp.com`. It is derived, so a request cannot set it.
 - The reserved tag `floci:override-id` on `CreateApp` pins the app id, which has to match AWS's form
-  (`d[a-z0-9]+`). It is not kept as a tag.
+  (`d[a-z0-9]+`). An ID another account or Region has already is refused, since it is in the host of the app's
+  sites. The tag is not kept.
 - `oauthToken` and `accessToken` are accepted and dropped: they are neither stored nor returned.
 - An update changes only what it sends. An empty `environmentVariables` map is no change; send a variable named
   with a single space (`{" ": ""}`) to remove them all. An empty description, service role or basic auth
@@ -84,9 +85,33 @@ runs the deployments of manually deployed apps.
 - `totalNumberOfJobs` stays `0` for a branch that is deployed this way, as AWS reports it.
 - The files of all jobs are in the bucket `floci-<account>-<region>-amplify`.
 
+### The deployed site
+
+A branch's site is served at `<branch>.<appId>.amplifyapp.com`, where `<branch>` is the branch's `displayName`, and at
+`<branch>.<appId>.amplifyapp.localhost.floci.io`, which needs no DNS setup:
+
+```bash
+curl http://main.d1a2b3c4d5e6f7.amplifyapp.localhost.floci.io:4566/
+curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
+```
+
+- Two branches can get the same `displayName`, such as `feature/a` and `feature-a`. The older one then has the host.
+- The files are those of the branch's last successful deployment. A branch without one is answered with `404`.
+- `/` and a path that ends in `/` serve `index.html`. `/about` serves `about.html`, or redirects to `/about/` when that
+  folder has an index. A missing path without an extension is redirected to the same path with a slash, as on AWS.
+- `customRules` apply from the top down: redirects (`301`, `302`), rewrites (`200`), and `404` and `404-200`, which
+  apply only to a path without a file. `<*>`, named placeholders, query parameters, regular expressions and a source
+  with a domain work. A redirect passes the query on unless the rule has one of its own.
+- `customHeaders` are added to the paths their pattern matches. A `customHttp.yml` at the root of the deployed files
+  wins over them. `Cache-Control` is set only on a `200`.
+- Basic auth is enforced. A branch's own credentials win over the app's.
+- A missing path that ends in `.html` is answered with `404`. AWS redirects it, to a place that is not documented.
+- The two-label host names are not covered by Floci's own certificate, so use HTTP for them.
+
 ## Not Implemented
 
-- Serving the deployed site. The default domain does not resolve to content.
+- A `200` rule whose target is another host (a reverse proxy) is answered with `502`.
+- Rewrite rules with a country condition, and serving server-side rendered apps.
 - Builds of a repository (`StartJob`).
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.

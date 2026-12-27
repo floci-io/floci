@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -46,6 +47,11 @@ class AmplifySiteFiles {
     private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
     private static final String S3_SCHEME = "s3://";
     private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
+
+    /** Types of a site's files the JDK's table has no entry for. */
+    private static final Map<String, String> WEB_TYPES = Map.of("mjs", "text/javascript", "map", "application/json",
+            "webmanifest", "application/manifest+json", "ico", "image/x-icon", "avif", "image/avif",
+            "woff", "font/woff", "woff2", "font/woff2", "ttf", "font/ttf", "otf", "font/otf");
 
     private final S3Service s3Service;
     private final ZipExtractor zipExtractor;
@@ -154,13 +160,23 @@ class AmplifySiteFiles {
         }
     }
 
+    /** The first {@code limit} bytes of an object. */
+    byte[] head(String bucket, String key, int limit) throws IOException {
+        try (S3Service.ObjectRead read = s3Service.openObject(bucket, key, null)) {
+            return read.body().readNBytes(limit);
+        }
+    }
+
+    S3Service.ObjectRead open(String bucket, String key) {
+        return s3Service.openObject(bucket, key, null);
+    }
+
     /** Stores the files of {@code site} under {@code prefix}, and answers how many there are. */
     int store(Path site, String bucket, String prefix) throws IOException {
         List<Path> files = filesOf(site);
         for (Path file : files) {
             String name = nameOf(site, file);
-            String type = URLConnection.guessContentTypeFromName(name);
-            storeFile(file, bucket, prefix + name, type == null ? DEFAULT_CONTENT_TYPE : type);
+            storeFile(file, bucket, prefix + name, contentType(name));
         }
         return files.size();
     }
@@ -169,6 +185,12 @@ class AmplifySiteFiles {
         try (InputStream in = Files.newInputStream(file)) {
             s3Service.putObjectFromStream(bucket, key, in, contentType, Map.of());
         }
+    }
+
+    static String contentType(String name) {
+        String type = URLConnection.guessContentTypeFromName(name);
+        return type != null ? type : WEB_TYPES.getOrDefault(
+                name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT), DEFAULT_CONTENT_TYPE);
     }
 
     private void downloadPrefix(Download download, S3Location source, Path site) throws IOException {

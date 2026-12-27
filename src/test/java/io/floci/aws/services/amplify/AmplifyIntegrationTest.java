@@ -236,6 +236,58 @@ class AmplifyIntegrationTest {
     }
 
     @Test
+    void deployedSiteIsServedAtItsHost() {
+        String appId = appWithBranch();
+        String branch = "/apps/" + appId + "/branches/main";
+        String host = "main." + appId + ".amplifyapp.com";
+        s3().when().put("/amplify-site-source").then().statusCode(200);
+        try {
+            s3().body("<html>home</html>").when().put("/amplify-site-source/index.html").then().statusCode(200);
+            s3().body("body{}").when().put("/amplify-site-source/styles/main.css").then().statusCode(200);
+            visitor(host).when().get("/").then().statusCode(404);
+            amplify().body(source("s3://amplify-site-source/", "BUCKET_PREFIX"))
+                    .when().post(branch + "/deployments/start").then().statusCode(200);
+            assertEquals("SUCCEED", finished(branch, "1").getString("job.summary.status"));
+
+            String etag = visitor(host).when().get("/").then().statusCode(200)
+                    .contentType(startsWith("text/html")).body(equalTo("<html>home</html>")).extract().header("ETag");
+            visitor(host).header("If-None-Match", etag).when().get("/").then().statusCode(304);
+            visitor("main." + appId + ".amplifyapp.localhost.floci.io:4566").when().head("/index.html")
+                    .then().statusCode(200).header("Content-Length", "17");
+            visitor(host).when().get("/legacy.css").then().statusCode(404);
+            visitor("other." + appId + ".amplifyapp.com").when().get("/").then().statusCode(404);
+            s3().when().put("/pages.amplifyapp.com").then().statusCode(200);
+            s3().header("Host", "pages.amplifyapp.com.s3.localhost.floci.io").body("bucket").when().put("/a.txt")
+                    .then().statusCode(200);
+            s3().when().get("/pages.amplifyapp.com/a.txt").then().statusCode(200).body(equalTo("bucket"));
+            given().when().get("/_amplify-site").then().statusCode(404);
+
+            amplify().body("""
+                    {"customRules":[{"source":"/legacy.css","target":"/styles/main.css","status":"301"},
+                                    {"source":"/assets/<*>","target":"/styles/<*>","status":"200"}],
+                     "customHeaders":"[{\\"pattern\\":\\"**/*\\",\
+                     \\"headers\\":[{\\"key\\":\\"X-Probe\\",\\"value\\":\\"on\\"}]}]"}""")
+                    .when().post("/apps/" + appId).then().statusCode(200);
+            visitor(host).when().get("/legacy.css").then().statusCode(301).header("Location", "/styles/main.css");
+            visitor(host).when().get("/assets/main.css").then().statusCode(200)
+                    .contentType(startsWith("text/css")).header("X-Probe", "on").body(equalTo("body{}"));
+
+            amplify().body("{\"enableBasicAuth\":true,\"basicAuthCredentials\":\"dXNlcjpwYXNz\"}")
+                    .when().post(branch).then().statusCode(200);
+            visitor(host).when().get("/").then().statusCode(401).header("WWW-Authenticate", startsWith("Basic"));
+            visitor(host).header("Authorization", "Basic dXNlcjpwYXNz").when().get("/").then().statusCode(200);
+            visitor(host).header("Authorization", "Basic dXNlcjp3cm9uZw==").when().get("/").then().statusCode(401);
+        } finally {
+            amplify().when().delete("/apps/" + appId).then().statusCode(200);
+            s3().when().delete("/pages.amplifyapp.com/a.txt");
+            s3().when().delete("/pages.amplifyapp.com");
+            s3().when().delete("/amplify-site-source/index.html").then().statusCode(204);
+            s3().when().delete("/amplify-site-source/styles/main.css").then().statusCode(204);
+            s3().when().delete("/amplify-site-source").then().statusCode(204);
+        }
+    }
+
+    @Test
     void filesOfAFileMapAreUploadedOneByOne() {
         String branch = "/apps/" + appWithBranch() + "/branches/main";
         try {
@@ -313,6 +365,10 @@ class AmplifyIntegrationTest {
     private static RequestSpecification presigned(String url) {
         return given().urlEncodingEnabled(false).header("Host", URI.create(url).getRawAuthority())
                 .contentType("application/octet-stream");
+    }
+
+    private static RequestSpecification visitor(String host) {
+        return given().redirects().follow(false).header("Host", host);
     }
 
     private static String pathOf(String url) {

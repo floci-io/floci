@@ -16,6 +16,7 @@ import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
+import io.floci.aws.services.amplify.AmplifySiteFilter;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.services.cloudfront.CloudFrontDistributionFilter;
 import io.floci.aws.services.cognito.CognitoCustomDomainFilter;
@@ -285,11 +286,12 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             return true;
         }
 
-        // A higher-priority Host filter (API Gateway custom domain, CloudFront, Cognito custom
-        // domain) may have already routed this request. Use its server-side marker rather than
+        // A higher-priority Host filter (API Gateway custom domain, CloudFront, an Amplify site, Cognito
+        // custom domain) may have already routed this request. Use its server-side marker rather than
         // trusting a user-controlled path prefix.
         return Boolean.TRUE.equals(requestContext.getProperty(ApiGatewayCustomDomainFilter.ROUTED_PROPERTY))
                 || Boolean.TRUE.equals(requestContext.getProperty(CloudFrontDistributionFilter.ROUTED_PROPERTY))
+                || Boolean.TRUE.equals(requestContext.getProperty(AmplifySiteFilter.ROUTED_PROPERTY))
                 || requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null;
     }
 

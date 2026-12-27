@@ -11,6 +11,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.TagHandler;
@@ -42,6 +43,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -58,6 +60,8 @@ public class AmplifyService implements Resettable, TagHandler {
 
     /** The default domain every app is served under, whatever its Region. */
     private static final String DEFAULT_DOMAIN = "amplifyapp.com";
+    private static final Pattern SITE_HOST = Pattern.compile(
+            "([a-z0-9-]+)\\.(d[a-z0-9]+)\\.amplifyapp\\.(?:com|localhost(?:\\.floci\\.io)?)(?::\\d+)?");
     private static final String PRODUCTION = "PRODUCTION";
 
     // Amplify Hosting User Guide, "Amplify Hosting service quotas".
@@ -94,6 +98,8 @@ public class AmplifyService implements Resettable, TagHandler {
     private final AccountAwareStorageBackend<BackendEnvironment> environments;
     private final AmplifyJobStore jobs;
     private final RegionResolver regionResolver;
+    // Taken before a Region's lock, never inside it.
+    private final Object pinLock = new Object();
     private final StripedLocks locks = new StripedLocks(64);
     private final SecureRandom random = new SecureRandom();
 
@@ -130,12 +136,22 @@ public class AmplifyService implements Resettable, TagHandler {
             AmplifyRequestShapes.check("GetApp", MAPPER.createObjectNode().put("appId", pinnedId));
         }
         app.setTags(ReservedTags.stripReservedTags(app.getTags()));
+        if (pinnedId == null) {
+            return createApp(app, null, region);
+        }
+        synchronized (pinLock) {
+            // The id is in the host of the app's sites, which no other account or Region can have too.
+            if (inAnyAccount(pinnedId).isPresent()) {
+                throw badRequest("App " + pinnedId + " already exists.");
+            }
+            return createApp(app, pinnedId, region);
+        }
+    }
+
+    private App createApp(App app, String pinnedId, String region) {
         synchronized (lock(region)) {
             if (inRegion(apps, region + "/").size() >= MAX_APPS) {
                 throw limitExceeded("You have reached the maximum number of apps in this account: " + MAX_APPS + ".");
-            }
-            if (pinnedId != null && apps.get(appKey(region, pinnedId)).isPresent()) {
-                throw badRequest("App " + pinnedId + " already exists.");
             }
             String appId = pinnedId == null ? newAppId(region) : pinnedId;
             app.setAppId(appId);
@@ -210,6 +226,41 @@ public class AmplifyService implements Resettable, TagHandler {
     private Optional<Job> activeJob(String appId, Branch branch, String region) {
         return branch.getActiveJobId() == null ? Optional.empty()
                 : jobs.find(region, appId, branch.getBranchName(), Integer.parseInt(branch.getActiveJobId()));
+    }
+
+    /** A branch with a site of its own, and the job it was last deployed by, if one did. */
+    public record HostedBranch(String accountId, String region, App app, Branch branch, Optional<Job> deployed) {
+    }
+
+    /** An app a site's host names, and the host's label for the branch. */
+    public record HostedApp(String accountId, String region, App app, String label) {
+    }
+
+    /**
+     * The app of {@code host}, {@code <branch>.<app>.amplifyapp.com} or a local name of it. A visitor signs nothing, so
+     * it is looked up in every account and Region.
+     */
+    public Optional<HostedApp> hostedApp(String host) {
+        Matcher site = SITE_HOST.matcher(host.toLowerCase(Locale.ROOT));
+        return site.matches() ? inAnyAccount(site.group(2)).map(entry -> new HostedApp(entry.accountId(),
+                AwsArnUtils.parse(entry.value().getAppArn()).region(), entry.value(), site.group(1)))
+                : Optional.empty();
+    }
+
+    /** The branch the host names. Of two with the same label, the older one has the host. */
+    public Optional<HostedBranch> hostedBranch(HostedApp hosted) {
+        String region = hosted.region();
+        App app = hosted.app();
+        return RequestScopes.callAs(hosted.accountId(), region, () ->
+                inRegion(branches, appPrefix(region, app.getAppId())).stream()
+                        .filter(branch -> hosted.label().equalsIgnoreCase(branch.getDisplayName()))
+                        .min(Comparator.comparing(Branch::getCreateTime).thenComparing(Branch::getBranchName))
+                        .map(branch -> new HostedBranch(hosted.accountId(), region, app, branch,
+                                activeJob(app.getAppId(), branch, region))));
+    }
+
+    private Optional<AccountAwareStorageBackend.AccountEntry<App>> inAnyAccount(String appId) {
+        return apps.scanAllAccountEntries(key -> key.endsWith("/" + appId)).stream().findFirst();
     }
 
     // -------------------------------------------------------------- branches
@@ -651,7 +702,7 @@ public class AmplifyService implements Resettable, TagHandler {
     }
 
     /** The rules of a custom headers document, YAML or JSON, as the JSON list AWS answers. Any other text is kept. */
-    private static String headerRules(String document) {
+    static String headerRules(String document) {
         JsonNode parsed;
         try {
             parsed = YAML.readTree(document);
