@@ -21,25 +21,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class SqsQueueNameIntegrationTest {
 
-    private static final String STANDARD_REFUSAL =
-            "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length";
-    private static final String FIFO_REFUSAL =
-            "The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, "
-                    + "must end with .fifo suffix and be 1 to 80 in length.";
-
     @Test
     void anIllegalCharacterOrAnOverlongNameIsRefusedAndMakesNoQueue() {
         String unique = UUID.randomUUID().toString();
-        assertRefused(unique + "!bad", Map.of(), STANDARD_REFUSAL);
-        assertRefused(unique + "s".repeat(81 - unique.length()), Map.of(), STANDARD_REFUSAL);
-        assertRefused(unique, Map.of(QueueAttributeName.FIFO_QUEUE, "true"), FIFO_REFUSAL);
+        assertRefused(unique + "!bad", Map.of(), SqsQueueNameRefusals.STANDARD);
+        assertRefused(unique + "s".repeat(81 - unique.length()), Map.of(), SqsQueueNameRefusals.STANDARD);
+        assertRefused(unique, Map.of(QueueAttributeName.FIFO_QUEUE, "true"), SqsQueueNameRefusals.FIFO);
     }
 
     @Test
     void aMissingAndAnEmptyNameAreRefused() {
-        assertCreateRefused(null, Map.of(),
-                "Value for parameter QueueName is invalid. Reason: Must specify a queue name.");
-        assertCreateRefused("", Map.of(), "Queue name cannot be empty");
+        assertCreateRefused(null, Map.of(), SqsQueueNameRefusals.MISSING);
+        assertCreateRefused("", Map.of(), SqsQueueNameRefusals.EMPTY);
     }
 
     @Test
@@ -52,7 +45,7 @@ class SqsQueueNameIntegrationTest {
         .then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
-            .body("ErrorResponse.Error.Message", equalTo(STANDARD_REFUSAL));
+            .body("ErrorResponse.Error.Message", equalTo(SqsQueueNameRefusals.STANDARD));
     }
 
     private static void assertRefused(String queueName, Map<QueueAttributeName, String> attributes, String message) {

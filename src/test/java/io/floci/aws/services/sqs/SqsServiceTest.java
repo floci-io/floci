@@ -60,12 +60,6 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SqsServiceTest {
 
-    private static final String STANDARD_QUEUE_NAME_REFUSAL =
-            "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length";
-    private static final String FIFO_QUEUE_NAME_REFUSAL =
-            "The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, "
-                    + "must end with .fifo suffix and be 1 to 80 in length.";
-
     private SqsService sqsService;
     private MutableClock clock;
     private static final String BASE_URL = "http://localhost:4566";
@@ -1440,13 +1434,13 @@ class SqsServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"test-queue", "bad!name.fifo", "dotted.name.fifo", ".fifo"})
     void createFifoQueueRefusesANameWithoutTheSuffixOrWithOtherCharacters(String queueName) {
-        assertQueueNameRefused(queueName, Map.of("FifoQueue", "true"), FIFO_QUEUE_NAME_REFUSAL);
+        assertQueueNameRefused(queueName, Map.of("FifoQueue", "true"), SqsQueueNameRefusals.FIFO);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"bad!name", "dotted.name", "with space", "a/b", "bad!name.fifo"})
     void createQueueRefusesANameWithOtherCharacters(String queueName) {
-        assertQueueNameRefused(queueName, null, STANDARD_QUEUE_NAME_REFUSAL);
+        assertQueueNameRefused(queueName, null, SqsQueueNameRefusals.STANDARD);
     }
 
     @Test
@@ -1458,21 +1452,20 @@ class SqsServiceTest {
         assertEquals(standard, sqsService.createQueue(standard, null, "eu-west-1").getQueueName());
         assertEquals(fifo, sqsService.createQueue(fifo, fifoQueue, "eu-west-1").getQueueName());
 
-        assertQueueNameRefused(standard + "s", null, STANDARD_QUEUE_NAME_REFUSAL);
-        assertQueueNameRefused("f" + fifo, fifoQueue, FIFO_QUEUE_NAME_REFUSAL);
+        assertQueueNameRefused(standard + "s", null, SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("f" + fifo, fifoQueue, SqsQueueNameRefusals.FIFO);
     }
 
     @Test
     void createQueueRefusesAMissingAndAnEmptyName() {
-        assertQueueNameRefused(null, null,
-                "Value for parameter QueueName is invalid. Reason: Must specify a queue name.");
-        assertQueueNameRefused("", null, "Queue name cannot be empty");
+        assertQueueNameRefused(null, null, SqsQueueNameRefusals.MISSING);
+        assertQueueNameRefused("", null, SqsQueueNameRefusals.EMPTY);
     }
 
     @Test
     void createQueueChecksTheNameBeforeTheAttributes() {
-        assertQueueNameRefused("bad!name", Map.of("VisibilityTimeout", "-1"), STANDARD_QUEUE_NAME_REFUSAL);
-        assertQueueNameRefused("bad!name", Map.of("FifoQueue", "false"), STANDARD_QUEUE_NAME_REFUSAL);
+        assertQueueNameRefused("bad!name", Map.of("VisibilityTimeout", "-1"), SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("bad!name", Map.of("FifoQueue", "false"), SqsQueueNameRefusals.STANDARD);
     }
 
     private void assertQueueNameRefused(String queueName, Map<String, String> attributes, String message) {
