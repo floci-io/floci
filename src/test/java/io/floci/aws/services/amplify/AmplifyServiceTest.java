@@ -8,6 +8,7 @@ import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
 import io.floci.aws.services.amplify.model.Webhook;
+import io.floci.aws.services.s3.S3Service;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class AmplifyServiceTest {
 
@@ -40,7 +42,9 @@ class AmplifyServiceTest {
     void setUp() {
         service = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+                AccountAwareStorageBackend.inMemory(ACCOUNT),
+                new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class)),
+                new RegionResolver(REGION, ACCOUNT));
     }
 
     @Test
@@ -115,7 +119,7 @@ class AmplifyServiceTest {
         assertEquals(Optional.empty(), service.productionBranch(app));
 
         service.updateBranch(app.getAppId(), "main", json("{\"stage\":\"PRODUCTION\"}"), REGION);
-        assertEquals(Optional.of("main"), service.productionBranch(app));
+        assertEquals("main", service.productionBranch(app).orElseThrow().name());
     }
 
     @Test
@@ -173,7 +177,7 @@ class AmplifyServiceTest {
         Branch branch = branch(app, "{\"branchName\":\"main\"}");
 
         service.updateBranch(app.getAppId(), "main", json("{\"stage\":\"PRODUCTION\"}"), REGION);
-        assertEquals(Optional.of("main"), service.deleteApp(app.getAppId(), REGION).productionBranch());
+        assertEquals("main", service.deleteApp(app.getAppId(), REGION).productionBranch().orElseThrow().name());
 
         assertError("NotFoundException", 404, () -> service.getApp(app.getAppId(), REGION));
         assertError("NotFoundException", 404, () -> service.getBranch(app.getAppId(), "main", REGION));

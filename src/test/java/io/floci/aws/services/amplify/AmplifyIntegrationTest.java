@@ -1,25 +1,34 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.testing.ZipFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class AmplifyIntegrationTest {
@@ -178,6 +187,137 @@ class AmplifyIntegrationTest {
             s3().when().delete("/apps/index.html").then().statusCode(204);
             s3().when().delete("/apps").then().statusCode(204);
         }
+    }
+
+    @Test
+    void uploadedZipIsDeployed() {
+        String branch = "/apps/" + appWithBranch() + "/branches/main";
+        try {
+            String url = amplify().body("{}").when().post(branch + "/deployments")
+                    .then().statusCode(200)
+                    .body("jobId", equalTo("1"))
+                    .body("fileUploadUrls", nullValue())
+                    .extract().path("zipUploadUrl");
+            assertTrue(url.contains("/main/0000000001/DEPLOY/artifacts.zip?"), url);
+            amplify().body("{\"jobId\":\"1\"}").when().post(branch + "/deployments/start")
+                    .then().statusCode(400).body("message", startsWith("Deployment file has not been uploaded"));
+
+            presigned(url).body(ZipFixtures.zipOf("index.html", "<html></html>")).when().put(pathOf(url))
+                    .then().statusCode(200);
+            Map<String, Object> started = amplify().body("{\"jobId\":\"1\"}").when()
+                    .post(branch + "/deployments/start")
+                    .then().statusCode(200).extract().jsonPath().getMap("jobSummary");
+            assertTrue(((String) started.remove("jobArn")).endsWith("/branches/main/jobs/0000000001"));
+            assertEquals(json("""
+                    {"commitId":null,"commitMessage":null,"commitTime":null,"endTime":null,"jobId":"1","jobType":null,
+                     "sourceUrl":null,"sourceUrlType":null,"startTime":null,"status":"PENDING"}"""), started);
+
+            JsonPath job = finished(branch, "1");
+            assertEquals("SUCCEED", job.getString("job.summary.status"));
+            assertEquals(List.of("DEPLOY", "VERIFY"), job.getList("job.steps.stepName"));
+            String logUrl = job.getString("job.steps[0].logUrl");
+            presigned(logUrl).when().get(pathOf(logUrl))
+                    .then().statusCode(200).body(containsString("Deployed 1 files"));
+            String artifactsUrl = job.getString("job.steps[0].artifactsUrl");
+            presigned(artifactsUrl).when().get(pathOf(artifactsUrl)).then().statusCode(200);
+            amplify().when().get(branch).then().statusCode(200)
+                    .body("branch.activeJobId", equalTo("0000000001"))
+                    .body("branch.totalNumberOfJobs", equalTo("0"))
+                    .body("branch.lastJobNumber", nullValue());
+            amplify().when().get(branch + "/jobs/1/artifacts").then().statusCode(200).body("artifacts", empty());
+            amplify().when().get("/artifacts/none")
+                    .then().statusCode(404).body("message", equalTo("Artifact none not found."));
+            amplify().when().delete(branch + "/jobs/1").then().statusCode(200);
+            amplify().when().get(branch + "/jobs/1")
+                    .then().statusCode(404).body("message", equalTo("Job 1 not found."));
+        } finally {
+            amplify().when().delete(branch.substring(0, branch.indexOf("/branches"))).then().statusCode(200);
+        }
+    }
+
+    @Test
+    void filesOfAFileMapAreUploadedOneByOne() {
+        String branch = "/apps/" + appWithBranch() + "/branches/main";
+        try {
+            Map<String, String> urls = amplify()
+                    .body("{\"fileMap\":{\"index.html\":\"4d2b6c1f0e9a8b7c6d5e4f3a2b1c0d9e\"}}")
+                    .when().post(branch + "/deployments")
+                    .then().statusCode(200)
+                    .body("zipUploadUrl", nullValue())
+                    .extract().path("fileUploadUrls");
+            String url = urls.get("index.html");
+            presigned(url).body("<html></html>".getBytes(StandardCharsets.UTF_8)).when().put(pathOf(url))
+                    .then().statusCode(200);
+            amplify().body("{\"jobId\":\"1\"}").when().post(branch + "/deployments/start").then().statusCode(200);
+
+            assertEquals("SUCCEED", finished(branch, "1").getString("job.summary.status"));
+        } finally {
+            amplify().when().delete(branch.substring(0, branch.indexOf("/branches"))).then().statusCode(200);
+        }
+    }
+
+    @Test
+    void deploymentFromS3IsRefusedAsRecordedUntilItsSourceIsRight() {
+        String branch = "/apps/" + appWithBranch() + "/branches/main";
+        s3().when().put("/amplify-source").then().statusCode(200);
+        try {
+            s3().body("<html></html>").when().put("/amplify-source/src/index.html").then().statusCode(200);
+            assertSourceRefused(branch, "s3://amplify-source/src/", "bucket_prefix", "1 validation error detected: "
+                    + "Value 'bucket_prefix' at 'sourceUrlType' failed to satisfy constraint: Member must satisfy enum "
+                    + "value set: [ZIP, BUCKET_PREFIX]");
+            assertSourceRefused(branch, "s3://amplify-source/", "BUCKET_PREFIX",
+                    "The bucket must have an index.html file at the path provided in the sourceUrl");
+            assertSourceRefused(branch, "s3://amplify-source/src", "BUCKET_PREFIX",
+                    "The s3 sourceUrl must end with '/'");
+            assertSourceRefused(branch, "s3://amplify-source/src/index.zip", "ZIP", "The provided S3 source URL is not "
+                    + "valid, please make sure the specified bucket and object exists.");
+
+            amplify().body(source("s3://amplify-source/src/", "BUCKET_PREFIX"))
+                    .when().post(branch + "/deployments/start")
+                    .then().statusCode(200)
+                    .body("jobSummary.jobId", equalTo("1"))
+                    .body("jobSummary.sourceUrlType", equalTo("BUCKET_PREFIX"));
+            assertEquals("SUCCEED", finished(branch, "1").getString("job.summary.status"));
+        } finally {
+            amplify().when().delete(branch.substring(0, branch.indexOf("/branches"))).then().statusCode(200);
+            s3().when().delete("/amplify-source/src/index.html").then().statusCode(204);
+            s3().when().delete("/amplify-source").then().statusCode(204);
+        }
+    }
+
+    private static void assertSourceRefused(String branch, String url, String type, String message) {
+        amplify().body(source(url, type)).when().post(branch + "/deployments/start")
+                .then().statusCode(400).body("message", equalTo(message));
+    }
+
+    private static String source(String url, String type) {
+        return "{\"sourceUrl\":\"" + url + "\",\"sourceUrlType\":\"" + type + "\"}";
+    }
+
+    private static String appWithBranch() {
+        String appId = amplify().body("{\"name\":\"site\"}").when().post("/apps")
+                .then().statusCode(200).extract().path("app.appId");
+        amplify().body("{\"branchName\":\"main\"}").when().post("/apps/" + appId + "/branches")
+                .then().statusCode(200);
+        return appId;
+    }
+
+    private static JsonPath finished(String branch, String jobId) {
+        return await().atMost(Duration.ofSeconds(30)).until(
+                () -> amplify().when().get(branch + "/jobs/" + jobId).then().statusCode(200).extract().jsonPath(),
+                job -> job.get("job.summary.endTime") != null);
+    }
+
+    /** A presigned URL's path and query, for the port the test's server listens on. */
+    /** The signature covers the URL's host, which is not the port the tests listen on. */
+    private static RequestSpecification presigned(String url) {
+        return given().urlEncodingEnabled(false).header("Host", URI.create(url).getRawAuthority())
+                .contentType("application/octet-stream");
+    }
+
+    private static String pathOf(String url) {
+        URI presigned = URI.create(url);
+        return presigned.getRawPath() + "?" + presigned.getRawQuery();
     }
 
     private static Map<String, Object> json(String text) {
