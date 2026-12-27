@@ -44,6 +44,7 @@ import regen_memorydb_shapes
 import regen_mwaa_shapes
 import regen_rum_shapes
 import regen_secretsmanager_shapes
+import regen_servicequotas_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
@@ -541,6 +542,7 @@ def test_build_constraints_output_is_stable():
      {"prepare": r.widen_partition_and_region}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
+    (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
@@ -654,6 +656,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_cloudmap_shapes,
     regen_appintegrations_shapes,
     regen_rum_shapes,
+    regen_servicequotas_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,

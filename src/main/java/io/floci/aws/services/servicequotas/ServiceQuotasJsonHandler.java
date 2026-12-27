@@ -21,10 +21,15 @@ public class ServiceQuotasJsonHandler {
     private static final Logger LOG = Logger.getLogger(ServiceQuotasJsonHandler.class);
 
     private final ServiceQuotasService service;
+    private final ServiceQuotaTemplates templates;
+    private final QuotaMonitoringService monitoring;
 
     @Inject
-    public ServiceQuotasJsonHandler(ServiceQuotasService service) {
+    public ServiceQuotasJsonHandler(ServiceQuotasService service, ServiceQuotaTemplates templates,
+                                    QuotaMonitoringService monitoring) {
         this.service = service;
+        this.templates = templates;
+        this.monitoring = monitoring;
     }
 
     public Response handle(String action, JsonNode request, String region, String accountId) {
@@ -37,13 +42,36 @@ public class ServiceQuotasJsonHandler {
             case "RequestServiceQuotaIncrease" -> handleRequestServiceQuotaIncrease(request, region, accountId);
             case "GetRequestedServiceQuotaChange" ->
                     Response.ok(service.getRequestedServiceQuotaChange(
-                            stringOrNull(request, "RequestId"), region)).build();
+                            stringOrNull(request, "RequestId"), region, accountId)).build();
             case "ListRequestedServiceQuotaChangeHistoryByQuota" ->
                     Response.ok(service.listRequestedServiceQuotaChangeHistoryByQuota(
                             stringOrNull(request, "ServiceCode"), stringOrNull(request, "QuotaCode"),
                             stringOrNull(request, "NextToken"), integerOrNull(request, "MaxResults"),
-                            region)).build();
+                            region, accountId)).build();
             case "ListServices" -> handleListServices(request, region, accountId);
+            case "ListRequestedServiceQuotaChangeHistory" -> Response.ok(
+                    service.listRequestedServiceQuotaChangeHistory(request, region, accountId)).build();
+            case "CreateSupportCase" -> Response.ok(service.createSupportCase(request, region, accountId)).build();
+            case "ListTagsForResource" -> Response.ok(service.listTagsForResource(request, region, accountId)).build();
+            case "TagResource" -> Response.ok(service.tagResource(request, region, accountId)).build();
+            case "UntagResource" -> Response.ok(service.untagResource(request, region, accountId)).build();
+            case "AssociateServiceQuotaTemplate" -> Response.ok(templates.associate(region, accountId)).build();
+            case "DisassociateServiceQuotaTemplate" -> Response.ok(templates.disassociate(region, accountId)).build();
+            case "GetAssociationForServiceQuotaTemplate" -> Response.ok(templates.association(region, accountId)).build();
+            case "PutServiceQuotaIncreaseRequestIntoTemplate" -> Response.ok(
+                    templates.put(region, accountId, request)).build();
+            case "GetServiceQuotaIncreaseRequestFromTemplate" -> Response.ok(
+                    templates.get(region, accountId, request)).build();
+            case "DeleteServiceQuotaIncreaseRequestFromTemplate" -> Response.ok(
+                    templates.delete(region, accountId, request)).build();
+            case "ListServiceQuotaIncreaseRequestsInTemplate" -> Response.ok(
+                    templates.list(region, accountId, request)).build();
+            case "StartAutoManagement" -> Response.ok(monitoring.start(region, accountId, request)).build();
+            case "UpdateAutoManagement" -> Response.ok(monitoring.update(region, accountId, request)).build();
+            case "StopAutoManagement" -> Response.ok(monitoring.stop(region, accountId)).build();
+            case "GetAutoManagementConfiguration" -> Response.ok(monitoring.configuration(region, accountId)).build();
+            case "StartQuotaUtilizationReport" -> Response.ok(monitoring.startReport(region, accountId)).build();
+            case "GetQuotaUtilizationReport" -> Response.ok(monitoring.report(region, accountId, request)).build();
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnknownOperationException",
                             "Unknown operation: ServiceQuotasV20190624." + action))
