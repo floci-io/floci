@@ -3,11 +3,11 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.athena.AthenaTestZones.MORE_THAN_HAVE_CASTS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1105,10 +1105,8 @@ class TrinoSqlCompatibilityTest {
     /** floci-duck casts between the types of 32 zones, so a statement that names more keeps the timezone macro. */
     @Test
     void atTimeZoneIsKeptInAStatementThatNamesMoreZonesThanHaveCasts() {
-        List<String> zones = ZoneId.getAvailableZoneIds().stream().filter(zone -> zone.startsWith("Europe/")).sorted()
-                .limit(33).toList();
-        assertEquals(33, zones.size());
-        String moved = zones.stream().map(zone -> "created AT TIME ZONE '" + zone + "'").collect(Collectors.joining(", "));
+        String moved = MORE_THAN_HAVE_CASTS.stream().map(zone -> "created AT TIME ZONE '" + zone + "'")
+                .collect(Collectors.joining(", "));
         String sql = "SELECT hour(created), " + moved + " FROM t";
 
         assertEquals(sql, TrinoSqlCompatibility.translate(sql));

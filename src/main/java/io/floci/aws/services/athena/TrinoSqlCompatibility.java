@@ -430,7 +430,7 @@ final class TrinoSqlCompatibility {
     private static final String ROW = "ROW";
     private static final String NULL = "NULL";
     /** The zones other than UTC whose types floci-duck casts to one another in one request. */
-    private static final int CASTABLE_ZONE_TYPES = 32;
+    static final int CASTABLE_ZONE_TYPES = 32;
     /** The types a literal is written with that {@code AT TIME ZONE} can follow. */
     private static final Set<String> LITERAL_TYPES = Set.of("TIMESTAMP", "TIME", "DATE");
     /** Words that come between a call and its filter or its window, which are part of the value it gives. */

@@ -10,7 +10,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -19,6 +18,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.services.athena.AthenaResultSets.types;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
+import static io.floci.aws.services.athena.AthenaTestZones.MORE_THAN_HAVE_CASTS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -271,10 +271,8 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
      */
     @Test
     void aStatementWithMoreZonesThanHaveCastsComparesAndTakesADefault() {
-        List<String> zones = ZoneId.getAvailableZoneIds().stream().filter(zone -> zone.startsWith("Europe/")).sorted()
-                .limit(33).toList();
-        String columns = IntStream.range(0, zones.size())
-                .mapToObj(n -> "with_timezone(TIMESTAMP '2026-12-02 20:07:08.946', '" + zones.get(n) + "') AS c" + n)
+        String columns = IntStream.range(0, MORE_THAN_HAVE_CASTS.size())
+                .mapToObj(n -> "with_timezone(TIMESTAMP '2026-12-02 20:07:08.946', '" + MORE_THAN_HAVE_CASTS.get(n) + "') AS c" + n)
                 .collect(Collectors.joining(", "));
         ResultSet results = athena.results("SELECT c0 IN (SELECT c1 FROM (SELECT " + columns + ")) AS same, c0 = ANY (SELECT "
                 + UTC + ") AS no_zone, lag(c0, 1, c1) OVER () AS a_default FROM (SELECT " + columns + ")");

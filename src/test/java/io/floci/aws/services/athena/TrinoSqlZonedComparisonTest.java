@@ -2,10 +2,10 @@ package io.floci.aws.services.athena;
 
 import org.junit.jupiter.api.Test;
 
-import java.time.ZoneId;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.athena.AthenaTestZones.MORE_THAN_HAVE_CASTS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -124,8 +124,7 @@ class TrinoSqlZonedComparisonTest {
     /** A zone AT TIME ZONE names is not kept past 32 of them, but one a value is written with still is. */
     @Test
     void aStatementWithMoreZonesThanHaveCastsStillGivesTheInstant() {
-        String moved = ZoneId.getAvailableZoneIds().stream().filter(zone -> zone.startsWith("Europe/")).sorted()
-                .limit(33).map(zone -> "ts AT TIME ZONE '" + zone + "' IN (SELECT b FROM u)")
+        String moved = MORE_THAN_HAVE_CASTS.stream().map(zone -> "ts AT TIME ZONE '" + zone + "' IN (SELECT b FROM u)")
                 .collect(Collectors.joining(", "));
 
         String translated = translate("SELECT z IN (SELECT b FROM u), " + moved + " FROM (SELECT " + ZONE + " FROM t)");
