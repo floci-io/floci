@@ -11,6 +11,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -57,6 +58,8 @@ final class EcsServiceFixtures {
         private EcsServiceDiscoveryRegistrar discoveryRegistrar;
         private Clock clock = Clock.systemUTC();
         private boolean dockerMode;
+        private ExecutorService taskLauncher;
+        private ExecutorService taskStopper;
 
         private Builder() {
         }
@@ -104,14 +107,26 @@ final class EcsServiceFixtures {
             return this;
         }
 
+        /** What runs task launches and background stops, in place of the service's own threads. */
+        Builder taskExecutors(ExecutorService taskLauncher, ExecutorService taskStopper) {
+            this.taskLauncher = taskLauncher;
+            this.taskStopper = taskStopper;
+            return this;
+        }
+
         EcsService build() {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().ecs().mock()).thenReturn(!dockerMode);
             when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
-            EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), containerManager, config,
-                    loadBalancerRegistrar,
-                    storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT), eventPublisher,
-                    new EcsExecSessionRegistry(), discoveryRegistrar, cloudWatchMetricsService, clock);
+            RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+            StorageFactory storage = storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT);
+            EcsExecSessionRegistry execSessions = new EcsExecSessionRegistry();
+            EcsService service = taskLauncher == null
+                    ? new EcsService(regionResolver, containerManager, config, loadBalancerRegistrar, storage,
+                            eventPublisher, execSessions, discoveryRegistrar, cloudWatchMetricsService, clock)
+                    : new EcsService(regionResolver, containerManager, config, loadBalancerRegistrar, storage,
+                            eventPublisher, execSessions, discoveryRegistrar, cloudWatchMetricsService, clock,
+                            taskLauncher, taskStopper);
             service.initializeStorage();
             return service;
         }

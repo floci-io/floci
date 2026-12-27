@@ -2565,9 +2565,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private void markTaskStopped(EcsTask task, Map<String, Integer> exitCodes, Map<String, Instant> finishedAt,
                                  String region) {
         EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
-        if (cluster != null && adjustRunningTasksCount(cluster, -1)) {
-            persistCluster(region, cluster);
-        }
+        boolean countMoved = cluster != null && adjustRunningTasksCount(cluster, -1);
         task.setLastStatus(TaskStatus.STOPPED.name());
         task.setStoppedAt(Instant.now());
         task.setExecutionStoppedAt(Instant.now());
@@ -2586,6 +2584,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     c.setFinishedAt(finished);
                 }
             });
+        }
+
+        if (countMoved) {
+            persistCluster(region, cluster);
         }
 
         LOG.infov("Stopped ECS task: {0}", task.getTaskArn());
