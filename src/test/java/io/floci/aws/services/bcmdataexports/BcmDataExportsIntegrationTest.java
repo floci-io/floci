@@ -2,8 +2,12 @@ package io.floci.aws.services.bcmdataexports;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -346,5 +350,77 @@ class BcmDataExportsIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("UnknownOperationException"));
+    }
+
+    @Test
+    void exportTagsAreAddedListedByPageAndRemoved() {
+        String arn = createExportAndReturnArn("tagged-export");
+        String resource = "{\"ResourceArn\":\"" + arn + "\"";
+
+        call("TagResource", resource + ",\"ResourceTags\":[{\"Key\":\"team\",\"Value\":\"a\"},"
+                + "{\"Key\":\"env\",\"Value\":\"\"}]}").statusCode(200);
+        call("TagResource", resource + ",\"ResourceTags\":[{\"Key\":\"team\",\"Value\":\"b\"}]}").statusCode(200);
+        String token = call("ListTagsForResource", resource + ",\"MaxResults\":1}").statusCode(200)
+                .body("ResourceTags", hasSize(1))
+                .body("ResourceTags[0].Key", equalTo("env"))
+                .body("ResourceTags[0].Value", equalTo(""))
+                .extract().path("NextToken");
+        call("ListTagsForResource", resource + ",\"NextToken\":\"" + token + "\"}").statusCode(200)
+                .body("ResourceTags", hasSize(1))
+                .body("ResourceTags[0].Key", equalTo("team"))
+                .body("ResourceTags[0].Value", equalTo("b"))
+                .body("$", not(hasKey("NextToken")));
+
+        call("UntagResource", resource + ",\"ResourceTagKeys\":[\"team\",\"absent\"]}").statusCode(200);
+        call("ListTagsForResource", resource + "}").statusCode(200)
+                .body("ResourceTags.Key", contains("env"));
+    }
+
+    @Test
+    void aTagRequestThatIsNotValidChangesNothing() {
+        String resource = "{\"ResourceArn\":\"" + createExportAndReturnArn("untagged-export") + "\"";
+
+        for (String tags : new String[] {"", ",\"ResourceTags\":[{\"Key\":\"\",\"Value\":\"a\"}]",
+                ",\"ResourceTags\":[{\"Key\":\"team\"}]",
+                ",\"ResourceTags\":[{\"Key\":\"team\",\"Value\":\"a\"},{\"Key\":\"team\",\"Value\":\"b\"}]"}) {
+            call("TagResource", resource + tags + "}").statusCode(400)
+                    .body("__type", containsString("ValidationException"));
+        }
+        call("TagResource", resource + ",\"ResourceTags\":[{\"Key\":\"" + "k".repeat(129) + "\",\"Value\":\"a\"}]}")
+                .statusCode(400).body("message", containsString("at 'resourceTags.1.member.key' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 128"));
+        for (String malformed : new String[] {resource + ",\"ResourceTags\":[{\"Key\":5,\"Value\":\"a\"}]}",
+                resource + ",\"ResourceTags\":[5]}", "{\"ResourceArn\":5,\"ResourceTags\":[]}"}) {
+            call("TagResource", malformed).statusCode(400).body("__type", containsString("SerializationException"));
+        }
+        for (String arn : new String[] {"not-an-arn", "arn:aws:s3:::a-bucket-of-another-service"}) {
+            call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}").statusCode(400)
+                    .body("__type", containsString("ValidationException"));
+        }
+        call("ListTagsForResource", resource + "}").statusCode(200).body("ResourceTags", hasSize(0));
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:bcm-data-exports:us-east-1:000000000000:export/none\"}")
+                .statusCode(400).body("__type", containsString("ResourceNotFoundException"));
+    }
+
+    @Test
+    void anExportHasUpTo200Tags() {
+        String resource = "{\"ResourceArn\":\"" + createExportAndReturnArn("full-export") + "\"";
+        String full = IntStream.range(0, 200).mapToObj(i -> "{\"Key\":\"key-" + i + "\",\"Value\":\"a\"}")
+                .collect(Collectors.joining(","));
+
+        call("TagResource", resource + ",\"ResourceTags\":[" + full + "]}").statusCode(200);
+        call("TagResource", resource + ",\"ResourceTags\":[{\"Key\":\"key-0\",\"Value\":\"b\"}]}").statusCode(200);
+        call("TagResource", resource + ",\"ResourceTags\":[{\"Key\":\"one-more\",\"Value\":\"a\"}]}").statusCode(400)
+                .body("__type", containsString("ValidationException"));
+        call("ListTagsForResource", resource + "}").statusCode(200).body("ResourceTags", hasSize(200));
+    }
+
+    private static ValidatableResponse call(String action, String body) {
+        return given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSBillingAndCostManagementDataExports." + action)
+            .header("Authorization", AUTH).body(body)
+        .when().post("/")
+        .then();
     }
 }
