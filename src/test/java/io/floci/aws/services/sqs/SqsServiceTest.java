@@ -2478,7 +2478,8 @@ class SqsServiceTest {
     @CsvSource({"aws-cn, cn-north-1", "aws-us-gov, us-gov-west-1"})
     void redrivePolicyNamingAQueueInAnotherPartitionsRegionIsStored(String partition, String region) {
         sqsService.createQueue("orders-dlq", null, region);
-        String policy = redrivePolicy("arn:" + partition + ":sqs:" + region + ":000000000000:orders-dlq");
+        String policy = "{\"deadLetterTargetArn\":\"arn:" + partition + ":sqs:" + region
+                + ":000000000000:orders-dlq\",\"maxReceiveCount\":3}";
         Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), region);
         Queue updated = sqsService.createQueue("orders-updated", null, region);
         sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), region);
