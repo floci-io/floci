@@ -1,0 +1,197 @@
+package io.floci.aws.services.redshift.proxy;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.util.Locale;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+
+class RedshiftDateSqlRewriterTest {
+
+    static Stream<String> supportedDateparts() {
+        return RedshiftDateSqlRewriter.SUPPORTED_DATEPART_WORDS.stream().sorted();
+    }
+
+    @ParameterizedTest
+    @MethodSource("supportedDateparts")
+    void rewritesEveryDocumentedDatepartForDateaddAndDatediff(String datepart) {
+        String lower = datepart.toLowerCase(Locale.ROOT);
+        String upper = datepart.toUpperCase(Locale.ROOT);
+
+        assertEquals(
+                "SELECT DATEADD('" + lower + "', 1, '2025-01-01')",
+                RedshiftDateSqlRewriter.rewrite("SELECT DATEADD(" + upper + ", 1, '2025-01-01')"));
+        assertEquals(
+                "SELECT datediff('" + lower + "', '2025-01-01', '2025-01-02')",
+                RedshiftDateSqlRewriter.rewrite("SELECT datediff(" + datepart + ", '2025-01-01', '2025-01-02')"));
+    }
+
+    @Test
+    void rewritesExtractOnlyDatepartsSoDatabaseReportsUnsupportedDatepart() {
+        assertEquals(
+                "SELECT DATEADD('dow', 1, '2025-01-01')",
+                RedshiftDateSqlRewriter.rewrite("SELECT DATEADD(dow, 1, '2025-01-01')"));
+        assertEquals(
+                "SELECT DATEDIFF('epoch', '2025-01-01', '2025-01-02')",
+                RedshiftDateSqlRewriter.rewrite("SELECT DATEDIFF(epoch, '2025-01-01', '2025-01-02')"));
+    }
+
+    @Test
+    void returnsSameInstanceWhenNothingMatches() {
+        String sql = "SELECT id, name FROM orders WHERE amount > 10";
+        assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql));
+        assertSame("", RedshiftDateSqlRewriter.rewrite(""));
+    }
+
+    @Test
+    void rewritesNestedCallsAndSysdateAndPlaceholders() {
+        assertEquals(
+                "SELECT dateadd('day', $1, dateadd('month', $2, pg_catalog.sysdate()))",
+                RedshiftDateSqlRewriter.rewrite("SELECT dateadd(day, $1, dateadd(month, $2, sysdate))"));
+        assertEquals(
+                "SELECT datediff('day', :start_date, pg_catalog.sysdate()) WHERE created_at > :sysdate",
+                RedshiftDateSqlRewriter.rewrite(
+                        "SELECT datediff(day, :start_date, sysdate) WHERE created_at > :sysdate"));
+        assertEquals(
+                "SELECT pg_catalog.dateadd('week', 2, pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("SELECT pg_catalog.dateadd(week, 2, pg_catalog.sysdate)"));
+    }
+
+    @Test
+    void leavesAlreadyQuotedDatepartsAlone() {
+        String sql = "SELECT dateadd('day', 1, '2025-01-01'), datediff('month', a, b) FROM events";
+        assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql));
+    }
+
+    @Test
+    void rewritesSysdateInExpressionsAndAssignments() {
+        assertEquals("SELECT pg_catalog.sysdate()", RedshiftDateSqlRewriter.rewrite("SELECT sysdate"));
+        assertEquals("SELECT pg_catalog.sysdate() AS now_ts",
+                RedshiftDateSqlRewriter.rewrite("SELECT sysdate AS now_ts"));
+        assertEquals("SELECT * FROM events WHERE created_at <= pg_catalog.sysdate()",
+                RedshiftDateSqlRewriter.rewrite("SELECT * FROM events WHERE created_at <= sysdate"));
+        assertEquals("INSERT INTO events (created_at) VALUES (pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("INSERT INTO events (created_at) VALUES (sysdate)"));
+        assertEquals("UPDATE events SET created_at = pg_catalog.sysdate() WHERE id = 1",
+                RedshiftDateSqlRewriter.rewrite("UPDATE events SET created_at = sysdate WHERE id = 1"));
+        assertEquals("CREATE TABLE events (id int, created_at timestamp DEFAULT pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("CREATE TABLE events (id int, created_at timestamp DEFAULT sysdate)"));
+    }
+
+    @Test
+    void leavesLiteralsCommentsAndQuotedIdentifiersAlone() {
+        for (String sql : new String[] {
+                "SELECT 'dateadd(day, 1, sysdate)'",
+                "SELECT E'it\\'s sysdate and dateadd(day, 1, now())'",
+                "SELECT $$dateadd(day, 1, sysdate)$$",
+                "SELECT $tag$datediff(day, a, sysdate)$tag$",
+                "SELECT 1 -- dateadd(day, 1, sysdate)\n",
+                "SELECT 1 /* outer /* inner sysdate */ dateadd(day, 1, now()) */",
+                "SELECT \"sysdate\", \"day\" FROM events",
+                "SELECT t.sysdate, t.day FROM events t",
+                "SELECT t.dateadd(day, 1, x) FROM events t",
+                "SELECT 1 sysdate",
+                "SELECT col sysdate FROM events",
+                "SELECT 'x' sysdate",
+                "SELECT a::sysdate FROM events",
+                "SELECT * FROM sysdate",
+                "WITH sysdate AS (SELECT 1) SELECT * FROM sysdate",
+                "WITH a AS (SELECT 1), sysdate AS (SELECT 2) SELECT * FROM a",
+                "ALTER TABLE events RENAME COLUMN old_col TO sysdate",
+                "SELECT 1 AS sysdate"
+        }) {
+            assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql), sql);
+        }
+    }
+
+    @Test
+    void preservesDayAndSysdateColumnNamesWhileRewritingFunctionSyntax() {
+        assertEquals(
+                "SELECT day, dateadd('day', day, ts) FROM events",
+                RedshiftDateSqlRewriter.rewrite("SELECT day, dateadd(day, day, ts) FROM events"));
+        assertEquals(
+                "CREATE TABLE t (sysdate timestamp, day int, created_at timestamp DEFAULT pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite(
+                        "CREATE TABLE t (sysdate timestamp, day int, created_at timestamp DEFAULT sysdate)"));
+        assertEquals(
+                "INSERT INTO t (day, sysdate) VALUES (1, pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("INSERT INTO t (day, sysdate) VALUES (1, sysdate)"));
+        assertEquals(
+                "UPDATE t SET sysdate = dateadd('day', 1, pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("UPDATE t SET sysdate = dateadd(day, 1, sysdate)"));
+    }
+
+    @Test
+    void rewritesSysdateInExtractDistinctFromSymmetricCtasInsertQueryAndComments() {
+        assertEquals(
+                "SELECT EXTRACT(YEAR FROM pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("SELECT EXTRACT(YEAR FROM sysdate)"));
+        assertEquals(
+                "SELECT * FROM t WHERE updated_at IS DISTINCT FROM pg_catalog.sysdate()",
+                RedshiftDateSqlRewriter.rewrite("SELECT * FROM t WHERE updated_at IS DISTINCT FROM sysdate"));
+        assertEquals(
+                "SELECT * FROM t WHERE updated_at IS NOT DISTINCT FROM pg_catalog.sysdate()",
+                RedshiftDateSqlRewriter.rewrite("SELECT * FROM t WHERE updated_at IS NOT DISTINCT FROM sysdate"));
+        assertEquals(
+                "SELECT * FROM t WHERE ts BETWEEN SYMMETRIC pg_catalog.sysdate() AND '2025-01-01'",
+                RedshiftDateSqlRewriter.rewrite("SELECT * FROM t WHERE ts BETWEEN SYMMETRIC sysdate AND '2025-01-01'"));
+        assertEquals(
+                "CREATE TABLE t AS (SELECT a, pg_catalog.sysdate() FROM s)",
+                RedshiftDateSqlRewriter.rewrite("CREATE TABLE t AS (SELECT a, sysdate FROM s)"));
+        assertEquals(
+                "INSERT INTO t (SELECT pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("INSERT INTO t (SELECT sysdate)"));
+        assertEquals(
+                "SELECT DATEADD(/* comment */ 'day', 1, ts)",
+                RedshiftDateSqlRewriter.rewrite("SELECT DATEADD(/* comment */ day, 1, ts)"));
+        assertEquals(
+                "CREATE TABLE t (sysdate timestamp); SELECT pg_catalog.sysdate()",
+                RedshiftDateSqlRewriter.rewrite("CREATE TABLE t (sysdate timestamp); SELECT sysdate"));
+    }
+
+    @Test
+    void leavesIfExistsUsingAndConflictAndQuotedTypeColumnNamesAlone() {
+        for (String sql : new String[] {
+                "ALTER TABLE t ADD COLUMN IF NOT EXISTS sysdate timestamp",
+                "CREATE TABLE IF NOT EXISTS sysdate (id int)",
+                "DROP TABLE IF EXISTS sysdate",
+                "ALTER TABLE t DROP COLUMN IF EXISTS sysdate",
+                "SELECT * FROM a JOIN b USING (sysdate)",
+                "CREATE TABLE t (sysdate \"timestamp\")"
+        }) {
+            assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql), sql);
+        }
+        assertEquals(
+                "WITH cte AS (SELECT 1) UPDATE t SET sysdate = pg_catalog.sysdate()",
+                RedshiftDateSqlRewriter.rewrite("WITH cte AS (SELECT 1) UPDATE t SET sysdate = sysdate"));
+        assertEquals(
+                "INSERT INTO t VALUES (1) ON CONFLICT (sysdate) DO UPDATE SET sysdate = pg_catalog.sysdate()",
+                RedshiftDateSqlRewriter.rewrite(
+                        "INSERT INTO t VALUES (1) ON CONFLICT (sysdate) DO UPDATE SET sysdate = sysdate"));
+    }
+
+    @Test
+    void preservesTupleUpdateTargetsOnlyTableRefsPgCatalogAliasAndUnicodeIdentifiers() {
+        assertEquals(
+                "UPDATE t SET (sysdate, other_col) = (pg_catalog.sysdate(), 1)",
+                RedshiftDateSqlRewriter.rewrite("UPDATE t SET (sysdate, other_col) = (sysdate, 1)"));
+        assertEquals(
+                "INSERT INTO ONLY t (sysdate) VALUES (pg_catalog.sysdate())",
+                RedshiftDateSqlRewriter.rewrite("INSERT INTO ONLY t (sysdate) VALUES (sysdate)"));
+        for (String sql : new String[] {
+                "SELECT * FROM ONLY sysdate",
+                "INSERT INTO ONLY sysdate VALUES (1)",
+                "SELECT pg_catalog.sysdate FROM events AS pg_catalog",
+                "SELECT pg_catalog.sysdate FROM events pg_catalog",
+                "SELECT édateadd(day, 1, ts)",
+                "SELECT édatediff(day, a, b)",
+                "SELECT ésysdate FROM t"
+        }) {
+            assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql), sql);
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -129,6 +130,87 @@ class RedshiftBootstrapSqlTest {
 
         assertTrue(section > sql.lastIndexOf("REVOKE EXECUTE ON FUNCTION"));
         assertTrue(section > sql.lastIndexOf("GRANT SELECT ON ALL TABLES IN SCHEMA pg_catalog TO PUBLIC;"));
+    }
+
+    @Test
+    void definesSysdateDateaddAndDatediffOverloadsOnceEach() throws IOException {
+        String sql = bootstrap();
+
+        for (String signature : List.of(
+                "pg_catalog.sysdate()",
+                "floci_internal.normalize_datepart(part text)",
+                "floci_internal.dateadd_interval(datepart text, amount bigint)",
+                "floci_internal.require_time_datepart(datepart text)",
+                "pg_catalog.dateadd(datepart text, amount bigint, value timestamp without time zone)",
+                "pg_catalog.dateadd(datepart text, amount bigint, value date)",
+                "pg_catalog.dateadd(datepart text, amount bigint, value text)",
+                "pg_catalog.dateadd(datepart text, amount bigint, value timestamp with time zone)",
+                "pg_catalog.dateadd(datepart text, amount bigint, value time without time zone)",
+                "pg_catalog.dateadd(datepart text, amount bigint, value time with time zone)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val timestamp without time zone\n)",
+                "pg_catalog.datediff(datepart text, start_val date, end_val date)",
+                "pg_catalog.datediff(datepart text, start_val text, end_val text)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val timestamp with time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val time without time zone,\n    end_val time without time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val time with time zone,\n    end_val time with time zone\n)")) {
+            assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature), signature);
+        }
+    }
+
+    @Test
+    void normalizeDatepartCoversEverySupportedDatepartWordFromRewriter() throws IOException {
+        String body = functionBody(bootstrap(), "floci_internal.normalize_datepart(part text)");
+        for (String word : RedshiftDateSqlRewriter.SUPPORTED_DATEPART_WORDS) {
+            assertTrue(body.contains("'" + word + "'"), "Missing datepart in normalize_datepart: " + word);
+        }
+    }
+
+    @Test
+    void sysdateFollowsTheSessionTimeZoneFromTransactionStart() throws IOException {
+        String body = functionBody(bootstrap(), "pg_catalog.sysdate()");
+        assertTrue(body.contains("transaction_timestamp()::timestamp without time zone"));
+        assertFalse(body.contains("AT TIME ZONE 'UTC'"));
+    }
+
+    @Test
+    void dateaddAndDatediffConvertTimestamptzInTheSessionTimeZoneAndReturnTimestamp() throws IOException {
+        String sql = bootstrap();
+        String dateaddTz = "pg_catalog.dateadd(datepart text, amount bigint, value timestamp with time zone)";
+        String dateaddTzHeader = functionHeader(sql, dateaddTz);
+        assertTrue(dateaddTzHeader.contains("RETURNS timestamp without time zone"));
+        assertTrue(dateaddTzHeader.contains("STABLE"));
+        assertTrue(functionBody(sql, dateaddTz).contains("value::timestamp without time zone"));
+
+        String datediffTz = "pg_catalog.datediff(\n"
+                + "    datepart text,\n"
+                + "    start_val timestamp with time zone,\n"
+                + "    end_val timestamp with time zone\n"
+                + ")";
+        String datediffTzHeader = functionHeader(sql, datediffTz);
+        assertTrue(datediffTzHeader.contains("STABLE"));
+        String datediffTzBody = functionBody(sql, datediffTz);
+        assertTrue(datediffTzBody.contains("start_val::timestamp without time zone"));
+        assertTrue(datediffTzBody.contains("end_val::timestamp without time zone"));
+        assertFalse(datediffTzBody.contains("AT TIME ZONE"));
+    }
+
+    @Test
+    void dateaddAndDatediffTextOverloadsAreStable() throws IOException {
+        String sql = bootstrap();
+        for (String signature : List.of(
+                "pg_catalog.dateadd(datepart text, amount bigint, value text)",
+                "pg_catalog.datediff(datepart text, start_val text, end_val text)")) {
+            String header = functionHeader(sql, signature);
+            assertTrue(header.contains("STABLE"), signature);
+            assertFalse(header.contains("IMMUTABLE"), signature);
+        }
+    }
+
+    private static String functionHeader(String sql, String signature) {
+        int start = sql.indexOf("CREATE OR REPLACE FUNCTION " + signature);
+        assertTrue(start >= 0, signature);
+        int open = sql.indexOf("$floci$", start);
+        return sql.substring(start, open);
     }
 
     private static String functionBody(String sql, String signature) {
