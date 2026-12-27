@@ -157,17 +157,12 @@ class DynamoDbServiceLinkedRoleCreationIntegrationTest {
         }
     }
 
-    /** Deletes the account's service-linked role {@code roleName} where it has one, as the account's root. */
     private static void removeRole(String roleName) {
-        if (roleStatus(roleName) == 200) {
-            query(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), "DeleteServiceLinkedRole", "RoleName", roleName)
-                    .statusCode(200);
-        }
+        DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, roleName);
     }
 
     private static int roleStatus(String roleName) {
-        return query(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), "GetRole", "RoleName", roleName)
-                .extract().statusCode();
+        return DynamoDbEnforcementFixtures.roleStatus(baseUri, roleName);
     }
 
     private static String rolePath(String roleName) {

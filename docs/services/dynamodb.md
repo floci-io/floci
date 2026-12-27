@@ -115,7 +115,8 @@ table of that name, the one DynamoDB acts on.
   own, needs nothing of AWS KMS. The key is the one the table records as `SSEDescription.KMSMasterKeyArn`, which is
   the key's ARN however `KMSMasterKeyId` named it, so pointing an alias at another key later leaves the table on its
   key. A customer managed key KMS no longer uses (disabled, or pending deletion) refuses the call whatever the
-  policies allow.
+  policies allow. A call an API Gateway integration or a Step Functions task makes as its role needs the same of that
+  role.
 - A `CreateTable`, `UpdateTable`, `RestoreTableFromBackup`, `RestoreTableToPointInTime` or `ImportTable` whose
   `SSESpecification` (`SSESpecificationOverride` for a restore, `TableCreationParameters.SSESpecification` for an
   import) names a customer managed key also needs `kms:DescribeKey` and then `kms:CreateGrant` on that key, as the
@@ -152,8 +153,10 @@ table of that name, the one DynamoDB acts on.
   allow it beside the operation, with the role's service as `iam:AWSServiceName`. It is decided before the operation
   runs: a caller IAM refuses it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
   is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
-  account has the role, needs nothing of IAM. A request DynamoDB serves for a role another service acts as (an API
-  Gateway integration, an AppSync data source, a Step Functions task) creates no role.
+  account has the role, needs nothing of IAM. A request an API Gateway integration or a Step Functions task makes as
+  its role needs the same of that role, and one an integration makes for the caller it passes through the same of
+  that caller, decided before the request is made, and has the service-linked role made once it succeeds. An
+  integration with neither is decided by resource policies alone, and no resource policy lets it create the role.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB

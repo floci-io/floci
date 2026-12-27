@@ -14,6 +14,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -100,6 +101,20 @@ public final class DynamoDbEnforcementFixtures {
         return "{\"Effect\":\"Allow\",\"Action\":\"iam:CreateServiceLinkedRole\",\"Resource\":\""
                 + "arn:aws:iam::*:role/aws-service-role/" + principal + "/" + roleName + "\",\"Condition\":"
                 + "{\"StringLike\":{\"iam:AWSServiceName\":\"" + principal + "\"}}}";
+    }
+
+    /** Deletes the account's service-linked role {@code roleName} where it has one, as the account's root. */
+    public static void removeServiceLinkedRole(URI baseUri, String roleName) {
+        if (roleStatus(baseUri, roleName) == 200) {
+            query(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), "DeleteServiceLinkedRole", "RoleName", roleName)
+                    .statusCode(200);
+        }
+    }
+
+    /** The status of a GetRole of the account's role {@code roleName}: 200 where it has it, 404 where not. */
+    public static int roleStatus(URI baseUri, String roleName) {
+        return query(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), "GetRole", "RoleName", roleName)
+                .extract().statusCode();
     }
 
     /** The ARN of the service-linked role {@code roleName} of {@code principal} in the account. */
