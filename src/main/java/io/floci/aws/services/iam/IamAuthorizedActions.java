@@ -127,8 +127,9 @@ public final class IamAuthorizedActions {
      * policy grants Elastic Load Balancing for access logs, what an EventBridge V2 subscriber's delivery role is
      * checked for, what an EventBridge rule needs to reach its targets, what a scraper's managed exporter needs the
      * policy of what it reads to allow the scraper's service-linked role, keyed by the request member naming the
-     * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, and
-     * the requests an operation's service makes as its caller while it runs, by namespace, operation and member.
+     * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, the
+     * requests an operation's service makes as its caller while it runs, by namespace, operation and member, and the
+     * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -144,7 +145,8 @@ public final class IamAuthorizedActions {
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
                  Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
                  Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
-                 Map<String, List<HeldUse>> heldForwarded, Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
+                 Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
@@ -629,6 +631,18 @@ public final class IamAuthorizedActions {
      * {@code KmsKeyId}.
      */
     public record HeldForwarded(Forwarded use, String held) {
+    }
+
+    /**
+     * A service-linked role an operation has its service create as the caller when the account has none yet, as the
+     * DynamoDB developer guide's example policies allow it beside the operation's own action: the request the service
+     * makes to IAM, {@code action} on the resource type {@code type} with the members {@code request} holding the
+     * role's service principal ({@code AWSServiceName}), for the role of {@code principal} named {@code role}, made
+     * when the operation's request holds each value of {@code when} in its member ("When you enable Contributor
+     * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty.
+     */
+    public record CreatedRole(String action, String type, String principal, String role, Map<String, String> request,
+                              Map<String, String> when) {
     }
 
     /**
@@ -1890,6 +1904,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The service-linked roles {@code operation}, as {@code <namespace>:<Operation>}, has its service create as the
+     * caller when the account has none yet; none for an operation the file gives none.
+     */
+    public static List<CreatedRole> createdRoles(String operation) {
+        return Holder.TABLE.createdRoles().getOrDefault(operation, List.of());
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -2386,6 +2408,7 @@ public final class IamAuthorizedActions {
                 anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), heldUses(document.path("heldForwarded")),
+                createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
@@ -3099,6 +3122,43 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
         return Map.copyOf(found);
+    }
+
+    private static Map<String, List<CreatedRole>> createdRoles(JsonNode namespaces) {
+        Map<String, List<CreatedRole>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<CreatedRole> roles = new ArrayList<>();
+            for (JsonNode role : operation.getValue()) {
+                roles.add(createdRole(namespace.getKey(), operation.getKey(), role));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(roles));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** The service-linked role {@code role} gives, which the operation has its service create as the caller. */
+    private static CreatedRole createdRole(String namespace, String operation, JsonNode role) {
+        String action = JsonNodes.asText(role.path("action"), "");
+        String type = JsonNodes.asText(role.path("type"), null);
+        String principal = JsonNodes.asText(role.path("principal"), null);
+        String name = JsonNodes.asText(role.path("role"), null);
+        Map<String, String> request = new LinkedHashMap<>();
+        role.path("request").properties()
+                .forEach(member -> request.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
+        Map<String, String> when = new LinkedHashMap<>();
+        role.path("when").properties()
+                .forEach(member -> when.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
+        if (!role.isObject() || action.indexOf(':') <= 0 || action.startsWith(namespace + ":") || type == null
+                || principal == null || name == null || request.isEmpty()
+                || request.values().stream().anyMatch(value -> !value.equals(principal))
+                || !role.path("when").isObject() || when.containsValue("")) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
+                    + " a created role " + role + " that is not another service's action on a type, the service "
+                    + "principal and name of the role, the members of its request holding the principal, and the "
+                    + "values the operation's request holds when it creates it");
+        }
+        return new CreatedRole(action, type, principal, name, Collections.unmodifiableMap(request),
+                Collections.unmodifiableMap(when));
     }
 
     /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */

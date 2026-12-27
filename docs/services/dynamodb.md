@@ -125,6 +125,19 @@ table of that name, the one DynamoDB acts on.
   as each read and write action the
   [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)
   allow beside it: `dynamodb:PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `Scan` and `BatchWriteItem`.
+- The first `UpdateContributorInsights` that enables Contributor Insights in an account has DynamoDB create its
+  service-linked role, `AWSServiceRoleForDynamoDBCloudWatchContributorInsights`, and the first
+  `EnableKinesisStreamingDestination` has Kinesis Data Streams for DynamoDB create
+  `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication`, each as the caller ("When you enable Contributor Insights
+  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). So the caller also needs
+  `iam:CreateServiceLinkedRole` on that role, as the example policies of the
+  [Contributor Insights IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)
+  and the [Kinesis Data Streams IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html)
+  allow it beside the operation, with the role's service as `iam:AWSServiceName`. It is decided before the operation
+  runs: a caller IAM refuses it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
+  is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
+  account has the role, needs nothing of IAM. A request DynamoDB serves for a role another service acts as (an API
+  Gateway integration, an AppSync data source, a Step Functions task) creates no role.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB

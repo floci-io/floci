@@ -40,8 +40,11 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.ACCOUNT_ID;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS_ROLE;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.THROUGH_DYNAMODB;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.createsServiceLinkedRole;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.startBulkPutItems;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.throughDynamoDb;
@@ -129,7 +132,8 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         String key = key();
         String table = table(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key));
         String updates = statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table)) + ","
-                + statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table) + "/index/*");
+                + statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table) + "/index/*") + ","
+                + createsServiceLinkedRole(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE);
         User refused = userWith(updates);
         try (DynamoDbClient updating = refused.client()) {
             assertDenied(refused, key, () -> enableInsights(updating, table, null));
@@ -145,7 +149,8 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
     @Test
     void updatingContributorInsightsOnATableUnderTheAwsManagedKeyNeedsNothingOfKms() {
         String table = table(sse -> sse.enabled(true).sseType(SSEType.KMS));
-        User user = userWith(statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table)));
+        User user = userWith(statement("Allow", "dynamodb:UpdateContributorInsights", tableArn(table)) + ","
+                + createsServiceLinkedRole(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE));
         try (DynamoDbClient updating = user.client()) {
             assertEquals(ContributorInsightsStatus.ENABLING, enableInsights(updating, table, null));
         }

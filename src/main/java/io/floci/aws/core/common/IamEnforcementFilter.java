@@ -2809,6 +2809,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * Whether the caller of the current request may have the service of its operation create {@code created}, the
+     * service-linked role the operation creates when the account has none yet, as {@code roleArn}: the request the
+     * service makes to IAM as the caller ({@code iam:CreateServiceLinkedRole}), decided as
+     * {@link #serviceRequestRefusal(String, String, Map)} decides it, with the condition keys its members carry as IAM
+     * reads them from a request it receives ({@code iam:AWSServiceName}). The DynamoDB developer guide: "You must
+     * configure permissions to allow an IAM entity (such as a user, group, or role) to create, edit, or delete a
+     * service-linked role". Empty when allowed, and with IAM enforcement off; else the refusal's message.
+     */
+    public Optional<String> createdRoleRefusal(IamAuthorizedActions.CreatedRole created, String roleArn) {
+        return serviceRequestRefusal(created.action(), roleArn,
+                conditionContextResolver.iamRequestConditions(created.action(), created.request()));
+    }
+
+    /**
      * {@link #serviceRequestRefusal(String, String)} for the caller of the current request, to be asked on any thread
      * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
      * request arrived on still gives the condition keys, its source address among them. A caller IAM no longer holds

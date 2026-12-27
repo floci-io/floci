@@ -2165,10 +2165,18 @@ def load_dynamodb_key_use(source: Path = DYNAMODB_REQUEST_KEYS) -> dict:
 
 
 def load_dynamodb_led_policies(source: Path = DYNAMODB_PERMISSIONS) -> list[dict]:
-    """The vendored DynamoDB developer guide's example policies with the sentence leading each (`ledPolicies`). The file
-    is required: without it an UpdateContributorInsights on a table encrypted under a customer managed key would need
-    nothing beside its own action."""
-    return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]["examples"]
+    """The vendored DynamoDB developer guide's example policies with the sentence leading each (`ledPolicies`), of every
+    page the file reads them from. The file is required: without it an UpdateContributorInsights on a table encrypted
+    under a customer managed key would need nothing beside its own action."""
+    return [example for page in load_dynamodb_led_pages(source) for example in page["examples"]]
+
+
+def load_dynamodb_led_pages(source: Path = DYNAMODB_PERMISSIONS) -> list[dict]:
+    """The vendored pages of the DynamoDB developer guide giving example policies with the sentence leading each
+    (`ledPolicies`), each with its section on creating its service-linked role where it has one. The file is required:
+    without it an enable of Contributor Insights or of Kinesis streaming would create a service-linked role for a caller
+    IAM never asked about."""
+    return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]
 
 
 def load_dynamodb_bulk_access(source: Path = DYNAMODB_PERMISSIONS) -> dict:
@@ -6120,6 +6128,122 @@ def _led_operations(led: list[dict], action: str, namespace: str, model: dict) -
     return found
 
 
+# An ARN whose resource is a type and a path ending with two parts, as a service-linked role's is: the IAM user guide's
+# arn:aws:iam::*:role/aws-service-role/<service principal>/<role name>.
+ROLE_PATH_RE = re.compile(r"arn:[^:]+:(?P<service>[^:]+)::[^:]*:(?P<type>[^/:]+)/(?:[^/]+/)*"
+                          r"(?P<principal>[^/]+)/(?P<name>[^/]+)")
+
+
+# The sentence of a page's section on creating its service-linked role that says what has its service create it: "When
+# you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, CloudWatch Contributor
+# Insights for DynamoDB creates the service-linked role for you."
+ROLE_CREATED_RE = re.compile(r"^When you (?P<deed>[a-z]+) .+, .+ creates the service-linked role for you(?: again)?\.$")
+
+
+def created_roles(documents: list[dict], pages: list[dict], model: dict | None = None,
+                  models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The service-linked roles an operation of `model` (botocore's DynamoDB model unless given) has its service create
+    as the caller the first time, from the example policies of its developer guide's pages (`pages`,
+    `load_dynamodb_led_pages`): a statement allowing another namespace's action on a resource whose ARN's path ends
+    with a service principal and the role's name, under a condition holding that principal, beside the action of the
+    one operation of `model`'s namespace the example allows. The Contributor Insights page's "Enable or disable"
+    policy allows `iam:CreateServiceLinkedRole` on the role
+    `aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights`
+    under `"StringLike": {"iam:AWSServiceName": "contributorinsights.dynamodb.amazonaws.com"}` beside
+    `dynamodb:UpdateContributorInsights`, and the Kinesis Data Streams page's "Enable" policy alike beside
+    `dynamodb:EnableKinesisStreamingDestination`; both pages: "You must configure permissions to allow an IAM entity
+    (such as a user, group, or role) to create, edit, or delete a service-linked role".
+
+    Each: the action, the one resource type the Service Reference gives it, the principal, the role's name, the
+    request the service makes, each member of botocore's request of the action a key of the condition is named for
+    holding the principal (`AWSServiceName` for `iam:AWSServiceName`), and what the operation's request holds when it
+    creates the role (`when`), from the deed the page's section on creating the role names: "When you enable
+    Contributor Insights ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you". An
+    operation named for the deed (EnableKinesisStreamingDestination) holds nothing more; another holds the deed, as
+    botocore spells it, in the one member of its request whose values give it (UpdateContributorInsights'
+    `ContributorInsightsAction` `ENABLE`). A page naming no deed or several, or an operation neither named for the
+    deed nor with one such member, fails. Nothing where the reference has no document of
+    `model`'s namespace or the action's. An action the reference does not give one resource type, the ARN's type, or
+    botocore no operation for, an ARN of another namespace, a role or principal under a wildcard, a condition key the
+    reference does not give the action or no member of its request is named for, or holding anything but the
+    principal, a statement allowing a role besides other resources, or an example allowing no or more than one action
+    of an operation of `model` beside it, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    model = _botocore_model("dynamodb") if model is None else model
+    namespace = model["metadata"]["endpointPrefix"]
+    if namespace not in by_name:
+        return {}
+    models = {} if models is None else models
+    found: dict[str, list[dict]] = {}
+    for page, example in ((page, example) for page in pages for example in page["examples"]):
+        allowed = [statement for statement in example["statements"] if statement["effect"] == "Allow"]
+        for statement in allowed:
+            spaces = {action.split(":", 1)[0] for action in statement["actions"]}
+            paths = [ROLE_PATH_RE.fullmatch(resource) for resource in statement["resources"]]
+            held = {value for keys in statement["condition"].values() for values in keys.values() for value in values}
+            if spaces == {namespace} or not held & {path["principal"] for path in paths if path}:
+                continue
+            where = f"the developer guide's example '{example['heading']}'"
+            if not all(paths) \
+                    or len({(path["principal"], path["name"], path["service"], path["type"]) for path in paths}) != 1 \
+                    or "*" in paths[0]["principal"] + paths[0]["name"] or {paths[0]["service"]} != spaces:
+                raise ValueError(f"{where} allows {statement['actions']} on {statement['resources']}, not one "
+                                 f"service-linked role of their namespace named whole")
+            principal, role, kind = paths[0]["principal"], paths[0]["name"], paths[0]["type"]
+            space = paths[0]["service"]
+            if space not in by_name:
+                continue
+            space_model = models.get(space) or _botocore_model(space)
+            own = [each.split(":", 1)[1] for each in
+                   dict.fromkeys(action for other in allowed for action in other["actions"])
+                   if each.split(":", 1)[0] == namespace]
+            if len(own) != 1 or own[0] not in model["operations"]:
+                raise ValueError(f"{where} allows {statement['actions']} beside {own}, not the action of one "
+                                 f"operation botocore's {namespace} model has")
+            for action in statement["actions"]:
+                listed, kinds = _action_and_types(by_name, action)
+                short = action.split(":", 1)[1]
+                if listed is None or kinds != [kind] or short not in space_model["operations"]:
+                    raise ValueError(f"{where} allows {action} on a {kind}, which the Service Reference does not give "
+                                     f"it alone or botocore's {space} model has no operation for")
+                members = space_model["shapes"][space_model["operations"][short]["input"]["shape"]].get("members") \
+                    or {}
+                request = {}
+                for operator, keys in statement["condition"].items():
+                    for key, values in keys.items():
+                        member = key.split(":", 1)[1]
+                        if key not in (listed.get("ActionConditionKeys") or []) or member not in members \
+                                or values != [principal]:
+                            raise ValueError(f"{where} allows {action} under {operator} {key} {values}, not a key "
+                                             f"the Service Reference gives it and botocore's request names holding "
+                                             f"{principal} alone")
+                        request[member] = principal
+                entry = {"action": action, "type": kind, "principal": principal, "role": role, "request": request,
+                         "when": _role_created_when(model, own[0], page)}
+                if entry not in found.setdefault(own[0], []):
+                    found[own[0]].append(entry)
+    return {namespace: dict(sorted(found.items()))} if found else {}
+
+
+def _role_created_when(model: dict, operation: str, page: dict) -> dict[str, str]:
+    """What `operation`'s request holds when it has its service create the role of `page`, as `created_roles` says."""
+    sentences = (page.get("roleCreation") or {}).get("sentences") or []
+    deeds = {match["deed"] for match in (ROLE_CREATED_RE.match(each["text"]) for each in sentences) if match}
+    if len(deeds) != 1:
+        raise ValueError(f"{page['page']} says {sorted(deeds)} of what has its service create its service-linked role, "
+                         f"not one deed")
+    deed = next(iter(deeds))
+    if re.match(re.escape(deed.capitalize()) + r"(?=[A-Z])", operation):
+        return {}
+    members = model["shapes"][model["operations"][operation]["input"]["shape"]].get("members") or {}
+    giving = [name for name, member in members.items()
+              if deed.upper() in (model["shapes"][member["shape"]].get("enum") or [])]
+    if len(giving) != 1:
+        raise ValueError(f"{page['page']} says its service-linked role is created when you {deed}, which {operation} "
+                         f"is not named for and gives in {giving}, not in one member of botocore's request")
+    return {giving[0]: deed.upper()}
+
+
 def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, resource: str, named: list[str]) -> dict:
     """The request making a grant the MWAA user guide gives, as `mwaa_forwarded` says."""
     request = {}
@@ -7949,6 +8073,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
     held = held_forwarded(documents)
+    roles = created_roles(documents, load_dynamodb_led_pages())
     forwarded_uses = all_forwarded(documents, page, load_stepfunctions_kms_permissions(), load_ssm_kms_permissions(),
                                    load_aps_kms_permissions())
     run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
@@ -7980,6 +8105,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                           conditionally_required(documents, page)),
         "forwarded": forwarded_uses,
         "heldForwarded": held,
+        "createdRoles": roles,
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -8339,6 +8465,28 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                     f"whose record holds it, the member holding it, the manager of the keys it is "
                                     f"made for, the context it sends and the errors the operation answers its "
                                     f"refusals with")
+    for namespace, operations in (document.get("createdRoles") or {}).items():
+        for operation, roles in (operations.items() if isinstance(operations, dict) else []):
+            for role in (roles if isinstance(roles, list) else [None]):
+                if not isinstance(role, dict) \
+                        or set(role) != {"action", "type", "principal", "role", "request", "when"} \
+                        or not ACTION_RE.match(str(role.get("action"))) \
+                        or str(role.get("action")).startswith(namespace + ":") \
+                        or not HEADER_NAME_RE.match(str(role.get("type"))) \
+                        or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.amazonaws\.com",
+                                            str(role.get("principal"))) \
+                        or not re.fullmatch(r"[\w+=,.@-]{1,64}", str(role.get("role"))) \
+                        or not isinstance(role.get("request"), dict) or not role["request"] \
+                        or any(not re.fullmatch(r"[A-Z][A-Za-z]*", str(member)) or value != role.get("principal")
+                               for member, value in role["request"].items()) \
+                        or not isinstance(role.get("when"), dict) \
+                        or any(not re.fullmatch(r"[A-Z][A-Za-z]*", str(member))
+                               or not re.fullmatch(r"[A-Z][A-Z_]*", str(value))
+                               for member, value in role["when"].items()):
+                    problems.append(f"createdRoles {namespace}:{operation} is not another namespace's action, the "
+                                    f"resource type it acts on, the service principal and the name of the role it "
+                                    f"creates, the members of its request holding the principal, and the values "
+                                    f"the operation's request holds when it creates it")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -9697,6 +9845,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         grants = acl_grants(documents, post_object_permissions)
         held = held_forwarded(documents)
+        roles = created_roles(documents, load_dynamodb_led_pages())
         forwarded_uses = all_forwarded(documents, page, stepfunctions_permissions, ssm_permissions, aps_permissions)
         run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
         sections = {**named,
@@ -9718,6 +9867,7 @@ def main(argv: list[str] | None = None) -> int:
                                                       conditionally_required(documents, page)),
                     "forwarded": forwarded_uses,
                     "heldForwarded": held,
+                    "createdRoles": roles,
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

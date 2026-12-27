@@ -1099,6 +1099,18 @@ class IamConditionContextResolverTest {
                 formRequest("AWSServiceName=replication.ecr.amazonaws.com")));
     }
 
+    /** A request a service makes to IAM carries the keys of its members as the form of one IAM receives does. */
+    @Test
+    void aServicesRequestToIamCarriesTheKeysOfItsMembers() {
+        assertEquals(Map.of("iam:AWSServiceName", List.of("contributorinsights.dynamodb.amazonaws.com")),
+                resolver.iamRequestConditions("iam:CreateServiceLinkedRole",
+                        Map.of("AWSServiceName", "contributorinsights.dynamodb.amazonaws.com")));
+        assertEquals(Map.of(), resolver.iamRequestConditions("iam:CreateServiceLinkedRole",
+                Map.of("Description", "d")));
+        assertEquals(Map.of(), resolver.iamRequestConditions("iam:DeleteServiceLinkedRole",
+                Map.of("AWSServiceName", "contributorinsights.dynamodb.amazonaws.com")));
+    }
+
     @Test
     void iamNotificationChannelComesFromCreateDelegationRequest() {
         assertEquals(Map.of("iam:NotificationChannel", List.of("arn:aws:sns:us-east-1:123456789012:t")),

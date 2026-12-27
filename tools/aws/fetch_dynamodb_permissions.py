@@ -63,6 +63,21 @@ all, in the sentence leading one of its example policies:
 
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html
 
+That policy, and the Kinesis Data Streams page's policy enabling streaming, also allow the request DynamoDB makes to
+create its service-linked role the first time the feature is enabled:
+
+    Example: Enable Amazon Kinesis Data Streams for Amazon DynamoDB
+      (an Allow of iam:CreateServiceLinkedRole on the AWSServiceRoleForDynamoDBKinesisDataStreamsReplication role
+       under "StringLike": {"iam:AWSServiceName": "kinesisreplication.dynamodb.amazonaws.com"}, and of
+       dynamodb:EnableKinesisStreamingDestination on the table)
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html
+
+and each page says when its service creates the role, in its section on creating it:
+
+    When you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, CloudWatch
+    Contributor Insights for DynamoDB creates the service-linked role for you.
+
 The PartiQL and transactions pages also give example policies, some of them conditioned on the keys a statement or
 an item carries:
 
@@ -76,9 +91,10 @@ This script copies the PartiQL page's list of required permissions, the transact
 permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items
 page's table of IAM actions, each example policy of the backup page with an important note under it, its lead and
 the note sentence by sentence, and each example policy of the PartiQL and transactions pages, its heading and each
-statement's effect, actions, resources and condition, each example policy of the Contributor Insights page with the
-heading of its section and the sentence leading it, its statements read alike, and each row of the running page's
-table of failure codes, its codes, its cause and what to do, with the names they set as code, as they stand.
+statement's effect, actions, resources and condition, each example policy of the Contributor Insights and Kinesis Data
+Streams pages with the heading of its section and the sentence leading it, its statements read alike, and each row
+of the running page's table of failure codes, its codes, its cause and what to do, with the names they set as code, as
+they stand.
 Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
@@ -103,7 +119,9 @@ BACKUP_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/
 CONTRIBUTOR_INSIGHTS_PAGE = ("https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/"
                              "Contributor_Insights_IAM.html")
 REQUESTING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html"
-PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE, REQUESTING_PAGE)
+KINESIS_STREAMING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html"
+PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE, REQUESTING_PAGE,
+         KINESIS_STREAMING_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 
@@ -124,6 +142,9 @@ NOTE_RE = re.compile(r'<div class="awsdocs-note awsdocs-important">.*?<div class
 # by the end of their headings' ids.
 BULK_ACCESS_SECTIONS = ("CrossAccount", "KMS", "IAM")
 POLICY_RE = re.compile(r'<pre class="programlisting"[^>]*>(.*?)</pre>', re.S)
+# The heading of a page's section on how its service creates its service-linked role: "Creating a service-linked role
+# for CloudWatch Contributor Insights for DynamoDB".
+ROLE_CREATION_HEADING = "Creating a service-linked role"
 
 
 def text(fragment: str) -> str:
@@ -373,6 +394,27 @@ def read_led_examples(page: str, url: str) -> dict:
     return {"page": url, "examples": examples}
 
 
+def read_role_creation(page: str, url: str) -> dict:
+    """A page's section on how its service creates its service-linked role (`ROLE_CREATION_HEADING`): its heading and
+    each paragraph's sentences, with the names they set as code, as `roleCreation`; nothing where the page gives no
+    such section."""
+    # The article ends where the page's copyright notice starts, before the notices of its frame.
+    article = page.split("<awsdocs-copyright", 1)[0]
+    found = [section for section in re.finditer(r'<h3 id="[^"]*">(.*?)</h3>(.*?)(?=<h[23] id=|$)', article, re.S)
+             if text(section.group(1)).startswith(ROLE_CREATION_HEADING)]
+    if not found:
+        return {}
+    if len(found) != 1:
+        raise ValueError(f"{url} gives {len(found)} sections on creating a service-linked role, not one: its layout "
+                         f"changed")
+    heading = text(found[0].group(1))
+    sentences = [each for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", found[0].group(2), re.S)
+                 for each in sentences_of(paragraph)]
+    if not sentences:
+        raise ValueError(f"{url} gives a section '{heading}' with no sentence: its layout changed")
+    return {"roleCreation": {"heading": heading, "sentences": sentences}}
+
+
 def read_examples(page: str, url: str) -> dict:
     """Each example policy of a page, by the heading of its section: the effect, actions, resources and condition of
     each of its statements, each condition's values as a list."""
@@ -385,7 +427,7 @@ def read_examples(page: str, url: str) -> dict:
 
 
 def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str,
-          contributor_insights_page: str, requesting_page: str) -> dict:
+          contributor_insights_page: str, requesting_page: str, kinesis_streaming_page: str) -> dict:
     return {
         "_source": {
             "pages": list(PAGES),
@@ -396,9 +438,9 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
                     "code, the bulk put items page's table of IAM actions and its sections on access with their "
                     "lists and example policies, the backup page's example policies with an "
                     "important note under them, the PartiQL and transactions pages' example policies with each "
-                    "statement's condition, the Contributor Insights page's example policies with the sentence "
-                    "leading each, and the bulk put items running page's table of failure codes, copied as they "
-                    "stand.",
+                    "statement's condition, the Contributor Insights and Kinesis Data Streams pages' example "
+                    "policies with the sentence leading each and their sections on creating a service-linked role, "
+                    "and the bulk put items running page's table of failure codes, copied as they stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
@@ -407,7 +449,9 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
         "policyNotes": read_policy_notes(backup_page),
         "examplePolicies": [read_examples(partiql_page, PARTIQL_PAGE),
                             read_examples(transactions_page, TRANSACTIONS_PAGE)],
-        "ledPolicies": read_led_examples(contributor_insights_page, CONTRIBUTOR_INSIGHTS_PAGE),
+        "ledPolicies": [{**read_led_examples(page, url), **read_role_creation(page, url)}
+                        for page, url in ((contributor_insights_page, CONTRIBUTOR_INSIGHTS_PAGE),
+                                          (kinesis_streaming_page, KINESIS_STREAMING_PAGE))],
         "bulkFailureCodes": read_failure_codes(requesting_page),
     }
 
@@ -419,8 +463,8 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
-    """The PartiQL page, the transactions page, the bulk put items page, the backup page, the Contributor Insights page
-    and the bulk put items running page."""
+    """The PartiQL page, the transactions page, the bulk put items page, the backup page, the Contributor Insights page,
+    the bulk put items running page and the Kinesis Data Streams page."""
     return tuple(fetch(page) for page in PAGES)
 
 
@@ -454,7 +498,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
           f"put items actions, {len(built['bulkAccess']['sections'])} bulk put items sections on access, "
           f"{len(built['policyNotes']['examples'])} noted example policies, "
           f"{sum(len(page['examples']) for page in built['examplePolicies'])} PartiQL and transaction example "
-          f"policies, {len(built['ledPolicies']['examples'])} Contributor Insights example policies, "
+          f"policies, {sum(len(page['examples']) for page in built['ledPolicies'])} Contributor Insights and Kinesis "
+          f"Data Streams example policies, "
           f"{len(built['bulkFailureCodes']['rows'])} bulk put items failure codes)")
     return 0
 

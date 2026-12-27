@@ -1279,6 +1279,37 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The DynamoDB developer guide's example policies allow creating the Contributor Insights role beside
+     * UpdateContributorInsights and the Kinesis Data Streams role beside EnableKinesisStreamingDestination; each role
+     * is the one IAM's table of service-linked roles names for its principal, made "When you enable" the feature: an
+     * update of Contributor Insights that enables it, any enable of Kinesis streaming.
+     */
+    @Test
+    void anUpdateOfContributorInsightsAndAnEnableOfKinesisStreamingCreateTheirServicesRoles() {
+        for (String operation : List.of("dynamodb:UpdateContributorInsights",
+                "dynamodb:EnableKinesisStreamingDestination")) {
+            List<IamAuthorizedActions.CreatedRole> roles = IamAuthorizedActions.createdRoles(operation);
+            assertEquals(1, roles.size(), operation);
+            IamAuthorizedActions.CreatedRole role = roles.getFirst();
+            assertEquals("iam:CreateServiceLinkedRole", role.action());
+            assertEquals("role", role.type());
+            assertEquals(Map.of("AWSServiceName", role.principal()), role.request());
+            assertEquals(Optional.of(role.role()), ServiceLinkedRoles.roleName(role.principal()), operation);
+        }
+        assertEquals("contributorinsights.dynamodb.amazonaws.com",
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst().principal());
+        assertEquals(Map.of("ContributorInsightsAction", "ENABLE"),
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst().when());
+        assertEquals(Map.of(),
+                IamAuthorizedActions.createdRoles("dynamodb:EnableKinesisStreamingDestination").getFirst().when());
+        assertEquals("kinesisreplication.dynamodb.amazonaws.com",
+                IamAuthorizedActions.createdRoles("dynamodb:EnableKinesisStreamingDestination").getFirst()
+                        .principal());
+        assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DisableKinesisStreamingDestination"));
+        assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DescribeContributorInsights"));
+    }
+
+    /**
      * The Step Functions guide's two tables: what each operation needs on a state machine's key and an activity's, in
      * their order, with the encryption context the page gives each and the option that needs no KMS permission.
      */

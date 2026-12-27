@@ -2018,6 +2018,20 @@ class IamServiceTest {
         assertEquals(1, iamService.listRoles("/aws-service-role/").size());
     }
 
+    /** The role a service's first use would create is named, and found, before it is: by its ARN, then itself. */
+    @Test
+    void aServiceLinkedRoleIsFoundByItsServiceAndNamedBeforeItIsCreated() {
+        String arn = iamService.serviceLinkedRoleArn("guardduty.amazonaws.com");
+        assertTrue(iamService.serviceLinkedRole("guardduty.amazonaws.com").isEmpty());
+
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+
+        assertEquals(created.getArn(), arn);
+        assertEquals(created.getRoleId(), iamService.serviceLinkedRole("guardduty.amazonaws.com")
+                .map(IamRole::getRoleId).orElseThrow());
+        assertTrue(iamService.serviceLinkedRole("macie.amazonaws.com").isEmpty());
+    }
+
     @Test
     void aServiceLinkedRoleTheAccountDeletedIsCreatedAgainOnTheNextUse() {
         IamRole first = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);

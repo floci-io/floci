@@ -7808,6 +7808,143 @@ def test_the_vendored_led_policies_are_required(tmp_path):
         r.load_dynamodb_led_policies(tmp_path / "dynamodb-permissions.json")
 
 
+ROLE_PRINCIPAL = "contributorinsights.dynamodb.amazonaws.com"
+ROLE_NAME = "AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+ROLE_STATEMENT = {"effect": "Allow", "actions": ["iam:CreateServiceLinkedRole"],
+                  "resources": [f"arn:aws:iam::*:role/aws-service-role/{ROLE_PRINCIPAL}/{ROLE_NAME}"],
+                  "condition": {"StringLike": {"iam:AWSServiceName": [ROLE_PRINCIPAL]}}}
+ROLE_UPDATE = {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"],
+               "resources": ["arn:aws:dynamodb:*:*:table/*"], "condition": {}}
+ROLE_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html"
+ROLE_CREATED = ("When you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, "
+                "CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you.")
+ROLE_CREATION = {"heading": "Creating a service-linked role for CloudWatch Contributor Insights for DynamoDB",
+                 "sentences": [{"text": "You don't need to manually create a service-linked role.", "code": []},
+                               {"text": ROLE_CREATED, "code": []},
+                               {"text": "When you enable Contributor Insights, CloudWatch Contributor Insights for "
+                                        "DynamoDB creates the service-linked role for you again.", "code": []}]}
+ROLE_EXAMPLE = {"heading": "Example: Enable or disable", "lead": [{"text": "The following IAM policy grants "
+                                                                           "permissions to enable or disable.",
+                                                                   "code": []}],
+                "statements": [ROLE_STATEMENT, ROLE_UPDATE]}
+ROLE_LED = [{"page": ROLE_PAGE, "examples": [ROLE_EXAMPLE], "roleCreation": ROLE_CREATION}]
+ROLE_MODEL = {
+    **KEY_USE_MODEL,
+    "operations": {**KEY_USE_MODEL["operations"],
+                   "UpdateContributorInsights": {"input": {"shape": "UpdateContributorInsightsInput"}},
+                   "EnableKinesisStreamingDestination": {"input": {"shape": "KinesisStreamingDestinationInput"}}},
+    "shapes": {**KEY_USE_MODEL["shapes"],
+               "UpdateContributorInsightsInput": {"type": "structure", "members": {
+                   "TableName": {"shape": "S"}, "ContributorInsightsAction": {"shape": "ContributorInsightsAction"}}},
+               "ContributorInsightsAction": {"type": "string", "enum": ["ENABLE", "DISABLE"]},
+               "KinesisStreamingDestinationInput": {"type": "structure", "members": {
+                   "TableName": {"shape": "S"}, "StreamArn": {"shape": "S"}}}}}
+ROLE_IAM_MODEL = {
+    "metadata": {"endpointPrefix": "iam"},
+    "operations": {"CreateServiceLinkedRole": {"input": {"shape": "CreateServiceLinkedRoleRequest"}}},
+    "shapes": {"CreateServiceLinkedRoleRequest": {"type": "structure", "members": {
+                   "AWSServiceName": {"shape": "S"}, "Description": {"shape": "S"}}},
+               "S": {"type": "string"}}}
+ROLE_REFERENCE = KEY_USE_REFERENCE + [{"Name": "iam", "Operations": [], "Actions": [
+    {"Name": "CreateServiceLinkedRole", "Resources": [{"Name": "role"}], "ActionConditionKeys": ["iam:AWSServiceName"]},
+    {"Name": "PassRole", "Resources": [{"Name": "role"}], "ActionConditionKeys": ["iam:PassedToService"]}]}]
+CREATED_ROLE = {"action": "iam:CreateServiceLinkedRole", "type": "role", "principal": ROLE_PRINCIPAL,
+                "role": ROLE_NAME, "request": {"AWSServiceName": ROLE_PRINCIPAL},
+                "when": {"ContributorInsightsAction": "ENABLE"}}
+
+
+def created_roles(led=None, documents=ROLE_REFERENCE, model=ROLE_MODEL, iam_model=ROLE_IAM_MODEL):
+    return r.created_roles(documents, ROLE_LED if led is None else led, model, {"iam": iam_model})
+
+
+def _role_led(*statements, creation=ROLE_CREATION):
+    page = {**ROLE_LED[0], "examples": [{**ROLE_EXAMPLE, "statements": list(statements)}]}
+    if creation is None:
+        del page["roleCreation"]
+    else:
+        page["roleCreation"] = creation
+    return [page]
+
+
+def _creation(*sentences):
+    return {**ROLE_CREATION, "sentences": [{"text": each, "code": []} for each in sentences]}
+
+
+def test_an_operation_an_example_allows_beside_creating_a_service_linked_role_has_its_service_create_it():
+    found = created_roles()
+    assert found == {"dynamodb": {"UpdateContributorInsights": [CREATED_ROLE]}}
+    document = anchored()
+    document["createdRoles"] = found
+    assert r.validate(document, []) == []
+    assert created_roles(led=ROLE_LED + ROLE_LED) == found
+    assert created_roles(documents=ROLE_REFERENCE[1:]) == {}
+    assert created_roles(documents=ROLE_REFERENCE[:-1]) == {}
+    # A role creation allowed on any role, under no condition naming its service, names no role an operation creates.
+    assert created_roles(led=[{"page": ROLE_PAGE, "examples": KEY_USE_LED}]) == {}
+    assert created_roles(led=_role_led({**ROLE_STATEMENT, "condition": {}}, ROLE_UPDATE)) == {}
+
+
+def test_an_operation_named_for_the_deed_creating_the_role_creates_it_whatever_its_request_holds():
+    enabling = {**ROLE_UPDATE, "actions": ["dynamodb:EnableKinesisStreamingDestination"]}
+    assert created_roles(led=_role_led(ROLE_STATEMENT, enabling)) == {
+        "dynamodb": {"EnableKinesisStreamingDestination": [{**CREATED_ROLE, "when": {}}]}}
+
+
+@pytest.mark.parametrize("statements, refusal", [
+    ([{**ROLE_STATEMENT, "resources": [f"arn:aws:iam::*:role/aws-service-role/{ROLE_PRINCIPAL}/AWSServiceRole*"]},
+      ROLE_UPDATE], "named whole"),
+    ([{**ROLE_STATEMENT, "resources": [f"arn:aws:sts::*:role/aws-service-role/{ROLE_PRINCIPAL}/{ROLE_NAME}"]},
+      ROLE_UPDATE], "named whole"),
+    ([{**ROLE_STATEMENT, "resources": ROLE_STATEMENT["resources"] + ["*"]}, ROLE_UPDATE], "named whole"),
+    ([ROLE_STATEMENT, ROLE_UPDATE, {**ROLE_UPDATE, "actions": ["dynamodb:GetItem"]}], "not the action of one"),
+    ([ROLE_STATEMENT, {**ROLE_UPDATE, "actions": ["dynamodb:CreateTableReplica"]}], "not the action of one"),
+    ([ROLE_STATEMENT], "not the action of one"),
+    ([{**ROLE_STATEMENT, "condition": {"StringLike": {"iam:AWSServiceName": [ROLE_PRINCIPAL, "dax.amazonaws.com"]}}},
+      ROLE_UPDATE], "holding contributorinsights.dynamodb.amazonaws.com alone"),
+    ([{**ROLE_STATEMENT, "condition": {"StringLike": {"iam:PassedToService": [ROLE_PRINCIPAL]}}}, ROLE_UPDATE],
+     "a key the Service Reference gives it"),
+    ([{**ROLE_STATEMENT, "actions": ["iam:PassRole"]}, ROLE_UPDATE], "botocore's iam model has no operation for"),
+    ([{**ROLE_STATEMENT, "actions": ["iam:CreateRole"]}, ROLE_UPDATE], "does not give it alone"),
+])
+def test_an_example_creating_a_role_the_reading_cannot_name_fails(statements, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        created_roles(led=_role_led(*statements))
+
+
+@pytest.mark.parametrize("creation, refusal", [
+    (None, "not one deed"),
+    (_creation("You don't need to manually create a service-linked role."), "not one deed"),
+    (_creation(ROLE_CREATED, "When you create a table, DynamoDB creates the service-linked role for you."),
+     "not one deed"),
+    (_creation("When you create a table, DynamoDB creates the service-linked role for you."),
+     "not in one member of botocore's request"),
+])
+def test_a_page_not_saying_one_deed_its_operation_gives_creating_its_role_fails(creation, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        created_roles(led=_role_led(ROLE_STATEMENT, ROLE_UPDATE, creation=creation))
+
+
+def test_a_created_role_naming_no_principal_or_request_fails_validation():
+    document = anchored()
+    for role in ({**CREATED_ROLE, "request": {}}, {**CREATED_ROLE, "action": "dynamodb:CreateServiceLinkedRole"},
+                 {key: value for key, value in CREATED_ROLE.items() if key != "when"},
+                 {**CREATED_ROLE, "when": {"ContributorInsightsAction": "enable"}}):
+        document["createdRoles"] = {"dynamodb": {"UpdateContributorInsights": [role]}}
+        assert any("createdRoles dynamodb:UpdateContributorInsights" in problem
+                   for problem in r.validate(document, [])), role
+
+
+def test_the_vendored_file_has_enabling_contributor_insights_and_kinesis_streaming_create_their_roles():
+    vendored = json.loads(r.OUTPUT.read_text())["createdRoles"]["dynamodb"]
+    assert sorted(vendored) == ["EnableKinesisStreamingDestination", "UpdateContributorInsights"]
+    assert [(role["principal"], role["role"]) for role in vendored["UpdateContributorInsights"]] == [
+        (ROLE_PRINCIPAL, ROLE_NAME)]
+    assert [(role["principal"], role["role"]) for role in vendored["EnableKinesisStreamingDestination"]] == [
+        ("kinesisreplication.dynamodb.amazonaws.com", "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication")]
+    assert [role["when"] for role in vendored["UpdateContributorInsights"]] == [{"ContributorInsightsAction": "ENABLE"}]
+    assert [role["when"] for role in vendored["EnableKinesisStreamingDestination"]] == [{}]
+
+
 def _led(statements):
     return [{**KEY_USE_LED[1], "statements": statements}]
 

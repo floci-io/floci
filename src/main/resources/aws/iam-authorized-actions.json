@@ -5943,6 +5943,36 @@
       ]
     }
   },
+  "createdRoles": {
+    "dynamodb": {
+      "EnableKinesisStreamingDestination": [
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "type": "role",
+          "principal": "kinesisreplication.dynamodb.amazonaws.com",
+          "role": "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication",
+          "request": {
+            "AWSServiceName": "kinesisreplication.dynamodb.amazonaws.com"
+          },
+          "when": {}
+        }
+      ],
+      "UpdateContributorInsights": [
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "type": "role",
+          "principal": "contributorinsights.dynamodb.amazonaws.com",
+          "role": "AWSServiceRoleForDynamoDBCloudWatchContributorInsights",
+          "request": {
+            "AWSServiceName": "contributorinsights.dynamodb.amazonaws.com"
+          },
+          "when": {
+            "ContributorInsightsAction": "ENABLE"
+          }
+        }
+      ]
+    }
+  },
   "secretReferences": {
     "ssm:GetParameter": {
       "action": "secretsmanager:GetSecretValue",
