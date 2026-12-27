@@ -73,7 +73,7 @@
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
 # src/main/resources/aws/bcm-data-exports-request-shapes.json, the BCM Data Exports request constraints of the tag
-# operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
+# and table operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
 # data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
 # src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
@@ -153,6 +153,9 @@
 # node-based Valkey replication groups, is generated from the ElastiCache user guide's "OpenTelemetry
 # metrics reference for Amazon ElastiCache" page by tools/aws/regen_elasticache_otel_metrics.py
 # (make elasticache-otel-metrics-sync).
+# src/main/resources/aws/bcm-data-exports-tables.json, the tables of AWS Data Exports with their configurations and
+# columns, is copied from the Data Exports user guide's table dictionary by tools/aws/regen_bcm_data_exports_tables.py
+# (make bcm-data-exports-tables-sync).
 # src/main/resources/aws/aps-prometheus-apis.json, the Prometheus-compatible APIs Amazon Managed Service
 # for Prometheus serves on a workspace, is generated from the AMP user guide's "Prometheus-compatible
 # APIs" page and the page of each API it lists by tools/aws/regen_aps_prometheus_apis.py
@@ -273,6 +276,7 @@ PREFIX ?= $(HOME)/.local
         cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
+        bcm-data-exports-tables-sync bcm-data-exports-tables-check bcm-data-exports-tables-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
         aps-quotas-sync aps-quotas-check aps-quotas-verify \
         aps-default-scraper-configuration-sync aps-default-scraper-configuration-check \
@@ -1012,6 +1016,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory iot-policy-variables-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
 	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
+	@$(MAKE) --no-print-directory bcm-data-exports-tables-check
 	@$(MAKE) --no-print-directory aps-prometheus-apis-check
 	@$(MAKE) --no-print-directory aps-quotas-check
 	@$(MAKE) --no-print-directory aps-default-scraper-configuration-check
@@ -1489,6 +1494,8 @@ CLOUDWATCH_OTEL_ENRICHMENT_PATHS := src/main/resources/aws/cloudwatch-otel-enric
 	tools/aws/regen_cloudwatch_otel_enrichment.py tools/aws/test_regen_cloudwatch_otel_enrichment.py
 ELASTICACHE_OTEL_METRICS_PATHS := src/main/resources/aws/elasticache-otel-metrics.json \
 	tools/aws/regen_elasticache_otel_metrics.py tools/aws/test_regen_elasticache_otel_metrics.py
+BCM_DATA_EXPORTS_TABLES_PATHS := src/main/resources/aws/bcm-data-exports-tables.json \
+	tools/aws/regen_bcm_data_exports_tables.py tools/aws/test_regen_bcm_data_exports_tables.py
 APS_PROMETHEUS_APIS_PATHS := src/main/resources/aws/aps-prometheus-apis.json \
 	tools/aws/regen_aps_prometheus_apis.py tools/aws/test_regen_aps_prometheus_apis.py
 APS_QUOTAS_PATHS := src/main/resources/aws/aps-quotas.json tools/aws/regen_aps_quotas.py \
@@ -1615,7 +1622,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1678,6 +1685,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if covers "$(ELASTICACHE_OTEL_METRICS_PATHS)" "the OpenTelemetry metrics ElastiCache emits"; then \
 		$(MAKE) --no-print-directory elasticache-otel-metrics-verify || elasticacheotel=$$?; \
+	fi; \
+	if covers "$(BCM_DATA_EXPORTS_TABLES_PATHS)" "the tables of AWS Data Exports"; then \
+		$(MAKE) --no-print-directory bcm-data-exports-tables-verify || bcmtables=$$?; \
 	fi; \
 	if covers "$(APS_PROMETHEUS_APIS_PATHS)" "the Prometheus-compatible APIs AMP serves"; then \
 		$(MAKE) --no-print-directory aps-prometheus-apis-verify || apsapis=$$?; \
@@ -1772,7 +1782,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
-			|| [ $$cloudtrail -ne 0 ] || [ $$cloudtrailreadonly -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
+			|| [ $$cloudtrail -ne 0 ] || [ $$cloudtrailreadonly -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$bcmtables -ne 0 ] || [ $$apsapis -ne 0 ] \
 			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] || [ $$apseksaccess -ne 0 ] \
 			|| [ $$eksaccesspolicies -ne 0 ] || [ $$apsscraperlimits -ne 0 ] || [ $$apscwmetrics -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
@@ -1815,6 +1825,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$cloudtrailreadonly -ne 0 ]; then echo "       the CloudTrail operations it records read-only, see its message above"; fi; \
 		if [ $$otelenrichment -ne 0 ]; then echo "       the metrics CloudWatch's OTel enrichment republishes, see its message above"; fi; \
 		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
+		if [ $$bcmtables -ne 0 ]; then echo "       the tables of AWS Data Exports, see its message above"; fi; \
 		if [ $$apsapis -ne 0 ]; then echo "       the Prometheus-compatible APIs AMP serves, see its message above"; fi; \
 		if [ $$apsquotas -ne 0 ]; then echo "       the quotas AMP gives a workspace, see its message above"; fi; \
 		if [ $$apsscraperconfig -ne 0 ]; then echo "       the default scraper configuration AMP gives, see its message above"; fi; \
@@ -2341,6 +2352,20 @@ elasticache-otel-metrics-check: ## CI gate (offline): the vendored ElastiCache O
 
 elasticache-otel-metrics-verify: ## CI gate (online): the vendored ElastiCache OpenTelemetry metrics table must still be what the ElastiCache user guide gives
 	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py --verify
+
+bcm-data-exports-tables-sync: ## Regenerate src/main/resources/aws/bcm-data-exports-tables.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_bcm_data_exports_tables.py
+
+bcm-data-exports-tables-check: ## CI gate (offline): the vendored AWS Data Exports tables must be well formed
+	@$(PYTHON) tools/aws/regen_bcm_data_exports_tables.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/bcm-data-exports-tables.json is malformed."; \
+		echo "       Run 'make bcm-data-exports-tables-sync' and commit the result."; \
+		exit 1; \
+	}
+
+bcm-data-exports-tables-verify: ## CI gate (online): the vendored AWS Data Exports tables must still be what the Data Exports user guide gives
+	$(PYTHON) tools/aws/regen_bcm_data_exports_tables.py --verify
 
 aps-prometheus-apis-sync: ## Regenerate src/main/resources/aws/aps-prometheus-apis.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_aps_prometheus_apis.py
