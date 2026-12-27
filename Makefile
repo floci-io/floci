@@ -76,6 +76,9 @@
 # operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
 # data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
+# src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
+# batch, listing attribute and principal offer operations, is generated from botocore's model by
+# tools/aws/regen_marketplace_discovery_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
@@ -548,6 +551,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_account_shapes.py
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
+	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
@@ -742,6 +746,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py --check || { \
 		echo "error: Marketplace Reporting request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py --check || { \
+		echo "error: Marketplace Discovery request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_mwaa_shapes.py --check || { \

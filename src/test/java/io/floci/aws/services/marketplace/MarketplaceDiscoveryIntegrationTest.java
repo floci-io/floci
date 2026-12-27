@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -59,6 +60,29 @@ class MarketplaceDiscoveryIntegrationTest {
                 .body("{\"searchText\":\"Discovery product\"}")
                 .post("/2026-02-05/searchListings").then().statusCode(200)
                 .body("totalResults", greaterThanOrEqualTo(1));
+    }
+
+    @Test
+    void batchAttributeAndPrincipalOfferOperationsAreServed() {
+        String productId = createProduct("Discovery product");
+
+        given().contentType("application/json").header("Authorization", auth())
+                .body("{\"requests\":[{\"productId\":\"" + productId + "\"},{\"productId\":\"gone\"}]}")
+                .post("/2026-02-05/batchGetProduct").then().statusCode(200)
+                .body("products[0].productId", equalTo(productId)).body("errors[0].identifier", equalTo("gone"));
+        given().contentType("application/json").header("Authorization", auth())
+                .body("{\"requests\":[{\"offerId\":\"gone\"}]}")
+                .post("/2026-02-05/batchGetOffer").then().statusCode(200)
+                .body("offers.size()", equalTo(0)).body("errors[0].code", equalTo("RESOURCE_NOT_FOUND"));
+        given().contentType("application/json").header("Authorization", auth())
+                .body("{\"listingId\":\"" + productId + "\",\"attributeTypes\":[\"TRUST_CENTER_SOURCE\"]}")
+                .post("/2026-02-05/listListingAttributes").then().statusCode(200)
+                .body("listingAttributes.size()", equalTo(0));
+        for (String operation : List.of("getPrincipalOffer", "getPrincipalOfferTerms")) {
+            given().contentType("application/json").header("Authorization", auth())
+                    .body("{\"principalOfferId\":\"gone\"}")
+                    .post("/2026-02-05/" + operation).then().statusCode(404);
+        }
     }
 
     @Test

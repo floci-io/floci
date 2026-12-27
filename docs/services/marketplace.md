@@ -48,12 +48,12 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `SendAgreementCancellationRequest` | Sends an agreement cancellation request |
 | `SendAgreementPaymentRequest` | Sends an agreement payment request |
 | `UpdatePurchaseOrders` | Updates purchase orders for an agreement |
-| `GetEntitlements` | - |
+| `GetEntitlements` | Lists the entitlements of a Marketplace product |
 | `PutDeploymentParameter` | Creates or updates an AWS Marketplace deployment parameter |
-| `StartDeploymentConfigurationJob` | - |
-| `ListDeploymentConfigurationJobs` | - |
-| `GetDeploymentConfigurationJob` | - |
-| `GetDeploymentConfiguration` | - |
+| `StartDeploymentConfigurationJob` | Publishes the fulfillment URL of a Data as a Service product |
+| `ListDeploymentConfigurationJobs` | Lists the publishing jobs of a product, newest first |
+| `GetDeploymentConfigurationJob` | Returns the status and result of a publishing job |
+| `GetDeploymentConfiguration` | Returns the active fulfillment URL of a product |
 | `GetBuyerDashboard` | Returns an embeddable AWS Marketplace buyer dashboard URL |
 | `CreateDataSubscription` | Subscribes an S3 bucket to a seller dataset after a test write |
 | `GetDataSubscription` | Returns a data subscription, a deleted one included |
@@ -63,12 +63,17 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `MeterUsage` | Submits metered usage for a Marketplace product |
 | `RegisterUsage` | Registers container product usage and returns a signed token |
 | `ResolveCustomer` | Resolves a Marketplace registration token to customer identity |
+| `BatchGetOffer` | Returns up to 25 offers, listing the IDs that fail under `errors` |
+| `BatchGetProduct` | Returns up to 25 products, listing the IDs that fail under `errors` |
 | `GetListing` | Returns full buyer-facing listing details |
 | `GetOffer` | Returns an offer and its associated product information |
 | `GetOfferSet` | Returns an offer set and its associated offers and products |
 | `GetOfferTerms` | Returns the terms attached to an offer with pagination |
+| `GetPrincipalOffer` | Returns a principal offer |
+| `GetPrincipalOfferTerms` | Returns the terms of a principal offer with pagination |
 | `GetProduct` | Returns Marketplace product details |
 | `ListFulfillmentOptions` | Lists fulfillment options available for a product |
+| `ListListingAttributes` | Lists the attributes of a listing by type, such as its trust center |
 | `ListPurchaseOptions` | Lists buyer purchase options with filtering and pagination |
 | `SearchFacets` | Returns paginated facet values for matching listings |
 | `SearchListings` | Searches listings with filtering, sorting, and pagination |
@@ -156,6 +161,12 @@ Metering records and idempotency state are persisted through `StorageFactory`, i
 ## Marketplace Discovery
 
 Marketplace Discovery reads the shared Marketplace Catalog entity backend and exposes listing, offer, purchase-option, facet, filtering, sorting, and pagination behavior across the supported Discovery regions.
+
+`ListListingAttributes` returns the trust center a product's `TrustCenter` names, as a `trustCenterSource`. The other attribute types have no results: Floci holds no case studies or specializations, and does not read a provider's trust center.
+
+A principal offer is a `PrincipalOffer` entity of the catalog. `GetPrincipalOfferTerms` returns the `Terms` of its details as they are stored.
+
+The operations that validate `locale` (`BatchGetOffer`, `BatchGetProduct`, `GetPrincipalOffer`, `GetPrincipalOfferTerms` and `ListListingAttributes`) refuse an unsupported one that has no English fallback. The content is always the stored one, returned as `en-US`.
 
 ## IAM
 
