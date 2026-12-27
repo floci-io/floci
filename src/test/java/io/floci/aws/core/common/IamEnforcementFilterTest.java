@@ -53,6 +53,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -3804,15 +3805,15 @@ class IamEnforcementFilterTest {
 
     /**
      * The request the service sends is decided on no connection, as {@code authorizeForwarded} decides it: the address
-     * the caller's own request arrived from is not the one it is sent from, nor its VPC endpoint the one it goes
-     * through.
+     * the caller's own request arrived from is not one it carries where IAM decided that request on none, nor its VPC
+     * endpoint the one it goes through.
      */
     @Test
     void aForwardedCheckIsDecidedOnNoConnectionAsTheRequestItsServiceSends() {
         callingAfterTheRequest();
         heldKey(true);
         when(conditionContextResolver.forwardedConditions(any(), any(), any(), any(), any(), any()))
-                .thenReturn(new HashMap<>(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
+                .thenReturn(forwardedCall(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
         CurrentVertxRequest current = arrivingFrom("203.0.113.9");
         IamEnforcementFilter filter = newFilter(current);
 
@@ -3825,6 +3826,129 @@ class IamEnforcementFilterTest {
                 eq(KEY_ARN), context.capture());
         assertEquals(List.of("s3.us-east-1.amazonaws.com"), context.getValue().get("kms:ViaService"));
         assertFalse(context.getValue().containsKey("aws:SourceIp"), context.getValue().toString());
+    }
+
+    /**
+     * The forward access sessions page: "A FAS request can occur after an initial request reaches a public AWS service
+     * endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". A request the
+     * service sends after the caller's carries the address IAM decided the caller's request on, though asked in another
+     * scope, and not the one of the connection it is asked on.
+     */
+    @Test
+    void aForwardedCheckCarriesTheAddressTheCallersRequestWasDecidedOn() {
+        callingAfterTheRequest();
+        heldKey(true);
+        when(conditionContextResolver.forwardedConditions(any(), any(), any(), any(), any(), any()))
+                .thenReturn(forwardedCall(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
+        requestContext.decidedOnForwardedConnectionKeys(Map.of("aws:SourceIp", List.of("203.0.113.9")));
+        IamEnforcementFilter filter = newFilter(arrivingFrom("10.0.1.15"));
+
+        IamEnforcementFilter.ForwardedRequestCheck check = filter.forwardedRequestCheck();
+        // Another scope, holding none of the request's keys.
+        requestContext.decidedOnForwardedConnectionKeys(Map.of());
+        check.refusal(null, DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"),
+                eq(KEY_ARN), context.capture());
+        assertEquals(List.of("203.0.113.9"), context.getValue().get("aws:SourceIp"));
+    }
+
+    /**
+     * A request a service makes as its caller is not sent through the VPC endpoint the caller's own request is: the
+     * forward access sessions page says the values the endpoint gives the caller's request "are not used in FAS
+     * requests", so the endpoint's policy does not decide it. The caller's own request asked again still goes through
+     * the endpoint, whose policy refuses it.
+     */
+    @Test
+    void aCallerRequestCheckIsNotSentThroughTheVpcEndpointTheCallersRequestIs() {
+        callingAfterTheRequest();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        String denyAll = """
+                {"Statement":[{"Effect":"Deny","Principal":"*","Action":"*","Resource":"*"}]}""";
+        when(evaluator.evaluateResourcePolicyFor(eq(List.of(denyAll)), any(), any(), any(), any()))
+                .thenReturn(ResourcePolicyDecision.EXPLICIT_DENY);
+        RequestEndpoint endpoint = new RequestEndpoint("vpce-0123456789abcdef0", "vpc-0a1b2c3d",
+                "arn:aws:ec2:us-east-1:111122223333:vpc/vpc-0a1b2c3d", "10.0.1.15", "111122223333", null, null,
+                denyAll);
+        RequestEndpoints endpoints = mock(RequestEndpoints.class);
+        when(endpoints.route(any(), any(), any())).thenAnswer(call -> call.getArgument(0) == null ? null
+                : call.<RequestConnection>getArgument(0).through(endpoint));
+        CurrentVertxRequest current = arrivingFrom("10.0.1.15");
+        IamEnforcementFilter filter = routingFilter(current, endpoints);
+
+        IamEnforcementFilter.CallerRequestCheck check = filter.callerRequestCheck();
+        IamEnforcementFilter.OperationRecheck recheck = filter.operationRecheck();
+        when(current.getCurrent()).thenReturn(null);
+
+        assertEquals(Optional.empty(), check.refusal("dynamodb", "s3:GetObject", "arn:aws:s3:::data/t/f"));
+        assertTrue(recheck.action("dynamodb:ImportTable", TABLE_ARN).isPresent());
+        ArgumentCaptor<Map<String, List<String>>> made = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:GetObject"),
+                eq("arn:aws:s3:::data/t/f"), made.capture());
+        assertFalse(made.getValue().containsKey("aws:SourceVpce"), made.getValue().toString());
+    }
+
+    /**
+     * The filter keeps the address it decided the request on for the calls its service makes as the caller: the
+     * request's own, made to a public endpoint, and none for one its client's route sends through a VPC endpoint,
+     * which carries no aws:SourceIp. It is settled on the request's own resources, so a check decided after them on
+     * another connection leaves it.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theFilterKeepsTheAddressItDecidedTheRequestOnForTheCallsItsServiceMakes(boolean throughEndpoint) {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIASESSION/20260629/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("222233334444");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIASESSION");
+        when(accountResolver.resolve(auth)).thenReturn("000000000000");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("s3", containerRequest)).thenReturn("s3:GetObject");
+        when(iamService.resolveCallerContext(eq("ASIASESSION"), any())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::mybucket/obj"}]}""")));
+        when(arnBuilder.buildResources(eq("s3"), any(), eq(containerRequest), eq("us-east-1"), eq("222233334444"),
+                eq("aws"))).thenReturn(List.of("arn:aws:s3:::mybucket/obj"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:GetObject"),
+                eq("arn:aws:s3:::mybucket/obj"), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        RequestEndpoint endpoint = new RequestEndpoint("vpce-0123456789abcdef0", "vpc-0a1b2c3d",
+                "arn:aws:ec2:us-east-1:222233334444:vpc/vpc-0a1b2c3d", "10.0.1.15", "222233334444", null, null, null);
+        when(evaluator.evaluateResourcePolicyFor(eq(List.of(endpoint.policy())), any(), any(), any(), any()))
+                .thenReturn(ResourcePolicyDecision.ALLOW);
+        RequestEndpoints endpoints = mock(RequestEndpoints.class);
+        when(endpoints.route(any(), any(), any())).thenAnswer(call -> throughEndpoint && call.getArgument(0) != null
+                ? call.<RequestConnection>getArgument(0).through(endpoint) : call.getArgument(0));
+
+        routingFilter(arrivingFrom("203.0.113.9"), endpoints).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        assertEquals(throughEndpoint ? Map.of() : Map.of("aws:SourceIp", List.of("203.0.113.9")),
+                requestContext.getForwardedConnectionKeys());
+        requestContext.decidedOnForwardedConnectionKeys(Map.of());
+        assertEquals(throughEndpoint ? Map.of() : Map.of("aws:SourceIp", List.of("203.0.113.9")),
+                requestContext.getForwardedConnectionKeys());
+    }
+
+    /** {@code keys} with the values the guide gives a call a service makes with forward access sessions. */
+    private static Map<String, List<String>> forwardedCall(Map<String, List<String>> keys) {
+        Map<String, List<String>> forwarded = new HashMap<>(keys);
+        IamConditionContextResolver.putForwardedCallValues(forwarded);
+        return forwarded;
+    }
+
+    /** A filter routing each request's connection as {@code endpoints} routes it. */
+    private IamEnforcementFilter routingFilter(CurrentVertxRequest current, RequestEndpoints endpoints) {
+        @SuppressWarnings("unchecked")
+        Instance<ScpProvider> scpProvider = mock(Instance.class);
+        when(scpProvider.isResolvable()).thenReturn(false);
+        return new IamEnforcementFilter(config, accountResolver, iamService, evaluator, actionRegistry,
+                new AwsQueryServiceResolver(catalog), arnBuilder, requestContext, conditionContextResolver,
+                mock(CloudTrailService.class), current, catalog, scpProvider, sessionAccountLookup, null, null,
+                Clock.systemUTC(), null, null, endpoints);
     }
 
     /**

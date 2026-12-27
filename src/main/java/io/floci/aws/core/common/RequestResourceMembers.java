@@ -928,7 +928,9 @@ final class RequestResourceMembers {
                  Map<String, AccessPoints> accessPoints,
                  Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
                  Map<String, RecordForwarded> recordForwarded, Map<String, Map<String, List<String>>> policyActions,
-                 Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats) {
+                 Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats,
+                 Map<String, Map<String, RequestResources.ResponseAction>> responseActions, JsonNode conditionValues,
+                 JsonNode conditionValueGroups) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1405,6 +1407,15 @@ final class RequestResourceMembers {
                         document.path("inheritedKeys").path(namespace), formats.getOrDefault(namespace, Map.of())));
             }
         });
+        Map<String, Map<String, RequestResources.ResponseAction>> responseActions = new LinkedHashMap<>();
+        document.path("responseActions").properties().forEach(operation -> {
+            Map<String, RequestResources.ResponseAction> actions = new LinkedHashMap<>();
+            operation.getValue().properties().forEach(value ->
+                    actions.put(value.getKey(), new RequestResources.ResponseAction(
+                            JsonNodes.asText(value.getValue().path("action")),
+                            value.getValue().path("keys").valueStream().map(JsonNodes::asText).toList())));
+            responseActions.put(operation.getKey(), Map.copyOf(actions));
+        });
         return new Table(Map.copyOf(entries), Map.copyOf(actsOn), Map.copyOf(creates), Map.copyOf(makes),
                 Map.copyOf(targets), Map.copyOf(ec2Query), Map.copyOf(queryLists), Map.copyOf(located),
                 Map.copyOf(formats),
@@ -1423,7 +1434,8 @@ final class RequestResourceMembers {
                 recordForwarded(document.path("recordForwarded"), actsOn),
                 policyActions(document.path("policyActions"), namespaces, formats),
                 policyConditionKeys(document.path("policyConditionKeys"), namespaces),
-                suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats));
+                suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats),
+                Map.copyOf(responseActions), document.path("conditionValues"), document.path("conditionValueGroups"));
     }
 
     /**

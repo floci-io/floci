@@ -64,8 +64,9 @@ table of that name, the one DynamoDB acts on.
   DynamoDB service principal, needs bucket access"). Each request needs what the page lists for it: `s3:ListBucket`
   on the input bucket and `s3:GetObject` on each input object, for `InputS3Configuration`, and `s3:PutObject` and
   `s3:AbortMultipartUpload` on each output object, for `OutputS3Configuration`. Each is decided when the request is
-  made, against the caller's policies and the bucket's own policy, with `aws:ViaAWSService` true and
-  `aws:CalledVia` `dynamodb.amazonaws.com`. One the caller may not make ends the operation `FAILED` with
+  made, against the caller's policies and the bucket's own policy, with `aws:ViaAWSService` true,
+  `aws:CalledVia` `dynamodb.amazonaws.com` and the `aws:SourceIp` the operation's own request carried, through none of
+  the caller's VPC endpoints. One the caller may not make ends the operation `FAILED` with
   `S3AccessDenied`, as the page says, keeping the items already written.
   Each of those requests is S3's own, so the requests S3 makes to AWS KMS as its caller for it are checked too, as the
   page's `AllowKMSAccess` statement grants them "If you use AWS KMS encryption on the Amazon S3 objects": reading an
@@ -84,7 +85,8 @@ table of that name, the one DynamoDB acts on.
   policies of a caller give beside the operation: `s3:ListBucket` on the bucket and `s3:GetObject` on each object for
   an import, and `s3:AbortMultipartUpload`, `s3:PutObject` and `s3:PutObjectAcl` on each file for an export. Each is
   decided when the request is made, against the caller's policies and the bucket's own policy, with
-  `aws:ViaAWSService` true and `aws:CalledVia` `dynamodb.amazonaws.com`, and so are the requests S3 makes to AWS KMS
+  `aws:ViaAWSService` true, `aws:CalledVia` `dynamodb.amazonaws.com` and the `aws:SourceIp` the operation's own
+  request carried, through none of the caller's VPC endpoints, and so are the requests S3 makes to AWS KMS
   as its caller for them, called via DynamoDB and then S3: `kms:Decrypt` on the
   key an object read is under, which the import page asks of "the role or user initiating the import", and
   `kms:GenerateDataKey` on the key the bucket writes a file under, each through S3 (`kms:ViaService`). A refusal ends

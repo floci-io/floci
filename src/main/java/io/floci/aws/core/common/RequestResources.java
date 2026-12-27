@@ -973,6 +973,23 @@ public final class RequestResources {
                 rows);
     }
 
+    /** An action a request selects to filter a response by, with the condition keys evaluated against each item. */
+    public record ResponseAction(String action, List<String> keys) {
+    }
+
+    /** By the value the request gives, the actions that may filter this operation's response. */
+    public static Map<String, ResponseAction> responseActions(String operation) {
+        return RequestResourceMembers.table().responseActions().getOrDefault(operation, Map.of());
+    }
+
+    static JsonNode conditionValues(String action) {
+        return RequestResourceMembers.table().conditionValues().path(action);
+    }
+
+    static JsonNode conditionValueGroup(String namespace, String group) {
+        return RequestResourceMembers.table().conditionValueGroups().path(namespace).path(group);
+    }
+
     /**
      * A request an operation's service makes to another service as the caller, which the caller needs permission for
      * too: {@code action} on {@code resource}, sent from {@code endpoint}, the operation's endpoint prefix, which the

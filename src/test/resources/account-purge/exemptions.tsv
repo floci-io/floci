@@ -166,6 +166,8 @@ services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a r
 services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only
+services.servicequotas.QuotaMonitoringService	storage only
+services.servicequotas.ServiceQuotaTemplates	storage only
 services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only

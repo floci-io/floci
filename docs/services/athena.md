@@ -90,6 +90,15 @@ to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
 character range, and invalid page sizes return `InvalidRequestException`.
 
+`ListTableMetadata` filters by `Expression`, a pattern for the table name of at
+most 256 characters: `v_*` finds `v_recent`, `orders|customers` finds those two
+tables, and an empty one lists every table. Floci reads it as Glue's `GetTables`
+reads its [own](glue.md#table-name-patterns). AWS relays Glue's errors on this
+call, so Floci infers from that, without a measurement on Athena, that the
+pattern covers the whole name in its case, that groups are not kept together at
+a `|`, and that a malformed pattern fails with `MetadataException` and Glue's
+message.
+
 `ListQueryExecutions` returns at most `MaxResults` IDs from the requested
 `WorkGroup`, defaulting to `primary`. Floci uses a bounded page of 50 when the
 page size is omitted, null, or zero; the API reference permits zero but does not

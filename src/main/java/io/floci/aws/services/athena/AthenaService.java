@@ -2,6 +2,7 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -800,8 +801,19 @@ public class AthenaService {
                 .toList();
     }
 
-    public List<Map<String, Object>> listTableMetadata(String catalog, String database) {
-        return glueService.getTables(database).stream()
+    /**
+     * The tables whose name {@code expression} finds, all of them without one. AWS relays Glue's refusals on this
+     * call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     */
+    public List<Map<String, Object>> listTableMetadata(String catalog, String database, String expression) {
+        List<Table> tables;
+        try {
+            tables = glueService.getTables(database, expression);
+        } catch (AwsException e) {
+            throw new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
+                    e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
+        }
+        return tables.stream()
                 .sorted(Comparator.comparing(Table::getName))
                 .map(table -> tableMetadata(catalog, database, table))
                 .toList();

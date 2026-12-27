@@ -47,7 +47,8 @@ import java.util.regex.Pattern;
 public class BcmDataExportsService {
 
     private static final Logger LOG = Logger.getLogger(BcmDataExportsService.class);
-    private static final int MAX_PAGE_SIZE = 300;
+    static final int MAX_PAGE_SIZE = 300;
+    static final int MAX_TOKEN_LENGTH = 8192;
     private static final int MAX_TAGS = 200;
 
     private static final Pattern EXPORT_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
@@ -139,7 +140,7 @@ public class BcmDataExportsService {
     /** Returns one account-scoped page for {@code ListExports}. */
     public PaginatedResult<Export> listExports(Integer maxResults, String nextToken) {
         return Pagination.paginate(exportStore.scan(key -> true), Export::getExportArn, maxResults, nextToken,
-                MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListExports:" + regionResolver.getAccountId());
     }
 
@@ -238,7 +239,7 @@ public class BcmDataExportsService {
                                                                           String nextToken) {
         List<Map.Entry<String, String>> tags = List.copyOf(taggedExport(resourceArn).getResourceTags().entrySet());
         return Pagination.paginate(tags, Map.Entry::getKey, maxResults, nextToken,
-                MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListTagsForResource:" + regionResolver.getAccountId() + ":" + resourceArn);
     }
 
@@ -257,7 +258,7 @@ public class BcmDataExportsService {
         }
         String prefix = exportArn + "::";
         return Pagination.paginate(executionStore.scan(key -> key.startsWith(prefix)), ExportExecution::getExecutionId,
-                maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListExecutions:" + regionResolver.getAccountId() + ":" + exportArn);
     }
 

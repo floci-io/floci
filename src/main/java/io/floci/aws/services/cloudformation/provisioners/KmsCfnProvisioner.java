@@ -12,7 +12,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -289,18 +288,12 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
                 JsonNodes.asBoolean(snapshot.path("rotation"), false), snapshotPeriod(snapshot),
                 CfnRollback.snapshotTags(snapshot),
-                touchedKeys(snapshot), region);
+                Ec2Tags.touchedKeys(snapshot), region);
     }
 
     private static Integer snapshotPeriod(JsonNode snapshot) {
         JsonNode period = snapshot.path("rotationPeriod");
         return period.isNumber() ? period.intValue() : null;
-    }
-
-    private static List<String> touchedKeys(JsonNode snapshot) {
-        List<String> keys = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> keys.add(JsonNodes.asText(key)));
-        return keys;
     }
 
     @Override

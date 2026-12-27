@@ -1,0 +1,119 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_DimensionGroup.md",
+      "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_MetricQuery.md",
+      "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_DescribeDimensionKeys.md",
+      "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_GetResourceMetrics.md",
+      "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_GetDimensionKeyDetails.md",
+      "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_ListAvailableResourceDimensions.md",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.access-control.dimensionAccess-policy.md"
+    ],
+    "fetcher": "tools/aws/fetch_pi_iam.py"
+  },
+  "condition": "pi:Dimensions",
+  "arnExample": {
+    "arn": "arn:aws:pi:us-east-1:123456789012:metrics/rds/db-ABC1DEFGHIJKL2MNOPQRSTUV3W",
+    "request": {
+      "ServiceType": "RDS",
+      "Identifier": "db-ABC1DEFGHIJKL2MNOPQRSTUV3W"
+    }
+  },
+  "dimensions": {
+    "group": "Group",
+    "select": "Dimensions",
+    "membersByGroup": {
+      "db.application": [
+        "db.application.name"
+      ],
+      "db.sql": [
+        "db.sql.db_id",
+        "db.sql.id",
+        "db.sql.statement",
+        "db.sql.tokenized_id",
+        "db.sql_tokenized.id"
+      ],
+      "db.sql_tokenized": [
+        "db.sql_tokenized.db_id",
+        "db.sql_tokenized.id",
+        "db.sql_tokenized.statement"
+      ],
+      "db.user": [
+        "db.user.id",
+        "db.user.name"
+      ]
+    }
+  },
+  "reads": {
+    "DescribeDimensionKeys": [
+      {
+        "at": [
+          "GroupBy"
+        ],
+        "type": "group"
+      },
+      {
+        "at": [
+          "Filter"
+        ],
+        "type": "keys"
+      },
+      {
+        "at": [
+          "PartitionBy"
+        ],
+        "type": "group"
+      }
+    ],
+    "GetResourceMetrics": [
+      {
+        "at": [
+          "MetricQueries",
+          "*",
+          "Filter"
+        ],
+        "type": "keys"
+      },
+      {
+        "at": [
+          "MetricQueries",
+          "*",
+          "GroupBy"
+        ],
+        "type": "group"
+      }
+    ]
+  },
+  "details": {
+    "operation": "GetDimensionKeyDetails",
+    "group": "Group",
+    "select": "RequestedDimensions",
+    "dimensions": {
+      "db.execution_plan": [
+        "db.execution_plan.raw_plan",
+        "raw_plan"
+      ],
+      "db.lock_snapshot": [
+        "db.lock_snapshot.lock_trees",
+        "lock_trees"
+      ],
+      "db.sql": [
+        "db.sql.statement",
+        "statement"
+      ],
+      "db.query": [
+        "db.query.statement",
+        "statement"
+      ]
+    }
+  },
+  "discovery": {
+    "operation": "ListAvailableResourceDimensions",
+    "member": "AuthorizedActions",
+    "actions": [
+      "DescribeDimensionKeys",
+      "GetDimensionKeyDetails",
+      "GetResourceMetrics"
+    ]
+  }
+}

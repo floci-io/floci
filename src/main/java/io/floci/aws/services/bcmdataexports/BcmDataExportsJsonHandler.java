@@ -60,6 +60,8 @@ public class BcmDataExportsJsonHandler {
             case "DeleteExport" -> handleDelete(request);
             case "ListExecutions" -> handleListExecutions(request);
             case "GetExecution" -> handleGetExecution(request);
+            case "GetTable" -> handleGetTable(request);
+            case "ListTables" -> handleListTables(request);
             case "TagResource" -> handleTagResource(request);
             case "UntagResource" -> handleUntagResource(request);
             case "ListTagsForResource" -> handleListTagsForResource(request);
@@ -152,6 +154,57 @@ public class BcmDataExportsJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ExportArn", arn);
         response.set("Execution", serializeExecution(exec));
+        return Response.ok(response).build();
+    }
+
+    private Response handleGetTable(JsonNode request) {
+        BcmDataExportsRequestShapes.check("GetTable", request);
+        BcmDataExportsTables.Table table = BcmDataExportsTables.table(JsonNodes.asText(request.path("TableName")));
+        Map<String, String> requested = new LinkedHashMap<>();
+        request.path("TableProperties").properties()
+                .forEach(property -> requested.put(property.getKey(), JsonNodes.asText(property.getValue())));
+        Map<String, String> configured = table.configured(requested);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("TableName", table.name()).put("Description", table.description());
+        ObjectNode properties = response.putObject("TableProperties");
+        configured.forEach(properties::put);
+        ArrayNode schema = response.putArray("Schema");
+        for (BcmDataExportsTables.Column column : table.schema(configured)) {
+            ObjectNode node = schema.addObject().put("Name", column.name()).put("Description", column.description());
+            if (column.type() != null) {
+                node.put("Type", column.type());
+            }
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleListTables(JsonNode request) {
+        BcmDataExportsRequestShapes.check("ListTables", request);
+        PaginatedResult<BcmDataExportsTables.Table> page = BcmDataExportsTables.list(
+                Pagination.parseMaxResults(request, "MaxResults", "ValidationException"),
+                Pagination.parseNextToken(request, "NextToken", "ValidationException"));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode tables = response.putArray("Tables");
+        for (BcmDataExportsTables.Table table : page.items()) {
+            ArrayNode properties = tables.addObject().put("TableName", table.name())
+                    .put("Description", table.description()).putArray("TableProperties");
+            for (BcmDataExportsTables.Property property : table.properties()) {
+                ObjectNode node = properties.addObject().put("Name", property.name())
+                        .put("Description", property.description());
+                if (property.defaultValue() != null) {
+                    node.put("DefaultValue", property.defaultValue());
+                }
+                ArrayNode values = node.putArray("ValidValues");
+                property.validValues().forEach(values::add);
+            }
+            if (table.properties().isEmpty()) {
+                // AWS lists a table without configurations with one empty property.
+                properties.addObject();
+            }
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 

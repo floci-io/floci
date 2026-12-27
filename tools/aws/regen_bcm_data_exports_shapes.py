@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vendor BCM Data Exports request constraints from botocore's Apache-2.0 service model.
 
-BcmDataExportsRequestShapes checks the tag operations listed here through RequestConstraintCheck using the
+BcmDataExportsRequestShapes checks the tag and table operations listed here through RequestConstraintCheck using the
 model's types, required members, bounds, patterns and enums.
 
 Run from anywhere in the repo:
@@ -19,6 +19,8 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/bcm-data-exports-req
 MODEL = Path("bcm-data-exports/2023-11-26")
 
 OPERATIONS = (
+    "GetTable",
+    "ListTables",
     "ListTagsForResource",
     "TagResource",
     "UntagResource",
