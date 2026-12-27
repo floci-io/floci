@@ -24,6 +24,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.emr.model.EmrBlockPublicAccess;
 import io.floci.aws.services.emr.model.EmrCluster;
@@ -729,6 +730,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // A security configuration applies to the cluster as it is created: deleting or reusing its name later
             // changes nothing about the cluster.
             cluster.setRuntimeRoleEnabled(runtimeRoleEnabled(region, cluster.getSecurityConfiguration()));
+            cluster.setImdsV2Only(imdsV2Only(region, cluster.getSecurityConfiguration()));
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
@@ -3015,6 +3017,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // refusal, so the wording is Floci's.
             throw new AwsException("InvalidRequestException", "SecurityConfiguration must be a JSON object.", 400);
         }
+        if (json != null) {
+            checkInstanceMetadataService(rawJson(json).path("InstanceMetadataServiceConfiguration"));
+        }
         String key = securityConfigurationKey(region, name);
         if (secConfigStore.get(key).isPresent()) {
             throw new AwsException("InvalidRequestException",
@@ -3029,6 +3034,71 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * A security configuration's InstanceMetadataServiceConfiguration as the Management Guide's "Create a security
+     * configuration" bounds it: MinimumInstanceMetadataServiceVersion "Specify 1 or 2", HttpPutResponseHopLimit
+     * "Specify an integer from 1 to 64", each an integer, as the guide's {@code integer} has them. No source gives
+     * AWS's refusal of others, so the wording is Floci's.
+     */
+    private static void checkInstanceMetadataService(JsonNode imds) {
+        if (imds.isMissingNode() || imds.isNull()) {
+            return;
+        }
+        JsonNode version = imds.path("MinimumInstanceMetadataServiceVersion");
+        if (!version.isMissingNode()) {
+            Integer minimum = integerOf(version);
+            if (minimum == null || minimum < 1 || minimum > 2) {
+                throw new AwsException("InvalidRequestException",
+                        "MinimumInstanceMetadataServiceVersion must be 1 or 2.", 400);
+            }
+        }
+        JsonNode hopLimit = imds.path("HttpPutResponseHopLimit");
+        if (!hopLimit.isMissingNode()) {
+            Integer hops = integerOf(hopLimit);
+            if (hops == null || hops < 1 || hops > 64) {
+                throw new AwsException("InvalidRequestException",
+                        "HttpPutResponseHopLimit must be an integer from 1 to 64.", 400);
+            }
+        }
+    }
+
+    // The int a JSON integer within int's range is; null for anything else, a fraction, a string or a boolean among
+    // them.
+    private static Integer integerOf(JsonNode node) {
+        return node.isIntegralNumber() && JsonNodes.canConvertToInt(node) ? JsonNodes.intValue(node) : null;
+    }
+
+    /**
+     * Whether the cluster's security configuration allowed only IMDSv2 as the cluster was created, its
+     * InstanceMetadataServiceConfiguration's MinimumInstanceMetadataServiceVersion 2: "A value of 2 allows only
+     * IMDSv2", and "When you specify that IMDSv2 must be used, IMDSv1 no longer works" (Management Guide, "Create a
+     * security configuration"). For a cluster stored before Floci kept that, its configuration as it now stands; false
+     * for a cluster with none, as "Amazon EMR defaults to using IMDSv1 as the minimum instance metadata service
+     * version" where a configuration names none.
+     */
+    boolean imdsV2Only(EmrCluster cluster) {
+        return cluster.getImdsV2Only() != null ? cluster.getImdsV2Only()
+                : imdsV2Only(regionOf(cluster), cluster.getSecurityConfiguration());
+    }
+
+    // Whether the named security configuration of the Region allows only IMDSv2; false for none, or one deleted.
+    private boolean imdsV2Only(String region, String securityConfiguration) {
+        return securityConfigurationJson(region, securityConfiguration)
+                .map(json -> Integer.valueOf(2).equals(integerOf(json.path("InstanceMetadataServiceConfiguration")
+                        .path("MinimumInstanceMetadataServiceVersion"))))
+                .orElse(false);
+    }
+
+    // The JSON of the named security configuration of the Region; empty for none, one deleted, or one without any.
+    private Optional<JsonNode> securityConfigurationJson(String region, String securityConfiguration) {
+        if (securityConfiguration == null) {
+            return Optional.empty();
+        }
+        return secConfigStore.get(securityConfigurationKey(region, securityConfiguration))
+                .map(SecurityConfiguration::getSecurityConfiguration)
+                .map(EmrService::rawJson);
+    }
+
+    /**
      * Whether the cluster's security configuration turned on runtime roles as the cluster was created, its
      * {@code AuthorizationConfiguration.IAMConfiguration.EnableApplicationScopedIAMRole}; for a cluster stored before
      * Floci kept that, its configuration as it now stands. False for a cluster with none.
@@ -3040,12 +3110,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // Whether the named security configuration of the Region turns on runtime roles; false for none, or one deleted.
     private boolean runtimeRoleEnabled(String region, String securityConfiguration) {
-        if (securityConfiguration == null) {
-            return false;
-        }
-        return secConfigStore.get(securityConfigurationKey(region, securityConfiguration))
-                .map(SecurityConfiguration::getSecurityConfiguration)
-                .map(EmrService::rawJson)
+        return securityConfigurationJson(region, securityConfiguration)
                 .map(json -> JsonNodes.asBoolean(json.path("AuthorizationConfiguration").path("IAMConfiguration")
                         .path("EnableApplicationScopedIAMRole"), false))
                 .orElse(false);
@@ -6175,6 +6240,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             "instance-profile/" + profile).toString());
             // As IAM shapes a profile's id, which the metadata reports where IAM holds no such profile.
             instance.setIamInstanceProfileId("AIPA" + instance.getInstanceId().substring(2));
+        }
+        // Its metadata refuses a read without a token, IMDSv1's, where the cluster allows only IMDSv2.
+        if (imdsV2Only(cluster)) {
+            LaunchTemplateData.MetadataOptions options = LaunchTemplateData.MetadataOptions.launchDefaults();
+            options.setHttpTokens("required");
+            instance.setMetadataOptions(options);
         }
         return instance;
     }

@@ -46,6 +46,9 @@ public class EmrCluster {
     // Whether its security configuration turned on runtime roles as it was created; null for a cluster stored before
     // Floci kept it.
     private Boolean runtimeRoleEnabled;
+    // Whether its security configuration allowed only IMDSv2 as it was created; null for a cluster stored before Floci
+    // kept it.
+    private Boolean imdsV2Only;
     private int normalizedInstanceHours;
     private int stepConcurrencyLevel = 1;
     private int ebsRootVolumeSize;
@@ -355,4 +358,7 @@ public class EmrCluster {
 
     public Boolean getRuntimeRoleEnabled() { return runtimeRoleEnabled; }
     public void setRuntimeRoleEnabled(Boolean runtimeRoleEnabled) { this.runtimeRoleEnabled = runtimeRoleEnabled; }
+
+    public Boolean getImdsV2Only() { return imdsV2Only; }
+    public void setImdsV2Only(Boolean imdsV2Only) { this.imdsV2Only = imdsV2Only; }
 }
