@@ -4298,6 +4298,48 @@ def test_a_chain_of_roles_allowing_anything_but_one_unconditioned_action_on_a_ro
         r.role_chains(REQUEST_DOCUMENTS, chain)
 
 
+REGISTRY_DOCUMENTS = [
+    {"Name": "events", "Actions": [{"Name": "RetrieveConnectionCredentials", "Resources": [{"Name": "connection"}]}],
+     "Resources": [{"Name": "connection", "ARNFormats": [
+         "arn:${Partition}:events:${Region}:${Account}:connection/${ConnectionName}"]}]},
+    {"Name": "secretsmanager", "Actions": [{"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]}],
+     "Resources": [{"Name": "Secret", "ARNFormats": [
+         "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"]}]}]
+
+
+def registry(action: str = "secretsmanager:GetSecretValue", conditions: dict | None = None,
+             resource: str = "arn:aws:secretsmanager:us-east-1:111122223333:secret:events!connection/c/*") -> dict:
+    return {"schemaRegistries": [{"page": "formats", "registry": "Confluent", "statements": [
+        {"actions": ["events:RetrieveConnectionCredentials"], "conditions": {},
+         "resources": ["arn:aws:events:us-east-1:111122223333:connection/c/*"]},
+        {"actions": [action], "resources": [resource],
+         "conditions": {"Bool": {"aws:ViaAWSService": "true"}} if conditions is None else conditions}]}]}
+
+
+def test_reading_a_schema_needs_what_the_guides_policy_for_its_registry_gives():
+    found = r.schema_registry_reads(REGISTRY_DOCUMENTS, registry())
+    assert found == {"Confluent": [
+        {"action": "events:RetrieveConnectionCredentials", "types": ["connection"]},
+        {"action": "secretsmanager:GetSecretValue", "types": ["Secret"], "keys": {"aws:ViaAWSService": "true"}}]}
+    assert r.schema_registry_reads(REGISTRY_DOCUMENTS[:1], registry()) == {}
+    document = anchored()
+    document["schemaRegistryReads"] = found
+    assert r.validate(document, []) == []
+    for broken in ([], [{"action": "GetSecretValue", "types": ["Secret"]}], [{"action": "a:B", "types": []}],
+                   [{"action": "a:B", "types": ["c"], "keys": {"k": True}}]):
+        document["schemaRegistryReads"] = {"Confluent": broken}
+        assert any("schemaRegistryReads" in problem for problem in r.validate(document, [])), broken
+
+
+@pytest.mark.parametrize("source", [
+    registry("secretsmanager:ReadSecret"), registry(resource="arn:aws:s3:::bucket"),
+    registry(conditions={"StringEquals": {"aws:ViaAWSService": "true"}}),
+    registry(conditions={"Bool": {"aws:ViaAWSService": ["true", "false"]}})])
+def test_a_registrys_policy_the_reference_does_not_bear_out_fails(source):
+    with pytest.raises(ValueError, match="formats gives secretsmanager:"):
+        r.schema_registry_reads(REGISTRY_DOCUMENTS, source)
+
+
 def test_the_vendored_chain_gives_redshifts_hop():
     assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == REDSHIFT_CHAIN
 

@@ -6,6 +6,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -16,7 +17,9 @@ import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResourceMissingStackMessage;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stackResourcesMissingStackMessage;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 /**
  * {@code StackResource} and {@code StackResourceDetail} both carry the owning stack's
  * {@code StackId} and {@code StackName} (issue #9509), and the two calls differ on a logical id
- * the stack does not have.
+ * the stack does not have and in how they word a stack that does not exist.
  */
 @QuarkusTest
 class CloudFormationStackResourceStackIdSdkIntegrationTest {
@@ -103,5 +106,31 @@ class CloudFormationStackResourceStackIdSdkIntegrationTest {
             assertEquals(List.of(), cfn.describeStackResources(
                     request -> request.stackName(stack).logicalResourceId("Absent")).stackResources());
         }
+    }
+
+    @Test
+    void onlyTheSingularCallQuotesAStackThatDoesNotExist() {
+        String absent = stackName + "-absent";
+
+        assertEquals(describeStackResourceMissingStackMessage(absent), refusal(() -> cfn.describeStackResource(
+                request -> request.stackName(absent).logicalResourceId("Q"))));
+        assertEquals(stackResourcesMissingStackMessage(absent), refusal(() -> cfn.describeStackResources(
+                request -> request.stackName(absent))));
+        assertEquals(stackResourcesMissingStackMessage(absent), refusal(() -> cfn.listStackResources(
+                request -> request.stackName(absent))));
+    }
+
+    @Test
+    void describeStackResourcesRefusesAStackNameTogetherWithAPhysicalResourceId() {
+        String physicalId = cfn.describeStackResource(request -> request.stackName(stackName).logicalResourceId("Q"))
+                .stackResourceDetail().physicalResourceId();
+
+        assertEquals("Either StackName or PhysicalResourceId must be specified.",
+                refusal(() -> cfn.describeStackResources(
+                        request -> request.stackName(stackName).physicalResourceId(physicalId))));
+    }
+
+    private static String refusal(Executable call) {
+        return assertAwsError("ValidationError", 400, call).awsErrorDetails().errorMessage();
     }
 }

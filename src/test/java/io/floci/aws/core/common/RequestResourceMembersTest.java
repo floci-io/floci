@@ -1760,7 +1760,8 @@ class RequestResourceMembersTest {
         } else if (member.map()) {
             put(body.putObject(member.name()).putObject("table"), member.field(), value);
         } else if (member.list()) {
-            put(body.putArray(member.name()).addObject(), member.field(), value);
+            put(body.get(member.name()) instanceof ArrayNode list && list.get(0) instanceof ObjectNode first ? first
+                    : body.putArray(member.name()).addObject(), member.field(), value);
         } else {
             put(body.get(member.name()) instanceof ObjectNode shared ? shared : body.putObject(member.name()),
                     member.field(), value);

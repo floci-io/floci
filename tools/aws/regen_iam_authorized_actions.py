@@ -2290,8 +2290,8 @@ def load_dynamodb_global_tables_permissions(source: Path = DYNAMODB_GLOBAL_TABLE
 
 def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PERMISSIONS) -> dict:
     """The vendored EventBridge user guide's sentences on what a subscriber's delivery role needs on its target and
-    dead-letter queue, and on the call each target gets. The file is required: without it a delivery would need
-    nothing of the role."""
+    dead-letter queue, on the call each target gets, and the policy an identity publishing through each kind of schema
+    registry needs. The file is required: without it a delivery would need nothing of the role."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -6828,6 +6828,37 @@ def subscriber_delivery(documents: list[dict], source: dict, renamed: dict[str, 
     return {"targets": dict(sorted(targets.items())), "deadLetter": dead[0]}
 
 
+def schema_registry_reads(documents: list[dict], source: dict) -> dict[str, list[dict]]:
+    """What the identity publishing an Avro or Protobuf event needs for EventBridge to read its schema, by the kind of
+    registry, from the policies of the vendored user guide (`source`, `load_eventbridgev2_target_permissions`): each
+    action, the resource types of the Service Reference its statement's resources are of, and the condition keys the
+    request carries, those its statement requires (`aws:ViaAWSService` true). An action the reference does not list, a
+    resource of none of its types, or a condition other than one value under `Bool` fails rather than dropping a check;
+    a registry of a namespace the reference documents do not hold gives none."""
+    by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, list[dict]] = {}
+    for registry in source.get("schemaRegistries") or []:
+        granted = [(action, statement) for statement in registry["statements"] for action in statement["actions"]]
+        if not {action.split(":", 1)[0] for action, _ in granted} <= set(by_name):
+            continue
+        reads = []
+        for action, statement in granted:
+            listed, kinds = _action_and_types(by_name, action)
+            formats = {resource["Name"]: resource.get("ARNFormats") or []
+                       for resource in by_name[action.split(":", 1)[0]].get("Resources") or []}
+            types = [next((kind for kind in kinds if any(_fits(arn, each) for each in formats.get(kind, []))), None)
+                     for arn in statement["resources"]]
+            keys = statement["conditions"].get("Bool") or {}
+            if (listed is None or not types or None in types or set(statement["conditions"]) - {"Bool"}
+                    or not all(isinstance(value, str) for value in keys.values())):
+                raise ValueError(f"{registry['page']} gives {action} on {statement['resources']} under "
+                                 f"{statement['conditions']} for a {registry['registry']} registry, not an action of the "
+                                 f"reference on resources it lists for it")
+            reads.append({"action": action, "types": types, **({"keys": dict(sorted(keys.items()))} if keys else {})})
+        found[registry["registry"]] = reads
+    return dict(sorted(found.items()))
+
+
 def rule_targets(documents: list[dict], source: dict, dead_letters: dict) -> dict:
     """What an EventBridge rule needs to reach its targets, from the vendored user guide (`source`,
     `load_eventbridge_rule_target_permissions`): the actions the resource-based policy of each kind of target a rule
@@ -8472,6 +8503,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
+        "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
         "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
                                     load_eventbridge_dead_letter_codes()),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
@@ -9046,6 +9078,15 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                  or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and ACTION_RE.match(str(call))
                                             for service, call in delivery["targets"].items())):
         problems.append("subscriberDelivery is not a call by the service of a target's ARN and a dead-letter action")
+    for registry, reads in (document.get("schemaRegistryReads") or {}).items():
+        if (not re.fullmatch(r"\w+", registry) or not isinstance(reads, list) or not reads
+                or not all(isinstance(read, dict) and {"action", "types"} <= set(read) <= {"action", "types", "keys"}
+                           and ACTION_RE.match(str(read["action"])) and isinstance(read["types"], list) and read["types"]
+                           and all(isinstance(kind, str) and kind for kind in read["types"])
+                           and isinstance(read.get("keys", {}), dict)
+                           and all(isinstance(value, str) for value in read.get("keys", {}).values())
+                           for read in reads)):
+            problems.append(f"schemaRegistryReads {registry} is not actions on resource types with condition keys")
     targets = document.get("ruleTargets")
     if targets is not None and (not isinstance(targets, dict)
                                 or set(targets) != {"principal", "resourcePolicies", "roleNotAssumed"}
@@ -10348,6 +10389,7 @@ def main(argv: list[str] | None = None) -> int:
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
+                    "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
                     "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
                                                 load_eventbridge_dead_letter_codes()),
                     "executionRole": execution_role(documents, stepfunctions_permissions),

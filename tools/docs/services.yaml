@@ -176,6 +176,7 @@ services:
     doc: docs/services/appintegrations.md
     sources:
       - { path: services/appintegrations/AppIntegrationsController.java, mode: rest }
+      - { path: services/appintegrations/AppIntegrationsApplicationsController.java, mode: rest }
       - { path: core/common/SharedTagsController.java, mode: rest }
     rename_actions:
       ListTags: ListTagsForResource

@@ -1431,6 +1431,42 @@ class RequestResourcesTest {
                         "000000000000", Map.of()));
     }
 
+    /**
+     * A batch the reference checks as its single operation's action names in each entry what that operation's request
+     * names: BatchDescribeEntities an entity for each entry, by that entry's catalog and id, never one entry's catalog
+     * with another's id, its entity type open as DescribeEntity's is, and Discovery's BatchGetProduct and BatchGetOffer
+     * a product and an offer for each. StartChangeSet names the entity each change acts on by its {@code Identifier},
+     * in the request's catalog, and a change naming none, as one creating it does, the catalog's open entity, as it is
+     * when it is the only change; so is an ECS attribute naming no container instance beside one naming its own.
+     */
+    @Test
+    void aBatchOrAChangeSetNamesTheEntityOfEachOfItsEntries() {
+        String account = "arn:aws:aws-marketplace:us-east-1:000000000000:";
+        assertEquals(List.of(account + "One/*/e-1", account + "Two/*/e-2"), of("aws-marketplace:BatchDescribeEntities",
+                json("{\"EntityRequestList\":[{\"Catalog\":\"One\",\"EntityId\":\"e-1\"},"
+                        + "{\"Catalog\":\"Two\",\"EntityId\":\"e-2\"}]}")));
+        assertEquals(List.of(account + "AWSMarketplace/*/e-1"), of("aws-marketplace:BatchDescribeEntities",
+                json("{\"EntityRequestList\":[{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"e-1\"}]}")));
+        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/*/product/prod-1",
+                "arn:aws:aws-marketplace:::catalog/*/product/prod-2"), of("aws-marketplace:BatchGetProduct",
+                json("{\"requests\":[{\"productId\":\"prod-1\"},{\"productId\":\"prod-2\",\"locale\":\"en\"}]}")));
+        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/*/offer/offer-1"), of("aws-marketplace:BatchGetOffer",
+                json("{\"requests\":[{\"offerId\":\"offer-1\"}]}")));
+        String change = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
+        String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"}}";
+        assertEquals(List.of(account + "AWSMarketplace/*/prod-1", account + "AWSMarketplace/*/prod-2",
+                account + "AWSMarketplace/*/*"), of("aws-marketplace:StartChangeSet",
+                json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + change.formatted("prod-1") + ","
+                        + change.formatted("prod-2") + "," + create + "]}")));
+        assertEquals(List.of(account + "AWSMarketplace/*/*"), of("aws-marketplace:StartChangeSet",
+                json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + create + "]}")));
+        String instances = "arn:aws:ecs:us-east-1:000000000000:container-instance/web/";
+        assertEquals(List.of(instances + "ci-1", instances + "*"), of("ecs:PutAttributes",
+                json("{\"cluster\":\"web\",\"attributes\":[{\"name\":\"a\",\"targetId\":\"ci-1\"},"
+                        + "{\"name\":\"b\"}]}")));
+    }
+
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
     private static StoredResourceArns reaching(String namespace, String arn) {
         return new StoredResourceArns() {

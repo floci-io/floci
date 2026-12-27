@@ -1175,6 +1175,57 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersStepsWriteToS3EncryptedAsItsSecurityConfigurationSaidAsItWasCreated() {
+        service.createSecurityConfiguration("s3-kms", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-KMS",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/cluster",
+                    "Overrides": [{"BucketName": "plain", "EncryptionMode": "SSE-S3"},
+                      {"BucketName": "own", "EncryptionMode": "SSE-S3"},
+                      {"BucketName": "client", "EncryptionMode": "CSE-KMS",
+                       "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/client"}]}}}}""", REGION);
+        service.createSecurityConfiguration("s3-off", """
+                {"EncryptionConfiguration": {"EnableAtRestEncryption": false,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-S3"}}}}""",
+                REGION);
+        EmrCluster requested = cluster("encrypted", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("s3-kms");
+        // Its groups' nodes run the cluster's with their group's over them, the security configuration's among them.
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        // A bucket's encryption its own Configurations name, which take the place of the security configuration's.
+        requested.setConfigurations("[{\"Classification\": \"core-site\", \"Properties\": "
+                + "{\"fs.s3a.bucket.own.encryption.algorithm\": \"SSE-KMS\", "
+                + "\"fs.s3a.bucket.own.encryption.key\": \"arn:aws:kms:us-east-1:111122223333:key/own\"}}]");
+        EmrCluster encrypted = service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("s3-kms", REGION);
+        service.createSecurityConfiguration("s3-kms", "{}", REGION);
+        fixture.runStepThread();
+        EmrCluster off = cluster("off", true, sparkStep("off", "CONTINUE"));
+        off.setSecurityConfiguration("s3-off");
+        service.runJobFlow(off, REGION);
+        fixture.runLastStepThread();
+
+        // Its Spark writes through S3A with the cluster's key, AES256 to the bucket that asks for SSE-S3, with a blank
+        // key, and without encryption to the bucket whose client-side encryption S3A has not; its hadoop command too.
+        Map<String, String> spark = runner.jobs.get(0).sparkDefaults();
+        assertEquals("SSE-KMS", spark.get("spark.hadoop.fs.s3a.encryption.algorithm"));
+        assertEquals("arn:aws:kms:us-east-1:111122223333:key/cluster", spark.get("spark.hadoop.fs.s3a.encryption.key"));
+        assertEquals("AES256", spark.get("spark.hadoop.fs.s3a.bucket.plain.encryption.algorithm"));
+        assertEquals(" ", spark.get("spark.hadoop.fs.s3a.bucket.plain.encryption.key"));
+        assertEquals(" ", spark.get("spark.hadoop.fs.s3a.bucket.client.encryption.algorithm"));
+        assertEquals(" ", spark.get("spark.hadoop.fs.s3a.bucket.client.encryption.key"));
+        assertEquals("SSE-KMS", spark.get("spark.hadoop.fs.s3a.bucket.own.encryption.algorithm"));
+        assertEquals("arn:aws:kms:us-east-1:111122223333:key/own",
+                spark.get("spark.hadoop.fs.s3a.bucket.own.encryption.key"));
+        assertEquals("SSE-KMS", runner.jobs.get(0).coreSite().get("fs.s3a.encryption.algorithm"));
+        // At rest encryption off, none.
+        assertFalse(runner.jobs.get(1).sparkDefaults().keySet().stream().anyMatch(key -> key.contains("encryption")));
+        // DescribeCluster gives its own Configurations back alone.
+        assertFalse(service.describeCluster(encrypted.getId()).getConfigurations().contains("key/cluster"));
+    }
+
+    @Test
     void aNodeOfAGroupWithItsOwnAmiRunsThatAmiAndHasThePublicAddressItsNameNames() {
         EmrCluster requested = cluster("own-ami", true);
         requested.setCustomAmiId("ami-0000000000000c1a5");
@@ -2429,6 +2480,46 @@ class EmrServiceContainerStepsTest {
                 "<property><name>fs.s3a.endpoint</name><value>${env.AWS_ENDPOINT_URL}</value></property>"));
         assertTrue(site.contains(
                 "<property><name>fs.s3a.endpoint.region</name><value>${env.AWS_REGION}</value></property>"));
+    }
+
+    @Test
+    void hbaseOnS3WritesEncryptedAsTheClustersSecurityConfigurationSaysWithTheClustersOwnSettingsInTheirPlace() {
+        IamService iam = instanceProfileIam();
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrService withHbase = withIam.withHbase();
+        withHbase.createSecurityConfiguration("s3-kms", """
+                {"EncryptionConfiguration": {"EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-KMS",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/cluster",
+                    "Overrides": [{"BucketName": "logs", "EncryptionMode": "SSE-S3"}]}}}}""", REGION);
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase-s3", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3.replace("[{", "[{\"Classification\": \"core-site\", \"Properties\": "
+                + "{\"fs.s3a.encryption.key\": \"arn:aws:kms:us-east-1:111122223333:key/own\"}}, {"));
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        requested.setSecurityConfiguration("s3-kms");
+        withHbase.runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+
+        // Its daemons' hbase-site, where their S3A settings are, has the security configuration's, the cluster's own
+        // key in place of its key, before the cluster's hbase-site.
+        assertEquals(List.of("fs.s3a.encryption.algorithm", "fs.s3a.encryption.key",
+                "fs.s3a.bucket.logs.encryption.algorithm", "fs.s3a.bucket.logs.encryption.key", "hbase.rootdir"),
+                List.copyOf(withIam.clusterStorage.yarns.get(0).hbase().site().keySet()));
+        Map<String, String> site = withIam.clusterStorage.yarns.get(0).hbase().site();
+        assertEquals("SSE-KMS", site.get("fs.s3a.encryption.algorithm"));
+        assertEquals("arn:aws:kms:us-east-1:111122223333:key/own", site.get("fs.s3a.encryption.key"));
+        assertEquals("AES256", site.get("fs.s3a.bucket.logs.encryption.algorithm"));
+        assertEquals(" ", site.get("fs.s3a.bucket.logs.encryption.key"));
+        // Its step's hbase too, the blank key kept in the file, as Hadoop keeps a blank value where it drops an empty
+        // one.
+        String stepSite = runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE);
+        assertTrue(stepSite.contains(
+                "<property><name>fs.s3a.bucket.logs.encryption.key</name><value> </value></property>"));
     }
 
     @Test

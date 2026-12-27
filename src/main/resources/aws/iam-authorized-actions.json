@@ -7768,6 +7768,43 @@
     },
     "deadLetter": "sqs:SendMessage"
   },
+  "schemaRegistryReads": {
+    "Confluent": [
+      {
+        "action": "events:RetrieveConnectionCredentials",
+        "types": [
+          "connection"
+        ]
+      },
+      {
+        "action": "secretsmanager:GetSecretValue",
+        "types": [
+          "Secret"
+        ],
+        "keys": {
+          "aws:ViaAWSService": "true"
+        }
+      },
+      {
+        "action": "secretsmanager:DescribeSecret",
+        "types": [
+          "Secret"
+        ],
+        "keys": {
+          "aws:ViaAWSService": "true"
+        }
+      }
+    ],
+    "Glue": [
+      {
+        "action": "glue:GetSchemaVersion",
+        "types": [
+          "registry",
+          "schema"
+        ]
+      }
+    ]
+  },
   "ruleTargets": {
     "principal": "events.amazonaws.com",
     "resourcePolicies": {
