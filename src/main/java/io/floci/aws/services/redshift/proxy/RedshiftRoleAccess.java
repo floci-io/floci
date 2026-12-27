@@ -42,10 +42,8 @@ public final class RedshiftRoleAccess {
 
     private static final String SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501";
     private static final String SQLSTATE_INTERNAL = "XX000";
-    /** The action the policies Amazon Redshift's guide gives the roles of a chain allow each hop. */
-    private static final String CHAIN_HOP_ACTION = IamAuthorizedActions.roleChainAction("redshift");
-    /** Amazon Redshift allows chaining up to 10 IAM roles in a single comma-separated {@code IAM_ROLE} value. */
-    public static final int MAX_ROLE_CHAIN_LENGTH = 10;
+    /** What Amazon Redshift's guides say a comma-separated {@code IAM_ROLE} value has to be. */
+    private static final IamAuthorizedActions.RoleChain CHAIN = IamAuthorizedActions.roleChain("redshift");
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final String UPPER_ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -83,45 +81,62 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * Parsed sequence of 1 to {@link #MAX_ROLE_CHAIN_LENGTH} IAM role ARNs separated by commas with no whitespace.
+     * Parses a comma-separated sequence of IAM role ARNs with no whitespace and no length limit.
+     *
+     * @throws IllegalArgumentException when {@code raw} is blank or any segment is not a valid IAM role ARN
+     */
+    public static List<String> parseRoleArns(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException(
+                    "IAM Role '" + raw + "' could not be assumed: malformed ARN");
+        }
+        String[] segments = raw.split(",", -1);
+        List<String> roles = new ArrayList<>(segments.length);
+        for (String segment : segments) {
+            if (segment.isEmpty() || !segment.equals(segment.trim())) {
+                throw new IllegalArgumentException(
+                        "IAM Role '" + raw + "' could not be assumed: malformed ARN");
+            }
+            AwsArnUtils.Arn parsed;
+            try {
+                parsed = AwsArnUtils.parse(segment);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "IAM Role '" + segment + "' could not be assumed: malformed ARN", e);
+            }
+            if (!AwsArnShapes.isIamRole(parsed)) {
+                throw new IllegalArgumentException(
+                        "IAM Role '" + segment + "' could not be assumed: not an IAM role ARN");
+            }
+            roles.add(segment);
+        }
+        return List.copyOf(roles);
+    }
+
+    /**
+     * Parsed sequence of the IAM role ARNs of a chain, separated by commas with no whitespace, no more than Amazon
+     * Redshift takes.
      */
     public record RoleChain(List<String> roleArns) {
         public RoleChain {
-            if (roleArns == null || roleArns.isEmpty() || roleArns.size() > MAX_ROLE_CHAIN_LENGTH) {
+            if (roleArns == null || roleArns.isEmpty() || roleArns.size() > CHAIN.maximum()) {
                 throw new IllegalArgumentException(
-                        "Role chain must contain between 1 and " + MAX_ROLE_CHAIN_LENGTH + " roles");
+                        "Role chain must contain between 1 and " + CHAIN.maximum() + " roles");
             }
             roleArns = List.copyOf(roleArns);
         }
 
         public static RoleChain parse(String raw) {
-            if (raw == null || raw.isBlank()) {
+            List<String> roles;
+            try {
+                roles = parseRoleArns(raw);
+            } catch (IllegalArgumentException e) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                        "IAM Role '" + raw + "' could not be assumed: malformed ARN", null);
+                        e.getMessage(), e.getCause());
             }
-            String[] segments = segments(raw);
-            if (segments.length > MAX_ROLE_CHAIN_LENGTH) {
+            if (roles.size() > CHAIN.maximum()) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                        "IAM Role chain exceeds maximum of " + MAX_ROLE_CHAIN_LENGTH + " roles", null);
-            }
-            List<String> roles = new ArrayList<>(segments.length);
-            for (String segment : segments) {
-                if (segment.isEmpty() || !segment.equals(segment.trim())) {
-                    throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                            "IAM Role '" + raw + "' could not be assumed: malformed ARN", null);
-                }
-                AwsArnUtils.Arn parsed;
-                try {
-                    parsed = AwsArnUtils.parse(segment);
-                } catch (IllegalArgumentException e) {
-                    throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                            "IAM Role '" + segment + "' could not be assumed: malformed ARN", e);
-                }
-                if (!AwsArnShapes.isIamRole(parsed)) {
-                    throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                            "IAM Role '" + segment + "' could not be assumed: not an IAM role ARN", null);
-                }
-                roles.add(segment);
+                        "IAM Role chain exceeds maximum of " + CHAIN.maximum() + " roles", null);
             }
             return new RoleChain(roles);
         }
@@ -171,7 +186,8 @@ public final class RedshiftRoleAccess {
         RoleChain chain = RoleChain.parse(iamRoleArn);
         String firstRoleArn = chain.first();
         AwsArnUtils.Arn firstParsed = AwsArnUtils.parse(firstRoleArn);
-        if (clusterAccountId != null && !clusterAccountId.equals(firstParsed.accountId())) {
+        if (CHAIN.attachedInAccount() && clusterAccountId != null
+                && !clusterAccountId.equals(firstParsed.accountId())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + firstRoleArn
                             + "' could not be assumed: cross-account role ARNs must be chained from a cluster "
@@ -222,14 +238,15 @@ public final class RedshiftRoleAccess {
      */
     private static void verifyChainHop(String sourceRoleArn, String targetRoleArn, IamService iamService) {
         String refused = "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn + "': ";
-        if (!AwsArnUtils.parse(sourceRoleArn).partition().equals(AwsArnUtils.parse(targetRoleArn).partition())) {
+        if (CHAIN.assumedInPartition()
+                && !AwsArnUtils.parse(sourceRoleArn).partition().equals(AwsArnUtils.parse(targetRoleArn).partition())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     refused + "cannot assume role across partitions", null);
         }
         Optional<String> refusal;
         try {
             refusal = new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR)
-                    .refusal(sourceRoleArn, CHAIN_HOP_ACTION, targetRoleArn, null, Map.of());
+                    .refusal(sourceRoleArn, CHAIN.action(), targetRoleArn, null, Map.of());
         } catch (AwsException e) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     refused + e.getMessage(), e);

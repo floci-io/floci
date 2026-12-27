@@ -1011,6 +1011,52 @@ def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_
     assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
 
 
+def suffixed_model(documentation: str) -> dict:
+    api = model({"DeleteLogGroup": {"name": "String"}})
+    api["shapes"]["LogGroup"] = {"type": "structure", "members": {"arn": {"shape": "String",
+                                                                         "documentation": documentation}}}
+    api["shapes"]["LogGroupName"] = {"type": "string", "pattern": "[a-z]+"}
+    return api
+
+
+SUFFIXED = ("<p>The Amazon Resource Name (ARN) of the log group. This version of the ARN includes a trailing "
+            "<code>:*</code> after the log group name. </p> <p>Use this version to refer to the ARN in IAM policies when "
+            "specifying permissions for most API actions. The exception is when specifying permissions for "
+            '<a href="https://docs/API_TagResource.html">TagResource</a>, <a>UntagResource</a>, and '
+            "<a>ListTags</a>. The permissions for those three actions require the ARN version that doesn't include a "
+            "trailing <code>:*</code>.</p>")
+
+
+def test_an_arn_documented_with_a_suffix_is_named_by_it_for_every_action_but_the_excepted(isolated, tmp_path):
+    formats = {"log-group": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}",
+               "stream": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${Name}"}
+    actions = {"DeleteLogGroup": ["log-group"], "TagResource": ["log-group"], "UntagResource": ["log-group"],
+               "ListTags": ["log-group"], "PutEvents": ["stream"], "DescribeStreams": ["log-group"]}
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED)})
+    document = r.build([reference("svc", actions, formats)], "test", tmp_path, "botocore test")
+    assert document["suffixedFormats"] == {
+        "svc": {"log-group": {"suffix": ":*", "name": "[a-z]+", "actions": ["DeleteLogGroup", "DescribeStreams"]}}}
+    assert r.derive(document, tmp_path) == []
+    document["suffixedFormats"] = {}
+    assert any("suffixedFormats differ from botocore" in problem for problem in r.derive(document, tmp_path))
+    for entry in ({"suffix": "", "name": "a", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "a", "actions": []}, {"suffix": ":*", "name": "a", "actions": ["PutEvents"]},
+                  {"suffix": ":*", "actions": ["DeleteLogGroup"]}):
+        document["suffixedFormats"] = {"svc": {"log-group": entry}}
+        assert any(problem.startswith("suffixedFormats is not") for problem in r.validate(document)), entry
+
+
+@pytest.mark.parametrize("said, instead", [
+    ("for most API actions", "for some API actions"), ("of the log group. This", "of the thing. This"),
+    ("<a>ListTags</a>", "<a>ListEverything</a>")])
+def test_an_arn_suffix_documented_in_other_words_is_refused(isolated, tmp_path, said, instead):
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED.replace(said, instead))})
+    listed = {"svc": {action: ["log-group"] for action in ("TagResource", "UntagResource", "ListTags")}}
+    with pytest.raises(ValueError, match="an ARN with a suffix, but its type or the actions"):
+        r.suffixed_formats({"svc": ["svc"]}, tmp_path, {"svc": {"log-group": "arn:${LogGroupName}"}}, listed)
+
+
 def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_the_member_holding_it(isolated,
                                                                                                     tmp_path):
     # SES's SendRawEmail documents SourceArn as one an X-header of the raw message stands in for, and RawMessage.Data
@@ -1878,6 +1924,80 @@ def test_a_structure_named_after_the_type_inside_a_request_structure_selects_it_
         {"type": "template", "fill": {"TemplateName": "Content.Template.TemplateName"}}]
     assert r.FILL_PATH_RE.match("Content.Template.TemplateName")
     assert r.ARN_PATH_RE.match("Content.Template.TemplateArn")
+
+
+def test_each_list_element_holding_a_structure_named_after_the_type_names_it_by_its_identifier(tmp_path):
+    # Marketplace's StartChangeSet names the entity each change acts on in ChangeSet[].Entity.Identifier.
+    service = model({"StartThing": {"Catalog": "String", "Changes": "Changes"}})
+    service["shapes"]["Changes"] = {"type": "list", "member": {"shape": "Change"}}
+    service["shapes"]["Change"] = {"type": "structure", "members": {"ChangeType": {"shape": "String"},
+                                                                    "Entity": {"shape": "Entity"}}}
+    service["shapes"]["Entity"] = {"type": "structure", "members": {"Type": {"shape": "String"},
+                                                                    "Identifier": {"shape": "String"}}}
+    service["shapes"]["StartThingIn"]["required"] = ["Catalog", "Changes"]
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    identifiers = r.entry_identifiers(models, "StartThing", ["entity"])
+    assert identifiers == {"entity": "Changes[].Entity.Identifier"}
+    formats = {"entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/${EntityType}/${ResourceId}"}
+    assert r.read_resources("svc:StartThing", ["entity"], formats, models) == [
+        {"type": "entity", "fill": {"Catalog": "Catalog", "ResourceId": "Changes[].Entity.Identifier"}}]
+    # A type no row names yet is named by it alone, one whose id a member fills already keeps it, and a format of
+    # other than one id variable says nothing about which one it fills.
+    assert r.with_entry_identifiers([], formats, identifiers) == [
+        {"type": "entity", "fill": {"ResourceId": "Changes[].Entity.Identifier"}}]
+    given = [{"type": "entity", "fill": {"ResourceId": "EntityId"}}]
+    assert r.with_entry_identifiers(given, formats, identifiers) == given
+    two = {"entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/${GroupId}/${ResourceId}"}
+    assert r.with_entry_identifiers([], two, identifiers) == []
+    # Two lists holding such a structure say nothing about which one names it.
+    service["shapes"]["StartThingIn"]["members"]["Undo"] = {"shape": "Changes"}
+    write_models(tmp_path / "two", {"svc": service})
+    assert r.entry_identifiers(r.load_models(tmp_path / "two", {"svc"}), "StartThing", ["entity"]) == {}
+
+
+def test_a_batch_checked_as_another_operations_action_names_in_each_entry_what_its_request_names(tmp_path):
+    # Marketplace's BatchDescribeEntities is checked as DescribeEntity, each EntityRequestList entry giving a Catalog
+    # and an EntityId as DescribeEntity's request does.
+    def service(protocol: str = "rest-json", both: bool = False) -> dict:
+        built = model({"DescribeThing": {"Catalog": "String", "ThingId": "String"},
+                       "BatchDescribeThings": {"Requests": "Requests", "Others": "Others"}}, protocol)
+        built["shapes"]["Requests"] = {"type": "list", "member": {"shape": "Request"}}
+        built["shapes"]["Request"] = {"type": "structure", "members": {"Catalog": {"shape": "String"},
+                                                                       "ThingId": {"shape": "String"}}}
+        built["shapes"]["Others"] = {"type": "list", "member": {"shape": "Other"}}
+        built["shapes"]["Other"] = {"type": "structure", "members": {"Catalog": {"shape": "String"}}}
+        if both:
+            built["shapes"]["Other"]["members"]["ThingId"] = {"shape": "String"}
+        return built
+    formats = {"thing": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/thing/${ThingId}"}
+    write_models(tmp_path, {"svc": service()})
+    models = r.load_models(tmp_path, {"svc"})
+    batch = "svc:BatchDescribeThings"
+    assert r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats, models) == [
+        {"type": "thing", "fill": {"Catalog": "Requests[].Catalog", "ThingId": "Requests[].ThingId"}}]
+    # A request the rules read already, one checked as its own action or one of another namespace stays as it is.
+    given = [{"type": "thing", "fill": {"ThingId": "Id"}}]
+    assert r.with_batch_entries(given, batch, "svc:DescribeThing", ["thing"], formats, models) == given
+    assert r.with_batch_entries([], batch, batch, ["thing"], formats, models) == []
+    assert r.with_batch_entries([], batch, "other:DescribeThing", ["thing"], formats, models) == []
+    # Two lists whose elements hold every member say nothing about which one names the entries.
+    write_models(tmp_path / "both", {"svc": service(both=True)})
+    assert r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats,
+                                r.load_models(tmp_path / "both", {"svc"})) == []
+    # A request of another protocol than JSON, whose elements the reader does not read one at a time, is refused.
+    write_models(tmp_path / "query", {"svc": service("query")})
+    with pytest.raises(ValueError, match="one element at a time"):
+        r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats,
+                             r.load_models(tmp_path / "query", {"svc"}))
+
+
+def test_fields_of_each_of_one_lists_structures_may_fill_several_variables():
+    document = good_document()
+    document["operations"]["svc:B"]["resources"][0]["fill"] = {"GroupName": "Groups[].Name", "GroupId": "Groups[].Id"}
+    assert r.validate(document) == []
+    document["operations"]["svc:B"]["resources"][0]["fill"]["GroupId"] = "Others[].Id"
+    assert any("more than one list" in problem for problem in r.validate(document))
 
 
 def test_an_account_member_of_a_types_own_structure_gives_that_types_account_alone(tmp_path):
@@ -5879,6 +5999,22 @@ def test_a_listed_action_on_no_resource_is_one_the_operation_is_checked_as():
         {"kms:ReplicateKey": ["key"], "kms:CreateKey": []})
 
 
+def test_an_action_needed_on_both_keys_is_checked_on_the_named_one_in_the_requests_region_too():
+    models = {"kms": keys_model()}
+    key = {"type": "key", "fill": {"KeyId": "KeyId"}}
+    both = ("To use this operation, the caller needs kms:ReplicateKey permission on both the multi-Region primary key "
+            "that will become a replica key and the multi-Region replica key that will become the primary key.")
+    row = dict(keys_row("ReplicateKey", ["kms:ReplicateKey"], []), description=[both])
+    read = [key], "kms:ReplicateKey", "kms:ReplicateKey", row, ["key"], models
+    assert r.with_both_regions(*read) == [key, dict(key, region="ReplicaRegion")]
+    assert r.with_both_regions([key], "kms:ReplicateKey", "kms:ReplicateKey", dict(row, description=["Any."]),
+                               ["key"], models) == [key]
+    with pytest.raises(ValueError, match="names 0 of them"):
+        r.with_both_regions([], *read[1:])
+    with pytest.raises(ValueError, match="and 0 Regions"):
+        r.with_both_regions([key], "kms:DeleteAlias", "kms:ReplicateKey", row, ["key"], models)
+
+
 def test_vendored_permissions_the_metadata_does_not_bear_out_are_refused():
     models = {"kms": keys_model()}
     unknown = keys_row("ReEncrypt", [], ["kms:ReEncryptAll on the KMS key used to decrypt"])
@@ -6707,6 +6843,14 @@ def test_an_iterator_another_operation_answers_names_the_types_of_its_action_thr
     read = [{"type": "stream", "arn": "StreamARN"}]
     assert r.with_answered_iterator(read, "svc:GetRecords", ["stream"], {"svc": streams}) == read
     assert r.with_answered_iterator([], "svc:GetRecords", [], {"svc": streams}) == []
+    # A type an ARN left out would name is the iterator's too, and is beside one it gives: Kinesis's GetRecords reads
+    # its iterator's stream whatever its `StreamARN` names.
+    named = {"types": ["stream"], "arn": "StreamARN"}
+    absent = {"type": "stream", "fill": {}, "when": {"StreamARN": [None]}, "default": True}
+    assert r.with_answered_iterator([named, absent], "svc:GetRecords", ["stream"], {"svc": streams}) == [
+        named, {"types": ["stream"], "through": "ShardIterator"}]
+    assert r.with_answered_iterator([named, absent], "svc:GetShardIterator", ["stream"], {"svc": streams}) == [
+        named, absent]
     # The operation's own answer under another name does not count, nor does an optional member.
     del streams["operations"]["GetShardIterator"]
     assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []

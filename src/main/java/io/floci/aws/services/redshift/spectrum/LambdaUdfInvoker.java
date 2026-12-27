@@ -13,6 +13,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -44,8 +45,8 @@ import java.util.regex.Pattern;
  * <p>Rows go in and results come back as the text PostgreSQL holds the values as, one result per row in the
  * order of the rows, so the evaluator can read them straight from and into the backend. A batch holds at most the
  * function's {@code MAX_BATCH_ROWS} rows and about its {@code MAX_BATCH_SIZE} bytes of arguments; a throttled
- * call is retried for the function's {@code RETRY_TIMEOUT}. The function's role must be allowed to invoke the
- * Lambda function when IAM enforcement is on.
+ * call is retried for the function's {@code RETRY_TIMEOUT}. The function's role, or the last role of its chain, must be
+ * allowed to invoke the Lambda function when IAM enforcement is on.
  */
 @ApplicationScoped
 public class LambdaUdfInvoker {
@@ -53,6 +54,7 @@ public class LambdaUdfInvoker {
     private static final Logger LOG = Logger.getLogger(LambdaUdfInvoker.class);
     private static final String INVOKE_ACTION = IamAuthorizedActions.actionFor("lambda", "Invoke");
     private static final String FUNCTION_ERROR = "XX000";
+    private static final String NOT_AUTHORIZED = "42501";
     private static final long FIRST_RETRY_DELAY_MILLIS = 50;
     private static final long MAX_RETRY_DELAY_MILLIS = 1_000;
     // floats stay exact: a numeric result read as a double would lose digits, and stripping zeroes loses scale
@@ -102,8 +104,16 @@ public class LambdaUdfInvoker {
     public List<String> invoke(ExternalFunctionBinding function, SpectrumSession session, String clusterRegion,
                                String user, long queryId, List<List<String>> rows) {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
-        String functionArn = functionArn(function, session.accountId(), region);
-        requireAuthorized(function, session.accountId(), functionArn);
+        List<String> roles = null;
+        IllegalArgumentException malformedRole = null;
+        try {
+            roles = RedshiftRoleAccess.parseRoleArns(function.iamRoleArn());
+        } catch (IllegalArgumentException e) {
+            malformedRole = e;
+        }
+        String callerAccount = roles != null ? AwsArnUtils.parse(roles.getLast()).accountId() : session.accountId();
+        String functionArn = functionArn(function, callerAccount, region);
+        requireAuthorized(roles, malformedRole, session.accountId(), functionArn);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
                 session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
@@ -247,7 +257,7 @@ public class LambdaUdfInvoker {
         return message != null ? message : result.getFunctionError();
     }
 
-    /** A bare function name is one of the cluster's account in the cluster's Region, as Lambda resolves it. */
+    /** A bare function name resolves in the caller (last role's) account in the cluster's Region. */
     private String functionArn(ExternalFunctionBinding function, String accountId, String region) {
         String reference = function.lambdaFunction();
         if (AwsArnUtils.looksLikeArn(reference)) {
@@ -276,9 +286,17 @@ public class LambdaUdfInvoker {
         return new SpectrumSqlException(FUNCTION_ERROR, "\"" + reference + "\" is not a Lambda function ARN");
     }
 
-    private void requireAuthorized(ExternalFunctionBinding function, String accountId, String functionArn) {
-        ExternalInvocationSupport.requireAuthorized(authorizer, config, function.iamRoleArn(), accountId,
-                () -> roleAccess.refusal(function.iamRoleArn(), INVOKE_ACTION, functionArn,
+    /** The cluster assumes the first role of the chain, and the last one invokes the Lambda function. */
+    private void requireAuthorized(List<String> roles, IllegalArgumentException malformedRole,
+                                   String accountId, String functionArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        if (malformedRole != null) {
+            throw new SpectrumSqlException(NOT_AUTHORIZED, malformedRole.getMessage());
+        }
+        ExternalInvocationSupport.requireAuthorized(authorizer, config, roles.getFirst(), accountId,
+                () -> roleAccess.refusal(roles.getLast(), INVOKE_ACTION, functionArn,
                         AwsArnUtils.parse(functionArn).region(), Map.of()));
     }
 

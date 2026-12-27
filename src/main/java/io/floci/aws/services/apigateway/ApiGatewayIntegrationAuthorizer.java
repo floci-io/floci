@@ -109,7 +109,8 @@ public class ApiGatewayIntegrationAuthorizer {
      * Why an integration may not send {@code request}, the request for {@code action} of {@code service} as an
      * integration URI names it, a JSON request or a Query request's form, or nothing when it may. The action is the
      * service's IAM namespace's ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones
-     * the same request made directly needs, each with the condition keys its resource gives a direct request
+     * the same request made directly needs, each with the condition keys its resource gives a direct request, and
+     * the service-linked roles the request has its service create where the account has none yet
      * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role, which
      * has to be one API Gateway can assume first. One without is decided by each target's resource policy, and so is
      * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was

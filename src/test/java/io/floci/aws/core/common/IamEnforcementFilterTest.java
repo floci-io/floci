@@ -143,6 +143,10 @@ class IamEnforcementFilterTest {
         when(actionRegistry.operationForRoute(any(), any(), any())).thenAnswer(inv -> inv.getArgument(1));
         when(actionRegistry.routedScope(any())).thenAnswer(inv -> inv.getArgument(0));
         arnBuilder = mock(ResourceArnBuilder.class);
+        // A forwarded request's service and a held use's target are read from the stubbed services, as the real
+        // builder reads them.
+        lenient().when(arnBuilder.forwardedService(any())).thenCallRealMethod();
+        lenient().when(arnBuilder.heldTarget(any(), any())).thenCallRealMethod();
         requestContext = new RequestContext();
         conditionContextResolver = mock(IamConditionContextResolver.class);
         // A resource's keys come from the stubbed resourceTags and resourceKeys, joined as the real resolver does.
@@ -2240,6 +2244,8 @@ class IamEnforcementFilterTest {
         when(request.getMediaType()).thenReturn(MediaType.APPLICATION_FORM_URLENCODED_TYPE);
         when(actionRegistry.resolve("sts", request)).thenReturn("sts:GetFederationToken");
         when(iamService.isKnownAccessKey("ASIASESSION")).thenReturn(true);
+        when(iamService.sessionTokenRefusal("ASIASESSION", "sts:GetFederationToken"))
+                .thenReturn(Optional.of(IamService.sessionCredentialRefusal("GetFederationToken")));
 
         newFilter().filter(request);
 

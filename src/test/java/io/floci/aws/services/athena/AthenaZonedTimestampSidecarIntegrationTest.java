@@ -12,14 +12,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.athena.AthenaResultSets.types;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
+import static io.floci.aws.services.athena.AthenaTestZones.MORE_THAN_HAVE_CASTS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -909,10 +910,8 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     /** The per-row zone idiom: with more zones than floci-duck has casts between, each row is still read in its own. */
     @Test
     void aCaseOverMoreZonesThanHaveCastsStillRuns() {
-        List<String> zones = ZoneId.getAvailableZoneIds().stream().filter(zone -> zone.startsWith("Europe/")).sorted()
-                .limit(32).toList();
-        String branches = zones.stream().map(zone -> "WHEN '" + zone + "' THEN ts AT TIME ZONE '" + zone + "' ")
-                .collect(Collectors.joining());
+        String branches = MORE_THAN_HAVE_CASTS.stream()
+                .map(zone -> "WHEN '" + zone + "' THEN ts AT TIME ZONE '" + zone + "' ").collect(Collectors.joining());
         ResultSet results = results("SELECT hour(CASE z " + branches + "WHEN 'Asia/Tokyo' THEN ts AT TIME ZONE 'Asia/Tokyo' "
                 + "END) AS h FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
                 + "(TIMESTAMP '2026-12-02 20:00:00', 'Europe/London')) AS t (ts, z) ORDER BY 1");
@@ -1095,13 +1094,6 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     private ResultSet results(String sql) {
-        QueryExecution execution = athena.execute(sql, null);
-        assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
-                execution.getStatus().getStateChangeReason());
-        return athena.results(execution);
-    }
-
-    private static List<String> types(ResultSet results) {
-        return results.getMetadata().getColumnInfo().stream().map(ResultSet.ColumnInfo::getType).toList();
+        return athena.results(sql);
     }
 }

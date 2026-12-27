@@ -3,10 +3,12 @@ package io.floci.aws.services.emr;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EmrRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.S3TestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -24,8 +26,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -54,7 +60,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * its administrator with EMR's password, a client gets a token with it and starts the administrator's notebook server,
  * which lists Sparkmagic's kernels, and a PySpark kernel runs a statement in a session on the cluster's Livy, which
  * runs it on the cluster's YARN, waiting for the session as long as the cluster's {@code jupyter-sparkmagic-conf}
- * says. A new container of JupyterHub's, after its own stops, keeps the token working.
+ * says. Its notebooks are in Floci's S3, as the cluster's {@code jupyter-s3-conf} says: the notebook server lists one
+ * already in the bucket's folder of its user, as a cluster with the same configuration saved it, and saves another
+ * there. A new container of JupyterHub's, after its own stops, keeps the token working.
  *
  * <p>A nightly check: the release's Spark and Hive images, the Jupyter project's of about 890 MB and Sparkmagic's
  * install, Livy's download, the cluster's HDFS and YARN, and a YARN application take minutes and gigabytes.
@@ -85,6 +93,10 @@ class EmrJupyterHubNightlyIntegrationTest {
     // How long Sparkmagic waits for a session on Livy, as the cluster's jupyter-sparkmagic-conf sets it, past the
     // minute it waits by default, which a session's YARN application on a cluster in containers can take.
     private static final int SESSION_STARTUP_SECONDS = 600;
+    // A notebook of one cell, as the notebook server saves one; its minor version the last without cell ids.
+    private static final String NOTEBOOK = "{\"cells\":[{\"cell_type\":\"code\",\"execution_count\":null,"
+            + "\"metadata\":{},\"outputs\":[],\"source\":\"print('floci')\"}],\"metadata\":{},\"nbformat\":4,"
+            + "\"nbformat_minor\":4}";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -110,10 +122,19 @@ class EmrJupyterHubNightlyIntegrationTest {
     void aPySparkKernelOfTheClustersJupyterHubRunsAStatementOnItsLivyThroughTheClustersHost() throws Exception {
         // Enabled, the check needs Docker: without a daemon it fails rather than pass having run nothing.
         assertTrue(DockerAvailability.isAvailable(), "the nightly check needs a Docker daemon");
+        // The bucket of its notebooks, which "must already exist", with one in its administrator's folder.
+        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "000000000000", Region.US_EAST_1);
+        String bucket = "emr-jupyterhub-" + UUID.randomUUID().toString().substring(0, 8);
+        s3.createBucket(request -> request.bucket(bucket));
+        cleanup.register(() -> S3TestClients.deleteBucket(s3, bucket));
+        String folder = "jupyter/" + EmrJupyterHub.ADMIN + "/";
+        s3.putObject(request -> request.bucket(bucket).key(folder + "saved.ipynb"), RequestBody.fromString(NOTEBOOK));
         String clusterId = emr("RunJobFlow", "{\"Name\":\"jupyterhub\",\"ReleaseLabel\":\"emr-7.5.0\","
                 + "\"Applications\":[{\"Name\":\"JupyterHub\"}],"
                 + "\"Configurations\":[{\"Classification\":\"" + EmrJupyterHub.SPARKMAGIC_CLASSIFICATION + "\","
-                + "\"Properties\":{\"livy_session_startup_timeout_seconds\":\"" + SESSION_STARTUP_SECONDS + "\"}}],"
+                + "\"Properties\":{\"livy_session_startup_timeout_seconds\":\"" + SESSION_STARTUP_SECONDS + "\"}},"
+                + "{\"Classification\":\"" + EmrJupyterHub.S3_CLASSIFICATION + "\",\"Properties\":{\""
+                + EmrJupyterHub.S3_ENABLED + "\":\"true\",\"" + EmrJupyterHub.S3_BUCKET + "\":\"" + bucket + "\"}}],"
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":[{\"Name\":\"primary\","
                 + "\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1}]}}")
                 .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
@@ -156,6 +177,16 @@ class EmrJupyterHubNightlyIntegrationTest {
                 .jsonPath();
         assertTrue(kernelSpecs.getMap("kernelspecs").keySet().containsAll(KERNELS), kernelSpecs.prettify());
 
+        // Its notebooks, in the bucket's folder of its user: the one saved there before, and one it saves.
+        assertTrue(contents(host, token, server).contains("saved.ipynb"));
+        int saved = hub(host, token).contentType("application/json")
+                .body("{\"type\":\"notebook\",\"content\":" + NOTEBOOK + "}").put(server + "api/contents/floci.ipynb")
+                .statusCode();
+        assertTrue(saved == 200 || saved == 201, "the notebook's save answered " + saved);
+        assertTrue(contents(host, token, server).contains("floci.ipynb"));
+        assertTrue(s3.getObjectAsBytes(request -> request.bucket(bucket).key(folder + "floci.ipynb")).asUtf8String()
+                .contains("print('floci')"));
+
         // A PySpark kernel, whose first statement opens a session on the cluster's Livy, once its server answers.
         String livy = clusterId.toLowerCase(Locale.ROOT) + "." + EmrLivy.HOST_LABEL + ".localhost:" + RestAssured.port;
         await("the Livy server of " + clusterId + " to answer").atMost(Duration.ofMinutes(5))
@@ -184,6 +215,12 @@ class EmrJupyterHubNightlyIntegrationTest {
                 .until(() -> hub(host).get("/hub/login").statusCode(), status -> status == 200);
         assertEquals(EmrJupyterHub.ADMIN, hub(host, token).get("/hub/api/user").then().statusCode(200).extract()
                 .jsonPath().getString("name"));
+    }
+
+    // The names in the top folder of the notebook server at server, as its file browser lists them.
+    private static List<String> contents(String host, String token, String server) {
+        return hub(host, token).get(server + "api/contents").then().statusCode(200).extract().jsonPath()
+                .getList("content.name");
     }
 
     // Runs code in the kernel of that id through its WebSocket on the cluster's host, as JupyterLab's page does, and

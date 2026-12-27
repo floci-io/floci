@@ -21,10 +21,13 @@ import pytest
 
 import regen_account_shapes
 import regen_amp_shapes
+import regen_amplify_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
+import regen_appintegrations_shapes
 import regen_athena_shapes
+import regen_bcm_data_exports_shapes
 import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
 import regen_codeartifact_shapes
@@ -36,6 +39,7 @@ import regen_ecs_shapes
 import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
+import regen_marketplace_discovery_shapes
 import regen_memorydb_shapes
 import regen_mwaa_shapes
 import regen_secretsmanager_shapes
@@ -47,6 +51,7 @@ import regen_emr_serverless_shapes
 import regen_iam_shapes
 import regen_identitystore_shapes
 import regen_cloudfront_keyvaluestore_shapes
+import regen_cloudmap_shapes
 import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
@@ -66,6 +71,7 @@ import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
 import regen_wafv2_shapes
+import regen_marketplace_reporting_shapes
 import request_shapes as r
 
 
@@ -523,7 +529,15 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
+    (regen_marketplace_reporting_shapes, "marketplace-reporting/2018-05-10",
+     "marketplace-reporting-request-shapes.json", {}),
+    (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
+     "marketplace-discovery-request-shapes.json", {}),
+    (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
+    (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
+     {"prepare": r.widen_partition_and_region}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
@@ -584,6 +598,33 @@ def vendored(script) -> tuple[str, ...]:
     return getattr(script, "VENDORED", None) or script.OPERATIONS
 
 
+def test_the_amplify_script_runs_the_shared_main_with_every_operation(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
+
+    assert regen_amplify_shapes.main(["--check"]) == 0
+    assert calls == [(["--check"], {
+        "script": regen_amplify_shapes.__file__,
+        "model": Path("amplify/2017-07-25"),
+        "output": r.REPO_ROOT / "src/main/resources/aws/amplify-request-shapes.json",
+        "description": regen_amplify_shapes.__doc__,
+        "constraints": True,
+        "sensitive": True,
+        "prepare": regen_amplify_shapes.prepare,
+    })]
+
+
+def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
+    shapes = {name: {"type": "string", "enum": sorted(order)}
+              for name, order in regen_amplify_shapes.ENUM_ORDERS.items()}
+    prepared = regen_amplify_shapes.prepare({"shapes": shapes})
+    assert {name: shape["enum"] for name, shape in prepared["shapes"].items()} == regen_amplify_shapes.ENUM_ORDERS
+
+    shapes["Stage"] = {"type": "string", "enum": ["PRODUCTION", "NEW"]}
+    with pytest.raises(SystemExit, match="Stage"):
+        regen_amplify_shapes.prepare({"shapes": shapes})
+
+
 @pytest.mark.parametrize("script", [
     regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
@@ -603,7 +644,12 @@ def vendored(script) -> tuple[str, ...]:
     regen_lambda_microvm_shapes,
     regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
+    regen_bcm_data_exports_shapes,
     regen_identitystore_shapes,
+    regen_marketplace_reporting_shapes,
+    regen_marketplace_discovery_shapes,
+    regen_cloudmap_shapes,
+    regen_appintegrations_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,

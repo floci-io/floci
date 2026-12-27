@@ -1468,22 +1468,38 @@ public class ContainerLifecycleManager {
 
     /**
      * Creates the bridge network {@code networkName} with {@code labels}, as {@link #ensureVolume(String, Map)} does a
-     * volume, when Docker has no network of that name; one that exists is used as it is. Containers on it reach each
-     * other, and containers on no other network reach them through it.
+     * volume, when Docker has no network of that name, and uses one that exists as it is. Docker refuses to make a
+     * network twice, so when another caller makes it between this one's look and its create, the conflict is checked
+     * again and the network the other caller made is used. Containers on it reach each other, and containers on no
+     * other network reach them through it.
      */
     public void ensureNetwork(String networkName, Map<String, String> labels) {
+        if (networkExists(networkName)) {
+            return;
+        }
+        try {
+            dockerClient.createNetworkCmd()
+                    .withName(networkName)
+                    .withDriver("bridge")
+                    .withLabels(mergedLabels(labels))
+                    .exec();
+        } catch (ConflictException e) {
+            if (!networkExists(networkName)) {
+                throw e;
+            }
+            LOG.debugv("Network {0} was made by another caller as this one made it", networkName);
+            return;
+        }
+        LOG.debugv("Created network {0}", networkName);
+    }
+
+    private boolean networkExists(String networkName) {
         try {
             dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec();
-            return;
+            return true;
         } catch (NotFoundException e) {
-            // Made below.
+            return false;
         }
-        dockerClient.createNetworkCmd()
-                .withName(networkName)
-                .withDriver("bridge")
-                .withLabels(mergedLabels(labels))
-                .exec();
-        LOG.debugv("Created network {0}", networkName);
     }
 
     /** Connects the created container {@code containerId} to {@code networkName} too, before it starts. */

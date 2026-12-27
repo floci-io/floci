@@ -56,6 +56,34 @@ public final class SignedRestRequests {
         return request.request(method, uri);
     }
 
+    /** As {@link #send(URI, AwsRequestSigner, String, String, String, String)}, signed in the query string. */
+    public static Response sendPresigned(URI endpoint, AwsRequestSigner signer, String method, String path,
+                                         String body, String contentType) throws Exception {
+        return sendPresigned(endpoint, signer, method, path, body, contentType, Map.of());
+    }
+
+    /** As above; with {@code headers} sent but not signed, since a presigned request signs its host alone. */
+    public static Response sendPresigned(URI endpoint, AwsRequestSigner signer, String method, String path,
+                                         String body, String contentType, Map<String, String> headers)
+            throws Exception {
+        byte[] bytes = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+        URI signed = signer.presignedUri(method, endpoint.resolve(path), Map.of(), bytes);
+        RequestSpecification request = given().urlEncodingEnabled(false).headers(headers);
+        if (body != null) {
+            request = request.contentType(contentType);
+            // RestAssured takes a form as text alone, and CBOR as bytes alone.
+            request = contentType.startsWith("application/x-www-form-urlencoded") ? request.body(body)
+                    : request.body(bytes);
+        }
+        return request.request(method, signed);
+    }
+
+    /** Gets {@code uri} with {@code query}, signed by {@code signer} in the query string. */
+    public static Response getPresigned(URI uri, AwsRequestSigner signer, Map<String, String> query)
+            throws Exception {
+        return given().urlEncodingEnabled(false).get(signer.presignedUri("GET", uri, query, new byte[0]));
+    }
+
     /** IAM refused the request with a 403 naming the action the caller lacks. */
     public static void denied(Response response, String action) {
         response.then().statusCode(403).body(containsString("not authorized to perform: " + action));

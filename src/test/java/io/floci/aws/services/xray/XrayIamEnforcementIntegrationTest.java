@@ -69,6 +69,22 @@ class XrayIamEnforcementIntegrationTest {
     }
 
     @Test
+    void aKeyWithoutAPolicyCannotListGroups() {
+        given().header("Authorization", auth(deniedKey, "xray"))
+                .contentType("application/json").body("{}")
+                .when().post("/Groups")
+                .then().statusCode(403);
+    }
+
+    @Test
+    void aKeyWithXrayAllowCanListGroups() {
+        given().header("Authorization", auth(allowedKey, "xray"))
+                .contentType("application/json").body("{}")
+                .when().post("/Groups")
+                .then().statusCode(200).body("Groups[0].GroupName", equalTo("Default"));
+    }
+
+    @Test
     void aKeyWithXrayAllowWritesAndReads() {
         given().header("Authorization", auth(allowedKey, "xray"))
                 .contentType("application/json").body(segmentBody())

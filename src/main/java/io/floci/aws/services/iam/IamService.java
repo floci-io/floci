@@ -123,13 +123,12 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class IamService implements SessionAccountLookup, ResourceProvider, AccountPurgeable {
 
-    public static final String FEDERATION_TOKEN_SESSION_MESSAGE = sessionCredentialRefusal("GetFederationToken");
-
     private static final int USER_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("user");
     private static final int GROUP_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("group");
     private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
+    private static final String ASSUME_ROLE = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
             "Cannot attach a Service Role Policy to a Customer Role";
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE = "The request failed because AWS service role "
@@ -1692,7 +1691,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public IamRole provisionAccountAccessRole(String accountId, String roleName, String managementAccountId) {
         String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", managementAccountId, "root")
-                + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+                + "\"},\"Action\":\"" + ASSUME_ROLE + "\"}]}";
         String administratorAccess = AwsManagedPolicies.arnPrefix(regionResolver.getPartition())
                 + "/AdministratorAccess";
         return RequestScopes.callAs(accountId, () -> {
@@ -1793,6 +1792,53 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * role or user IAM does not hold.
      */
     public Optional<String> heldPrincipalArn(String principalArn) {
+        return heldPrincipal(principalArn).map(HeldPrincipal::arn);
+    }
+
+    /**
+     * The unique id of the role or user IAM holds under exactly {@code principalArn}, its path included: the id a
+     * policy naming it keeps it by, as the IAM User Guide says its ARN "transforms to the role's unique principal ID
+     * when you save the policy". Empty when IAM holds none there.
+     */
+    public Optional<String> heldPrincipalId(String principalArn) {
+        return heldPrincipal(principalArn)
+                .filter(held -> AwsArnUtils.parse(held.arn()).resource()
+                        .equals(AwsArnUtils.parse(principalArn).resource()))
+                .map(HeldPrincipal::id);
+    }
+
+    /**
+     * The ARN, path included, of the role or user of unique id {@code uniqueId} that IAM holds in the account and
+     * partition of {@code keptArn}, the ARN a policy named it by when it kept that id: {@code keptArn} itself while IAM
+     * holds the principal there, and the ARN it holds it under since otherwise. A policy shows the principal by that
+     * ARN, as the IAM User Guide says a policy shows the unique id only "because AWS can no longer map it back to a
+     * valid ARN", and that "resource-based policies in Amazon S3 are automatically updated to use the new name and
+     * path" of a user renamed. Empty when IAM holds no principal of that id there.
+     */
+    public Optional<String> heldPrincipalArnById(String keptArn, String uniqueId) {
+        if (uniqueId == null || !AwsArnUtils.isArn(keptArn)) {
+            return Optional.empty();
+        }
+        if (heldPrincipalId(keptArn).filter(uniqueId::equals).isPresent()) {
+            return Optional.of(keptArn);
+        }
+        AwsArnUtils.Arn kept = AwsArnUtils.parse(keptArn);
+        if (kept.resource().startsWith("role/")) {
+            return resourcesInAccount(roles, kept.accountId()).filter(role -> uniqueId.equals(role.getRoleId()))
+                    .findFirst().map(role -> heldArn(kept, "role", role.getPath(), role.getRoleName()));
+        }
+        if (kept.resource().startsWith("user/")) {
+            return resourcesInAccount(users, kept.accountId()).filter(user -> uniqueId.equals(user.getUserId()))
+                    .findFirst().map(user -> heldArn(kept, "user", user.getPath(), user.getUserName()));
+        }
+        return Optional.empty();
+    }
+
+    /** A principal IAM holds: its ARN, and its unique id, none for an account's root. */
+    private record HeldPrincipal(String arn, String id) {
+    }
+
+    private Optional<HeldPrincipal> heldPrincipal(String principalArn) {
         if (!AwsArnUtils.isArn(principalArn)) {
             return Optional.empty();
         }
@@ -1802,14 +1848,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return Optional.empty();
         }
         if ("root".equals(resource)) {
-            return Optional.of(principalArn);
+            return Optional.of(new HeldPrincipal(principalArn, null));
         }
         String name = resource.substring(resource.lastIndexOf('/') + 1);
         if (resource.startsWith("role/")) {
-            return findRole(arn.accountId(), name).map(role -> heldArn(arn, "role", role.getPath(), role.getRoleName()));
+            return findRole(arn.accountId(), name).map(role -> new HeldPrincipal(
+                    heldArn(arn, "role", role.getPath(), role.getRoleName()), role.getRoleId()));
         }
         if (resource.startsWith("user/")) {
-            return findUser(arn.accountId(), name).map(user -> heldArn(arn, "user", user.getPath(), user.getUserName()));
+            return findUser(arn.accountId(), name).map(user -> new HeldPrincipal(
+                    heldArn(arn, "user", user.getPath(), user.getUserName()), user.getUserId()));
         }
         return Optional.empty();
     }
@@ -2055,8 +2103,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // policy carry the universal principal the name was derived from.
             String principal = ServicePrincipals.canonical(awsServiceName);
             String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"sts:AssumeRole\"}]}";
-            IamRole role = createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
+                    + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"" + ASSUME_ROLE + "\"}]}";
+            IamRole role = createRole(roleName, serviceLinkedRolePath(awsServiceName),
                     trustPolicy, description, 0, Map.of(), null, true);
             role.setServiceLinkedRole(true);
             role.getAttachedPolicyArns().addAll(serviceLinkedRolePolicyArns(awsServiceName));
@@ -2072,14 +2120,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public IamRole ensureServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
         synchronized (resourceNameLock) {
-            String principal = ServicePrincipals.canonical(awsServiceName);
-            Optional<IamRole> existing = roles.get(serviceLinkedRoleName(awsServiceName, customSuffix))
-                    .filter(role -> role.isServiceLinkedRole() && linkedServicePrincipal(role).equals(principal));
+            Optional<IamRole> existing = serviceLinkedRole(awsServiceName, customSuffix);
             if (existing.isPresent()) {
                 return existing.get();
             }
             return createServiceLinkedRole(awsServiceName, customSuffix, description);
         }
+    }
+
+    /**
+     * The account's service-linked role of {@code awsServiceName}, under the name AWS gives it, as
+     * {@link #ensureServiceLinkedRole} finds it; empty when the account has none.
+     */
+    public Optional<IamRole> serviceLinkedRole(String awsServiceName) {
+        return serviceLinkedRole(awsServiceName, null);
+    }
+
+    /**
+     * The ARN the service-linked role of {@code awsServiceName} has in this account, made or not: the name AWS gives it
+     * under the path of service-linked roles and its service's principal.
+     */
+    public String serviceLinkedRoleArn(String awsServiceName) {
+        return iamArn("role", serviceLinkedRolePath(awsServiceName), serviceLinkedRoleName(awsServiceName, null));
+    }
+
+    /**
+     * The path of the service-linked role of {@code awsServiceName}: the path of service-linked roles and the universal
+     * principal, which a legacy spelling ({@code es.amazonaws.com.cn}) names too.
+     */
+    private static String serviceLinkedRolePath(String awsServiceName) {
+        return ServiceLinkedRoles.PATH + ServicePrincipals.canonical(awsServiceName) + "/";
+    }
+
+    private Optional<IamRole> serviceLinkedRole(String awsServiceName, String customSuffix) {
+        String principal = ServicePrincipals.canonical(awsServiceName);
+        return roles.get(serviceLinkedRoleName(awsServiceName, customSuffix))
+                .filter(role -> role.isServiceLinkedRole() && linkedServicePrincipal(role).equals(principal));
     }
 
     /**
@@ -7213,9 +7289,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * and no other STS operation is.
      *
      * <p>Asked only about the two namespaces it can refuse, so no request on another service pays
-     * for the session read. {@code sts:GetSessionToken} and {@code sts:GetFederationToken} are
-     * refused ahead of this, by the operations themselves and with the same sentence, whichever
-     * temporary credential calls them.
+     * for the session read. An operation the reference has called with long-term credentials alone,
+     * as "You must call the GetFederationToken operation using the long-term security credentials of
+     * an IAM user" has it, is refused to every temporary credential, and by the operation itself with
+     * the same sentence where nothing enforces IAM.
      */
     public Optional<String> sessionTokenRefusal(String accessKeyId, String action) {
         if (action == null || !isTemporaryAccessKey(accessKeyId)) {
@@ -7231,6 +7308,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         boolean iamAction = namespaces.iam().equals(namespace);
         if (!iamAction && !namespaces.sts().equals(namespace)) {
             return Optional.empty();
+        }
+        if (!iamAction && StsRequestShapes.longTermCaller(operation)) {
+            return Optional.of(sessionCredentialRefusal(operation));
         }
         StsRequestShapes.SessionLimit limit = StsRequestShapes.sessionLimit("GetSessionToken");
         if (!iamAction && limit.stsOperations().contains(operation)) {
@@ -8849,7 +8929,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private static <T> Stream<T> resourcesInCurrentAccount(StorageBackend<String, T> storage) {
         if (storage instanceof AccountAwareStorageBackend<T> accountAware) {
-            String accountId = accountAware.accountId();
+            return resourcesInAccount(storage, accountAware.accountId());
+        }
+        return storage.scan(key -> true).stream();
+    }
+
+    private static <T> Stream<T> resourcesInAccount(StorageBackend<String, T> storage, String accountId) {
+        if (storage instanceof AccountAwareStorageBackend<T> accountAware) {
             // Include unmigrated legacy names, which belong to the configured default account.
             return accountAware.scanAllAccountEntries(key -> true).stream()
                     .filter(entry -> accountId.equals(entry.accountId()))

@@ -2214,7 +2214,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     private boolean restrictsPublicPolicy(S3BlockPublicAccessSettings settings, Bucket bucket) {
         return settings.restrictPublicBuckets()
-                && S3PublicAccessEvaluator.policyIsPublic(objectMapper, bucket.getPolicy());
+                && S3PublicAccessEvaluator.policyIsPublic(objectMapper, shownPolicy(bucket));
     }
 
     /**
@@ -2302,7 +2302,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             return;
         }
 
-        String policy = bucket.getPolicy();
+        String policy = shownPolicy(bucket);
         if (policy != null && !policy.isBlank()) {
             ResourcePolicyDecision decision = policyEvaluator.evaluateResourcePolicyFor(
                     List.of(policy),
@@ -2543,7 +2543,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        String policy = ownedBucket.value().getPolicy();
+        String policy = shownPolicy(ownedBucket.value());
         if (policy == null || policy.isBlank()) {
             return new SignedPrincipalResourcePolicyEvaluation(ResourcePolicyDecision.NEUTRAL, ownedBucket.account());
         }
@@ -2577,7 +2577,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (through == null) {
             return null;
         }
-        String policy = through.accessPoint().getPolicy();
+        String policy = through.policy();
         Optional<CallerArns> caller = authorization == null || !authorization.signed() ? Optional.empty()
                 : resolveCaller(authorization.accessKeyId());
         ResourcePolicyDecision decision = ResourcePolicyDecision.NEUTRAL;
@@ -2644,7 +2644,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 ? IamConditionContextResolver.serviceCallContext(principal.servicePrincipal(), resourceArn,
                         ownedBucket.account(), sourceArn, null, action)
                 : bucketPolicyContext(null, ownedBucket.account(), action, null, null);
-        return S3PublicAccessEvaluator.policyDecision(policyEvaluator, bucket.getPolicy(), principal, action,
+        return S3PublicAccessEvaluator.policyDecision(policyEvaluator, shownPolicy(bucket), principal, action,
                 resourceArn, withExistingObjectTags(withBucketKeys(context, resourceArn, bucket), action,
                         S3ResourceArns.bucketOf(resourceArn), S3ResourceArns.keyOf(resourceArn), null));
     }
@@ -2671,7 +2671,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             // its policy that RestrictPublicBuckets does not withhold.
             if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, through.resourceArn(), pointContext)
                     || S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator,
-                    through.accessPoint().getPolicy(), action, through.resourceArn(), pointContext)
+                    through.policy(), action, through.resourceArn(), pointContext)
                     != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
                     || accessPointRestrictsPublicPolicy(through.accessPoint())) {
                 return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
@@ -2681,7 +2681,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, resourceArn, bucketContext)) {
             return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
         }
-        return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, bucket.getPolicy(), action, resourceArn,
+        return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, shownPolicy(bucket), action, resourceArn,
                 bucketContext);
     }
 
@@ -2689,9 +2689,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * A resource through the access point a request was made through, which a check of the request's own resource
      * is decided on as well ({@link AccessPointRequests#through}): the user guide says "both the access point and the
      * underlying bucket [...] must permit the request". With the access point and its condition keys
-     * ({@link AccessPointRequests#keys}).
+     * ({@link AccessPointRequests#keys}), and the access point's policy as it is shown and evaluated
+     * ({@link S3AccessPointService#shownPolicy}).
      */
-    private record ThroughAccessPoint(String resourceArn, S3AccessPoint accessPoint, Map<String, List<String>> keys) {
+    private record ThroughAccessPoint(String resourceArn, S3AccessPoint accessPoint, Map<String, List<String>> keys,
+                                      String policy) {
     }
 
     /**
@@ -2712,7 +2714,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         return service.findByArn(accessPointArn)
                 .map(found -> new ThroughAccessPoint(checked.getFirst(), found,
-                        AccessPointRequests.keys(operation, accessPointArn, service::recorded, member -> false)))
+                        AccessPointRequests.keys(operation, accessPointArn, service::recorded, member -> false),
+                        service.shownPolicy(found)))
                 .orElse(null);
     }
 
@@ -2750,7 +2753,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         String principalArn = caller == null ? null : caller.callerArn();
         boolean sameAccount = isSameAccountAsBucketOwner(authorization.accessKeyId(), principalArn,
                 through.accessPoint().getAccountId());
-        String policy = through.accessPoint().getPolicy();
+        String policy = through.policy();
         ResourcePolicyDecision decision = policy == null || policy.isBlank() ? ResourcePolicyDecision.NEUTRAL
                 : policyEvaluator.evaluateResourcePolicyFor(List.of(policy), RequestPrincipal.caller(caller), action,
                         through.resourceArn(), context);
@@ -2846,8 +2849,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public Optional<String> policyOfBucketOwnedBy(String bucketName, String accountId) {
         return resolveBucketEntry(bucketName)
                 .filter(owned -> accountId.equals(owned.account()))
-                .map(owned -> owned.value().getPolicy())
-                .filter(policy -> !policy.isBlank());
+                .map(owned -> shownPolicy(owned.value()))
+                .filter(policy -> policy != null && !policy.isBlank());
     }
 
     private static boolean isUnsignedRequest(RequestAuthorization authorization) {
@@ -7374,21 +7377,44 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 key, upload.isBucketKeyEnabled(), upload.getSseKmsEncryptionContext());
     }
 
-    /** The encryption condition keys of an upload's parts and completion: what it recorded when created. */
-    public Map<String, List<String>> multipartEncryptionConditions(String bucket, String key, String uploadId) {
-        return multipartEncryptionConditions(bucket, key, uploadId, (conditions, account, region) -> conditions);
+    /**
+     * The encryption condition keys of an upload's parts and completion: what it recorded when created, read as the
+     * request condition key table reads the headers of {@code entry}, the operation that created it
+     * ({@link IamConditionContextResolver#uploadEntry}), from those S3 answers its encryption in
+     * ({@link #uploadEncryptionHeaders}).
+     */
+    public Map<String, List<String>> multipartEncryptionConditions(String entry, String bucket, String key,
+                                                                   String uploadId) {
+        return multipartEncryptionConditions(entry, bucket, key, uploadId, (conditions, account, region) -> conditions);
     }
 
     /**
-     * {@link #multipartEncryptionConditions(String, String, String)} as {@code reading} reads them where S3 reads a
-     * KMS key the upload names ({@link #uploadKmsKey}): in the account of the upload's initiator, null where it
+     * {@link #multipartEncryptionConditions(String, String, String, String)} as {@code reading} reads them where S3
+     * reads a KMS key the upload names ({@link #uploadKmsKey}): in the account of the upload's initiator, null where it
      * recorded none, and the bucket's Region.
      */
-    public Map<String, List<String>> multipartEncryptionConditions(String bucket, String key, String uploadId,
-                                                                   KmsKeyConditionsReading reading) {
+    public Map<String, List<String>> multipartEncryptionConditions(String entry, String bucket, String key,
+                                                                   String uploadId, KmsKeyConditionsReading reading) {
         MultipartUpload upload = getMultipartUpload(bucket, key, uploadId);
-        return reading.read(S3ObjectActions.encryptionConditions(upload.effectiveServerSideEncryption(),
-                upload.effectiveSseKmsKeyId()), upload.getInitiatorAccountId(), findBucketRegion(bucket).orElse(null));
+        return reading.read(IamConditionContextResolver.headerConditions(entry, false,
+                uploadEncryptionHeaders(upload)::get), upload.getInitiatorAccountId(),
+                findBucketRegion(bucket).orElse(null));
+    }
+
+    /**
+     * The headers S3 answers the encryption an upload recorded when it was created in, each with its value: the
+     * encryption it asked for, or the bucket's default when it asked for none, and the KMS key it names. An upload
+     * recording none answers neither.
+     */
+    static Map<String, String> uploadEncryptionHeaders(MultipartUpload upload) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (upload.effectiveServerSideEncryption() != null) {
+            headers.put("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
+        }
+        if (upload.effectiveSseKmsKeyId() != null) {
+            headers.put("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        }
+        return headers;
     }
 
     /**
@@ -7397,9 +7423,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * ({@link IamConditionContextResolver#uploadKeys}); null where {@code reading} reads none. Throws
      * {@code NoSuchUpload} for an upload not held.
      */
-    public Map<String, List<String>> uploadConditions(List<String> keys, String bucket, String key, String uploadId,
-                                                      KmsKeyConditionsReading reading) {
-        Map<String, List<String>> recorded = multipartEncryptionConditions(bucket, key, uploadId, reading);
+    public Map<String, List<String>> uploadConditions(String operation, List<String> keys, String bucket, String key,
+                                                      String uploadId, KmsKeyConditionsReading reading) {
+        Map<String, List<String>> recorded = multipartEncryptionConditions(
+                IamConditionContextResolver.uploadEntry(operation), bucket, key, uploadId, reading);
         if (recorded == null) {
             return null;
         }
@@ -7443,7 +7470,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Map<String, List<String>> conditions = null;
         if (!keys.isEmpty()) {
             try {
-                conditions = uploadConditions(keys, bucket, key, uploadId, readings.apply(routed));
+                conditions = uploadConditions(routed, keys, bucket, key, uploadId, readings.apply(routed));
             } catch (AwsException expected) {
                 // uploadConditions throws only NoSuchUpload, for an upload not held, which has no record to offer
                 // keys from: the request is answered so before the policy where the table gives that answer, and is
@@ -7656,7 +7683,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public Optional<BucketPolicyInfo> findBucketPolicyInfo(String bucketName) {
         return resolveBucketEntry(bucketName)
-                .map(entry -> new BucketPolicyInfo(entry.value().getPolicy(), entry.account()));
+                .map(entry -> new BucketPolicyInfo(shownPolicy(entry.value()), entry.account()));
     }
 
     /**
@@ -7668,7 +7695,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public Optional<BucketPolicyInfo> findBucketPolicyInfoForAccount(String accountId, String bucketName) {
         return resolveBucketEntryForAccount(accountId, bucketName)
-                .map(entry -> new BucketPolicyInfo(entry.value().getPolicy(), entry.account()));
+                .map(entry -> new BucketPolicyInfo(shownPolicy(entry.value()), entry.account()));
     }
 
     /** The bucket {@link #findBucketPolicyInfoForAccount} reads the policy of. */
@@ -7695,7 +7722,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (bucket.getPolicy() == null) {
             throw new AwsException("NoSuchBucketPolicy", "The bucket policy does not exist", 404);
         }
-        return bucket.getPolicy();
+        return shownPolicy(bucket);
     }
 
     /** Returns whether the bucket policy grants public access according to S3 policy-status rules. */
@@ -7723,9 +7750,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (resolveBucketEntry(bucketName).isEmpty()) {
             throw noSuchBucket();
         }
+        // The ids are read before the check, so a principal the check finds is one whose id is kept.
+        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = bucketPartition(bucketName);
         S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
-                S3ResourceArns.bucket(partition, bucketName)), arn -> holdsPrincipal(partition, arn));
+                S3ResourceArns.bucket(partition, bucketName)),
+                arn -> principalIds.containsKey(arn) || holdsPrincipal(partition, arn));
         if (S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {
             Optional<BlockPublicAccessSetting> refusing = S3BlockPublicAccessRefusals.refusing("PutBucketPolicy",
                     resourceBlockPublicAccess(bucketName), accessPointBlockPublicAccess(bucketName),
@@ -7736,7 +7766,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         callerAccessKeyId);
             }
         }
-        mutateBucket(bucketName, bucket -> bucket.setPolicy(policy));
+        mutateBucket(bucketName, bucket -> {
+            bucket.setPolicy(policy);
+            bucket.setPolicyPrincipalIds(principalIds.isEmpty() ? null : principalIds);
+        });
     }
 
     /**
@@ -7753,7 +7786,35 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public void deleteBucketPolicy(String bucketName) {
-        mutateBucket(bucketName, bucket -> bucket.setPolicy(null));
+        mutateBucket(bucketName, bucket -> {
+            bucket.setPolicy(null);
+            bucket.setPolicyPrincipalIds(null);
+        });
+    }
+
+    /**
+     * The unique id of the role or user IAM holds under exactly {@code arn}, which a bucket or access point policy
+     * naming it keeps it by ({@link S3PolicyPrincipalIds}); empty without IAM.
+     */
+    Optional<String> heldPrincipalId(String arn) {
+        return iamService == null ? Optional.empty() : iamService.heldPrincipalId(arn);
+    }
+
+    /**
+     * The policy of {@code bucket} as it is shown and evaluated: a role or user it names written as the ARN IAM holds
+     * the unique id it was kept by under now, a user renamed under its new name and path, and as that id when IAM holds
+     * it no more, the principal deleted, or another created under its name ({@link S3PolicyPrincipalIds#shown}).
+     */
+    private String shownPolicy(Bucket bucket) {
+        return S3PolicyPrincipalIds.shown(bucket.getPolicy(), bucket.getPolicyPrincipalIds(), this::heldPrincipalArn);
+    }
+
+    /**
+     * The ARN IAM holds the role or user of unique id {@code id} under, in the account of {@code keptArn}, the ARN a
+     * bucket or access point policy named it by when it kept the id; empty without IAM.
+     */
+    Optional<String> heldPrincipalArn(String keptArn, String id) {
+        return iamService == null ? Optional.empty() : iamService.heldPrincipalArnById(keptArn, id);
     }
 
     public String getBucketCors(String bucketName) {

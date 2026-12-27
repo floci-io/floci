@@ -190,7 +190,7 @@ class SchedulerTest {
                 .name(SCHEDULE_NAME)
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
-                .target(Target.builder().arn("arn:t")
+                .target(Target.builder().arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
                         .roleArn("arn:aws:iam::000000000000:role/r").build())
                 .build()))
                 .isInstanceOf(ConflictException.class);
@@ -513,7 +513,7 @@ class SchedulerTest {
                 .name("does-not-exist-schedule")
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
-                .target(Target.builder().arn("arn:t")
+                .target(Target.builder().arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
                         .roleArn("arn:aws:iam::000000000000:role/r").build())
                 .build()))
                 .isInstanceOf(ResourceNotFoundException.class);

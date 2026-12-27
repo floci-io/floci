@@ -1,10 +1,12 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -14,7 +16,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.SSEType;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 
+import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -28,9 +36,15 @@ import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGatew
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS_ROLE;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.serviceLinkedRoleArn;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * With IAM enforcement on, a REST API {@code AWS} integration with a service other than Lambda is checked as the
@@ -52,6 +66,9 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup roleCleanup = new PartitionCleanup();
+
+    @TestHTTPResource("/")
+    URI baseUri;
 
     private String name;
     private String topicArn;
@@ -246,6 +263,110 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     }
 
     /** An API whose {@code POST /send} creates a tagged topic through a {@code path/} URI's query request. */
+    /**
+     * A role's call to DynamoDB also needs what the same request made directly has DynamoDB ask of KMS as the role: a
+     * read of a table under a customer managed key needs {@code kms:Decrypt} on the key, asked through DynamoDB.
+     */
+    @Test
+    void roleReadingATableUnderACustomerManagedKeyNeedsDecryptOnTheKey() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = table(key);
+        String read = allow("dynamodb:GetItem", tableArn(table));
+        String getItem = "{\"TableName\":\"" + table + "\",\"Key\":{\"pk\":{\"S\":\"a\"}}}";
+
+        execute(dynamoDbApi("GetItem", getItem, role(read))).statusCode(403)
+                .body(containsString("is not authorized to perform: kms:Decrypt on resource: " + key));
+        execute(dynamoDbApi("GetItem", getItem,
+                role(read, DynamoDbEnforcementFixtures.throughDynamoDb(key, "kms:Decrypt")))).statusCode(200);
+    }
+
+    /**
+     * A role's call that has DynamoDB create a service-linked role the account has none of yet needs the role's
+     * {@code iam:CreateServiceLinkedRole} on it, as the same request made directly does, and has DynamoDB create it
+     * once the call succeeds.
+     */
+    @Test
+    void roleEnablingContributorInsightsNeedsTheServiceLinkedRoleDynamoDbCreates() {
+        withoutContributorInsightsRole();
+        String table = table(null);
+        String update = allow("dynamodb:UpdateContributorInsights", tableArn(table));
+        String enable = "{\"TableName\":\"" + table + "\",\"ContributorInsightsAction\":\"ENABLE\"}";
+
+        execute(dynamoDbApi("UpdateContributorInsights", enable, role(update))).statusCode(403)
+                .body(containsString("is not authorized to perform: iam:CreateServiceLinkedRole on resource: "
+                        + serviceLinkedRoleArn(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE)));
+        assertEquals(404, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+
+        execute(dynamoDbApi("UpdateContributorInsights", enable, role(update,
+                DynamoDbEnforcementFixtures.createsServiceLinkedRole(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE))))
+                .statusCode(200);
+        assertEquals(200, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+    }
+
+    /**
+     * On a caller-passthrough integration the call is the signer's, so the service-linked role DynamoDB creates needs
+     * the signer's {@code iam:CreateServiceLinkedRole}, as the same request made directly does, and a refused call
+     * leaves the account without it.
+     */
+    @Test
+    void callerPassthroughEnablingContributorInsightsNeedsTheCallersCreateServiceLinkedRole() throws Exception {
+        withoutContributorInsightsRole();
+        String table = table(null);
+        String update = allow("dynamodb:UpdateContributorInsights", tableArn(table));
+        String apiId = dynamoDbApi("UpdateContributorInsights",
+                "{\"TableName\":\"" + table + "\",\"ContributorInsightsAction\":\"ENABLE\"}", PASSTHROUGH, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller(roleCleanup, update)).statusCode(403)
+                .body(allOf(containsString("is not authorized to perform: iam:CreateServiceLinkedRole on resource: "),
+                        containsString(serviceLinkedRoleArn(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE))));
+        assertEquals(404, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+
+        executeAs(apiId, "/send", caller(roleCleanup, update,
+                DynamoDbEnforcementFixtures.createsServiceLinkedRole(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE)))
+                .statusCode(200);
+        assertEquals(200, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+    }
+
+    /** Removes the Contributor Insights service-linked role, now and once the test ends, so no test finds it made. */
+    private void withoutContributorInsightsRole() {
+        DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, CONTRIBUTOR_INSIGHTS_ROLE);
+        cleanup.push(() -> DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+    }
+
+    /** A table keyed on {@code pk}, under the customer managed key {@code key}, or DynamoDB's own where it is null. */
+    private String table(String key) {
+        String table = EnforcementFixtures.uniqueName("rest-table");
+        try (DynamoDbClient admin = DynamoDbEnforcementFixtures.admin(baseUri)) {
+            admin.createTable(r -> {
+                r.tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                        .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S))
+                        .keySchema(k -> k.attributeName("pk").keyType(KeyType.HASH));
+                if (key != null) {
+                    r.sseSpecification(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key));
+                }
+            });
+        }
+        cleanup.push(() -> {
+            try (DynamoDbClient admin = DynamoDbEnforcementFixtures.admin(baseUri)) {
+                admin.deleteTable(r -> r.tableName(table));
+            }
+        });
+        return table;
+    }
+
+    /** An API whose {@code POST /send} makes DynamoDB's {@code operation} with {@code request}. */
+    private String dynamoDbApi(String operation, String request, String credentials) {
+        return dynamoDbApi(operation, request, credentials, "NONE");
+    }
+
+    /** As above, on a method of {@code authorizationType}. */
+    private String dynamoDbApi(String operation, String request, String credentials, String authorizationType) {
+        Map<String, Object> integration = new LinkedHashMap<>();
+        integration.put("uri", "arn:aws:apigateway:" + REGION + ":dynamodb:action/" + operation);
+        integration.put("requestTemplates", Map.of("application/json", request));
+        return awsApi(integration, credentials, authorizationType);
+    }
+
     private String createTaggedTopicApi(String credentials) {
         cleanup.push(() -> signed("sns").contentType("application/x-www-form-urlencoded")
                 .formParams(Map.of("Action", "DeleteTopic", "TopicArn", topicArn + "-tagged")).post("/"));

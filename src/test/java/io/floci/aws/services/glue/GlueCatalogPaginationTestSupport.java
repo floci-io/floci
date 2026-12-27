@@ -26,4 +26,10 @@ final class GlueCatalogPaginationTestSupport {
             }
         }
     }
+
+    static void createTables(GlueClient client, String database, String... names) {
+        for (String name : names) {
+            client.createTable(request -> request.databaseName(database).tableInput(input -> input.name(name)));
+        }
+    }
 }

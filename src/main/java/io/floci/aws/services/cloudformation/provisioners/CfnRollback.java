@@ -52,6 +52,13 @@ public final class CfnRollback {
     public static final String UPDATE_ROLLBACK_FAILURE_ATTR = "__FlociUpdateRollbackFailure";
 
     /**
+     * Marks a resource that an update paused in UPDATE_FAILED changed and a later update changed again.
+     * Its snapshot holds the state between the two, not the stable one a rollback goes back to, so the
+     * walker reports the resource as not rolled back. Kept until an update commits.
+     */
+    public static final String UPDATED_SINCE_PAUSE_ATTR = "__FlociUpdatedSincePause";
+
+    /**
      * Holds the child stack deployment a nested-stack resource carried before the update in flight
      * re-provisioned it: the tags it ran with, its template body and the parameter values it was
      * given. Descendant tags are captured too, without their deployment state. Written by
@@ -241,6 +248,12 @@ public final class CfnRollback {
     public static final String APIGW_MODEL_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayModelUpdateSnapshot";
 
     public static final String APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayValidatorUpdateSnapshot";
+
+    /**
+     * The Amplify app, branch, domain or webhook as it was stored before an in-place update, so a failed stack update
+     * can put it back. Written and spent by {@code AmplifyCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUpdateSnapshot";
 
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 

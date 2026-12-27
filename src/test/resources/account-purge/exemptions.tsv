@@ -8,7 +8,9 @@
 config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
 core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
 services.accessanalyzer.AccessAnalyzerService	storage only
+services.account.AccountRegions	storage only
 services.account.AccountService	storage only
+services.amplify.AmplifyDeploymentService	storage only
 services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
 services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records
@@ -96,6 +98,7 @@ services.lambdaweb.LambdaWebEnvironmentManager	to do: web function containers
 services.lambdaweb.LambdaWebService	to do: web function code and endpoint hosts
 services.macie2.MacieService	storage only
 services.marketplace.MarketplaceAgreementService	storage only
+services.marketplace.MarketplaceDataSubscriptionService	storage only
 services.marketplace.MarketplaceDeploymentService	storage only
 services.marketplace.MarketplaceDiscoveryService	storage only
 services.marketplace.MarketplaceEntitlementService	storage only

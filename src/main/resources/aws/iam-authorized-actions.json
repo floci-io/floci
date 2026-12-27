@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-26",
+    "retrieved": "2026-12-27",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -522,6 +522,11 @@
     "account": [],
     "airflow": [
       "ListEnvironments"
+    ],
+    "amplify": [
+      "CreateApp",
+      "ListApps",
+      "ListResourcesForWebACL"
     ],
     "apigateway": [],
     "app-integrations": [
@@ -3405,6 +3410,18 @@
         }
       ]
     },
+    "iot": {
+      "Publish": [
+        {
+          "action": "iot:RetainPublish",
+          "member": "?retain",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "logs": {
       "DeleteAccountPolicy": [
         {
@@ -5778,6 +5795,194 @@
           }
         }
       ]
+    },
+    "kinesis": {
+      "GetRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "PutRecord": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "PutRecords": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "ReceiveDeadLetterQueueRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "ReceiveQueueRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ],
+      "SubscribeToShard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "of": "stream",
+          "held": "KeyId",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:kinesis:arn": "Arn"
+            }
+          },
+          "refusals": {
+            "AccessDeniedException": "KMSAccessDeniedException",
+            "DisabledException": "KMSDisabledException",
+            "KMSInvalidStateException": "KMSInvalidStateException",
+            "NotFoundException": "KMSNotFoundException"
+          }
+        }
+      ]
+    }
+  },
+  "createdRoles": {
+    "dynamodb": {
+      "EnableKinesisStreamingDestination": [
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "type": "role",
+          "principal": "kinesisreplication.dynamodb.amazonaws.com",
+          "role": "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication",
+          "request": {
+            "AWSServiceName": "kinesisreplication.dynamodb.amazonaws.com"
+          },
+          "when": {}
+        }
+      ],
+      "UpdateContributorInsights": [
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "type": "role",
+          "principal": "contributorinsights.dynamodb.amazonaws.com",
+          "role": "AWSServiceRoleForDynamoDBCloudWatchContributorInsights",
+          "request": {
+            "AWSServiceName": "contributorinsights.dynamodb.amazonaws.com"
+          },
+          "when": {
+            "ContributorInsightsAction": "ENABLE"
+          }
+        }
+      ]
     }
   },
   "secretReferences": {
@@ -5809,6 +6014,39 @@
     "s3:PutObject"
   ],
   "postObjectFields": "s3:PutObject",
+  "postObjectFormFields": [
+    "AWSAccessKeyId",
+    "Cache-Control",
+    "Content-Disposition",
+    "Content-Encoding",
+    "Content-Type",
+    "Expires",
+    "acl",
+    "file",
+    "key",
+    "policy",
+    "redirect",
+    "success_action_redirect",
+    "success_action_status",
+    "tagging",
+    "x-amz-checksum-algorithm",
+    "x-amz-checksum-crc32",
+    "x-amz-checksum-crc32c",
+    "x-amz-checksum-sha1",
+    "x-amz-checksum-sha256",
+    "x-amz-meta-*",
+    "x-amz-security-token",
+    "x-amz-server-side-encryption",
+    "x-amz-server-side-encryption-aws-kms-key-id",
+    "x-amz-server-side-encryption-bucket-key-enabled",
+    "x-amz-server-side-encryption-context",
+    "x-amz-server-side-encryption-customer-algorithm",
+    "x-amz-server-side-encryption-customer-key",
+    "x-amz-server-side-encryption-customer-key-MD5",
+    "x-amz-signature",
+    "x-amz-storage-class",
+    "x-amz-website-redirect-location"
+  ],
   "postObjectTaggingField": "tagging",
   "postObjectTaggingHeader": "x-amz-tagging",
   "aclGrants": {
@@ -6564,6 +6802,399 @@
       }
     }
   },
+  "guideRoleGrants": {
+    "redshift": [
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+        "grants": {
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucketVersions",
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:GetObject"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+        "grants": {
+          "iam": [
+            {
+              "type": "role",
+              "arnFormats": [
+                "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"
+              ],
+              "actions": [
+                "iam:PassRole"
+              ]
+            }
+          ],
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:CreateGrant",
+                "kms:Decrypt",
+                "kms:DescribeKey",
+                "kms:Encrypt"
+              ]
+            }
+          ],
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:GetBucketLocation",
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:AbortMultipartUpload",
+                "s3:GetObject",
+                "s3:DeleteObject",
+                "s3:PutObject"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "ecr": [
+            "ecr:GetAuthorizationToken"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/loading-data-copy-job.html",
+        "grants": {
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:GetObject"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+        "grants": {
+          "acm": [
+            {
+              "type": "certificate",
+              "arnFormats": [
+                "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}"
+              ],
+              "actions": [
+                "acm:ExportCertificate"
+              ]
+            }
+          ],
+          "kafka-cluster": [
+            {
+              "type": "cluster",
+              "arnFormats": [
+                "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"
+              ],
+              "actions": [
+                "kafka-cluster:Connect"
+              ]
+            },
+            {
+              "type": "group",
+              "arnFormats": [
+                "arn:${Partition}:kafka:${Region}:${Account}:group/${ClusterName}/${ClusterUuid}/${GroupName}"
+              ],
+              "actions": [
+                "kafka-cluster:AlterGroup",
+                "kafka-cluster:DescribeGroup"
+              ]
+            },
+            {
+              "type": "topic",
+              "arnFormats": [
+                "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+              ],
+              "actions": [
+                "kafka-cluster:ReadData",
+                "kafka-cluster:DescribeTopic"
+              ]
+            }
+          ],
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetSecretValue"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+        "grants": {
+          "kinesis": [
+            {
+              "type": "stream",
+              "arnFormats": [
+                "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"
+              ],
+              "actions": [
+                "kinesis:DescribeStreamSummary",
+                "kinesis:GetShardIterator",
+                "kinesis:GetRecords",
+                "kinesis:ListShards",
+                "kinesis:DescribeStream"
+              ]
+            }
+          ],
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:Decrypt"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "kinesis": [
+            "kinesis:ListStreams"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+        "grants": {
+          "glue": [
+            {
+              "type": "catalog",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:catalog/${CatalogName}"
+              ],
+              "actions": [
+                "glue:GetCatalog",
+                "glue:GetDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            },
+            {
+              "type": "database",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:database/${DatabaseName}"
+              ],
+              "actions": [
+                "glue:GetDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            },
+            {
+              "type": "rootcatalog",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:catalog"
+              ],
+              "actions": [
+                "glue:GetCatalog",
+                "glue:GetDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            },
+            {
+              "type": "table",
+              "arnFormats": [
+                "arn:${Partition}:glue:${Region}:${Account}:table/${DatabaseName}/${TableName}"
+              ],
+              "actions": [
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:UpdateTable",
+                "glue:DeleteTable"
+              ]
+            }
+          ],
+          "s3tables": [
+            {
+              "type": "Table",
+              "arnFormats": [
+                "arn:${Partition}:s3tables:${Region}:${Account}:bucket/${TableBucketName}/table/${TableID}"
+              ],
+              "actions": [
+                "s3tables:GetTable",
+                "s3tables:GetTableMetadataLocation",
+                "s3tables:GetTableData",
+                "s3tables:PutTableData",
+                "s3tables:UpdateTableMetadataLocation",
+                "s3tables:DeleteTable"
+              ]
+            },
+            {
+              "type": "TableBucket",
+              "arnFormats": [
+                "arn:${Partition}:s3tables:${Region}:${Account}:bucket/${TableBucketName}"
+              ],
+              "actions": [
+                "s3tables:GetTableBucket",
+                "s3tables:GetNamespace",
+                "s3tables:CreateTable",
+                "s3tables:ListNamespaces",
+                "s3tables:ListTables"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "s3tables": [
+            "s3tables:ListTableBuckets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      },
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html",
+        "grants": {
+          "lambda": [
+            {
+              "type": "function",
+              "arnFormats": [
+                "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+              ],
+              "actions": [
+                "lambda:InvokeFunction"
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
   "serviceKeyUses": {
     "aps": [
       {
@@ -6604,7 +7235,12 @@
     }
   },
   "roleChains": {
-    "redshift": "sts:AssumeRole"
+    "redshift": {
+      "action": "sts:AssumeRole",
+      "maximum": 10,
+      "attachedInAccount": true,
+      "assumedInPartition": true
+    }
   },
   "loadBalancerLogDelivery": {
     "service": "logdelivery.elasticloadbalancing.amazonaws.com",
@@ -7131,6 +7767,43 @@
       "sqs": "sqs:SendMessageBatch"
     },
     "deadLetter": "sqs:SendMessage"
+  },
+  "schemaRegistryReads": {
+    "Confluent": [
+      {
+        "action": "events:RetrieveConnectionCredentials",
+        "types": [
+          "connection"
+        ]
+      },
+      {
+        "action": "secretsmanager:GetSecretValue",
+        "types": [
+          "Secret"
+        ],
+        "keys": {
+          "aws:ViaAWSService": "true"
+        }
+      },
+      {
+        "action": "secretsmanager:DescribeSecret",
+        "types": [
+          "Secret"
+        ],
+        "keys": {
+          "aws:ViaAWSService": "true"
+        }
+      }
+    ],
+    "Glue": [
+      {
+        "action": "glue:GetSchemaVersion",
+        "types": [
+          "registry",
+          "schema"
+        ]
+      }
+    ]
   },
   "ruleTargets": {
     "principal": "events.amazonaws.com",
@@ -7830,6 +8503,89 @@
       ]
     }
   },
+  "callerRequests": {
+    "dynamodb": {
+      "ImportTable": {
+        "s3": [
+          {
+            "action": "s3:GetObject",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:ListBucket",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ]
+          }
+        ],
+        "logs": [
+          {
+            "action": "logs:CreateLogGroup",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+            ]
+          },
+          {
+            "action": "logs:CreateLogStream",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
+            ]
+          },
+          {
+            "action": "logs:DescribeLogStreams",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+            ]
+          },
+          {
+            "action": "logs:PutLogEvents",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
+            ]
+          },
+          {
+            "action": "logs:PutRetentionPolicy",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+            ]
+          },
+          {
+            "action": "logs:DescribeLogGroups",
+            "arnFormats": []
+          }
+        ]
+      },
+      "ExportTableToPointInTime": {
+        "s3": [
+          {
+            "action": "s3:AbortMultipartUpload",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:PutObject",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:PutObjectAcl",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          }
+        ]
+      }
+    }
+  },
   "exporterGrants": {
     "kafkaConfiguration": [
       {
@@ -7862,6 +8618,182 @@
         "namespace": "kafka-cluster"
       }
     ]
+  },
+  "resourcePolicyActions": {
+    "bedrock": {
+      "guardrail": [
+        "bedrock:ApplyGuardrail",
+        "bedrock:GetGuardrail"
+      ],
+      "guardrail-profile": [
+        "bedrock:ApplyGuardrail"
+      ]
+    },
+    "signer": {
+      "signing-profile": [
+        "signer:StartSigningJob",
+        "signer:SignPayload",
+        "signer:GetSigningProfile",
+        "signer:RevokeSignature"
+      ]
+    }
+  },
+  "brokerActions": {
+    "iot": {
+      "CONNECT": {
+        "action": "iot:Connect",
+        "resource": "client/${ClientId}"
+      },
+      "PUBLISH": {
+        "action": "iot:Publish",
+        "resource": "topic/${TopicName}"
+      },
+      "RETAIN": {
+        "action": "iot:RetainPublish",
+        "resource": "topic/${TopicName}"
+      },
+      "SUBSCRIBE": {
+        "action": "iot:Subscribe",
+        "resource": "topicfilter/${TopicFilter}"
+      },
+      "delivery": {
+        "action": "iot:Receive",
+        "resource": "topic/${TopicName}"
+      }
+    }
+  },
+  "graphqlInvocation": {
+    "action": "appsync:GraphQL"
+  },
+  "credentialOperations": {
+    "redshift-data": {
+      "BatchExecuteStatement": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "DescribeTable": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ListDatabases": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ListSchemas": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ListTables": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ]
+    }
   },
   "authTokens": {
     "dsql": {

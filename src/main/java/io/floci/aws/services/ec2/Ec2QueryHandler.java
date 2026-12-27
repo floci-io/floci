@@ -2997,10 +2997,11 @@ public class Ec2QueryHandler {
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
                 p.getFirst("PolicyDocument"),
                 parseTagsForResource(p, "vpc-endpoint"),
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), p.getFirst("ClientToken"), dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .start("vpcEndpoint").raw(vpcEndpointXml(endpoint)).end("vpcEndpoint")
                 .end("CreateVpcEndpointResponse");
         return xmlResponse(xml.build());
@@ -5752,7 +5753,7 @@ public class Ec2QueryHandler {
             xml.start("item")
                     .elem("regionName", r.id())
                     .elem("regionEndpoint", partition.regionalHostname("ec2", r.id()))
-                    .elem("optInStatus", Ec2Service.regionOptInStatus(r))
+                    .elem("optInStatus", service.regionOptInStatus(r))
                     .end("item");
         }
         xml.end("regionInfo").end("DescribeRegionsResponse");

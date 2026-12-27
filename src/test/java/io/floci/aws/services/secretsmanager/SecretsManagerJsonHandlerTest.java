@@ -399,13 +399,25 @@ class SecretsManagerJsonHandlerTest {
 
     @Test
     void listSecretsRejectsMaxResultsOutOfRange() {
+        assertMaxResultsRefused("ListSecrets", MAPPER.createObjectNode(), 100);
+    }
+
+    @Test
+    void batchGetSecretValueRejectsMaxResultsOutOfRange() {
         ObjectNode req = MAPPER.createObjectNode();
-        req.put("MaxResults", 101);
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        // ListSecrets does not model ValidationException; AWS returns InvalidParameterException.
-        assertThat(((AwsErrorResponse) response.getEntity()).type(),
-                is("InvalidParameterException"));
+        req.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
+        assertMaxResultsRefused("BatchGetSecretValue", req, 20);
+    }
+
+    private void assertMaxResultsRefused(String action, ObjectNode request, int limit) {
+        request.put("MaxResults", limit + 1);
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(action, request, REGION));
+        assertThat(refused.getErrorCode(), is("ValidationException"));
+        assertThat(refused.getHttpStatus(), is(400));
+        assertThat(refused.getMessage(), is("1 validation error detected: Value '" + (limit + 1) + "' at 'maxResults' "
+                + "failed to satisfy constraint: Member must have value less than or equal to " + limit));
+        request.put("MaxResults", 0);
+        assertRefused("ValidationException", action, request);
     }
 
     @Test
@@ -863,6 +875,40 @@ class SecretsManagerJsonHandlerTest {
         get.put("SecretId", arn);
         ObjectNode getBody = (ObjectNode) handler.handle("GetResourcePolicy", get, REGION).getEntity();
         assertThat(getBody.has("ResourcePolicy"), is(false));
+    }
+
+    @Test
+    void theDefaultPolicyIsTheOneListedAndNamed() {
+        String arn = createSecretReturningArn("listed-policy-secret");
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", arn);
+        assertThat(answer("ListResourcePolicies", request).get("ResourcePolicies").size(), is(0));
+
+        ObjectNode put = request.deepCopy().put("ResourcePolicy", SCOPED_RESOURCE_POLICY).put("PolicyName", "default");
+        assertThat(answer("PutResourcePolicy", put).get("PolicyName").asString(), is("default"));
+        ObjectNode listed = answer("ListResourcePolicies", request.deepCopy().put("MaxResults", 1));
+        assertThat(listed.get("ResourcePolicies").size(), is(1));
+        assertThat(listed.get("ResourcePolicies").get(0).get("PolicyName").asString(), is("default"));
+        assertThat(listed.has("NextToken"), is(false));
+        assertThat(answer("GetResourcePolicy", request).get("PolicyName").asString(), is("default"));
+
+        ObjectNode other = put.deepCopy().put("PolicyName", "other");
+        assertRefused("InvalidParameterException", "PutResourcePolicy", other);
+        assertRefused("InvalidParameterException", "DeleteResourcePolicy", other);
+        assertRefused("ResourceNotFoundException", "GetResourcePolicy", other);
+        assertMaxResultsRefused("ListResourcePolicies", request.deepCopy(), 100);
+        assertRefused("InvalidNextTokenException", "ListResourcePolicies", request.deepCopy().put("NextToken", "x"));
+
+        assertThat(answer("DeleteResourcePolicy", request).get("PolicyName").asString(), is("default"));
+        assertThat(answer("ListResourcePolicies", request).get("ResourcePolicies").size(), is(0));
+    }
+
+    private ObjectNode answer(String action, ObjectNode request) {
+        return (ObjectNode) handler.handle(action, request, REGION).getEntity();
+    }
+
+    private void assertRefused(String code, String action, ObjectNode request) {
+        assertThat(assertThrows(AwsException.class, () -> handler.handle(action, request, REGION)).getErrorCode(),
+                is(code));
     }
 
     @Test
@@ -2032,10 +2078,7 @@ class SecretsManagerJsonHandlerTest {
         createSecret("versioned");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "versioned");
-        req.put("MaxResults", 101);
-        Response response = handler.handle("ListSecretVersionIds", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertMaxResultsRefused("ListSecretVersionIds", req, 100);
     }
 
     // ─── ValidateResourcePolicy ────────────────────────────────────────────────

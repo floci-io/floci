@@ -162,7 +162,7 @@ class CfnSchemaCoverageTest {
      * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
      * (CodeBuild, CodePipeline), {@code jsonObjectToMap} over it (Cognito user pool), {@code
      * toCamelCase} over it (Lambda web), {@code requestBody} (IoT domain configuration), {@code
-     * request} (EventBridge V2).
+     * request} (EventBridge V2, Amplify).
      */
     private static final Set<String> WHOLESALE_CALLS = Set.of(
             "camelisedProperties(props, ctx)",
@@ -171,7 +171,8 @@ class CfnSchemaCoverageTest {
             "toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props)",
             "toCamelCase(resolved,",
             "requestBody(props, ctx)",
-            "request(props, ctx)");
+            "request(props, ctx)",
+            "request(type, props, ctx)");
     private static final String ALL_PROPERTIES = "*";
     /**
      * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:

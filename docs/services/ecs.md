@@ -1134,8 +1134,9 @@ with `maxResults` (1 to 100) and `nextToken`.
 With IAM enforcement on, each ECS request is checked on the resources it names, from the generated request
 resources: a cluster, service, task, container instance, task set or capacity provider by its name or its ARN; a
 service, task or container instance in the request's `cluster`, given by name or ARN, or in the `default` cluster
-when the request names none, as ECS does; an attribute on the container instance its `targetId` names; a service
-deployment or revision by its ARN, which Floci mints under its service as AWS does
+when the request names none, as ECS does; an attribute on the container instance its `targetId` names, one naming
+none on any container instance of the cluster; a service deployment or revision by its ARN, which Floci mints under
+its service as AWS does
 (`service-deployment/<cluster>/<service>/<id>`); and a task definition as the revision ECS resolves its reference to, a
 family alone being its latest revision, so `web`, `web:3` and the revision's ARN are the same resource. A service or
 task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in

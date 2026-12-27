@@ -1,0 +1,96 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_bcm_data_exports_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest"
+  },
+  "shapes": {
+    "Arn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws[-a-z0-9]*:(bcm-data-exports):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+"
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "Arn",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextPageToken"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 300
+    },
+    "NextPageToken": {
+      "type": "string",
+      "min": 0,
+      "max": 8192,
+      "pattern": "[\\S\\s]*"
+    },
+    "ResourceTag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "ResourceTagKey",
+        "Value": "ResourceTagValue"
+      }
+    },
+    "ResourceTagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "ResourceTagKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "ResourceTagKey"
+    },
+    "ResourceTagList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "ResourceTag"
+    },
+    "ResourceTagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "ResourceTags"
+      ],
+      "members": {
+        "ResourceArn": "Arn",
+        "ResourceTags": "ResourceTagList"
+      }
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "ResourceTagKeys"
+      ],
+      "members": {
+        "ResourceArn": "Arn",
+        "ResourceTagKeys": "ResourceTagKeyList"
+      }
+    }
+  }
+}

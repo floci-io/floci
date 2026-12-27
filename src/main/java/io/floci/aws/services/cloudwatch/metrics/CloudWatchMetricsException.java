@@ -30,7 +30,7 @@ class CloudWatchMetricsException extends AwsException {
         return missingParameterMessage("At least one MetricDatum object must be present in the request.");
     }
 
-    private static CloudWatchMetricsException missingParameterMessage(String message) {
+    static CloudWatchMetricsException missingParameterMessage(String message) {
         return new CloudWatchMetricsException("MissingParameter", "MissingRequiredParameterException", message, 400);
     }
 

@@ -180,6 +180,7 @@ nav:
     - ACM: services/acm.md
     - AWS Signer: services/signer.md
     - IAM Roles Anywhere: services/rolesanywhere.md
+    - AWS Amplify: services/amplify.md
     - Payment Cryptography: services/payment-cryptography.md
     - Payment Cryptography data plane: services/payment-cryptography-data.md
     - ECS: services/ecs.md

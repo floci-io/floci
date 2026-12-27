@@ -192,6 +192,16 @@ public interface ClusterStorage {
         static List<Node> workers(List<Node> nodes, int maxWorkers) {
             return List.copyOf(nodes.subList(0, Math.max(0, Math.min(maxWorkers, nodes.size()))));
         }
+
+        /** Whether {@code other} runs a node of the engine as this does: all of it but the nodes each reads. */
+        boolean runsAs(QueryEngine other) {
+            return other != null && withOwnNodes(null).equals(other.withOwnNodes(null));
+        }
+
+        private QueryEngine withOwnNodes(Supplier<List<Node>> nodes) {
+            return new QueryEngine(engine, image, memoryMb, connectors, config, node, log, environment,
+                    exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, nodes);
+        }
     }
 
     /**
@@ -201,9 +211,10 @@ public interface ClusterStorage {
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
      * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
      * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
-     * one with Tez; the HBase its nodes run, null for none; the Flink history server its primary node runs, as on a
-     * cluster with Floci's Flink, null for none; the servers its primary node runs beside it, each in a container of
-     * its own, Hue and JupyterHub, as on a cluster with Floci's; and the properties of Floci's own its daemons' {@code
+     * one with Tez; the HBase its primary node runs, and its core nodes but one whose own differs ({@link
+     * Node#hbase}), null for none; the Flink history server its primary node runs, as on a cluster with Floci's Flink,
+     * null for none; the servers its primary node runs beside it, each in a container of its own, Hue and JupyterHub,
+     * as on a cluster with Floci's; and the properties of Floci's own its daemons' {@code
      * core-site.xml} gets after {@code fs.defaultFS},
      * those letting a server of an application act for its users, as Oozie's, Hue's and HiveServer2's do ({@link
      * EmrOozie#PROXY_USER}, {@link EmrHue#PROXY_USER}, {@link EmrHiveServer2#PROXY_USER}); and the ports of the
@@ -348,12 +359,13 @@ public interface ClusterStorage {
     /**
      * JupyterHub on a cluster's primary node ({@link EmrJupyterHub}): the image it runs from, the memory its container
      * gets, Sparkmagic's {@code config.json}, which points its kernels at the cluster's Livy ({@link
-     * EmrJupyterHub#sparkmagicConfig}), the role of the cluster's EC2 instance profile, null where IAM holds none, and
-     * what Floci runs in a container of that image to make the one JupyterHub runs from, null to run it as it is
-     * ({@link EmrJupyterHub#INSTALL}).
+     * EmrJupyterHub#sparkmagicConfig}), the bucket of Floci's S3 its users' notebooks are saved in, null where they
+     * stay in their homes ({@link EmrJupyterHub#s3Bucket}), the role of the cluster's EC2 instance profile, null where
+     * IAM holds none, and what Floci runs in a container of that image to make the one JupyterHub runs from, null to
+     * run it as it is ({@link EmrJupyterHub#INSTALL}).
      */
-    record JupyterHub(String image, int memoryMb, String sparkmagicConfig, String role, String install)
-            implements Sidecar {
+    record JupyterHub(String image, int memoryMb, String sparkmagicConfig, String s3Bucket, String role,
+                      String install) implements Sidecar {
 
         @Override
         public EmrSidecar kind() {
@@ -370,12 +382,29 @@ public interface ClusterStorage {
             return List.of("/bin/sh", "-c", EmrJupyterHub.ENTRYPOINT);
         }
 
-        /** Floci's {@code jupyterhub_config.py} and the cluster's Sparkmagic {@code config.json}. */
+        /**
+         * Floci's {@code jupyterhub_config.py}, the cluster's Sparkmagic {@code config.json} and Floci's {@code
+         * jupyter_notebook_config.py}; and, where its users' notebooks are saved in S3, their bucket, Floci's endpoint
+         * as the primary node reaches it, the cluster's Region and the session the container starts with, the one of
+         * the instance profile's role, whose "role for the EC2 instance profile ... must have permissions to the
+         * bucket" on EMR.
+         */
         @Override
         public Map<String, String> env(SidecarStart start) {
             Map<String, String> env = new LinkedHashMap<>();
             env.put(EmrJupyterHub.HUB_CONFIG_VARIABLE, EmrJupyterHub.HUB_CONFIG);
             env.put(EmrJupyterHub.SPARKMAGIC_CONFIG_VARIABLE, sparkmagicConfig);
+            env.put(EmrJupyterHub.NOTEBOOK_CONFIG_VARIABLE, EmrJupyterHub.NOTEBOOK_CONFIG);
+            if (s3Bucket != null) {
+                SessionCreds credentials = start.credentials();
+                env.put(EmrJupyterHub.S3_BUCKET_VARIABLE, s3Bucket);
+                env.put(EmrJupyterHub.S3_ENDPOINT_VARIABLE, start.endpoint());
+                env.put(EmrJupyterHub.S3_REGION_VARIABLE, start.region());
+                env.put(EmrJupyterHub.S3_ACCESS_KEY_ID_VARIABLE, credentials.accessKeyId());
+                env.put(EmrJupyterHub.S3_SECRET_ACCESS_KEY_VARIABLE, credentials.secretAccessKey());
+                env.put(EmrJupyterHub.S3_SESSION_TOKEN_VARIABLE,
+                        credentials.sessionToken() == null ? "" : credentials.sessionToken());
+            }
             return env;
         }
     }
@@ -467,12 +496,19 @@ public interface ClusterStorage {
     /**
      * A core or task node of a cluster: {@code id} tells its container from its cluster's others, {@code host} is its
      * private DNS name, a {@code core} node holds a DataNode beside its NodeManager, and {@code image} is the image its
-     * own bootstrap left, which it runs from, null where it has none and runs from the steps' image.
+     * own bootstrap left, which it runs from, null where it has none and runs from the steps' image. Its instance
+     * group's or fleet's configurations may give it settings other than the primary node's: {@code hbase} is what a
+     * core node's region server runs with, null where it is {@link Yarn#hbase}, and {@code engine} what its query
+     * engine worker runs with, null where it is what the coordinator runs with.
      */
-    record Node(String id, String host, boolean core, String image) {
+    record Node(String id, String host, boolean core, String image, Hbase hbase, QueryEngine engine) {
 
         Node(String id, String host, boolean core) {
             this(id, host, core, null);
+        }
+
+        Node(String id, String host, boolean core, String image) {
+            this(id, host, core, image, null, null);
         }
     }
 

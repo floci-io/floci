@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.SqsQueueAssertions.visibilityTimeout;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -627,21 +628,5 @@ class CloudFormationParameterValuesIntegrationTest {
             .formParam("QueueName", queueName)
         .when()
             .post("/");
-    }
-
-    private static String visibilityTimeout(String queueName) {
-        String queueUrl = getQueueUrl(queueName).then().statusCode(200).extract().xmlPath()
-                .getString("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl");
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueAttributes")
-            .formParam("QueueUrl", queueUrl)
-            .formParam("AttributeName.1", "VisibilityTimeout")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().xmlPath()
-            .getString("**.find { it.Name == 'VisibilityTimeout' }.Value");
     }
 }

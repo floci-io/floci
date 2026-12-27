@@ -20,6 +20,15 @@ class Re2jRegexTest {
     }
 
     @Test
+    void findsTheEndOfAnEscapeQuotedBlockOrCharacterClass() {
+        assertEquals(3, Re2jRegex.literalOrClassEnd("a\\*b", 1));
+        assertEquals(6, Re2jRegex.literalOrClassEnd("\\Qa*\\E|b", 0));
+        assertEquals(5, Re2jRegex.literalOrClassEnd("[]|*]*", 0));
+        assertEquals(2, Re2jRegex.literalOrClassEnd("[a", 0));
+        assertEquals(1, Re2jRegex.literalOrClassEnd("a*", 1));
+    }
+
+    @Test
     void enforcesCustomMaxSize() {
         assertEquals(200, Re2jRegex.size("\\x{61}{200}", 200L, 1000));
 

@@ -35,6 +35,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -213,8 +214,28 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}"})
     void anOptimizedDynamoDbTaskNamingNoTableNeedsNoPermission(String request) throws Exception {
-        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()),
+        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()).madeAs("dynamodb:PutItem"),
                 TaskPermissions.of(integration("dynamodb:putItem"), json(request), machine("aws")).orElseThrow());
+    }
+
+    /**
+     * A DynamoDB task is the operation it calls, whose requests DynamoDB makes as the role on what its tables hold
+     * the role needs as well.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:batchGetItem,{\"RequestItems\":{\"orders\":{}}},dynamodb:BatchGetItem",
+            "aws-sdk:dynamodb:transactWriteItems,{\"TransactItems\":[]},dynamodb:TransactWriteItems"})
+    void aDynamoDbTaskIsTheOperationItCalls(String integration, String request, String operation) throws Exception {
+        assertEquals(operation, TaskPermissions.of(integration(integration), json(request), machine("aws"))
+                .orElseThrow().operation());
+    }
+
+    @Test
+    void aTaskOfAnotherIntegrationNamesNoOperation() throws Exception {
+        assertNull(TaskPermissions.of(integration("sns:publish"), json("{\"TopicArn\":\"" + TOPIC + "\"}"),
+                machine("aws")).orElseThrow().operation());
     }
 
     @Test
@@ -518,10 +539,18 @@ class TaskPermissionsTest {
     void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
         String prefix = "arn:aws:redshift:eu-west-1:" + ACCOUNT;
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin"),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev")),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev"),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin")),
                 redshiftPermissions("executeStatement",
                         "{\"ClusterIdentifier\":\"orders\",\"DbUser\":\"admin\",\"Database\":\"dev\"}", null));
+    }
+
+    @Test
+    void aRedshiftDataCallOnAClusterAsAnIamIdentityNeedsItsCredentialsWithIam() throws Exception {
+        assertEquals(List.of(new Permission("redshift-data:ListTables", REDSHIFT_CLUSTER),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:eu-west-1:" + ACCOUNT + ":dbname:orders/dev")),
+                redshiftPermissions("listTables", "{\"ClusterIdentifier\":\"orders\",\"Database\":\"dev\"}", null));
     }
 
     @Test
@@ -1198,7 +1227,7 @@ class TaskPermissionsTest {
                     null, false, new TaskPermissions.ControlServices(null, null, null, null, null)).isPresent(),
                 action.group(1));
         }
-        assertEquals(36, actions);
+        assertEquals(37, actions);
     }
 
     /** An API the handler does not serve is checked as the direct request is, and the handler answers it. */

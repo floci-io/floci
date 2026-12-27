@@ -11,8 +11,8 @@ shape, so the AWS SDK and CLI `s3vectors` clients work without modification.
 
 | Category | Operations |
 |---|---|
-| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy |
-| **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex |
+| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy, PutVectorBucketDefaultIndexMode |
+| **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex, UpdateIndexMode |
 | **Vectors** | PutVectors, GetVectors, ListVectors, DeleteVectors, QueryVectors |
 | **Tags** | TagResource, UntagResource, ListTagsForResource |
 
@@ -39,7 +39,7 @@ aws s3vectors query-vectors --vector-bucket-name my-vectors --index-name embeddi
 ## Metadata filters
 
 `QueryVectors` supports metadata filters with `$eq`, `$ne`, `$gt`, `$gte`,
-`$lt`, `$lte`, `$in`, `$nin`, and `$exists` field predicates. `$and` and `$or`
+`$lt`, `$lte`, `$startsWith`, `$in`, `$nin`, and `$exists` field predicates. `$and` and `$or`
 recursively combine filters, while multiple clauses in the same object are
 implicitly combined with AND. A scalar field value is shorthand for `$eq`.
 
@@ -52,6 +52,24 @@ aws s3vectors query-vectors --vector-bucket-name my-vectors --index-name embeddi
 
 Filters are evaluated before similarity ranking and `topK` truncation, so a
 nearer vector that does not match the filter cannot consume a result slot.
+
+## Index modes
+
+An index is `CLASSIC` or `ENHANCED`. A bucket created on or after September 30, 2026 (UTC) and its
+indexes are always `ENHANCED`. An older bucket starts with `CLASSIC` as the default of its new
+indexes, and `PutVectorBucketDefaultIndexMode` and `UpdateIndexMode` change the default and an
+index's own mode.
+
+- `$startsWith` needs an `ENHANCED` index, or `queryMode` `ENHANCED` on the query.
+- A filter of an `ENHANCED` query can have up to 100 constraints.
+- Filterable metadata can have up to 2 KB per vector on a `CLASSIC` index and 40 KB on an `ENHANCED`
+  one, where each string can have up to 2 KB. AWS does not say how it measures metadata; Floci
+  counts its JSON text in UTF-8.
+- An `ENHANCED` index that took more than 2 KB of filterable metadata for a vector can't go back to
+  `CLASSIC`.
+
+Floci filters before it ranks in either mode, so a filtered query of a `CLASSIC` index never misses a
+match as it can on AWS.
 
 ## Resource configuration
 

@@ -100,6 +100,7 @@ public class KmsJsonHandler {
             case "DescribeKey" -> handleDescribeKey(request, region);
             case "GetKeyLastUsage" -> handleGetKeyLastUsage(request, region);
             case "ReplicateKey" -> handleReplicateKey(request, region);
+            case "UpdatePrimaryRegion" -> handleUpdatePrimaryRegion(request, region);
             case "ListKeys" -> handleListKeys(request, region);
             case "CreateGrant" -> handleCreateGrant(request, region, dryRun);
             case "ListGrants" -> handleListGrants(request, region);
@@ -221,6 +222,13 @@ public class KmsJsonHandler {
         ArrayNode replicaTags = response.putArray("ReplicaTags");
         addTags(replicaTags, replica.getTags().entrySet());
         return Response.ok(response).build();
+    }
+
+    private Response handleUpdatePrimaryRegion(JsonNode request, String region) {
+        String keyId = stringMember("UpdatePrimaryRegion", "KeyId", request);
+        String primaryRegion = stringMember("UpdatePrimaryRegion", "PrimaryRegion", request);
+        service.updatePrimaryRegion(keyId, primaryRegion, region);
+        return Response.ok().build();
     }
 
     private Response handleGetPublicKey(JsonNode request, String region) {

@@ -587,6 +587,34 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
     }
 
     @Test
+    void aKeyUseThroughS3HoldsS3AsTheServiceItIsCalledVia() {
+        // The IAM user guide's forward access sessions page: "FAS is used by Amazon S3 to make calls to AWS Key
+        // Management Service to decrypt an object when SSE-KMS was used to encrypt it", and "When FAS requests are
+        // made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service
+        // principal of the service that initiated the FAS call". A grant of the key limited to calls through S3 holds
+        // for a write and a read through it, and one limited to calls through another service does not.
+        Fixture f = new Fixture("kms-called-via", false);
+        String keyArn = f.kmsKey();
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + "," + allowKeyCalledVia(keyArn, "s3.amazonaws.com"));
+        f.encrypted(keyArn).body("x").when().put(f.path("a/through-s3")).then().statusCode(200);
+        f.user().when().get(f.path("a/through-s3")).then().statusCode(200);
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + "," + allowKeyCalledVia(keyArn, "dynamodb.amazonaws.com"));
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/through-other")).then(), "kms:GenerateDataKey");
+        denied(f.user().when().get(f.path("a/through-s3")).then(), "kms:Decrypt");
+    }
+
+    /**
+     * A statement allowing {@code kms:GenerateDataKey} and {@code kms:Decrypt} on {@code keyArn} to a request whose
+     * {@code aws:CalledVia}, {@code aws:CalledViaFirst} and {@code aws:CalledViaLast} each name {@code service}.
+     */
+    private static String allowKeyCalledVia(String keyArn, String service) {
+        return "{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\",\"kms:Decrypt\"],\"Resource\":\"" + keyArn
+                + "\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"" + service + "\"},"
+                + "\"StringEquals\":{\"aws:CalledViaFirst\":\"" + service + "\",\"aws:CalledViaLast\":\"" + service
+                + "\"}}}";
+    }
+
+    @Test
     void aKeyUseThroughS3UnderABucketKeyCarriesTheBucketsArnAsItsEncryptionContext() {
         // The S3 user guide: "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption
         // context". A write chooses one in its header, else takes the bucket's default encryption's, and a copy keeps

@@ -16,24 +16,26 @@ import java.util.Set;
  * table, the Athena ODBC driver's release notes and the pages of the services that serve a resource only in its own
  * Region by {@code tools/aws/regen_iam_global_condition_keys.py}: the keys always included in the request context, the
  * value each has for an anonymous request, the keys a call a service makes on a caller's behalf has redacted, the HTTP
- * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether
- * the request was sent using TLS or the Region called, what each other key takes its value from ({@link ValueSource})
- * and the name of each key of one tag before the tag's key, and each key's value on a call a service makes with
- * forward access sessions and on one the principal makes directly, whether a request made through a VPC endpoint
+ * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether the
+ * request was sent using TLS or the Region called, what each other key takes its value from ({@link ValueSource}) and
+ * the name of each key of one tag before the tag's key, and each key's value on a call a service makes with forward
+ * access sessions and on one the principal makes directly, the keys the guide's forward access sessions page says such
+ * a call holds the service principal of the service that made it in, whether a request made through a VPC endpoint
  * carries each and what each such key takes from the endpoint, and the services the guide says support each; the
  * {@code aws:PrincipalType} the principal key values table gives each principal; and, from the AWS PrivateLink guide,
  * the endpoint services its gateway endpoint pages name and the policy of an endpoint given none; and the resource type
  * of each ARN an endpoint gives, the one whose ARN format its keys' example value matches; and, for each context of
  * keys the policy simulator page says it fills in whose described keys name one AWS service, the keys of it the global
- * condition keys page does not describe, each with the member of that service's structure named as the context is
- * that is named as the key is.
+ * condition keys page does not describe, each with the member of that service's structure named as the context is that
+ * is named as the key is.
  */
 public final class IamGlobalConditionKeys {
 
     private record Table(Set<String> always, Map<String, String> anonymousValues, Set<String> redactedOnServiceCalls,
                          Map<String, String> headers, Map<String, Set<String>> valueSources,
-                         Map<String, String> forwardedCallValues, Map<String, String> directCallValues,
-                         Map<String, String> principalTypes, Set<String> calledInResourceRegion,
+                         Map<String, String> forwardedCallValues, Set<String> forwardedCallServiceKeys,
+                         Map<String, String> directCallValues, Map<String, String> principalTypes,
+                         Set<String> calledInResourceRegion,
                          Set<String> onlyThroughEndpoint, Set<String> neverThroughEndpoint,
                          Map<String, Set<String>> supportedNamespaces, Map<String, Set<String>> exceptActions,
                          Map<String, String> gatewayEndpointServiceNames, String defaultEndpointPolicy,
@@ -159,6 +161,7 @@ public final class IamGlobalConditionKeys {
                 Map<String, String> headers = new LinkedHashMap<>();
                 Map<String, Set<String>> valueSources = new LinkedHashMap<>();
                 Map<String, String> forwardedCallValues = new LinkedHashMap<>();
+                Set<String> forwardedCallServiceKeys = new LinkedHashSet<>();
                 Map<String, String> directCallValues = new LinkedHashMap<>();
                 Set<String> onlyThroughEndpoint = new LinkedHashSet<>();
                 Set<String> neverThroughEndpoint = new LinkedHashSet<>();
@@ -195,6 +198,9 @@ public final class IamGlobalConditionKeys {
                     }
                     if (entry.hasNonNull("forwardedCallValue")) {
                         forwardedCallValues.put(key.getKey(), entry.get("forwardedCallValue").asString());
+                    }
+                    if (entry.path("forwardedCallService").asBoolean(false)) {
+                        forwardedCallServiceKeys.add(key.getKey());
                     }
                     if (entry.hasNonNull("directCallValue")) {
                         directCallValues.put(key.getKey(), entry.get("directCallValue").asString());
@@ -257,7 +263,8 @@ public final class IamGlobalConditionKeys {
                 valueSources.forEach((source, sourced) -> sources.put(source, Set.copyOf(sourced)));
                 return new Table(Set.copyOf(always), Map.copyOf(anonymousValues), Set.copyOf(redacted),
                         Map.copyOf(headers), Map.copyOf(sources), Map.copyOf(forwardedCallValues),
-                        Map.copyOf(directCallValues), Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion),
+                        Set.copyOf(forwardedCallServiceKeys), Map.copyOf(directCallValues),
+                        Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion),
                         Set.copyOf(onlyThroughEndpoint), Set.copyOf(neverThroughEndpoint),
                         Map.copyOf(supportedNamespaces), Map.copyOf(exceptActions),
                         Map.copyOf(gatewayEndpointServiceNames),
@@ -313,6 +320,16 @@ public final class IamGlobalConditionKeys {
     /** Each key the guide gives a value on a call a service makes with forward access sessions, with that value. */
     public static Map<String, String> forwardedCallValues() {
         return TABLE.forwardedCallValues();
+    }
+
+    /**
+     * The keys the forward access sessions page says a call a service makes with them holds the service principal of
+     * the service that made it in: "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and
+     * aws:CalledViaLast condition keys are populated with the service principal of the service that initiated the FAS
+     * call."
+     */
+    public static Set<String> forwardedCallServiceKeys() {
+        return TABLE.forwardedCallServiceKeys();
     }
 
     /** Each key the guide gives a value on a call the principal makes directly, with that value. */

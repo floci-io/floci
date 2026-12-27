@@ -41,7 +41,7 @@ class SpectrumExternalFunctionPreparationTest {
         GlueService glue = mock(GlueService.class);
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
-                null, null, null, Clock.systemUTC());
+                null, null, null, null, Clock.systemUTC());
         MskStreamingViews mskViews = new MskStreamingViews(
                 new MskViewRegistry(AccountAwareStorageBackend.<MskViewBinding>inMemory(ACCOUNT)),
                 null, null, null, null, Clock.systemUTC());

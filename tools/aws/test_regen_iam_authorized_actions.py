@@ -190,6 +190,10 @@ SECRETS_OPERATIONS = {"Name": "secretsmanager", "Operations": [
     {"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]},
     {"Name": "DescribeSecret", "Resources": [{"Name": "Secret"}]}],
                       "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+# What the Redshift database developer guide gives a role reading a federated database's secret.
+SECRETS_OPERATIONS["Actions"] += [
+    {"Name": name, "Resources": [{"Name": "Secret"}]}
+    for name in ("GetRandomPassword", "GetResourcePolicy", "ListSecretVersionIds", "ListSecrets")]
 
 
 ANCHOR_SERVICES = [
@@ -1094,7 +1098,10 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
         "CreateTableBucket": ["s3tables:CreateTableBucket", "s3tables:PutTableBucketEncryption",
                               "s3tables:PutTableBucketStorageClass"],
     }, ["CreateTable", "CreateTableBucket", "PutTableData", "PutTableEncryption", "PutTableStorageClass",
-        "PutTableBucketEncryption", "PutTableBucketStorageClass", "TagResource"])
+        "PutTableBucketEncryption", "PutTableBucketStorageClass",
+        # What the Redshift database developer guide gives a role reading S3 tables.
+        "DeleteTable", "GetNamespace", "GetTable", "GetTableBucket", "GetTableData", "GetTableMetadataLocation",
+        "ListNamespaces", "ListTableBuckets", "ListTables", "UpdateTableMetadataLocation", "TagResource"])
     for action in s3tables["Actions"]:
         if action["Name"] in {"PutTableData", "PutTableEncryption", "PutTableStorageClass"}:
             action["Resources"] = [{"Name": "Table"}]
@@ -2881,6 +2888,72 @@ def test_malformed_cluster_policy_refusals_are_rejected(refusals):
     assert any(problem.startswith("clusterPolicyRefusals") for problem in r.validate(document, []))
 
 # --------------------------------------------------------------------------- #
+# credential_operations: the operation giving the temporary credentials a Data API call connects with
+# --------------------------------------------------------------------------- #
+CREDENTIALS = ("<p>Runs SQL.</p> <ul> <li><p>When connecting to a serverless workgroup, specify the workgroup name and "
+               "database name. The user is derived. Also, permission to call the "
+               "<code>redshift-serverless:GetCredentials</code> operation is required.</p></li> "
+               "<li><p>When connecting to a cluster as an IAM identity, specify the cluster identifier and the database "
+               "name. Also, permission to call the <code>redshift:GetClusterCredentialsWithIAM</code> operation is "
+               "required.</p></li> <li><p>When connecting to a cluster as a database user, specify the cluster "
+               "identifier, the database name, and the database user name. Also, permission to call the "
+               "<code>redshift:GetClusterCredentials</code> operation is required.</p></li> </ul>")
+DATA_API_MEMBERS = {
+    "ClusterIdentifier": "<p>The cluster identifier. Required for a cluster.</p>",
+    "ConnectedDatabase": "<p>A database name. The connected database.</p>",
+    "Database": "<p>The name of the database. Required.</p>",
+    "DbUser": "<p>The database user name. Optional.</p>",
+    "WorkgroupName": "<p>The serverless workgroup name or Amazon Resource Name (ARN).</p>",
+}
+
+
+def data_api_model(documentation: str = CREDENTIALS, **members: str) -> dict:
+    return {"operations": {"ExecuteStatement": {"input": {"shape": "Request"}, "documentation": documentation},
+                           "ListStatements": {"documentation": "<p>Lists.</p>"}},
+            "shapes": {"Request": {"type": "structure", "members": {
+                name: {"shape": "String", "documentation": said}
+                for name, said in {**DATA_API_MEMBERS, **members}.items()}}}}
+
+
+def data_api_references(*redshift: str) -> list[dict]:
+    return [{"Name": "redshift-data", "Operations": [{"Name": "ExecuteStatement"}]},
+            {"Name": "redshift", "Operations": [{"Name": each} for each in redshift]}]
+
+
+def test_each_choice_of_credentials_gives_the_operation_its_members_need():
+    documents = data_api_references("GetClusterCredentials", "GetClusterCredentialsWithIAM")
+    assert r.credential_operations(documents, data_api_model()) == {"redshift-data": {"ExecuteStatement": [
+        {"members": ["ClusterIdentifier"], "operation": "redshift:GetClusterCredentialsWithIAM"},
+        {"members": ["ClusterIdentifier", "DbUser"], "operation": "redshift:GetClusterCredentials"},
+        {"members": ["WorkgroupName"], "operation": "redshift-serverless:GetCredentials"}]}}
+    assert r.credential_operations(documents[1:], data_api_model()) == {}
+
+
+def test_a_choice_of_credentials_it_cannot_read_fails_the_generation():
+    documents = data_api_references("GetClusterCredentials", "GetClusterCredentialsWithIAM")
+    with pytest.raises(ValueError, match="'database user name', which opens the documentation of .., not of one"):
+        r.credential_operations(documents, data_api_model(DbUser="<p>Who.</p>"))
+    with pytest.raises(ValueError, match="need redshift:GetClusterCredentials, no operation of the reference"):
+        r.credential_operations(data_api_references("GetClusterCredentialsWithIAM"), data_api_model())
+    with pytest.raises(ValueError, match="documents no redshift-data operation by the credentials"):
+        r.credential_operations(documents, data_api_model("<p>Runs SQL.</p>"))
+    with pytest.raises(ValueError, match="which its members do not tell apart"):
+        r.credential_operations(documents, data_api_model(CREDENTIALS.replace(", and the database user name", "")
+                                                          .replace("identifier, the database", "identifier and the database")))
+
+
+@pytest.mark.parametrize("operations", [
+    None, {"redshift-data": {}}, {"redshift-data": {"ExecuteStatement": []}},
+    {"redshift-data": {"ExecuteStatement": [{"members": [], "operation": "redshift:GetClusterCredentials"}]}},
+    {"redshift-data": {"ExecuteStatement": [{"members": ["DbUser"], "operation": "GetClusterCredentials"}]}},
+])
+def test_malformed_credential_operations_are_rejected(operations):
+    document = anchored()
+    document["credentialOperations"] = operations
+    assert any(problem.startswith("credentialOperations") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
 def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
@@ -3779,6 +3852,27 @@ def test_a_browser_post_is_served_as_the_operation_its_form_fields_are_the_heade
         r.post_object_fields(documents, POST_OBJECT_SOURCE)
 
 
+def test_a_browser_post_reads_a_header_from_its_form_only_where_the_page_names_a_form_field_of_its_name():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "formFields": ["x-amz-storage-class", "acl", "x-amz-meta-*"]}}
+    found = r.post_object_form_fields(source)
+    assert found == ["acl", "x-amz-meta-*", "x-amz-storage-class"]
+    assert r.post_object_form_fields(POST_OBJECT_SOURCE) is None
+    assert r.post_object_form_fields(None) is None
+    document = anchored()
+    document["postObjectFormFields"] = found
+    assert r.validate(document, []) == []
+    for wrong in ([], "acl", ["not a field"]):
+        document["postObjectFormFields"] = wrong
+        assert any("postObjectFormFields" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_post_object_source_names_no_form_field_for_a_conditional_or_acl_header():
+    fields = r.post_object_form_fields(r.load_s3_post_object_permissions())
+    assert {"x-amz-server-side-encryption", "x-amz-website-redirect-location", "x-amz-storage-class"} <= set(fields)
+    assert not {"If-None-Match", "If-Match", "x-amz-acl"} & set(fields)
+
+
 def test_a_browser_post_gives_the_objects_tags_in_the_form_field_the_source_names():
     source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
                                                    "tagging": {"field": "tagging", "document": "Tagging"}}}
@@ -4149,19 +4243,48 @@ def role_chain(policy: str = "sts:AssumeRole", trust: str = "sts:AssumeRole", co
          "resources": ["arn:aws:iam::111122223333:role/RoleB"] if resources is None else resources,
          "conditions": {}}], "trusts": [
         {"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": [trust], "resources": [],
-         "conditions": conditions or {}}]}]}
+         "conditions": conditions or {}}],
+        "limits": [{"page": "a", "maximum": 10}, {"page": "b", "maximum": 10}],
+        "attached": {"page": "attaching", "sentence": "only if both the IAM role and the cluster are owned by "
+                                                       "the same AWS account."}}],
+        "roleDelegation": {"page": "delegating", "sentence": "Roles delegate access across accounts only within a "
+                                                             "single partition."}}
 
 
-def test_a_chain_of_roles_gives_the_action_each_assumes_the_next_with():
+REDSHIFT_CHAIN = {"redshift": {"action": "sts:AssumeRole", "maximum": 10, "attachedInAccount": True,
+                               "assumedInPartition": True}}
+
+
+def test_a_chain_of_roles_gives_what_its_guides_say_it_has_to_be():
     found = r.role_chains(REQUEST_DOCUMENTS, role_chain())
-    assert found == {"redshift": "sts:AssumeRole"}
+    assert found == REDSHIFT_CHAIN
     assert r.role_chains(REQUEST_DOCUMENTS, None) == {}
     assert r.role_chains(GRANT_DOCUMENTS, role_chain()) == {}
     document = anchored()
     document["roleChains"] = found
     assert r.validate(document, []) == []
-    document["roleChains"] = {"redshift": "AssumeRole"}
-    assert any("roleChains" in problem for problem in r.validate(document, []))
+    for broken in ("sts:AssumeRole", dict(REDSHIFT_CHAIN["redshift"], action="AssumeRole"),
+                   dict(REDSHIFT_CHAIN["redshift"], maximum=0), dict(REDSHIFT_CHAIN["redshift"], maximum=True),
+                   dict(REDSHIFT_CHAIN["redshift"], attachedInAccount="yes"), {"action": "sts:AssumeRole"}):
+        document["roleChains"] = {"redshift": broken}
+        assert any("roleChains" in problem for problem in r.validate(document, [])), broken
+
+
+@pytest.mark.parametrize("changed", [
+    {"limits": []}, {"limits": [{"page": "a", "maximum": 10}, {"page": "b", "maximum": 12}]}, {"attached": None},
+    {"attached": {"page": "attaching", "sentence": "if the IAM role and the cluster are owned by any AWS account."}}])
+def test_a_chain_of_roles_whose_guides_disagree_or_leave_a_rule_out_fails(changed):
+    source = role_chain()
+    source["roleChains"][0].update(changed)
+    with pytest.raises(ValueError, match="the guides of redshift let a chain take"):
+        r.role_chains(REQUEST_DOCUMENTS, source)
+    source = role_chain()
+    del source["roleDelegation"]
+    with pytest.raises(ValueError, match="the guides of redshift let a chain take"):
+        r.role_chains(REQUEST_DOCUMENTS, source)
+    source["roleDelegation"] = {"page": "delegating", "sentence": "Roles delegate access across partitions."}
+    with pytest.raises(ValueError, match="the guides of redshift let a chain take"):
+        r.role_chains(REQUEST_DOCUMENTS, source)
 
 
 @pytest.mark.parametrize("chain", [
@@ -4175,8 +4298,50 @@ def test_a_chain_of_roles_allowing_anything_but_one_unconditioned_action_on_a_ro
         r.role_chains(REQUEST_DOCUMENTS, chain)
 
 
+REGISTRY_DOCUMENTS = [
+    {"Name": "events", "Actions": [{"Name": "RetrieveConnectionCredentials", "Resources": [{"Name": "connection"}]}],
+     "Resources": [{"Name": "connection", "ARNFormats": [
+         "arn:${Partition}:events:${Region}:${Account}:connection/${ConnectionName}"]}]},
+    {"Name": "secretsmanager", "Actions": [{"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]}],
+     "Resources": [{"Name": "Secret", "ARNFormats": [
+         "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"]}]}]
+
+
+def registry(action: str = "secretsmanager:GetSecretValue", conditions: dict | None = None,
+             resource: str = "arn:aws:secretsmanager:us-east-1:111122223333:secret:events!connection/c/*") -> dict:
+    return {"schemaRegistries": [{"page": "formats", "registry": "Confluent", "statements": [
+        {"actions": ["events:RetrieveConnectionCredentials"], "conditions": {},
+         "resources": ["arn:aws:events:us-east-1:111122223333:connection/c/*"]},
+        {"actions": [action], "resources": [resource],
+         "conditions": {"Bool": {"aws:ViaAWSService": "true"}} if conditions is None else conditions}]}]}
+
+
+def test_reading_a_schema_needs_what_the_guides_policy_for_its_registry_gives():
+    found = r.schema_registry_reads(REGISTRY_DOCUMENTS, registry())
+    assert found == {"Confluent": [
+        {"action": "events:RetrieveConnectionCredentials", "types": ["connection"]},
+        {"action": "secretsmanager:GetSecretValue", "types": ["Secret"], "keys": {"aws:ViaAWSService": "true"}}]}
+    assert r.schema_registry_reads(REGISTRY_DOCUMENTS[:1], registry()) == {}
+    document = anchored()
+    document["schemaRegistryReads"] = found
+    assert r.validate(document, []) == []
+    for broken in ([], [{"action": "GetSecretValue", "types": ["Secret"]}], [{"action": "a:B", "types": []}],
+                   [{"action": "a:B", "types": ["c"], "keys": {"k": True}}]):
+        document["schemaRegistryReads"] = {"Confluent": broken}
+        assert any("schemaRegistryReads" in problem for problem in r.validate(document, [])), broken
+
+
+@pytest.mark.parametrize("source", [
+    registry("secretsmanager:ReadSecret"), registry(resource="arn:aws:s3:::bucket"),
+    registry(conditions={"StringEquals": {"aws:ViaAWSService": "true"}}),
+    registry(conditions={"Bool": {"aws:ViaAWSService": ["true", "false"]}})])
+def test_a_registrys_policy_the_reference_does_not_bear_out_fails(source):
+    with pytest.raises(ValueError, match="formats gives secretsmanager:"):
+        r.schema_registry_reads(REGISTRY_DOCUMENTS, source)
+
+
 def test_the_vendored_chain_gives_redshifts_hop():
-    assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == {"redshift": "sts:AssumeRole"}
+    assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == REDSHIFT_CHAIN
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"
@@ -4525,6 +4690,78 @@ def test_the_vendored_firehose_destination_role_is_trusted_for_a_configuration_s
     found = r.service_role_grants(documents, dict(vendored, rolePolicies=firehose))
     assert [kind["actions"] for kind in found["ses"]["configuration-set"]["grants"]["firehose"]
             if kind["type"] == "deliverystream"] == [["firehose:PutRecordBatch"]]
+
+
+def role_policy(page: str, actions: list[str], *resources: str) -> dict:
+    return {"page": f"https://docs/{page}", "service": "redshift", "actions": actions, "resources": list(resources),
+            "sentence": "An IAM role Amazon Redshift uses."}
+
+
+def typed_document(name: str, formats: dict[str, str], actions: dict[str, list[str]]) -> dict:
+    return {"Name": name, "Resources": [{"Name": kind, "ARNFormats": [each]} for kind, each in formats.items()],
+            "Actions": [{"Name": action, "Resources": [{"Name": kind} for kind in kinds]}
+                        for action, kinds in actions.items()]}
+
+
+STREAM_FORMAT = "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"
+CLUSTER_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"
+TOPIC_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+STREAMING_DOCUMENTS = [
+    typed_document("kinesis", {"stream": STREAM_FORMAT,
+                               "consumer":
+                                   "arn:${Partition}:kinesis:${Region}:${Account}:${StreamType}/${StreamName}/x"},
+                   {"GetRecords": ["stream"], "ListShards": ["stream"], "PutRecord": ["stream"], "ListStreams": [],
+                    "Either": ["stream", "consumer"]}),
+    typed_document("kafka-cluster", {"cluster": CLUSTER_FORMAT, "topic": TOPIC_FORMAT},
+                   {"Connect": ["cluster"], "ReadData": ["topic"]})]
+STREAM = "arn:aws:kinesis:*:111122223333:stream/*"
+GUIDE_ROLES = {"guideRolePolicies": [
+    role_policy("kinesis", ["kinesis:GetRecords", "kinesis:ListShards", "kinesis:PutRecord"], STREAM),
+    role_policy("kinesis", ["kinesis:ListStreams"], "*"),
+    role_policy("kinesis", ["kinesis:GetRecords", "kinesis:ListShards"], STREAM),
+    role_policy("msk", ["kafka-cluster:ReadData", "kafka-cluster:Connect"],
+                "arn:aws:kafka:*:111122223333:cluster/MyTestCluster/*",
+                "arn:aws:kafka:*:111122223333:topic/MyTestCluster/*"),
+    role_policy("any", ["kinesis:GetRecords"], "*"), role_policy("wildcard", ["kinesis:Get*", "kinesis:*"], STREAM),
+    role_policy("either", ["kinesis:Either"], STREAM)]}
+
+
+def test_what_a_role_a_guide_gives_the_policy_of_needs_is_by_the_page_and_the_type_each_action_acts_on():
+    found = r.guide_role_grants(STREAMING_DOCUMENTS, GUIDE_ROLES)
+    assert found == {"redshift": [
+        {"page": "https://docs/kinesis", "grants": {"kinesis": [
+            {"type": "stream", "arnFormats": [STREAM_FORMAT],
+             "actions": ["kinesis:GetRecords", "kinesis:ListShards"]}]},
+         "anywhere": {"kinesis": ["kinesis:ListStreams"]}},
+        {"page": "https://docs/msk", "grants": {"kafka-cluster": [
+            {"type": "cluster", "arnFormats": [CLUSTER_FORMAT], "actions": ["kafka-cluster:Connect"]},
+            {"type": "topic", "arnFormats": [TOPIC_FORMAT], "actions": ["kafka-cluster:ReadData"]}]}}]}
+    document = anchored()
+    document["guideRoleGrants"] = found
+    assert r.validate(document, []) == []
+    for broken in ([], [{"page": "https://docs/x", "grants": {}}], [{"grants": found["redshift"][0]["grants"]}],
+                   [dict(found["redshift"][0], anywhere={"kinesis": ["s3:ListAllMyBuckets"]})]):
+        document["guideRoleGrants"] = {"redshift": broken}
+        assert any(problem.startswith("guideRoleGrants") for problem in r.validate(document, []))
+
+
+def test_a_guides_role_policy_naming_an_unlisted_action_or_a_file_without_them_fails_the_generation():
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        r.guide_role_grants(STREAMING_DOCUMENTS, {"guideRolePolicies": [role_policy("x", ["kinesis:Nope"], STREAM)]})
+    with pytest.raises(ValueError, match="gives no guideRolePolicies"):
+        r.guide_role_grants(STREAMING_DOCUMENTS, {})
+    assert r.guide_role_grants(STREAMING_DOCUMENTS, None) == {}
+
+
+@pytest.mark.parametrize("arn, arn_format, fits", [
+    ("arn:aws:kafka:*:1:topic/c/*", TOPIC_FORMAT, True), ("arn:aws:kafka:*:1:topic/c/*", CLUSTER_FORMAT, False),
+    ("arn:aws:kafka:us-east-1:1:topic/c", TOPIC_FORMAT, False), (STREAM, STREAM_FORMAT, True),
+    ("arn:aws:kinesis:us-east-1:1:stream/", STREAM_FORMAT, False), ("*", STREAM_FORMAT, True),
+    ("arn:aws:s3:::b/*", "arn:${Partition}:s3:::${BucketName}/${ObjectName}", True),
+    ("arn:aws:s3:::b", "arn:${Partition}:s3:::${BucketName}/${ObjectName}", False),
+    ("arn:aws:s3:::b/*", "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}", False)])
+def test_a_policys_wildcard_may_span_several_variables_of_an_arn_format(arn, arn_format, fits):
+    assert r._may_fit(arn, arn_format) is fits
 
 
 def test_the_actions_needed_on_what_a_member_names_are_read_from_the_pinned_models():
@@ -7591,6 +7828,90 @@ def test_a_call_on_a_tables_items_has_dynamodb_use_the_customer_managed_key_its_
     assert held_forwarded(documents=KEY_USE_REFERENCE[:1]) == {}
 
 
+def _kinesis_model():
+    """A Kinesis model whose reads and writes answer AWS KMS's errors, SubscribeToShard among its events."""
+    errors = [{"shape": "KMSAccessDeniedException"}, {"shape": "KMSDisabledException"}]
+    return {
+        "metadata": {"endpointPrefix": "kinesis"},
+        "operations": {"PutRecord": {"errors": errors}, "GetRecords": {"errors": errors}, "DescribeStream": {},
+                       "ReceiveQueueRecords": {"errors": errors}, "StartStreamEncryption": {"errors": errors},
+                       "SubscribeToShard": {"output": {"shape": "SubscribeOut"}}},
+        "shapes": {"StreamDescription": {"type": "structure", "members": {
+                       "StreamARN": {"shape": "S"}, "KeyId": {"shape": "S"}}},
+                   "SubscribeOut": {"type": "structure", "members": {"EventStream": {"shape": "Events"}}},
+                   "Events": {"type": "structure", "eventstream": True, "members": {
+                       "KMSAccessDeniedException": {"shape": "KMSAccessDeniedException"}}},
+                   "S": {"type": "string"}}}
+
+
+def _kinesis_kms_model():
+    model = json.loads(json.dumps(KEY_USE_KMS_MODEL))
+    model["operations"]["Decrypt"]["errors"] = [{"shape": "DisabledException"}, {"shape": "NotFoundException"}]
+    model["operations"]["GenerateDataKey"] = model["operations"]["Decrypt"]
+    return model
+
+
+def _kinesis_reference():
+    keyed = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "kinesis", "Resources": [{"Name": "stream"}, {"Name": "consumer"}]},
+            {"Name": "kms", "Actions": [{"Name": "Decrypt", **keyed}, {"Name": "GenerateDataKey", **keyed}]}]
+
+
+def _kinesis_source():
+    return {
+        "callers": [{"callers": "producers", "action": "kms:GenerateDataKey", "actions": ["kinesis:PutRecord"]},
+                    {"callers": "consumers", "action": "kms:Decrypt",
+                     "actions": ["kinesis:GetRecords", "kinesis:DescribeStream"]}],
+        "consumptionPaths": [{"path": "Enhanced fan-out stream consumers", "actions": ["kinesis:SubscribeToShard"]}],
+        "queueConsumers": {"operations": ["ReceiveQueueRecords"], "action": "kms:Decrypt"},
+        "context": {"key": "aws:kinesis:arn", "arnOf": "stream"},
+        "keys": {"default": "AWS", "own": "customer"}}
+
+
+def test_a_read_or_write_of_an_encrypted_stream_has_kinesis_use_the_key_its_description_names():
+    found = r.kinesis_held_forwarded(_kinesis_reference(), _kinesis_source(), _kinesis_model(), _kinesis_kms_model())
+    denied = {"AccessDeniedException": "KMSAccessDeniedException"}
+    # DescribeStream answers no AWS KMS error, and the guide names StartStreamEncryption for no caller of a stream.
+    assert {name: (uses[0]["action"], uses[0]["refusals"]) for name, uses in found["kinesis"].items()} == {
+        "GetRecords": ("kms:Decrypt", {**denied, "DisabledException": "KMSDisabledException"}),
+        "PutRecord": ("kms:GenerateDataKey", {**denied, "DisabledException": "KMSDisabledException"}),
+        "ReceiveQueueRecords": ("kms:Decrypt", {**denied, "DisabledException": "KMSDisabledException"}),
+        "SubscribeToShard": ("kms:Decrypt", denied)}
+    assert {key: value for key, value in found["kinesis"]["PutRecord"][0].items() if key != "refusals"} == {
+        "action": "kms:GenerateDataKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "kinesis",
+        "of": "stream", "held": "KeyId", "keyManager": {"member": "KeyManager", "value": "CUSTOMER"},
+        "context": {"member": "EncryptionContext", "pairs": {"aws:kinesis:arn": "Arn"}}}
+    document = anchored()
+    document["heldForwarded"] = found
+    assert r.validate(document, []) == []
+    found["kinesis"]["PutRecord"][0]["refusals"] = {"DisabledException": "KMSDisabledException"}
+    assert any("heldForwarded kinesis:PutRecord" in problem for problem in r.validate(document, []))
+    assert r.kinesis_held_forwarded(_kinesis_reference()[:1], _kinesis_source(), _kinesis_model(),
+                                    _kinesis_kms_model()) == {}
+
+
+@pytest.mark.parametrize("change,problem", [
+    (lambda s, m, d: s["context"].update(arnOf="shard"), "no resource type"),
+    (lambda s, m, d: s["keys"].update(own="user"), "the values of no one member"),
+    (lambda s, m, d: m["shapes"]["StreamDescription"]["members"].pop("KeyId"), "not one"),
+    (lambda s, m, d: m["operations"].pop("SubscribeToShard"), "botocore does not have"),
+    (lambda s, m, d: s["callers"][0]["actions"].append("kinesis:GetRecords"), "gives another"),
+    (lambda s, m, d: d[1]["Actions"][0].update(Resources=[]), "a key alone"),
+    (lambda s, m, d: d[1]["Actions"][0].update(ActionConditionKeys=[]), "no kms:ViaService"),
+    (lambda s, m, d: m["operations"]["PutRecord"].pop("errors"), "no operation of a kind of caller"),
+])
+def test_a_kinesis_guide_or_model_saying_something_else_is_refused(change, problem):
+    source, model, documents = _kinesis_source(), _kinesis_model(), _kinesis_reference()
+    change(source, model, documents)
+    with pytest.raises(ValueError, match=problem):
+        r.kinesis_held_forwarded(documents, source, model, _kinesis_kms_model())
+
+
+def test_the_kinesis_guides_vendored_file_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_kinesis_kms_permissions(tmp_path / "kinesis-kms-permissions.json")
+
+
 def test_the_vendored_file_has_each_call_on_a_tables_items_use_its_key():
     vendored = json.loads(r.OUTPUT.read_text())["heldForwarded"]["dynamodb"]
     assert vendored["GetItem"] == [HELD_DECRYPT]
@@ -7622,6 +7943,258 @@ def test_the_vendored_file_has_an_update_of_contributor_insights_use_its_tables_
 def test_the_vendored_led_policies_are_required(tmp_path):
     with pytest.raises(FileNotFoundError):
         r.load_dynamodb_led_policies(tmp_path / "dynamodb-permissions.json")
+
+
+ROLE_PRINCIPAL = "contributorinsights.dynamodb.amazonaws.com"
+ROLE_NAME = "AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+ROLE_STATEMENT = {"effect": "Allow", "actions": ["iam:CreateServiceLinkedRole"],
+                  "resources": [f"arn:aws:iam::*:role/aws-service-role/{ROLE_PRINCIPAL}/{ROLE_NAME}"],
+                  "condition": {"StringLike": {"iam:AWSServiceName": [ROLE_PRINCIPAL]}}}
+ROLE_UPDATE = {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"],
+               "resources": ["arn:aws:dynamodb:*:*:table/*"], "condition": {}}
+ROLE_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html"
+ROLE_CREATED = ("When you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, "
+                "CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you.")
+ROLE_CREATION = {"heading": "Creating a service-linked role for CloudWatch Contributor Insights for DynamoDB",
+                 "sentences": [{"text": "You don't need to manually create a service-linked role.", "code": []},
+                               {"text": ROLE_CREATED, "code": []},
+                               {"text": "When you enable Contributor Insights, CloudWatch Contributor Insights for "
+                                        "DynamoDB creates the service-linked role for you again.", "code": []}]}
+ROLE_EXAMPLE = {"heading": "Example: Enable or disable", "lead": [{"text": "The following IAM policy grants "
+                                                                           "permissions to enable or disable.",
+                                                                   "code": []}],
+                "statements": [ROLE_STATEMENT, ROLE_UPDATE]}
+ROLE_LED = [{"page": ROLE_PAGE, "examples": [ROLE_EXAMPLE], "roleCreation": ROLE_CREATION}]
+ROLE_MODEL = {
+    **KEY_USE_MODEL,
+    "operations": {**KEY_USE_MODEL["operations"],
+                   "UpdateContributorInsights": {"input": {"shape": "UpdateContributorInsightsInput"}},
+                   "EnableKinesisStreamingDestination": {"input": {"shape": "KinesisStreamingDestinationInput"}}},
+    "shapes": {**KEY_USE_MODEL["shapes"],
+               "UpdateContributorInsightsInput": {"type": "structure", "members": {
+                   "TableName": {"shape": "S"}, "ContributorInsightsAction": {"shape": "ContributorInsightsAction"}}},
+               "ContributorInsightsAction": {"type": "string", "enum": ["ENABLE", "DISABLE"]},
+               "KinesisStreamingDestinationInput": {"type": "structure", "members": {
+                   "TableName": {"shape": "S"}, "StreamArn": {"shape": "S"}}}}}
+ROLE_IAM_MODEL = {
+    "metadata": {"endpointPrefix": "iam"},
+    "operations": {"CreateServiceLinkedRole": {"input": {"shape": "CreateServiceLinkedRoleRequest"}}},
+    "shapes": {"CreateServiceLinkedRoleRequest": {"type": "structure", "members": {
+                   "AWSServiceName": {"shape": "S"}, "Description": {"shape": "S"}}},
+               "S": {"type": "string"}}}
+ROLE_REFERENCE = KEY_USE_REFERENCE + [{"Name": "iam", "Operations": [], "Actions": [
+    {"Name": "CreateServiceLinkedRole", "Resources": [{"Name": "role"}], "ActionConditionKeys": ["iam:AWSServiceName"]},
+    {"Name": "PassRole", "Resources": [{"Name": "role"}], "ActionConditionKeys": ["iam:PassedToService"]}]}]
+CREATED_ROLE = {"action": "iam:CreateServiceLinkedRole", "type": "role", "principal": ROLE_PRINCIPAL,
+                "role": ROLE_NAME, "request": {"AWSServiceName": ROLE_PRINCIPAL},
+                "when": {"ContributorInsightsAction": "ENABLE"}}
+
+
+def created_roles(led=None, documents=ROLE_REFERENCE, model=ROLE_MODEL, iam_model=ROLE_IAM_MODEL):
+    return r.created_roles(documents, ROLE_LED if led is None else led, model, {"iam": iam_model})
+
+
+def _role_led(*statements, creation=ROLE_CREATION):
+    page = {**ROLE_LED[0], "examples": [{**ROLE_EXAMPLE, "statements": list(statements)}]}
+    if creation is None:
+        del page["roleCreation"]
+    else:
+        page["roleCreation"] = creation
+    return [page]
+
+
+def _creation(*sentences):
+    return {**ROLE_CREATION, "sentences": [{"text": each, "code": []} for each in sentences]}
+
+
+def test_an_operation_an_example_allows_beside_creating_a_service_linked_role_has_its_service_create_it():
+    found = created_roles()
+    assert found == {"dynamodb": {"UpdateContributorInsights": [CREATED_ROLE]}}
+    document = anchored()
+    document["createdRoles"] = found
+    assert r.validate(document, []) == []
+    assert created_roles(led=ROLE_LED + ROLE_LED) == found
+    assert created_roles(documents=ROLE_REFERENCE[1:]) == {}
+    assert created_roles(documents=ROLE_REFERENCE[:-1]) == {}
+    # A role creation allowed on any role, under no condition naming its service, names no role an operation creates.
+    assert created_roles(led=[{"page": ROLE_PAGE, "examples": KEY_USE_LED}]) == {}
+    assert created_roles(led=_role_led({**ROLE_STATEMENT, "condition": {}}, ROLE_UPDATE)) == {}
+
+
+def test_an_operation_named_for_the_deed_creating_the_role_creates_it_whatever_its_request_holds():
+    enabling = {**ROLE_UPDATE, "actions": ["dynamodb:EnableKinesisStreamingDestination"]}
+    assert created_roles(led=_role_led(ROLE_STATEMENT, enabling)) == {
+        "dynamodb": {"EnableKinesisStreamingDestination": [{**CREATED_ROLE, "when": {}}]}}
+
+
+@pytest.mark.parametrize("statements, refusal", [
+    ([{**ROLE_STATEMENT, "resources": [f"arn:aws:iam::*:role/aws-service-role/{ROLE_PRINCIPAL}/AWSServiceRole*"]},
+      ROLE_UPDATE], "named whole"),
+    ([{**ROLE_STATEMENT, "resources": [f"arn:aws:sts::*:role/aws-service-role/{ROLE_PRINCIPAL}/{ROLE_NAME}"]},
+      ROLE_UPDATE], "named whole"),
+    ([{**ROLE_STATEMENT, "resources": ROLE_STATEMENT["resources"] + ["*"]}, ROLE_UPDATE], "named whole"),
+    ([ROLE_STATEMENT, ROLE_UPDATE, {**ROLE_UPDATE, "actions": ["dynamodb:GetItem"]}], "not the action of one"),
+    ([ROLE_STATEMENT, {**ROLE_UPDATE, "actions": ["dynamodb:CreateTableReplica"]}], "not the action of one"),
+    ([ROLE_STATEMENT], "not the action of one"),
+    ([{**ROLE_STATEMENT, "condition": {"StringLike": {"iam:AWSServiceName": [ROLE_PRINCIPAL, "dax.amazonaws.com"]}}},
+      ROLE_UPDATE], "holding contributorinsights.dynamodb.amazonaws.com alone"),
+    ([{**ROLE_STATEMENT, "condition": {"StringLike": {"iam:PassedToService": [ROLE_PRINCIPAL]}}}, ROLE_UPDATE],
+     "a key the Service Reference gives it"),
+    ([{**ROLE_STATEMENT, "actions": ["iam:PassRole"]}, ROLE_UPDATE], "botocore's iam model has no operation for"),
+    ([{**ROLE_STATEMENT, "actions": ["iam:CreateRole"]}, ROLE_UPDATE], "does not give it alone"),
+])
+def test_an_example_creating_a_role_the_reading_cannot_name_fails(statements, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        created_roles(led=_role_led(*statements))
+
+
+@pytest.mark.parametrize("creation, refusal", [
+    (None, "not one deed"),
+    (_creation("You don't need to manually create a service-linked role."), "not one deed"),
+    (_creation(ROLE_CREATED, "When you create a table, DynamoDB creates the service-linked role for you."),
+     "not one deed"),
+    (_creation("When you create a table, DynamoDB creates the service-linked role for you."),
+     "not in one member of botocore's request"),
+])
+def test_a_page_not_saying_one_deed_its_operation_gives_creating_its_role_fails(creation, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        created_roles(led=_role_led(ROLE_STATEMENT, ROLE_UPDATE, creation=creation))
+
+
+def test_a_created_role_naming_no_principal_or_request_fails_validation():
+    document = anchored()
+    for role in ({**CREATED_ROLE, "request": {}}, {**CREATED_ROLE, "action": "dynamodb:CreateServiceLinkedRole"},
+                 {key: value for key, value in CREATED_ROLE.items() if key != "when"},
+                 {**CREATED_ROLE, "when": {"ContributorInsightsAction": "enable"}}):
+        document["createdRoles"] = {"dynamodb": {"UpdateContributorInsights": [role]}}
+        assert any("createdRoles dynamodb:UpdateContributorInsights" in problem
+                   for problem in r.validate(document, [])), role
+
+
+def test_the_vendored_file_has_enabling_contributor_insights_and_kinesis_streaming_create_their_roles():
+    vendored = json.loads(r.OUTPUT.read_text())["createdRoles"]["dynamodb"]
+    assert sorted(vendored) == ["EnableKinesisStreamingDestination", "UpdateContributorInsights"]
+    assert [(role["principal"], role["role"]) for role in vendored["UpdateContributorInsights"]] == [
+        (ROLE_PRINCIPAL, ROLE_NAME)]
+    assert [(role["principal"], role["role"]) for role in vendored["EnableKinesisStreamingDestination"]] == [
+        ("kinesisreplication.dynamodb.amazonaws.com", "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication")]
+    assert [role["when"] for role in vendored["UpdateContributorInsights"]] == [{"ContributorInsightsAction": "ENABLE"}]
+    assert [role["when"] for role in vendored["EnableKinesisStreamingDestination"]] == [{}]
+
+
+ACCESS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html"
+ACCESS_MODEL = {"metadata": {"endpointPrefix": "dynamodb"}, "operations": {
+    "ImportTable": {"documentation": "<p>Imports table data from an S3 bucket.</p>"},
+    "DescribeImport": {"documentation": "<p>Represents the properties of the import.</p>"},
+    "ListImports": {"documentation": "<p>Lists completed imports within the past 90 days.</p>"},
+    "ExportTableToPointInTime": {"documentation": "<p>Exports table data to an S3 bucket. The table must have point in "
+                                                  "time recovery enabled.</p>"}}}
+ACCESS_SERVICES = {
+    "s3": {"metadata": {"serviceId": "S3", "serviceAbbreviation": "Amazon S3",
+                        "serviceFullName": "Amazon Simple Storage Service"}},
+    "logs": {"metadata": {"serviceId": "CloudWatch Logs", "serviceFullName": "Amazon CloudWatch Logs"}}}
+ACCESS_BUCKET = "arn:${Partition}:s3:::${BucketName}"
+ACCESS_OBJECT = "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+ACCESS_LOG_GROUP = "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+ACCESS_REFERENCE = [
+    {"Name": "dynamodb", "Actions": [{"Name": operation, "Resources": [{"Name": "table"}]} for operation in (
+        "ImportTable", "DescribeImport", "ExportTableToPointInTime")] + [{"Name": "ListImports"}],
+     "Resources": [{"Name": "table",
+                    "ARNFormats": ["arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"]}]},
+    {"Name": "s3", "Actions": [{"Name": "GetObject", "Resources": [{"Name": "object"}]},
+                               {"Name": "ListBucket", "Resources": [{"Name": "bucket"}]},
+                               {"Name": "PutObject", "Resources": [{"Name": "object"}]}],
+     "Resources": [{"Name": "bucket", "ARNFormats": [ACCESS_BUCKET]},
+                   {"Name": "object", "ARNFormats": [ACCESS_OBJECT]}]},
+    {"Name": "logs", "Actions": [{"Name": "CreateLogGroup", "Resources": [{"Name": "log-group"}]},
+                                 {"Name": "DescribeLogGroups"}],
+     "Resources": [{"Name": "log-group", "ARNFormats": [ACCESS_LOG_GROUP]}]}]
+
+
+def _allowing(*actions, effect="Allow"):
+    return {"effect": effect, "actions": list(actions), "resources": ["*"], "condition": {}}
+
+
+IMPORTING = [_allowing("dynamodb:ImportTable", "dynamodb:DescribeImport"), _allowing("s3:GetObject", "s3:ListBucket"),
+             _allowing("logs:CreateLogGroup"), _allowing("logs:DescribeLogGroups"), _allowing("dynamodb:ListImports")]
+BUCKET_OWNERS = [{"principal": {"AWS": "arn:aws:iam::123456789012:user/Dave"}, **_allowing("s3:GetObject")}]
+EXPORTING = [_allowing("dynamodb:ExportTableToPointInTime"), _allowing("s3:PutObject")]
+ACCESS_REQUESTS = {"dynamodb": {
+    "ImportTable": {"s3": [{"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]},
+                           {"action": "s3:ListBucket", "arnFormats": [ACCESS_BUCKET]}],
+                    "logs": [{"action": "logs:CreateLogGroup", "arnFormats": [ACCESS_LOG_GROUP]},
+                             {"action": "logs:DescribeLogGroups", "arnFormats": []}]},
+    "ExportTableToPointInTime": {"s3": [{"action": "s3:PutObject", "arnFormats": [ACCESS_OBJECT]}]}}}
+
+
+def _access_pages(*examples):
+    return [{"page": ACCESS_PAGE, "examples": [{"heading": "Setting up IAM permissions", "lead": [],
+                                                "statements": list(statements)} for statements in examples]}]
+
+
+def caller_requests(pages=None, documents=ACCESS_REFERENCE, model=ACCESS_MODEL):
+    return r.caller_requests(documents, _access_pages(IMPORTING, BUCKET_OWNERS, EXPORTING) if pages is None else pages,
+                             model, ACCESS_SERVICES.__getitem__)
+
+
+def test_an_import_s_and_an_export_s_example_policies_give_the_requests_their_operation_makes_as_the_caller():
+    found = caller_requests()
+    assert found == ACCESS_REQUESTS
+    document = anchored()
+    document["callerRequests"] = found
+    assert r.validate(document, []) == []
+    assert caller_requests(documents=ACCESS_REFERENCE[1:]) == {}
+    assert caller_requests(documents=ACCESS_REFERENCE[:1]) == {}
+    assert caller_requests(documents=ACCESS_REFERENCE[:2]) == {"dynamodb": {
+        "ImportTable": {"s3": ACCESS_REQUESTS["dynamodb"]["ImportTable"]["s3"]},
+        "ExportTableToPointInTime": ACCESS_REQUESTS["dynamodb"]["ExportTableToPointInTime"]}}
+    assert caller_requests(pages=_access_pages(BUCKET_OWNERS)) == {}
+
+
+def test_an_operation_documented_with_a_word_holding_the_service_s_name_is_not_tied_to_it():
+    model = {**ACCESS_MODEL, "operations": {**ACCESS_MODEL["operations"], "DescribeImport": {
+        "documentation": "<p>Represents the properties of the import, its S3BucketSource included.</p>"}}}
+    assert caller_requests(pages=_access_pages(IMPORTING), model=model) == {
+        "dynamodb": {"ImportTable": ACCESS_REQUESTS["dynamodb"]["ImportTable"]}}
+
+
+@pytest.mark.parametrize("pages, refusal", [
+    (_access_pages([_allowing("dynamodb:DescribeImport"), _allowing("s3:GetObject")]), "not one operation"),
+    (_access_pages([_allowing("dynamodb:ImportTable", "dynamodb:ExportTableToPointInTime"),
+                    _allowing("s3:GetObject")]), "not one operation"),
+    (_access_pages([_allowing("dynamodb:ImportTables"), _allowing("s3:GetObject")]), "no operation for"),
+    (_access_pages([_allowing("dynamodb:ImportTable"), _allowing("s3:GetObjectThing")]), "does not give"),
+    (_access_pages([_allowing("dynamodb:ImportTable"), _allowing("s3:GetObject", effect="Deny")]), "not an Allow"),
+    (_access_pages(IMPORTING, IMPORTING), "twice"),
+])
+def test_an_example_the_generator_cannot_tie_to_one_operation_fails_rather_than_dropping_a_check(pages, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        caller_requests(pages=pages)
+
+
+def test_malformed_caller_requests_are_rejected():
+    document = anchored()
+    read = {"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]}
+    for requests in ({"dynamodb": {"ImportTable": {"dynamodb": [{"action": "dynamodb:Scan", "arnFormats": []}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{"action": "logs:CreateLogGroup", "arnFormats": []}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{"action": "s3:GetObject"}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [read, read]}}},
+                     {"dynamodb": {"ImportTable": {"s3": []}}},
+                     {"dynamodb": {"importTable": {"s3": [read]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{**read, "arnFormats": ["*"]}]}}},
+                     {"dynamodb": {}}):
+        document["callerRequests"] = requests
+        assert any(problem.startswith("callerRequests") for problem in r.validate(document, [])), requests
+
+
+def test_the_vendored_file_has_an_import_read_and_an_export_write_amazon_s3_as_the_caller():
+    vendored = json.loads(r.OUTPUT.read_text())["callerRequests"]["dynamodb"]
+    assert sorted(vendored) == ["ExportTableToPointInTime", "ImportTable"]
+    assert [entry["action"] for entry in vendored["ImportTable"]["s3"]] == ["s3:GetObject", "s3:ListBucket"]
+    assert [entry["action"] for entry in vendored["ExportTableToPointInTime"]["s3"]] == [
+        "s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"]
+    assert {"logs:CreateLogGroup", "logs:PutLogEvents"} <= {
+        entry["action"] for entry in vendored["ImportTable"]["logs"]}
 
 
 def _led(statements):
@@ -8002,3 +8575,128 @@ def test_a_kind_two_members_name_fails_the_generation():
                                      {"policyType": {"shape": "PolicyType"}, "otherType": {"shape": "PolicyType"}})
     with pytest.raises(ValueError, match="more than one value of its request names"):
         r.kind_companions([document], models)
+
+
+# resource_policy_actions, broker_actions, published_flag_companions: what a resource's policy may allow and what a
+# message broker checks
+
+
+def policy_reference(name: str, actions: dict[str, list[str]], formats: dict[str, str],
+                     operations: dict[str, str] | None = None) -> dict:
+    return {"Name": name,
+            "Actions": [{"Name": action, "Resources": [{"Name": each} for each in types]}
+                        for action, types in actions.items()],
+            "Resources": [{"Name": each, "ARNFormats": [each_format]} for each, each_format in formats.items()],
+            "Operations": [{"Name": operation, "SDK": [{"Name": client, "Method": operation, "Package": "Boto3"}]}
+                           for operation, client in (operations or {}).items()]}
+
+
+GUARDRAILS = {"policies": [{"type": "guardrail", "actions": ["bedrock:ApplyGuardrail", "bedrock:GetGuardrail"]},
+                           {"type": "guardrail-profile", "actions": ["bedrock:ApplyGuardrail"]}]}
+BEDROCK_REFERENCE = policy_reference("bedrock", {"ApplyGuardrail": ["guardrail", "guardrail-profile"],
+                                          "GetGuardrail": ["guardrail"]}, {})
+SIGNER_REFERENCE = policy_reference("signer", {"AddProfilePermission": ["signing-profile"], "SignPayload": ["signing-profile"],
+                                        "RevokeSignature": ["signing-job"]}, {}, {"AddProfilePermission": "signer"})
+
+
+def signer_model(*listed: str) -> dict:
+    said = ("<p>Grant one or more actions.</p> <p>You can designate the following actions to an account.</p> <ul> "
+            + " ".join(f"<li> <p> <code>{each}</code>. For details, see <a>It</a>.</p> </li>" for each in listed)
+            + " </ul><p>Not <code>signer:Other</code>.</p>")
+    return {"signer": {"operations": {"AddProfilePermission": {"input": {"shape": "In"}}},
+                       "shapes": {"In": {"type": "structure", "members": {
+                           "action": {"shape": "String", "documentation": said}, "name": {"shape": "String"}}},
+                           "String": {"type": "string"}}}}
+
+
+def test_the_actions_a_resources_policy_may_allow_are_the_guides_and_botocores():
+    found = r.resource_policy_actions([SIGNER_REFERENCE, BEDROCK_REFERENCE], GUARDRAILS,
+                                      signer_model("signer:SignPayload", "signer:RevokeSignature"))
+    assert found == {"bedrock": {"guardrail": ["bedrock:ApplyGuardrail", "bedrock:GetGuardrail"],
+                                 "guardrail-profile": ["bedrock:ApplyGuardrail"]},
+                     "signer": {"signing-profile": ["signer:SignPayload", "signer:RevokeSignature"]}}
+    assert r._resource_policy_actions_hold(found)
+    assert r.resource_policy_actions([], GUARDRAILS, {}) == {}
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([BEDROCK_REFERENCE], {"policies": [{"type": "guardrail-profile", "actions": ["bedrock:GetGuardrail"]}]}, {},
+     "does not check on one"),
+    ([BEDROCK_REFERENCE], {"policies": [{"type": "guardrail", "actions": ["bedrock:Gone"]}]}, {}, "does not hold"),
+    ([SIGNER_REFERENCE], {"policies": []}, signer_model("signer:Gone"), "does not hold"),
+    ([SIGNER_REFERENCE], {"policies": []}, signer_model(), "not each once"),
+    ([SIGNER_REFERENCE], {"policies": []}, signer_model("signer:SignPayload", "signer:SignPayload"), "not each once")])
+def test_a_policy_action_the_reference_does_not_give_the_type_fails(documents, source, models, message):
+    with pytest.raises(ValueError, match=message):
+        r.resource_policy_actions(documents, source, models)
+
+
+BROKER = {"actions": [{"action": "iot:Publish", "request": "PUBLISH"}, {"action": "iot:Receive", "delivery": True},
+                      {"action": "iot:RetainPublish", "flag": "RETAIN"}]}
+IOT_FORMATS = {"topic": "arn:${Partition}:iot:${Region}:${Account}:topic/${TopicName}"}
+IOT_REFERENCE = policy_reference("iot", {"Publish": ["topic"], "Receive": ["topic"], "RetainPublish": ["topic"]}, IOT_FORMATS,
+                          {"Publish": "iot-data"})
+
+
+def publish_model(**members: dict) -> dict:
+    return {"iot-data": {"operations": {"Publish": {"input": {"shape": "In"}}}, "shapes": {
+        "In": {"type": "structure", "members": {"topic": {"shape": "String"}, **members}},
+        "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}}
+
+
+RETAIN = {"shape": "Boolean", "location": "querystring", "locationName": "retain",
+          "documentation": "<p>Determines whether to set the RETAIN flag when the message is published.</p>"}
+
+
+def test_what_a_broker_checks_is_an_action_on_the_one_variable_of_its_type():
+    topic = "topic/${TopicName}"
+    found = r.broker_actions([IOT_REFERENCE], BROKER)
+    assert found == {"iot": {"PUBLISH": {"action": "iot:Publish", "resource": topic},
+                             "RETAIN": {"action": "iot:RetainPublish", "resource": topic},
+                             "delivery": {"action": "iot:Receive", "resource": topic}}}
+    assert r._broker_actions_hold(found)
+    assert not r._broker_actions_hold({"iot": {"PUBLISH": {"action": "iot:Publish", "resource": "*"}}})
+    assert r.broker_actions([], BROKER) == {}
+    for broken in (policy_reference("iot", {"Publish": []}, {}), policy_reference("iot", {"Publish": ["topic"]}, {"topic": "*"})):
+        with pytest.raises(ValueError, match="not one named by one variable"):
+            r.broker_actions([broken], BROKER)
+
+
+def test_a_graphql_query_is_checked_for_one_action_on_an_api_or_its_fields():
+    api = "arn:${Partition}:appsync:${Region}:${Account}:apis/${GraphQLAPIId}"
+    types = {"graphqlapi": api, "field": api + "/types/${TypeName}/fields/${FieldName}"}
+    reference = policy_reference("appsync", {"GraphQL": list(types)}, types)
+    guide = "arn:aws:appsync:us-west-2:123456789012:apis/YourApi"
+
+    def source(*resources: str, action: str = "appsync:GraphQL") -> dict:
+        return {"policies": [{"actions": [action], "resources": [each]} for each in resources]}
+
+    policies = source(guide + "/*", guide + "/types/Query/fields/<Field-1>", guide + "/types/Mutation/fields/add",
+                      guide + "/types/Query/fields/posts")
+    found = r.graphql_invocation([reference], policies)
+    assert found == {"action": "appsync:GraphQL"}
+    assert r._graphql_invocation_holds(found) and r._graphql_invocation_holds({})
+    assert not r._graphql_invocation_holds({"action": "GraphQL"})
+    assert r.graphql_invocation([], policies) == {}
+    for resources in ([guide + "/*"], [guide + "/types/Query/fields/posts"],
+                      [guide + "/*", guide + "/types/Query/fields/posts", guide + "/types/Query"]):
+        with pytest.raises(ValueError, match="not each a GraphQL API's everything or a field of it"):
+            r.graphql_invocation([reference], source(*resources))
+    with pytest.raises(ValueError, match="not one"):
+        r.graphql_invocation([reference], {"policies": policies["policies"]
+                                           + source(guide + "/*", action="appsync:Other")["policies"]})
+    with pytest.raises(ValueError, match="not on a GraphQL API and its fields"):
+        r.graphql_invocation([policy_reference("appsync", {"GraphQL": ["field"]}, types)], policies)
+
+
+def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
+    assert r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(retain=RETAIN)) == {
+        "iot": {"Publish": [{"action": "iot:RetainPublish", "member": "?retain", "values": ["true"],
+                             "callerPolicyWhenChained": False}]}}
+    assert r.published_flag_companions([IOT_REFERENCE], None, {}) == {}
+    with pytest.raises(ValueError, match="lists no operation iot:Publish, whose request sets the flags .'RETAIN'."):
+        r.published_flag_companions([{**IOT_REFERENCE, "Operations": []}], BROKER, publish_model(retain=RETAIN))
+    for members in ({}, {"retain": {**RETAIN, "location": "header"}}, {"retain": RETAIN, "again": {
+            **RETAIN, "locationName": "again"}}):
+        with pytest.raises(ValueError, match="for the RETAIN flag"):
+            r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(**members))

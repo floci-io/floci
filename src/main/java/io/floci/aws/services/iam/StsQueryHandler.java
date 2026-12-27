@@ -1601,7 +1601,7 @@ public class StsQueryHandler {
 
     private Response handleGetFederationToken(String iamAction, MultivaluedMap<String, String> params) {
         if (IamService.isTemporaryAccessKey(callerAccessKeyId())) {
-            return sessionCredentialRefusal(iamAction, IamService.FEDERATION_TOKEN_SESSION_MESSAGE);
+            return sessionCredentialRefusal(iamAction, IamService.sessionCredentialRefusal("GetFederationToken"));
         }
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {

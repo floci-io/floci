@@ -133,7 +133,7 @@ final class RequestResourceMembers {
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
     private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
-            "renames", "catalog", "used", "oneOf");
+            "renames", "catalog", "used", "oneOf", "region");
     /** The keys of a resource checked on the ARN of each value of a variable: it is read no other way. */
     private static final Set<String> ONE_OF_KEYS = Set.of("type", "fill", "oneOf");
     /** The keys of a resource's {@code catalog}. */
@@ -382,7 +382,9 @@ final class RequestResourceMembers {
      * (RunInstances' security group, the VPC's default for a launch naming none), read no other way. A variable no
      * member of a request names may take {@code oneOf} the values its service's guide gives, which names one resource
      * for each: a caller may make the request when their policies allow one of them, and has each they allow (an
-     * Amazon MWAA environment's Airflow roles).
+     * Amazon MWAA environment's Airflow roles). A resource with a {@code region} is the one its other members name, in
+     * the Region that member gives (the replica of a multi-Region KMS key UpdatePrimaryRegion makes the primary, in its
+     * {@code PrimaryRegion}).
      */
     record Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                     Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
@@ -391,7 +393,7 @@ final class RequestResourceMembers {
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
                     boolean accountOnly, Catalog catalog, boolean used, String described, String route,
-                    Map<String, List<String>> oneOf) {
+                    Map<String, List<String>> oneOf, Member region) {
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -401,7 +403,7 @@ final class RequestResourceMembers {
                  boolean accountOnly, Catalog catalog, boolean used, String described) {
             this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
                     whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
-                    apis, accountOnly, catalog, used, described, null, Map.of());
+                    apis, accountOnly, catalog, used, described, null, Map.of(), null);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -466,56 +468,63 @@ final class RequestResourceMembers {
         Resource withTypes(List<String> kinds) {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
-                    names, path, renames, signer, apis, accountOnly, catalog, used, described, route, oneOf);
+                    names, path, renames, signer, apis, accountOnly, catalog, used, described, route, oneOf, region);
         }
 
         /** A documented owner account names only that account's resource. */
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, route, oneOf);
+                    signer, apis, only, catalog, used, described, route, oneOf, region);
         }
 
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read), accountOnly, catalog, used, described, route, oneOf);
+                    signer, List.copyOf(read), accountOnly, catalog, used, described, route, oneOf, region);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described, route, oneOf);
+                    signer, apis, accountOnly, in, used, described, route, oneOf, region);
         }
 
         /** This resource, as each of its type the service uses for the request, or not. */
         Resource withUsed(boolean usedByService) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, usedByService, described, route, oneOf);
+                    signer, apis, accountOnly, catalog, usedByService, described, route, oneOf, region);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member, route, oneOf);
+                    signer, apis, accountOnly, catalog, used, member, route, oneOf, region);
         }
 
         /** This resource, read only for a request routed at that path. */
         Resource withRoute(String routed) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, routed, oneOf);
+                    signer, apis, accountOnly, catalog, used, described, routed, oneOf, region);
         }
 
         /** This resource, one for each of the values a variable takes. */
         Resource withOneOf(Map<String, List<String>> values) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, values);
+                    signer, apis, accountOnly, catalog, used, described, route, values, region);
+        }
+
+        /** This resource, in the Region that member gives. */
+        Resource withRegion(Member in) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, in);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -887,6 +896,19 @@ final class RequestResourceMembers {
         }
     }
 
+    /**
+     * A suffix an ARN of {@code format} takes in a policy naming one of {@code actions}, lowercased with their
+     * namespace, that the format leaves out ({@code suffixedFormats}), after a name {@code name} matches: a CloudWatch
+     * Logs log group's {@code :*}.
+     */
+    record SuffixedFormat(ArnFormat format, String suffix, Pattern name, Set<String> actions) {
+
+        /** Whether {@code arn} is one of the format, without the suffix, whose name is one the type's can have. */
+        boolean names(String arn) {
+            return format.pattern().matcher(arn).matches() && name.matcher(format.variable(arn)).matches();
+        }
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -906,7 +928,7 @@ final class RequestResourceMembers {
                  Map<String, AccessPoints> accessPoints,
                  Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
                  Map<String, RecordForwarded> recordForwarded, Map<String, Map<String, List<String>>> policyActions,
-                 Map<String, PolicyConditionKeys> policyConditionKeys) {
+                 Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -931,8 +953,10 @@ final class RequestResourceMembers {
          * The resource of {@code type} the resource {@code arn} names is or lies in ({@link RequestResources#within}):
          * the format of the one type of the ARN's namespace it is of, a type none of whose narrower types' formats it
          * also fits (a DynamoDB index's ARN fits its table's format too), read for its variables, and the type's format
-         * filled with those of its own. Empty for an ARN of no one type, or of a type whose format gives not every
-         * variable of {@code type}'s.
+         * filled with those of its own. An ARN fitting several is of the one that gives none of its variables a
+         * {@code /}: a Kinesis consumer's {@code stream/orders/consumer/reader:1}, whose format's stream type is a
+         * variable, is no stream named {@code orders/consumer/reader:1}. Empty for an ARN of no one type, or of a type
+         * whose format gives not every variable of {@code type}'s.
          */
         Optional<RequestResources.Within> within(String arn, String type) {
             if (!AwsArnUtils.isArn(arn)) {
@@ -945,6 +969,10 @@ final class RequestResourceMembers {
                             .map(kinds::get)
                             .noneMatch(narrower -> narrower != null && narrower.pattern().matcher(arn).matches()))
                     .toList();
+            if (own.size() > 1) {
+                own = own.stream().filter(format -> variables(format.format(), arn).stream()
+                        .noneMatch(values -> values.values().stream().anyMatch(value -> value.contains("/")))).toList();
+            }
             if (wanted == null || own.size() != 1) {
                 return Optional.empty();
             }
@@ -1394,7 +1422,33 @@ final class RequestResourceMembers {
                 multiRegionAccessPoints(document.path("multiRegionAccessPoints"), actsOn, formats),
                 recordForwarded(document.path("recordForwarded"), actsOn),
                 policyActions(document.path("policyActions"), namespaces, formats),
-                policyConditionKeys(document.path("policyConditionKeys"), namespaces));
+                policyConditionKeys(document.path("policyConditionKeys"), namespaces),
+                suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats));
+    }
+
+    /**
+     * Each type a policy names by its ARN with a suffix ({@code suffixedFormats}); refused unless the type has an ARN
+     * format ending in its name and every action acts on it.
+     */
+    private static List<SuffixedFormat> suffixedFormats(JsonNode node, JsonNode policyActions,
+            Map<String, Map<String, ArnFormat>> formats) {
+        List<SuffixedFormat> found = new ArrayList<>();
+        node.properties().forEach(namespace -> namespace.getValue().properties().forEach(type -> {
+            ArnFormat format = formats.getOrDefault(namespace.getKey(), Map.of()).get(type.getKey());
+            String suffix = JsonNodes.asText(type.getValue().path("suffix"), "");
+            String name = JsonNodes.asText(type.getValue().path("name"), "");
+            Set<String> actions = names(type.getValue().path("actions"));
+            if (format == null || !ONE_VARIABLE.matcher(AwsArnUtils.parse(format.format()).resource()).matches()
+                    || suffix.isEmpty() || name.isEmpty() || actions.isEmpty() || !actions.stream().allMatch(
+                    action -> names(policyActions.path(namespace.getKey()).path(action)).contains(type.getKey()))) {
+                throw new IllegalStateException(RESOURCE_NAME + " suffixedFormats gives " + namespace.getKey() + "'s "
+                        + type.getKey() + " " + type.getValue() + ", not a suffix, a name's pattern and actions on the type");
+            }
+            found.add(new SuffixedFormat(format, suffix, Pattern.compile(name), actions.stream()
+                    .map(action -> (namespace.getKey() + ":" + action).toLowerCase(Locale.ROOT))
+                    .collect(Collectors.toUnmodifiableSet())));
+        }));
+        return List.copyOf(found);
     }
 
     /**
@@ -2334,7 +2388,12 @@ final class RequestResourceMembers {
                     + resource.path("find") + ", no members of one value each or one list, or beside members reading "
                     + "it otherwise");
         }
-        if (fill.values().stream().filter(member -> member.list() || member.map()).count() > 1) {
+        // Fields of each of one list's structures fill several variables, one resource for each structure, which
+        // RequestResources reads alone (BatchDescribeEntities' EntityRequestList[].Catalog and [].EntityId).
+        List<Member> lists = fill.values().stream().filter(member -> member.list() || member.map()).toList();
+        boolean entries = lists.stream().allMatch(Member::eachElement)
+                && lists.stream().map(Member::name).distinct().count() == 1;
+        if (lists.size() > 1 && !entries) {
             throw new IllegalStateException(RESOURCE_NAME + " fills " + type + " for " + operation
                     + " from more than one list");
         }
@@ -2390,6 +2449,12 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + type + " for " + operation
                     + " with accountOnly, not true beside an account member and filled variables");
         }
+        Member region = resource.has("region") ? member(operation, JsonNodes.asText(resource.path("region"), "")) : null;
+        if (region != null && (region.list() || fill.isEmpty() || !find.isEmpty()
+                || !format.format().contains("${Region}"))) {
+            throw new IllegalStateException(RESOURCE_NAME + " takes " + type + "'s Region for " + operation
+                    + " from " + region.name() + ", no member of one Region beside filled variables, or a type of none");
+        }
         boolean partialArn = resource.has("partialArn");
         if (partialArn && (!resource.path("partialArn").isBoolean() || !resource.path("partialArn").booleanValue()
                 || fill.isEmpty())) {
@@ -2408,7 +2473,7 @@ final class RequestResourceMembers {
         return new Resource(List.of(type), null, Map.copyOf(fill), when, unless, Map.copyOf(arnOf), account,
                 Map.copyOf(fixed), made, List.copyOf(find), endpoint, null, byDefault, whenDefault, unlessDefault,
                 defaults(operation, type, resource.path("defaults"), fill, formats), partialArn, null, null, Map.of(),
-                path, renames, false).withAccountOnly(accountOnly)
+                path, renames, false).withAccountOnly(accountOnly).withRegion(region)
                 .withCatalog(catalog(operation, type, resource, fill, format)).withUsed(used)
                 .withOneOf(oneOf(operation, type, resource, fill.keySet(), variables));
     }

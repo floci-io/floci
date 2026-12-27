@@ -67,6 +67,7 @@ public final class RequestResources {
     /** The variables an ARN format takes from where the resource is, not from what the request names. */
     private static final Set<String> PLACED = Set.of("Partition", "Region", "Account");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
+    private static final Pattern REGION_NAME = Pattern.compile("[a-z0-9-]+");
     /** The values of a boolean member, which a handler reads letter case aside ({@code Boolean.parseBoolean}). */
     private static final Set<String> FLAG_VALUES = Set.of("true", "false");
     /** A catalog ID: the account it may lead with, then a colon and the path of nested catalogs after it. */
@@ -1169,6 +1170,30 @@ public final class RequestResources {
         RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of())
                 .forEach((type, format) -> formats.put(type, format.format()));
         return Map.copyOf(formats);
+    }
+
+    /**
+     * The other ARN a policy names {@code resource} by for {@code action}, given in lower case ({@code
+     * suffixedFormats}): a CloudWatch Logs log group's with a trailing {@code :*}, which botocore says is the one "to
+     * refer to the ARN in IAM policies when specifying permissions for most API actions", or the one without it when
+     * {@code resource} has it; empty for an action or a resource no such suffix is documented for, and for an ARN
+     * naming no one resource by a name its type can have.
+     */
+    public static Optional<String> otherPolicyArn(String action, String resource) {
+        if (action == null || !AwsArnUtils.isArn(resource)) {
+            return Optional.empty();
+        }
+        for (RequestResourceMembers.SuffixedFormat format : RequestResourceMembers.table().suffixedFormats()) {
+            if (!format.actions().contains(action)) {
+                continue;
+            }
+            boolean suffixed = resource.endsWith(format.suffix());
+            String bare = suffixed ? resource.substring(0, resource.length() - format.suffix().length()) : resource;
+            if (format.names(bare)) {
+                return Optional.of(suffixed ? bare : bare + format.suffix());
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -2370,12 +2395,33 @@ public final class RequestResources {
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
      * else has that id open. A member the request leaves out that names its service's default of another type
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
-     * account: an ECS service a request names with no cluster is on the default cluster.
+     * account: an ECS service a request names with no cluster is on the default cluster. A resource whose
+     * {@code region} member gives its Region is the one the others name, in that Region ({@link #inItsRegion}).
+     * A resource of two or more variables, one or more filled from fields of each of a JSON list's structures, names
+     * one resource for each structure, each from its own fields (a BatchDescribeEntities entry's {@code Catalog} and
+     * {@code EntityId}) beside what the request names outside the list, so each is read from the request with that
+     * structure alone in its list, as a request of one entry is: a StartChangeSet change naming no entity, as one
+     * creating it does, is checked on the catalog's open entity beside those the other changes name.
      */
     private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
                              StoredResourceArns stored) {
+        String entries = sharedList(resource);
+        if (entries != null && body != null && body.isObject() && body.path(entries).isArray()
+                && body.path(entries).size() > 1) {
+            for (JsonNode entry : body.path(entries)) {
+                ObjectNode alone = JsonNodeFactory.instance.objectNode();
+                alone.setAll((ObjectNode) body);
+                alone.putArray(entries).add(entry);
+                fill(arns, resource, formats, form, alone, partition, region, accountId, stored);
+            }
+            return;
+        }
+        if (resource.region() != null) {
+            inItsRegion(arns, resource, formats, form, body, partition, region, accountId, stored);
+            return;
+        }
         RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
         String account = accountOf(resource, form, body, accountId);
         if (account == null) {
@@ -2491,6 +2537,20 @@ public final class RequestResources {
                         region, accountId, stored);
             }
         }
+    }
+
+    /**
+     * The list of a body's own a variable of a resource of two or more is filled from a field of each structure of,
+     * any deep; null for none.
+     */
+    private static String sharedList(RequestResourceMembers.Resource resource) {
+        if (resource.fill().size() < 2) {
+            return null;
+        }
+        return resource.fill().values().stream()
+                .filter(member -> member.list() && member.field() != null && !member.field().list()
+                        && !member.field().map())
+                .map(RequestResourceMembers.Member::name).sorted().findFirst().orElse(null);
     }
 
     /**
@@ -2630,6 +2690,28 @@ public final class RequestResources {
     static String withoutTypePath(String value, String type) {
         String path = "/" + type + "/";
         return value.length() > path.length() && value.startsWith(path) ? value.substring(path.length()) : value;
+    }
+
+    /**
+     * The ARNs of a resource in the Region its {@code region} member gives: those its other members name, found in the
+     * request's Region, each in that one. A multi-Region KMS key has one key ID in every Region, so the replica a
+     * request names by its {@code PrimaryRegion} is the key its {@code KeyId} names there. None when the member gives no
+     * Region name, which its handler refuses.
+     */
+    private static void inItsRegion(Set<String> arns, RequestResourceMembers.Resource resource,
+                                    Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
+                                    JsonNode body, String partition, String region, String accountId,
+                                    StoredResourceArns stored) {
+        List<String> given = isNull(body, resource.region()) ? List.of() : values(form, body, resource.region());
+        if (given.isEmpty() || !REGION_NAME.matcher(given.getFirst()).matches()) {
+            return;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        fill(named, resource.withRegion(null), formats, form, body, partition, region, accountId, stored);
+        named.stream().map(AwsArnUtils::parse)
+                .map(arn -> new AwsArnUtils.Arn(arn.partition(), arn.service(), given.getFirst(), arn.accountId(),
+                        arn.resource()).toString())
+                .forEach(arns::add);
     }
 
     /**

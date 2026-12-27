@@ -57,6 +57,7 @@ public class SnsJsonHandler {
             case "DeleteSMSSandboxPhoneNumber" -> handleDeleteSmsSandboxPhoneNumber(request, region);
             case "ListSMSSandboxPhoneNumbers" -> handleListSmsSandboxPhoneNumbers(request, region);
             case "CheckIfPhoneNumberIsOptedOut" -> handleCheckIfPhoneNumberIsOptedOut(request);
+            case "ListOriginationNumbers" -> handleListOriginationNumbers(request);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(request);
             case "Subscribe" -> handleSubscribe(request, region);
@@ -203,8 +204,8 @@ public class SnsJsonHandler {
 
     private Response handleListSmsSandboxPhoneNumbers(JsonNode request, String region) {
         PaginatedResult<SmsSandboxPhoneNumber> page = snsService.listSmsSandboxPhoneNumbers(
-                Pagination.parseMaxResults(JsonNodes.asText(request.path("MaxResults"), null), "InvalidParameter"),
-                JsonNodes.asText(request.path("NextToken"), null), region);
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidParameter"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidParameter"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode numbers = response.putArray("PhoneNumbers");
         for (SmsSandboxPhoneNumber number : page.items()) {
@@ -221,6 +222,16 @@ public class SnsJsonHandler {
     private Response handleCheckIfPhoneNumberIsOptedOut(JsonNode request) {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("isOptedOut", snsService.isPhoneNumberOptedOut(JsonNodes.asText(request.path("phoneNumber"), null)));
+        return Response.ok(response).build();
+    }
+
+    private Response handleListOriginationNumbers(JsonNode request) {
+        PaginatedResult<String> page = snsService.listOriginationNumbers(
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidParameter"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidParameter"));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode numbers = response.putArray("PhoneNumbers");
+        page.items().forEach(number -> numbers.addObject().put("PhoneNumber", number));
         return Response.ok(response).build();
     }
 

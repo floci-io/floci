@@ -27,7 +27,6 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -52,7 +51,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -277,7 +275,7 @@ class ApsIamIntegrationTest {
              SignedIamUsers.User granter = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
                      statements(create, describe, grant))) {
             refusedByKms(send(none, "POST", "/workspaces", body), "kms:DescribeKey");
-            refusedByKms(querySigned(none, "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(sendPresigned(none.signer("aps"), "POST", "/workspaces", body), "kms:DescribeKey");
             refusedByKms(send(describer, "POST", "/workspaces", body), "kms:CreateGrant");
             send(admin, "GET", "/workspaces?alias=" + alias, null).then().statusCode(200)
                     .body("workspaces.size()", equalTo(0));
@@ -328,12 +326,12 @@ class ApsIamIntegrationTest {
             // A create signed in the query string is served in the Region its credential names, as are AMP's requests
             // to AWS KMS for it.
             AwsRequestSigner westAdmin = admin.inRegion("us-west-2");
-            Response westCreated = querySigned(westAdmin, "/workspaces", "{\"alias\":\"" + alias
+            Response westCreated = sendPresigned(westAdmin, "POST", "/workspaces", "{\"alias\":\"" + alias
                     + "-west\",\"kmsKeyArn\":\"" + elsewhere + "\"}");
             String westId = westCreated.path("workspaceId");
             try {
                 westCreated.then().statusCode(202).body("arn", containsString(":us-west-2:"));
-                querySigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
+                sendPresigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
                         .body("workspace.kmsKeyArn", equalTo(elsewhere));
                 List<GrantListEntry> grants = west.listGrants(request -> request.keyId(elsewhere)).grants();
                 assertEquals(1, grants.size(), String.valueOf(grants));
@@ -355,24 +353,8 @@ class ApsIamIntegrationTest {
         }
     }
 
-    /** {@code body} sent to {@code path} by {@code user}, signed in the query string. */
-    private Response querySigned(SignedIamUsers.User user, String path, String body) throws Exception {
-        return querySigned(user.signer("aps"), "POST", path, body);
-    }
-
-    private Response querySigned(AwsRequestSigner signer, String path, String body) throws Exception {
-        return querySigned(signer, "POST", path, body);
-    }
-
-    /** A {@code method} request to {@code path} with {@code body}, if any, signed by {@code signer} in its query. */
-    private Response querySigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
-        byte[] payload = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
-        URI signed = signer.presignedUri(method, endpoint.resolve(path), Map.of(), payload);
-        RequestSpecification request = given().urlEncodingEnabled(false);
-        if (body != null) {
-            request = request.contentType("application/json").body(body);
-        }
-        return request.request(method, signed);
+    private Response sendPresigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
+        return SignedRestRequests.sendPresigned(endpoint, signer, method, path, body, "application/json");
     }
 
     /** Refused because AWS KMS refuses AMP's request on the caller's behalf, as AMP answers it. */

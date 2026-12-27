@@ -1019,8 +1019,8 @@ class ResourceArnBuilderTest {
 
     /**
      * A group call is checked on the group its name names, as the Service Reference formats a log group, with no
-     * trailing {@code :*}; the evaluator matches a policy naming the group with one for the group's own management
-     * actions ({@code LogGroupArnPolicyCompatibilityTest}).
+     * trailing {@code :*}; the evaluator matches a policy naming the group with one for every action on a group but
+     * the three ARN tagging ones ({@code LogGroupArnPolicyCompatibilityTest}).
      */
     @Test
     void logGroupTargetsAreTheGroupTheRequestNamesFromTheTable() {
@@ -1682,6 +1682,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_KEY_ARN, KMS_OTHER_KEY_ARN), kms(backed, "UpdateAlias"));
         setJsonBody("{\"AliasName\":\"alias/app\"}");
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_OTHER_KEY_ARN), kms(backed, "DeleteAlias"));
+    }
+
+    /**
+     * UpdatePrimaryRegion is checked on the key its {@code KeyId} names and on that key in its {@code PrimaryRegion},
+     * the replica it makes the primary; on the first alone when that is no Region name, which KMS refuses.
+     */
+    @Test
+    void updatePrimaryRegionIsCheckedOnTheKeyInBothRegions() {
+        KmsService kms = mock(KmsService.class);
+        when(kms.findKeyArnOfAccount(any(), any(), any())).thenReturn(Optional.empty());
+        ResourceArnBuilder backed = backedBy(kms);
+        String key = ":" + ACCOUNT + ":key/mrk-1234abcd12ab34cd56ef1234567890ab";
+        String primary = "arn:aws:kms:us-east-1" + key;
+        for (String keyId : List.of("mrk-1234abcd12ab34cd56ef1234567890ab", primary)) {
+            setJsonBody("{\"KeyId\":\"" + keyId + "\",\"PrimaryRegion\":\"us-west-2\"}");
+            assertEquals(List.of(primary, "arn:aws:kms:us-west-2" + key), kms(backed, "UpdatePrimaryRegion"));
+        }
+        setJsonBody("{\"KeyId\":\"" + primary + "\",\"PrimaryRegion\":\"us-*\"}");
+        assertEquals(List.of(primary), kms(backed, "UpdatePrimaryRegion"));
     }
 
     /**

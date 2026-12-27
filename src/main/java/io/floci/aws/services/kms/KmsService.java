@@ -395,10 +395,9 @@ public class KmsService implements ResourceProvider {
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey primary = resolveKey(keyId, storedKeyId, primaryRegion);
             if (!primary.isMultiRegion() || !MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
-                throw new AwsException("UnsupportedOperationException",
-                        primary.getArn() + " is not a multi-Region primary key.", 400);
+                throw notMultiRegion(primary, "primary");
             }
-            requireKeyCanBeReplicated(primary);
+            requireEnabledWithMaterial(primary);
             if (!AwsRegions.partitionFor(primaryRegion).equals(AwsRegions.partitionFor(replicaRegion))) {
                 throw new AwsException("UnsupportedOperationException",
                         "The replica region must be in the same AWS partition as the primary key.", 400);
@@ -447,7 +446,47 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static void requireKeyCanBeReplicated(KmsKey key) {
+    /**
+     * Makes the replica in {@code newPrimaryRegion} the primary key, the primary one of its replicas, and every other
+     * replica a replica of the new one, in one atomic write. The keys are never seen in AWS's transient Updating state.
+     */
+    public void updatePrimaryRegion(String keyId, String newPrimaryRegion, String region) {
+        String storedKeyId = resolveStoredKeyId(keyId, region);
+        synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
+            KmsKey primary = resolveKey(keyId, storedKeyId, region);
+            if (!MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
+                throw notMultiRegion(primary, "primary");
+            }
+            requireEnabledWithMaterial(primary);
+            KmsKey replica = resolveKey(storedKeyId, newPrimaryRegion);
+            if (!MULTI_REGION_REPLICA.equals(replica.getMultiRegionKeyType())) {
+                throw notMultiRegion(replica, "replica");
+            }
+            requireEnabledWithMaterial(replica);
+
+            Map<String, KmsKey> updates = new LinkedHashMap<>();
+            for (KmsKey related : listAllMultiRegionKeys(storedKeyId)) {
+                KmsKey updated = new KmsKey(related);
+                String relatedRegion = AwsArnUtils.parse(updated.getArn()).region();
+                boolean becomesPrimary = newPrimaryRegion.equals(relatedRegion);
+                updated.setMultiRegionKeyType(becomesPrimary ? MULTI_REGION_PRIMARY : MULTI_REGION_REPLICA);
+                updated.setMultiRegionPrimaryRegion(newPrimaryRegion);
+                if (becomesPrimary) {
+                    updated.setOnDemandRotationCount(primary.getOnDemandRotationCount());
+                }
+                updates.put(relatedRegion + "::" + storedKeyId, updated);
+            }
+            keyStore.putAllAtomically(updates);
+            LOG.infov("Moved the primary of KMS key {0} from {1} to {2}", storedKeyId, region, newPrimaryRegion);
+        }
+    }
+
+    private static AwsException notMultiRegion(KmsKey key, String type) {
+        return new AwsException("UnsupportedOperationException",
+                key.getArn() + " is not a multi-Region " + type + " key.", 400);
+    }
+
+    private static void requireEnabledWithMaterial(KmsKey key) {
         requireNotPendingDeletion(key);
         requireImportedKeyMaterial(key);
         if (!key.isEnabled()) {
@@ -2894,6 +2933,18 @@ public class KmsService implements ResourceProvider {
         return keyAt(keyArn).map(key -> "Enabled".equals(key.getKeyState())).orElse(false);
     }
 
+    /** The error a cryptographic operation on the key {@code keyArn} fails with for its state; empty for none. */
+    public Optional<AwsException> unusableError(String keyArn) {
+        return keyAt(keyArn).flatMap(key -> {
+            try {
+                validateKeyIsUsableForCryptoOperations(key);
+                return Optional.empty();
+            } catch (AwsException refused) {
+                return Optional.of(refused);
+            }
+        });
+    }
+
     /**
      * Records a successful use of the key {@code keyArn} by {@code operation}, a KMS request of its own, such as one
      * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
@@ -3249,20 +3300,39 @@ public class KmsService implements ResourceProvider {
     }
 
     private AwsException aliasNotFound(String aliasName, String region) {
-        return new AwsException("NotFoundException",
-                "Alias " + regionResolver.buildArn("kms", region, aliasName) + " is not found.", 400);
+        return aliasNotFound(regionResolver.buildArn("kms", region, aliasName));
+    }
+
+    private static AwsException aliasNotFound(String aliasArn) {
+        return new AwsException("NotFoundException", "Alias " + aliasArn + " is not found.", 400);
+    }
+
+    /** The NotFoundException for {@code keyIdOrArn}, which names no key KMS holds in the account and Region. */
+    static AwsException missingKeyError(String keyIdOrArn, String accountId, String region) {
+        boolean whole = AwsArnUtils.isArnFor(keyIdOrArn, "kms");
+        String resource = whole ? AwsArnUtils.parse(keyIdOrArn).resource() : keyIdOrArn;
+        if (resource.startsWith("alias/")) {
+            return aliasNotFound(whole ? keyIdOrArn
+                    : AwsArnUtils.Arn.of("kms", region, accountId, resource).toString());
+        }
+        String keyId = whole && resource.startsWith("key/") ? resource.substring("key/".length()) : resource;
+        return noSuchKey(keyIdOrArn, keyId,
+                whole ? keyIdOrArn : AwsArnUtils.Arn.of("kms", region, accountId, "key/" + keyId).toString());
     }
 
     private static final Pattern KEY_ID_PATTERN = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|mrk-[0-9a-fA-F]{32}");
 
     private AwsException keyNotFound(String keyIdOrArn, String keyId, String region) {
+        return noSuchKey(keyIdOrArn, keyId, regionResolver.buildArn("kms", region, "key/" + keyId));
+    }
+
+    private static AwsException noSuchKey(String keyIdOrArn, String keyId, String keyArn) {
         if (!KEY_ID_PATTERN.matcher(keyId).matches()) {
             String shown = AwsArnUtils.isArnFor(keyIdOrArn, "kms") ? keyId : "'" + keyId + "'";
             return new AwsException("NotFoundException", "Invalid keyId " + shown, 400);
         }
-        return new AwsException("NotFoundException",
-                "Key '" + regionResolver.buildArn("kms", region, "key/" + keyId) + "' does not exist", 400);
+        return new AwsException("NotFoundException", "Key '" + keyArn + "' does not exist", 400);
     }
 
     private static void validateKeyIsUsableForCryptoOperations(KmsKey key) {

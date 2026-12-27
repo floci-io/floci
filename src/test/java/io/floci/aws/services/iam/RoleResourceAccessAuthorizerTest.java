@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SentRequest;
@@ -7,11 +8,13 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.TableKeyFixtures;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +44,9 @@ class RoleResourceAccessAuthorizerTest {
     private static final String INVOKE_ANYTHING = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"}]}""";
+    private static final String TABLE = TableKeyFixtures.TABLE;
+    private static final String TABLE_KEY = TableKeyFixtures.KEY;
+    private static final IamAuthorizedActions.HeldUse READ_HELD_USE = TableKeyFixtures.READ_HELD_USE;
 
     private ResourcePolicyProvider functionPolicies;
     private IamService iamService;
@@ -363,6 +370,252 @@ class RoleResourceAccessAuthorizerTest {
                 "aws", "us-east-1", ACCOUNT);
 
         assertThat(refusal, equalTo(Optional.of("the generated IAM tables read no lambda:NoSuchOperation request")));
+    }
+
+    /**
+     * The request a DynamoDB read has DynamoDB make as the role, on the customer managed key its table's record holds,
+     * is decided as the role on that key, with the encryption context the table gives it: DynamoDB's
+     * {@code kms:Decrypt}.
+     */
+    @Test
+    void aHeldUseIsDecidedAsTheRoleOnTheKeyTheTablesRecordHolds() {
+        RoleResourceAccessAuthorizer held = authorizerOver(TableKeyFixtures.keys(true));
+
+        String refusal = held.heldUseRefusal(ROLE, READ_HELD_USE, TABLE).orElseThrow();
+
+        assertThat(refusal, equalTo("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/exec is not authorized to "
+                + "perform: kms:Decrypt on resource: " + TABLE_KEY + " because no identity-based policy allows the "
+                + "kms:Decrypt action"));
+        verify(conditionContext).forwardedConditions(eq(READ_HELD_USE.use()), eq(TABLE_KEY), eq("us-east-1"),
+                eq("aws"), eq(ACCOUNT), argThat(request -> request.path("EncryptionContext")
+                        .path("aws:dynamodb:tableName").asString().equals("orders")
+                        && request.path("EncryptionContext").path("aws:dynamodb:subscriberId").asString()
+                        .equals(ACCOUNT)));
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s"}]}"""
+                .formatted(TABLE_KEY))));
+        assertThat(held.heldUseRefusal(ROLE, READ_HELD_USE, TABLE), equalTo(Optional.empty()));
+    }
+
+    /** An index lies in its table, whose key the request is made on. */
+    @Test
+    void aHeldUseOnAnIndexIsDecidedOnItsTablesKey() {
+        RoleResourceAccessAuthorizer held = authorizerOver(TableKeyFixtures.keys(true));
+
+        assertThat(held.heldUseRefusal(ROLE, READ_HELD_USE, TABLE + "/index/by-date").orElseThrow(),
+                containsString("kms:Decrypt on resource: " + TABLE_KEY));
+    }
+
+    /** A key KMS no longer acts on (disabled, or pending deletion) is refused whatever the role's policies say. */
+    @Test
+    void aHeldUseOnAKeyKmsNoLongerActsOnIsRefused() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:*","Resource":"*"}]}""")));
+        RoleResourceAccessAuthorizer held = authorizerOver(TableKeyFixtures.keys(false));
+
+        assertThat(held.heldUseRefusal(ROLE, READ_HELD_USE, TABLE), equalTo(Optional.of("User: arn:aws:sts::"
+                + ACCOUNT + ":assumed-role/exec is not authorized to perform: kms:Decrypt on resource: " + TABLE_KEY)));
+    }
+
+    /**
+     * A table under a key of another manager (the AWS managed key), or whose record holds no key, has nothing decided,
+     * and KMS is not asked for a key the record does not hold.
+     */
+    @Test
+    void aHeldUseNeedsNothingOnATableHoldingNoCustomerManagedKey() {
+        StoredResourceArns keys = TableKeyFixtures.keys(true);
+        when(keys.recorded(TABLE_KEY, READ_HELD_USE.managerMember())).thenReturn(Optional.of("AWS"));
+        RoleResourceAccessAuthorizer held = authorizerOver(keys);
+        assertThat(held.heldUseRefusal(ROLE, READ_HELD_USE, TABLE), equalTo(Optional.empty()));
+
+        StoredResourceArns kms = TableKeyFixtures.keys(true);
+        RoleResourceAccessAuthorizer unencrypted = authorizerOver(kms, TableKeyFixtures.tables(false));
+        assertThat(unencrypted.heldUseRefusal(ROLE, READ_HELD_USE, TABLE), equalTo(Optional.empty()));
+        verify(kms, never()).findInAccount(any(), any(), any(), any());
+    }
+
+    /**
+     * An operation with errors of its own for KMS's (Kinesis's {@code KMSDisabledException} and
+     * {@code KMSNotFoundException}) has the role refused in KMS's words where KMS will not use the key the stream's
+     * record holds, or holds it no longer.
+     */
+    @Test
+    void aHeldUseOfAStreamWhoseKeyKmsDoesNotActOnIsRefusedInItsWords() {
+        String stream = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders";
+        IamAuthorizedActions.HeldUse read = IamAuthorizedActions.heldUses("kinesis:GetRecords").getFirst();
+        StoredResourceArns streams = mock(StoredResourceArns.class);
+        when(streams.recordedValues(stream, List.of("KeyId"))).thenReturn(Map.of("KeyId", List.of("data")));
+        StoredResourceArns kms = mock(StoredResourceArns.class);
+        when(kms.missingError("key", "data", ACCOUNT, "us-east-1"))
+                .thenReturn(Optional.of(new AwsException("NotFoundException", "Invalid keyId 'data'", 400)));
+        ResourceArnBuilder arns = mock(ResourceArnBuilder.class);
+        when(arns.storedResourceArns("kinesis")).thenReturn(streams);
+        when(arns.storedResourceArns("kms")).thenReturn(kms);
+        when(arns.forwardedService(any())).thenCallRealMethod();
+        when(arns.heldRefusal(any(), any())).thenCallRealMethod();
+        RoleResourceAccessAuthorizer held = authorizerWith(arns);
+
+        assertThat(held.heldUseRefusal(ROLE, read, stream), equalTo(Optional.of("Invalid keyId 'data'")));
+
+        when(kms.findInAccount("key", List.of("data"), ACCOUNT, "us-east-1")).thenReturn(Optional.of(TABLE_KEY));
+        when(kms.unusableError(TABLE_KEY))
+                .thenReturn(Optional.of(new AwsException("DisabledException", TABLE_KEY + " is disabled.", 400)));
+        assertThat(held.heldUseRefusal(ROLE, read, stream), equalTo(Optional.of(TABLE_KEY + " is disabled.")));
+    }
+
+    /**
+     * A request sent as the role also needs what the same request made directly has its service ask of another as the
+     * caller, on what the records of the resources it names hold: DynamoDB's {@code kms:Decrypt} on the customer
+     * managed key of the table a GetItem reads.
+     */
+    @Test
+    void aRequestSentAsTheRoleNeedsWhatItsServiceAsksOnTheTablesKey() {
+        RoleResourceAccessAuthorizer held = authorizerOver(TableKeyFixtures.keys(true));
+        String readTable = allowing("dynamodb:GetItem", TABLE);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(readTable)));
+        SentRequest get = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE));
+
+        assertThat(held.requestRefusal(ROLE, "dynamodb:GetItem", get, "aws", "us-east-1", ACCOUNT).orElseThrow(),
+                containsString("kms:Decrypt on resource: " + TABLE_KEY));
+
+        when(iamService.resolvePrincipalContext(anyString()))
+                .thenReturn(CallerContext.of(List.of(readTable, allowing("kms:Decrypt", TABLE_KEY))));
+        assertThat(held.requestRefusal(ROLE, "dynamodb:GetItem", get, "aws", "us-east-1", ACCOUNT),
+                equalTo(Optional.empty()));
+    }
+
+    /**
+     * A request sent as the role that has its service create a service-linked role the account has none of yet needs
+     * the role's {@code iam:CreateServiceLinkedRole} on it, with the {@code iam:AWSServiceName} IAM reads from the
+     * request, as the same request made directly does: DynamoDB's Contributor Insights role on an
+     * {@code UpdateContributorInsights} enabling it.
+     */
+    @Test
+    void aRequestSentAsTheRoleNeedsTheServiceLinkedRoleItsServiceCreates() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/" + created.principal() + "/"
+                + created.role();
+        when(iamService.serviceLinkedRoleArn(created.principal())).thenReturn(roleArn);
+        when(conditionContext.createdRoleConditions(created))
+                .thenReturn(Map.of("iam:AWSServiceName", List.of(created.principal())));
+        String update = allowing("dynamodb:UpdateContributorInsights", TABLE);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(update)));
+        SentRequest enable = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE)
+                .put("ContributorInsightsAction", "ENABLE"));
+
+        assertThat(authorizer.requestRefusal(ROLE, "dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT).orElseThrow(), containsString(created.action() + " on resource: " + roleArn));
+
+        String createFor = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s",
+                  "Condition":{"StringEquals":{"iam:AWSServiceName":"%s"}}}]}"""
+                .formatted(created.action(), roleArn, created.principal());
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(update, createFor)));
+        assertThat(authorizer.requestRefusal(ROLE, "dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT), equalTo(Optional.empty()));
+    }
+
+    /**
+     * A request decided as its caller decides each check, as an API Gateway integration passing its caller through
+     * decides the signer's, has that decision asked for the service-linked role its service creates too, so a caller
+     * refused {@code iam:CreateServiceLinkedRole} on it is refused the request.
+     */
+    @Test
+    void aRequestDecidedAsItsCallerHasTheServiceLinkedRoleItsServiceCreatesDecidedTheSameWay() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/" + created.principal() + "/"
+                + created.role();
+        when(iamService.serviceLinkedRoleArn(created.principal())).thenReturn(roleArn);
+        SentRequest enable = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE)
+                .put("ContributorInsightsAction", "ENABLE"));
+        List<String> asked = new ArrayList<>();
+        RoleResourceAccessAuthorizer.CheckDecision refusingRoles = (check, context) -> {
+            asked.add(check.action() + " " + check.resource());
+            return created.action().equals(check.action()) ? Optional.of("refused " + check.resource())
+                    : Optional.empty();
+        };
+
+        assertThat(authorizer.requestRefusalAs("dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT, refusingRoles), equalTo(Optional.of("refused " + roleArn)));
+        assertThat(asked.getLast(), equalTo(created.action() + " " + roleArn));
+
+        when(iamService.serviceLinkedRole(created.principal())).thenReturn(Optional.of(new IamRole()));
+        assertThat(authorizer.requestRefusalAs("dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT, refusingRoles), equalTo(Optional.empty()));
+    }
+
+    /**
+     * A request sent as the role with the roles it passes looked up, as EventBridge Scheduler and EventBridge V2 send
+     * theirs, needs what its service asks on what the records of its resources hold too: Kinesis's
+     * {@code kms:GenerateDataKey} on the customer managed key of the stream a PutRecord writes to.
+     */
+    @Test
+    void aRequestSentAsTheRoleWithItsPassedRolesNeedsWhatItsServiceAsksOnTheStreamsKey() {
+        String stream = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders";
+        String key = TABLE_KEY;
+        IamAuthorizedActions.HeldUse put = IamAuthorizedActions.heldUses("kinesis:PutRecord").getFirst();
+        StoredResourceArns streams = mock(StoredResourceArns.class);
+        when(streams.namespace()).thenReturn("kinesis");
+        when(streams.recordedValues(stream, List.of(put.held()))).thenReturn(Map.of(put.held(), List.of(key)));
+        StoredResourceArns keys = mock(StoredResourceArns.class);
+        when(keys.namespace()).thenReturn("kms");
+        when(keys.findInAccount("key", List.of(key), ACCOUNT, "us-east-1")).thenReturn(Optional.of(key));
+        when(keys.recorded(key, put.managerMember())).thenReturn(Optional.of(put.manager()));
+        when(keys.usable(key)).thenReturn(true);
+        RoleResourceAccessAuthorizer held = authorizerWith(TableKeyFixtures.builder(streams, keys));
+        String write = allowing("kinesis:PutRecord", stream);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(write)));
+        ObjectNode putRecord = JacksonConfig.jsonMapper().createObjectNode().put("StreamARN", stream)
+                .put("PartitionKey", "p").put("Data", "aGk=");
+
+        assertThat(held.requestRefusal(ROLE, "kinesis:PutRecord", putRecord, "aws", "us-east-1", ACCOUNT, null)
+                .orElseThrow(), containsString("kms:GenerateDataKey on resource: " + key));
+
+        when(iamService.resolvePrincipalContext(anyString()))
+                .thenReturn(CallerContext.of(List.of(write, allowing("kms:GenerateDataKey", key))));
+        assertThat(held.requestRefusal(ROLE, "kinesis:PutRecord", putRecord, "aws", "us-east-1", ACCOUNT, null),
+                equalTo(Optional.empty()));
+    }
+
+    /** A service-linked role the account already has is not created again, so the role needs nothing for it. */
+    @Test
+    void aRequestSentAsTheRoleNeedsNothingForAServiceLinkedRoleTheAccountHas() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        when(iamService.serviceLinkedRole(created.principal())).thenReturn(Optional.of(new IamRole()));
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(
+                allowing("dynamodb:UpdateContributorInsights", TABLE))));
+        SentRequest enable = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE)
+                .put("ContributorInsightsAction", "ENABLE"));
+
+        assertThat(authorizer.requestRefusal(ROLE, "dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT), equalTo(Optional.empty()));
+        verify(iamService, never()).serviceLinkedRoleArn(anyString());
+    }
+
+    private static String allowing(String action, String resource) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
+                .formatted(action, resource);
+    }
+
+    /** This test's authorizer, over DynamoDB holding {@link #TABLE} under {@link #TABLE_KEY} and {@code keys}. */
+    private RoleResourceAccessAuthorizer authorizerOver(StoredResourceArns keys) {
+        return authorizerOver(keys, TableKeyFixtures.tables(true));
+    }
+
+    private RoleResourceAccessAuthorizer authorizerOver(StoredResourceArns keys, StoredResourceArns tables) {
+        return authorizerWith(TableKeyFixtures.builder(tables, keys));
+    }
+
+    @SuppressWarnings("unchecked")
+    private RoleResourceAccessAuthorizer authorizerWith(ResourceArnBuilder arns) {
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
+        return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
+                providers, mock(Instance.class), arns, conditionContext);
     }
 
     private Optional<String> requestRefusal(ObjectNode invoke) {

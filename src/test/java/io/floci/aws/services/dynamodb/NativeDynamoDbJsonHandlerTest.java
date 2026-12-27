@@ -2320,6 +2320,52 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"},"":{"S":"x"}},"ConditionExpression":"a = :v","Expected":{"a":{"Exists":false}} | 1 validation error detected: Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"},"m":{"M":{"":{"S":"x"}}}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Empty attribute name
+            DeleteItem | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Empty attribute name
+            UpdateItem | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"UpdateExpression":"SET a = :v","ReturnConsumedCapacity":"X" | 1 validation error detected: Empty attribute name
+            GetItem    | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"n":"p"} | Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = = b","ExpressionAttributeValues":{"v":{"N":"abc"}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{"v":{"M":{"":{"S":"x"}}}} | 1 validation error detected: Empty attribute name
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":{"N":"abc"}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"SS":[]}} | 1 validation error detected: One or more parameter values were invalid: An string set  may not be empty
+            Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
+            Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{"v":{"M":{"":{"S":"x"}}}} | Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":w":{"N":"abc"},":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues can only be specified when using expressions: ConditionExpression is null
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeValues":{":v":null,"w":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "w"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeNames":{"#x":null},"ExpressionAttributeValues":{":v":{"N":"abc"}} | ExpressionAttributeValues contains invalid value: The parameter cannot be converted to a numeric value: abc for key :v
+            PutItem    | "Item":{"userId":{"S":"a","Foo":"y"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"M":{"b":{"N":"abc"},"":{"S":"x"}}}} | ExpressionAttributeValues contains invalid value: Empty attribute name for key :v
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = b","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"#x","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            SearchVectors | "IndexName":"vix","SearchVector":[{"N":"1"}],"TopK":1,"ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
+            Query      | "KeyConditionExpression":"a = :v","Select":"X","ExpressionAttributeNames":{"#u":"u"},"ExpressionAttributeValues":{":v":{"S":"x"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}
+            """)
+    void readsTheItemAndTheValuesInFullBeforeThePlaceholderKeys(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"v":{"N":"abc"}}             | The parameter cannot be converted to a numeric value: abc
+            {":v":null,":w":{"N":"abc"}}  | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            """)
+    void readsTheValuesOfATransactionActionBeforeTheKeys(String values, String message) {
+        createUsersTable("eu-west-1");
+        AwsException e = expectValidationException("TransactWriteItems", json("""
+                {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":{"S":"a"}},
+                 "ConditionExpression":"a = :v","ExpressionAttributeValues":%s}}]}
+                """.formatted(values)));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":"a,,b",NAMES}}}
             BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],NAMES}}}
             TransactGetItems   | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b",NAMES}},{"Get":{"TableName":"Users","Key":{"userId":{}}}}]}
@@ -2849,8 +2895,30 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
-        assertTrue(ex.getMessage().startsWith("1 validation error detected:"), ex.getMessage());
-        assertTrue(ex.getMessage().contains("'returnValues'"), ex.getMessage());
+        assertEquals("1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"}},"ReturnValues":"X" | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnValues":"X","ReturnValuesOnConditionCheckFailure":"X" | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnValuesOnConditionCheckFailure":"X","ReturnItemCollectionMetrics":"X" | Value 'X' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
+            UpdateItem | "Key":{"userId":{"N":"abc"}},"ReturnItemCollectionMetrics":"X","ReturnConsumedCapacity":"X" | 1 validation error detected: Value 'X' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnConsumedCapacity":"X" | Value 'X' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"X" | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","Expected":{} | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","AttributeUpdates":{"a":{"Value":{"S":"x"}}} | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"AND","Expected":{"a":{"Exists":false}} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"X","Expected":{"a":{"Exists":false}} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"X","Expected":{"a":{"Exists":false},"b":{"Exists":false}} | 1 validation error detected: Value 'X' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [AND, OR]
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"AND","ExpressionAttributeNames":{"#n":"p"} | 1 validation error detected: ExpressionAttributeNames can only be specified when using expressions
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","AttributeUpdates":{"a":{"Value":{"N":"abc"}}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            """)
+    void checksTheEnumsAndTheConditionalOperatorOfAWriteBeforeTheTable(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
     }
 
     private static String nameOfBytes(int bytes) {
@@ -3765,6 +3833,7 @@ class NativeDynamoDbJsonHandlerTest {
             UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET t = :t","ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":t":{"S":"y"},":deep":"DEEP"}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
             DeleteItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
+            PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep OR #d = :x","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP",":x":{"S":"y","Foo":"z"}}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"Expected":{"d":{"Value":"DEEP"}}}
             """)
     void aConditionValueWithALeafAtLevel33IsEvaluated(String operation, String request) throws Exception {
@@ -4505,7 +4574,7 @@ class NativeDynamoDbJsonHandlerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             PutItem    | {"TableName":"Missing","Item":{},"ReturnValues":"ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE
-            DeleteItem | {"TableName":"Missing","Key":{},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | {"TableName":"Missing","Key":{},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             DeleteItem | {"TableName":"bad!name","Key":{},"ReturnValuesOnConditionCheckFailure":"BOGUS","ReturnItemCollectionMetrics":"BOGUS","ReturnValues":"UPDATED_NEW","ReturnConsumedCapacity":"BOGUS"} | 5 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; ReturnValues can only be ALL_OLD or NONE; Value 'BOGUS' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]; Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
             PutItem    | {"TableName":"a!","Item":{},"ReturnValuesOnConditionCheckFailure":"ALL_NEW"} | 2 validation errors detected: Value 'a!' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'ALL_NEW' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
             """)
@@ -4554,10 +4623,10 @@ class NativeDynamoDbJsonHandlerTest {
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ConditionExpression":"d = :deep","ExpressionAttributeValues":{":deep":"DEEP"}} | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :deep
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":"DEEP"}},"ConditionalOperator":"AND"} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
             DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
-            DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":"DEEP"},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":"DEEP"},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | 0  | {"TableName":"Missing","Item":{"pk":{"S":"a"},"d":{"L":[{"S":"x","Foo":"y"}]}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
             DeleteItem | 0  | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"ComparisonOperator":"IN","AttributeValueList":[{"S":"x","Foo":"y"}]}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
-            DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":{"S":"x"},"Foo":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":{"S":"x"},"Foo":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | 63 | {"TableName":"Missing","Item":{"pk":"DEEP","n":{"N":"x"}}} | The parameter cannot be converted to a numeric value: x
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ConditionExpression":"#d = :a OR #d = :b","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":a":"DEEP",":b":"DEEP"}} | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :b
             UpdateItem | 0  | {"TableName":"","AttributeUpdates":{"b":{"Action":"BOGUS2"},"a":{"Action":"BOGUS"}},"Expected":{"k":{"ComparisonOperator":"BOGUS2"},"i":{"ComparisonOperator":"BOGUS"}},"ReturnValues":"BOGUS","ConditionalOperator":"XOR","ReturnValuesOnConditionCheckFailure":"BOGUS","ReturnConsumedCapacity":"BOGUS","ReturnItemCollectionMetrics":"BOGUS"} | 10 validation errors detected: Value 'BOGUS' at 'expected.i.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]; Value 'BOGUS2' at 'expected.k.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value '' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 1; Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]; Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [OR, AND]; Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]; Value 'BOGUS' at 'attributeUpdates.a.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]; Value 'BOGUS2' at 'attributeUpdates.b.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]; Value 'BOGUS' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]

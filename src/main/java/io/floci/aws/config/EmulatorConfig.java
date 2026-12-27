@@ -893,6 +893,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         SignerServiceConfig signer();
         XrayServiceConfig xray();
         RolesAnywhereServiceConfig rolesanywhere();
+        AmplifyServiceConfig amplify();
         CognitoIdentityServiceConfig cognitoidentity();
         GlobalAcceleratorServiceConfig globalaccelerator();
         DataSyncServiceConfig datasync();
@@ -995,6 +996,20 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface XrayServiceConfig {
         @WithDefault("true")
         boolean enabled();
+    }
+
+    interface AmplifyServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+
+        Optional<String> dockerNetwork();
+
+        /**
+         * The image the builds of StartJob run in. AWS publishes no copy of its own, so this is one with what the
+         * Amplify Hosting User Guide requires of a custom build image: Git, cURL, OpenSSH, Bash, Node.js and npm.
+         */
+        @WithDefault("node:22")
+        String defaultBuildImage();
     }
 
     interface RolesAnywhereServiceConfig {

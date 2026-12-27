@@ -494,6 +494,11 @@ final class EmrSparkSteps {
         return properties(configurations, objectMapper, EmrJupyterHub.SPARKMAGIC_CLASSIFICATION);
     }
 
+    /** The properties of a cluster's {@code jupyter-s3-conf}, which say where its users' notebooks are saved. */
+    static Map<String, String> jupyterS3Conf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.S3_CLASSIFICATION);
+    }
+
     /**
      * Whether a cluster installs Zeppelin: its {@code Applications} name it, unless its release is of the AWS runtime
      * for Apache Spark, whose applications do not include it.

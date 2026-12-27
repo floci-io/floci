@@ -1445,7 +1445,7 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+                required.get());
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -1968,7 +1968,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);

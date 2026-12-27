@@ -184,7 +184,7 @@ class SesImportJobServiceTest {
     @Test
     void contactJsonPut_overridesExistingContact() {
         contactService.createContact(LIST, "alice@example.com",
-                List.of(new TopicPreference("Sports", "OPT_OUT")), false, "{\"old\":true}", REGION);
+                List.of(new TopicPreference("Sports", "OPT_OUT")), false, "{\"old\":true}", null, REGION);
         stubObject("contacts.json", """
                 {"emailAddress":"alice@example.com","unsubscribeAll":true,"attributesData":"{\\"new\\":true}",
                  "topicPreferences":[{"topicName":"Cycling","subscriptionStatus":"OPT_IN"}]}
@@ -213,6 +213,19 @@ class SesImportJobServiceTest {
     }
 
     @Test
+    void contactPut_keepsTheDefaultStatusOfAnExistingContactAndInheritsOnANewOne() {
+        contactService.createContact(LIST, "alice@example.com", null, false, null, "OPT_OUT", REGION);
+        stubObject("contacts.csv", "emailAddress\nalice@example.com\nbob@example.com\n");
+
+        service.createContactListImportJob(REGION, ACCOUNT, url("contacts.csv"), "CSV", LIST, "PUT");
+
+        assertEquals("OPT_OUT", contactService.getContact(LIST, "alice@example.com", REGION).contact()
+                .effectiveDefaultSubscriptionStatus());
+        assertEquals("INHERIT", contactService.getContact(LIST, "bob@example.com", REGION).contact()
+                .effectiveDefaultSubscriptionStatus());
+    }
+
+    @Test
     void contactCsv_unknownTopicAndBadBooleanAreFailedRecords() {
         stubObject("contacts.csv", """
                 emailAddress,unsubscribeAll,topicPreferences.Chess
@@ -232,7 +245,7 @@ class SesImportJobServiceTest {
 
     @Test
     void contactJsonDelete_removesContacts() {
-        contactService.createContact(LIST, "alice@example.com", null, false, null, REGION);
+        contactService.createContact(LIST, "alice@example.com", null, false, null, null, REGION);
         stubObject("remove.json", "{\"emailAddress\":\"alice@example.com\"}\n{\"emailAddress\":\"ghost@example.com\"}\n");
 
         ImportJob job = service.createContactListImportJob(REGION, ACCOUNT, url("remove.json"), "JSON", LIST, "DELETE");
@@ -528,7 +541,7 @@ class SesImportJobServiceTest {
 
     @Test
     void contactRecords_thatDoNotFitTheAttributesSchema_areFailedRecords() {
-        contactService.createContact(LIST, "alice@example.com", null, null, "{\"plan\":\"old\"}", REGION);
+        contactService.createContact(LIST, "alice@example.com", null, null, "{\"plan\":\"old\"}", null, REGION);
         contactService.updateContactList(LIST, null, null, Map.of("plan", "STRING"), REGION);
         stubObject("contacts.json", """
                 {"emailAddress":"alice@example.com","attributesData":"{\\"plan\\":1}"}
@@ -775,7 +788,7 @@ class SesImportJobServiceTest {
         SesContactService deletingService = mock(SesContactService.class);
         when(deletingService.getContactList(LIST, REGION)).thenReturn(contactService.getContactList(LIST, REGION));
         when(deletingService.createContact(eq(LIST), anyString(), any(),
-                any(), any(), eq(REGION)))
+                any(), any(), any(), eq(REGION)))
                 .thenAnswer(invocation -> {
                     when(deletingService.getContactList(LIST, REGION))
                             .thenThrow(new AwsException("NotFoundException", "List " + LIST + " not found.", 404));

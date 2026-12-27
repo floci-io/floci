@@ -840,6 +840,10 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                         datediff(day, '2025-01-01', '2025-01-03'),
                         dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 00:00:00+00'),
                         datediff(hour, TIMESTAMPTZ '2025-01-01 00:00:00+00', TIMESTAMPTZ '2025-01-01 02:00:00+00'),
+                        datediff(hour, '2025-01-01 00:00:00-05', TIMESTAMPTZ '2025-01-01 05:00:00+00'),
+                        datediff(hour, TIMESTAMPTZ '2025-01-01 05:00:00+00', '2025-01-01 00:00:00-05'),
+                        datediff(hour, '2025-01-01 00:00:00-05'::varchar, TIMESTAMPTZ '2025-01-01 05:00:00+00'),
+                        datediff(hour, TIMESTAMPTZ '2025-01-01 05:00:00+00', '2025-01-01 00:00:00-05'::varchar),
                         dateadd(hour, 1, TIMETZ '10:00:00+00'),
                         datediff(hour, TIMETZ '10:00:00+00', TIMETZ '12:00:00+00'),
                         datediff(hours, TIMETZ '20:00:00 PST', TIMETZ '00:58:00 EST'),
@@ -850,10 +854,14 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertEquals(2L, rs.getLong(2));
                 assertNotNull(rs.getTimestamp(3));
                 assertEquals(2L, rs.getLong(4));
-                assertNotNull(rs.getString(5));
-                assertEquals(2L, rs.getLong(6));
-                assertEquals(1L, rs.getLong(7));
-                assertEquals(1L, rs.getLong(8));
+                assertEquals(0L, rs.getLong(5));
+                assertEquals(0L, rs.getLong(6));
+                assertEquals(0L, rs.getLong(7));
+                assertEquals(0L, rs.getLong(8));
+                assertNotNull(rs.getString(9));
+                assertEquals(2L, rs.getLong(10));
+                assertEquals(1L, rs.getLong(11));
+                assertEquals(1L, rs.getLong(12));
             }
 
             s.execute("SET TIME ZONE 'America/New_York'");
@@ -861,6 +869,8 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                     SELECT
                         datediff(day, '2025-01-01 23:00:00', '2025-01-02 01:00:00'),
                         datediff(day, TIMESTAMPTZ '2025-01-01 23:00:00-05', TIMESTAMPTZ '2025-01-02 01:00:00-05'),
+                        datediff(day, '2025-01-01 23:00:00'::varchar, TIMESTAMPTZ '2025-01-02 01:00:00-05'),
+                        datediff(day, TIMESTAMPTZ '2025-01-01 23:00:00-05', '2025-01-02 01:00:00'::varchar),
                         dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 23:00:00-05')::text,
                         pg_typeof(dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 23:00:00-05'))::text,
                         dateadd(year, 1, TIMESTAMPTZ '2024-02-29 23:00:00-05')::text,
@@ -869,20 +879,32 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertTrue(rs.next());
                 assertEquals(1L, rs.getLong(1));
                 assertEquals(1L, rs.getLong(2));
-                assertEquals("2025-01-02 00:00:00", rs.getString(3));
-                assertEquals("timestamp without time zone", rs.getString(4));
-                assertEquals("2025-03-01 23:00:00", rs.getString(5));
-                assertTrue(rs.getBoolean(6));
+                assertEquals(1L, rs.getLong(3));
+                assertEquals(1L, rs.getLong(4));
+                assertEquals("2025-01-02 00:00:00", rs.getString(5));
+                assertEquals("timestamp without time zone", rs.getString(6));
+                assertEquals("2025-03-01 23:00:00", rs.getString(7));
+                assertTrue(rs.getBoolean(8));
             } finally {
                 s.execute("SET TIME ZONE 'UTC'");
             }
 
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String table = "date_cols_" + suffix;
-            s.execute("CREATE TEMP TABLE " + table + " (day int, \"sysdate\" text, ts timestamp)");
-            s.execute("INSERT INTO " + table + " (day, \"sysdate\", ts) VALUES (3, 'kept', TIMESTAMP '2025-01-01 00:00:00')");
+            s.execute("CREATE TEMP TABLE " + table + " (day int, \"sysdate\" text, ts timestamp, d_text varchar(32))");
+            s.execute("INSERT INTO " + table
+                    + " (day, \"sysdate\", ts, d_text) VALUES (3, 'kept', TIMESTAMP '2025-01-01 00:00:00', '2025-01-02')");
             try (ResultSet rs = s.executeQuery(
-                    "SELECT day, \"sysdate\", dateadd(day, day, ts), 'sysdate', /* sysdate */ 'dateadd(day, 1, x)' "
+                    "SELECT day, \"sysdate\", dateadd(day, day, ts), 'sysdate', /* sysdate */ 'dateadd(day, 1, x)', "
+                            + "datediff(day, d_text, current_date) = (current_date - DATE '2025-01-02'), "
+                            + "datediff(day, current_date, d_text) = (DATE '2025-01-02' - current_date), "
+                            + "datediff(day, d_text, DATE '2025-01-05'), "
+                            + "datediff(day, DATE '2025-01-01', d_text), "
+                            + "datediff(day, d_text, TIMESTAMP '2025-01-05 12:00:00'), "
+                            + "datediff(day, TIMESTAMP '2025-01-01 12:00:00', d_text), "
+                            + "datediff(day, '2025-01-01', current_date) = (current_date - DATE '2025-01-01'), "
+                            + "datediff(day, NULL::varchar, current_date), "
+                            + "datediff(day, current_date, NULL::varchar) "
                             + "FROM " + table)) {
                 assertTrue(rs.next());
                 assertEquals(3, rs.getInt(1));
@@ -890,6 +912,17 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertEquals("2025-01-04 00:00:00", rs.getString(3));
                 assertEquals("sysdate", rs.getString(4));
                 assertEquals("dateadd(day, 1, x)", rs.getString(5));
+                assertTrue(rs.getBoolean(6));
+                assertTrue(rs.getBoolean(7));
+                assertEquals(3L, rs.getLong(8));
+                assertEquals(1L, rs.getLong(9));
+                assertEquals(3L, rs.getLong(10));
+                assertEquals(1L, rs.getLong(11));
+                assertTrue(rs.getBoolean(12));
+                rs.getLong(13);
+                assertTrue(rs.wasNull());
+                rs.getLong(14);
+                assertTrue(rs.wasNull());
             }
         }
 
@@ -926,6 +959,48 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
             c.commit();
         } finally {
             c.setAutoCommit(previousAutoCommit);
+        }
+
+        try (Statement s = c.createStatement()) {
+            String procSuffix = UUID.randomUUID().toString().substring(0, 8);
+            String procTable = "proc_date_rows_" + procSuffix;
+            String procName = "proc_date_test_" + procSuffix;
+            String fnName = "fn_date_test_" + procSuffix;
+            try {
+                s.execute("CREATE TEMP TABLE " + procTable + " (added timestamp, diff bigint, created_at timestamp)");
+                s.execute("CREATE OR REPLACE PROCEDURE " + procName
+                        + "(p_start DATE, OUT p_added TIMESTAMP, OUT p_diff BIGINT) AS $$ "
+                        + "DECLARE v_now TIMESTAMP := SYSDATE; "
+                        + "BEGIN "
+                        + "p_added := DATEADD(day, 5, p_start); "
+                        + "p_diff := DATEDIFF(day, p_start, p_added); "
+                        + "IF SYSDATE >= TIMESTAMP '2000-01-01 00:00:00' THEN "
+                        + "INSERT INTO " + procTable + " VALUES (p_added, p_diff, v_now); "
+                        + "END IF; "
+                        + "END; $$ LANGUAGE plpgsql");
+                try (ResultSet rs = s.executeQuery("CALL " + procName + "(DATE '2025-01-10', NULL, NULL)")) {
+                    assertTrue(rs.next());
+                    assertEquals("2025-01-15 00:00:00", rs.getString(1));
+                    assertEquals(5L, rs.getLong(2));
+                }
+                try (ResultSet rs = s.executeQuery("SELECT added::text, diff, created_at FROM " + procTable)) {
+                    assertTrue(rs.next());
+                    assertEquals("2025-01-15 00:00:00", rs.getString(1));
+                    assertEquals(5L, rs.getLong(2));
+                    assertNotNull(rs.getTimestamp(3));
+                }
+                s.execute("DO $$ BEGIN PERFORM DATEADD(day, 1, SYSDATE); END; $$");
+                s.execute("CREATE OR REPLACE FUNCTION " + fnName
+                        + "(p_start DATE) RETURNS TIMESTAMP LANGUAGE sql AS $$ "
+                        + "SELECT DATEADD(day, 1, p_start); $$");
+                try (ResultSet rs = s.executeQuery("SELECT " + fnName + "(DATE '2025-01-10')::text")) {
+                    assertTrue(rs.next());
+                    assertEquals("2025-01-11 00:00:00", rs.getString(1));
+                }
+            } finally {
+                s.execute("DROP FUNCTION IF EXISTS " + fnName + "(DATE)");
+                s.execute("DROP PROCEDURE IF EXISTS " + procName + "(DATE, TIMESTAMP, BIGINT)");
+            }
         }
     }
 }

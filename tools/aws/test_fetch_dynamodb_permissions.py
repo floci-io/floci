@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -142,7 +143,72 @@ CONTRIBUTOR_INSIGHTS = (
     'report.</p> '
     + led_policy('{ "Effect": "Allow", "Action": [ "cloudwatch:GetInsightRuleReport" ], "Resource": '
                  '"arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*" }')
+    + '<h2 id="contributorinsights-service-linked-roles">Using service-linked roles for CloudWatch Contributor '
+    'Insights for DynamoDB</h2> <p>CloudWatch Contributor Insights for DynamoDB uses a service-linked role.</p> '
+    '<h3 id="create-slr">Creating a service-linked role for CloudWatch Contributor Insights for DynamoDB</h3> '
+    "<p>You don't need to manually create a service-linked role. When you\n      enable Contributor Insights in the "
+    'AWS Management Console, the AWS CLI, or the AWS API, CloudWatch Contributor Insights for DynamoDB\n      creates '
+    'the service-linked role for you. </p> <p>If you delete this service-linked role, and then need to create it '
+    'again, you can use the same process to recreate the role in your account. When you enable Contributor Insights, '
+    'CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you again. </p> '
+    '<h3 id="edit-slr">Editing a service-linked role for CloudWatch Contributor Insights for DynamoDB</h3> '
+    '<p>CloudWatch Contributor Insights for DynamoDB does not allow you to edit the role.</p>'
+    '<awsdocs-copyright><p>Copyright notice.</p></awsdocs-copyright></body></html>')
+
+KINESIS_STREAMING_SLR = ('{ "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": '
+                         '"arn:aws:iam::*:role/aws-service-role/kinesisreplication.dynamodb.amazonaws.com/R", '
+                         '"Condition": { "StringLike": { "iam:AWSServiceName": '
+                         '"kinesisreplication.dynamodb.amazonaws.com" } } }')
+KINESIS_STREAMING = (
+    '<html><body><h1>Using IAM with Kinesis Data Streams</h1><p>The following examples show how to use IAM policies.'
+    '</p><h2 id="access-policy-kds-example1">Example: Enable Amazon Kinesis Data Streams for Amazon DynamoDB</h2> '
+    '<p>The following IAM policy grants permissions to enable Amazon Kinesis Data Streams for Amazon DynamoDB for the '
+    'Music table.</p> '
+    + led_policy(KINESIS_STREAMING_SLR + ', { "Effect": "Allow", "Action": [ '
+                 '"dynamodb:EnableKinesisStreamingDestination" ], "Resource": '
+                 '"arn:aws:dynamodb:us-west-2:111122223333:table/Music" }')
+    + '<h2 id="access-policy-kds-example2">Example: Disable Amazon Kinesis Data Streams for Amazon DynamoDB</h2> '
+    '<p>The following IAM policy grants permissions to disable Amazon Kinesis Data Streams for Amazon DynamoDB for the '
+    'Music table.</p> '
+    + led_policy('{ "Effect": "Allow", "Action": [ "dynamodb:DisableKinesisStreamingDestination" ], "Resource": '
+                 '"arn:aws:dynamodb:us-west-2:111122223333:table/Music" }')
     + '</body></html>')
+
+IMPORT_S3 = ('{ "Sid": "AllowS3Access", "Effect": "Allow", "Action": [ "s3:GetObject", "s3:ListBucket" ], '
+             '"Resource": [ "arn:aws:s3:::your-bucket/*", "arn:aws:s3:::your-bucket" ] }')
+IMPORT_BUCKET_POLICY = ('{ "Sid": "ExampleStatement", "Effect": "Allow", "Principal": { "AWS": '
+                        '"arn:aws:iam::123456789012:user/Dave" }, "Action": [ "s3:GetObject", "s3:ListBucket" ], '
+                        '"Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*" }')
+IMPORT = (
+    '<html><body><h1>Requesting a table import in DynamoDB</h1><p>DynamoDB import allows you to import data.</p>'
+    '<h2 id="DataImport.Requesting.Permissions">Setting up IAM permissions</h2> <p>You can import data from any '
+    'Amazon S3 bucket you have permission to read from. An example policy is shown below.</p> '
+    + led_policy('{ "Sid": "AllowDynamoDBImportAction", "Effect": "Allow", "Action": [ "dynamodb:ImportTable", '
+                 '"dynamodb:DescribeImport" ], "Resource": '
+                 '"arn:aws:dynamodb:us-east-1:111122223333:table/my-table*" }, ' + IMPORT_S3)
+    + '<h3 id="DataImport.Requesting.Permissions.s3">Amazon S3 permissions</h3> <p>When starting an import on an '
+    'Amazon S3 bucket source that is owned by another account, make sure that the role or user has access to the '
+    'Amazon S3 objects. The following code is an example Amazon S3 bucket policy in the source account.</p> '
+    + led_policy(IMPORT_BUCKET_POLICY)
+    + '<h2 id="S3DataImport.Requesting.CLI">Requesting an import using the AWS CLI</h2> <p>The following command '
+    'imports a table.</p> <pre class="programlisting"><code class="nohighlight">aws dynamodb import-table '
+    '--s3-bucket-source S3Bucket=bucket,S3KeyPrefix=prefix</code></pre></body></html>')
+EXPORT = (
+    '<html><body><h1>Requesting a table export in DynamoDB</h1><p>Table exports allow you to retain your table '
+    'data.</p>'
+    '<h2 id="S3DataExport_Requesting_Permissions">Prerequisites</h2> <p>Set up S3 permissions</p> <p>Your AWS Identity '
+    'and Access Management (IAM) policy needs to allow you to be able to perform S3 actions '
+    '(<code class="code">s3:AbortMultipartUpload</code>, <code class="code">s3:PutObject</code>, and '
+    '<code class="code">s3:PutObjectAcl</code>) and the DynamoDB export action '
+    '(<code class="code">dynamodb:ExportTableToPointInTime</code>).</p> '
+    + led_policy('{ "Sid": "AllowDynamoDBExportAction", "Effect": "Allow", "Action": '
+                 '"dynamodb:ExportTableToPointInTime", "Resource": '
+                 '"arn:aws:dynamodb:us-east-1:111122223333:table/my-table" }, { "Sid": "AllowS3BucketWrites", '
+                 '"Effect": "Allow", "Action": [ "s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl" ], '
+                 '"Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*" }')
+    + '<h2 id="S3DataExport_Requesting_CLI">Requesting an export using the AWS CLI</h2> <p>The following command '
+    'exports a table.</p> <pre class="programlisting"><code class="nohighlight">aws dynamodb '
+    'export-table-to-point-in-time --s3-bucket bucket</code></pre></body></html>')
 
 
 def test_the_partiql_page_gives_each_required_permission_with_its_action():
@@ -341,12 +407,69 @@ def test_a_contributor_insights_page_whose_examples_changed_is_refused(page, ref
 
 def test_the_vendored_file_gives_the_decrypt_an_update_of_contributor_insights_needs():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
-    assert vendored["ledPolicies"]["page"] == f.CONTRIBUTOR_INSIGHTS_PAGE
-    led = [example for example in vendored["ledPolicies"]["examples"]
+    assert [page["page"] for page in vendored["ledPolicies"]] == [f.CONTRIBUTOR_INSIGHTS_PAGE,
+                                                                  f.KINESIS_STREAMING_PAGE]
+    led = [example for example in vendored["ledPolicies"][0]["examples"]
            if any("kms:Decrypt" in lead["text"] for lead in example["lead"])]
     assert len(led) == 1
     assert {action for statement in led[0]["statements"] for action in statement["actions"]} >= {
         "dynamodb:UpdateContributorInsights", "kms:Decrypt"}
+
+
+def test_each_example_of_the_kinesis_streaming_page_gives_its_statements_and_the_sentence_leading_it():
+    read = f.read_led_examples(KINESIS_STREAMING, f.KINESIS_STREAMING_PAGE)
+    assert read["page"] == f.KINESIS_STREAMING_PAGE
+    assert [example["heading"] for example in read["examples"]] == [
+        "Example: Enable Amazon Kinesis Data Streams for Amazon DynamoDB",
+        "Example: Disable Amazon Kinesis Data Streams for Amazon DynamoDB"]
+    assert read["examples"][0]["statements"] == [
+        {"effect": "Allow", "actions": ["iam:CreateServiceLinkedRole"],
+         "resources": ["arn:aws:iam::*:role/aws-service-role/kinesisreplication.dynamodb.amazonaws.com/R"],
+         "condition": {"StringLike": {"iam:AWSServiceName": ["kinesisreplication.dynamodb.amazonaws.com"]}}},
+        {"effect": "Allow", "actions": ["dynamodb:EnableKinesisStreamingDestination"],
+         "resources": ["arn:aws:dynamodb:us-west-2:111122223333:table/Music"], "condition": {}}]
+
+
+def test_a_page_gives_its_section_on_creating_its_service_linked_role_sentence_by_sentence():
+    assert f.read_role_creation(CONTRIBUTOR_INSIGHTS, f.CONTRIBUTOR_INSIGHTS_PAGE) == {"roleCreation": {
+        "heading": "Creating a service-linked role for CloudWatch Contributor Insights for DynamoDB",
+        "sentences": [
+            {"text": "You don't need to manually create a service-linked role.", "code": []},
+            {"text": "When you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, "
+                     "CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you.",
+             "code": []},
+            {"text": "If you delete this service-linked role, and then need to create it again, you can use the same "
+                     "process to recreate the role in your account.", "code": []},
+            {"text": "When you enable Contributor Insights, CloudWatch Contributor Insights for DynamoDB creates the "
+                     "service-linked role for you again.", "code": []}]}}
+    assert f.read_role_creation(KINESIS_STREAMING, f.KINESIS_STREAMING_PAGE) == {}
+
+
+@pytest.mark.parametrize("page, refusal", [
+    (CONTRIBUTOR_INSIGHTS.replace("<h3 id=\"edit-slr\">Editing", "<h3 id=\"again\">Creating"),
+     "2 sections on creating a service-linked role"),
+    (re.sub(r'(<h3 id="create-slr">.*?</h3>).*?(?=<h3 id="edit-slr">)', r"\1 ", CONTRIBUTOR_INSIGHTS, flags=re.S),
+     "with no sentence"),
+])
+def test_a_page_whose_section_on_creating_its_role_changed_is_refused(page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.read_role_creation(page, f.CONTRIBUTOR_INSIGHTS_PAGE)
+
+
+def test_the_vendored_file_says_when_each_page_s_service_creates_its_role():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    for page in vendored["ledPolicies"]:
+        assert any(each["text"].startswith("When you enable ") and each["text"].endswith(
+            " creates the service-linked role for you.") for each in page["roleCreation"]["sentences"]), page["page"]
+
+
+def test_the_vendored_file_gives_the_role_enabling_kinesis_streaming_creates():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    enabling = [example for example in vendored["ledPolicies"][1]["examples"]
+                if any("dynamodb:EnableKinesisStreamingDestination" in statement["actions"]
+                       for statement in example["statements"])]
+    assert any("iam:CreateServiceLinkedRole" in statement["actions"]
+               for example in enabling for statement in example["statements"])
 
 
 def test_the_running_page_gives_each_failure_code_with_its_cause_and_what_to_do():
@@ -377,6 +500,51 @@ def test_a_running_page_whose_table_changed_is_refused(page, refusal):
         f.read_failure_codes(page)
 
 
+def test_the_import_and_export_pages_give_each_example_of_their_sections_on_permissions_and_its_principal():
+    read = f.read_led_examples(IMPORT, f.IMPORT_PAGE, f.PERMISSION_SECTIONS[f.IMPORT_PAGE])
+    assert read["page"] == f.IMPORT_PAGE
+    assert [example["heading"] for example in read["examples"]] == ["Setting up IAM permissions"] * 2
+    assert [each["text"] for each in read["examples"][0]["lead"]] == [
+        "You can import data from any Amazon S3 bucket you have permission to read from.",
+        "An example policy is shown below."]
+    assert read["examples"][0]["statements"] == [
+        {"effect": "Allow", "actions": ["dynamodb:ImportTable", "dynamodb:DescribeImport"],
+         "resources": ["arn:aws:dynamodb:us-east-1:111122223333:table/my-table*"], "condition": {}},
+        {"effect": "Allow", "actions": ["s3:GetObject", "s3:ListBucket"],
+         "resources": ["arn:aws:s3:::your-bucket/*", "arn:aws:s3:::your-bucket"], "condition": {}}]
+    assert read["examples"][1]["statements"] == [
+        {"principal": {"AWS": "arn:aws:iam::123456789012:user/Dave"}, "effect": "Allow",
+         "actions": ["s3:GetObject", "s3:ListBucket"], "resources": ["arn:aws:s3:::amzn-s3-demo-bucket/*"],
+         "condition": {}}]
+    exported = f.read_led_examples(EXPORT, f.EXPORT_PAGE, f.PERMISSION_SECTIONS[f.EXPORT_PAGE])
+    assert [example["heading"] for example in exported["examples"]] == ["Prerequisites"]
+    assert exported["examples"][0]["lead"][0]["code"] == [
+        "s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl", "dynamodb:ExportTableToPointInTime"]
+    assert [statement["actions"] for statement in exported["examples"][0]["statements"]] == [
+        ["dynamodb:ExportTableToPointInTime"], ["s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"]]
+
+
+def test_a_page_whose_section_on_permissions_changed_is_refused():
+    with pytest.raises(ValueError, match="in its section DataImport.Requesting.Permissions"):
+        f.read_led_examples(IMPORT.replace('id="DataImport.Requesting.Permissions"', 'id="Permissions"'),
+                            f.IMPORT_PAGE, f.PERMISSION_SECTIONS[f.IMPORT_PAGE])
+    with pytest.raises(ValueError, match="not JSON"):
+        f.read_led_examples(EXPORT.replace('id="S3DataExport_Requesting_CLI"', 'id="CLI"').replace(
+            '<h2 id="CLI">', ''), f.EXPORT_PAGE, f.PERMISSION_SECTIONS[f.EXPORT_PAGE])
+
+
+def test_the_vendored_file_gives_what_starting_an_import_or_an_export_needs_of_amazon_s3():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert [page["page"] for page in vendored["callerPolicies"]] == [f.IMPORT_PAGE, f.EXPORT_PAGE]
+    needs = [{action for statement in example["statements"] if "principal" not in statement
+              for action in statement["actions"]}
+             for page in vendored["callerPolicies"] for example in page["examples"]
+             if not any("principal" in statement for statement in example["statements"])]
+    assert {"dynamodb:ImportTable", "s3:GetObject", "s3:ListBucket"} <= needs[0]
+    assert {"dynamodb:ExportTableToPointInTime", "s3:AbortMultipartUpload", "s3:PutObject",
+            "s3:PutObjectAcl"} <= needs[1]
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -387,21 +555,27 @@ def test_a_page_whose_layout_changed_is_refused():
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING)
+    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     vendored = f.build(*pages)
     assert not f.stale(vendored, *pages)
+    assert f.stale(vendored, *pages[:-1], EXPORT.replace('"s3:PutObjectAcl" ]', '"s3:GetObjectAcl" ]'))
     assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS,
                    BULK.replace("s3:GetObject</code> on", "s3:GetObjectVersion</code> on"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
-                   CONTRIBUTOR_INSIGHTS, REQUESTING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"), REQUESTING)
+                   CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"), REQUESTING,
+                   KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS,
-                   REQUESTING.replace("dynamodb:BulkPutItems</code> on", "dynamodb:PutItem</code> on"))
+                   REQUESTING.replace("dynamodb:BulkPutItems</code> on", "dynamodb:PutItem</code> on"),
+                   KINESIS_STREAMING, IMPORT, EXPORT)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING,
+                   KINESIS_STREAMING.replace("kinesisreplication.dynamodb.amazonaws.com\" } }",
+                                             "dynamodb.amazonaws.com\" } }"), IMPORT, EXPORT)

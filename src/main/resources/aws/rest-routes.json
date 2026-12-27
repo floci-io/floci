@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.45.5 (installed package)"},
+  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.45.5 (local/aws/botocore)"},
   "models": {
     "accessanalyzer": {
       "credentialScope": "access-analyzer",
@@ -121,6 +121,49 @@
         "UpdateScraperLoggingConfiguration": {"method": "PUT", "requestUri": "/scrapers/{scraperId}/logging-configuration"},
         "UpdateWorkspaceAlias": {"method": "POST", "requestUri": "/workspaces/{workspaceId}/alias"},
         "UpdateWorkspaceConfiguration": {"method": "PATCH", "requestUri": "/workspaces/{workspaceId}/configuration"}
+      }
+    },
+    "amplify": {
+      "credentialScope": "amplify",
+      "apiVersion": "2017-07-25",
+      "operations": {
+        "CreateApp": {"method": "POST", "requestUri": "/apps"},
+        "CreateBackendEnvironment": {"method": "POST", "requestUri": "/apps/{appId}/backendenvironments"},
+        "CreateBranch": {"method": "POST", "requestUri": "/apps/{appId}/branches"},
+        "CreateDeployment": {"method": "POST", "requestUri": "/apps/{appId}/branches/{branchName}/deployments"},
+        "CreateDomainAssociation": {"method": "POST", "requestUri": "/apps/{appId}/domains"},
+        "CreateWebhook": {"method": "POST", "requestUri": "/apps/{appId}/webhooks"},
+        "DeleteApp": {"method": "DELETE", "requestUri": "/apps/{appId}"},
+        "DeleteBackendEnvironment": {"method": "DELETE", "requestUri": "/apps/{appId}/backendenvironments/{environmentName}"},
+        "DeleteBranch": {"method": "DELETE", "requestUri": "/apps/{appId}/branches/{branchName}"},
+        "DeleteDomainAssociation": {"method": "DELETE", "requestUri": "/apps/{appId}/domains/{domainName}"},
+        "DeleteJob": {"method": "DELETE", "requestUri": "/apps/{appId}/branches/{branchName}/jobs/{jobId}"},
+        "DeleteWebhook": {"method": "DELETE", "requestUri": "/webhooks/{webhookId}"},
+        "GenerateAccessLogs": {"method": "POST", "requestUri": "/apps/{appId}/accesslogs"},
+        "GetApp": {"method": "GET", "requestUri": "/apps/{appId}"},
+        "GetArtifactUrl": {"method": "GET", "requestUri": "/artifacts/{artifactId}"},
+        "GetBackendEnvironment": {"method": "GET", "requestUri": "/apps/{appId}/backendenvironments/{environmentName}"},
+        "GetBranch": {"method": "GET", "requestUri": "/apps/{appId}/branches/{branchName}"},
+        "GetDomainAssociation": {"method": "GET", "requestUri": "/apps/{appId}/domains/{domainName}"},
+        "GetJob": {"method": "GET", "requestUri": "/apps/{appId}/branches/{branchName}/jobs/{jobId}"},
+        "GetWebhook": {"method": "GET", "requestUri": "/webhooks/{webhookId}"},
+        "ListApps": {"method": "GET", "requestUri": "/apps"},
+        "ListArtifacts": {"method": "GET", "requestUri": "/apps/{appId}/branches/{branchName}/jobs/{jobId}/artifacts"},
+        "ListBackendEnvironments": {"method": "GET", "requestUri": "/apps/{appId}/backendenvironments"},
+        "ListBranches": {"method": "GET", "requestUri": "/apps/{appId}/branches"},
+        "ListDomainAssociations": {"method": "GET", "requestUri": "/apps/{appId}/domains"},
+        "ListJobs": {"method": "GET", "requestUri": "/apps/{appId}/branches/{branchName}/jobs"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{resourceArn}"},
+        "ListWebhooks": {"method": "GET", "requestUri": "/apps/{appId}/webhooks"},
+        "StartDeployment": {"method": "POST", "requestUri": "/apps/{appId}/branches/{branchName}/deployments/start"},
+        "StartJob": {"method": "POST", "requestUri": "/apps/{appId}/branches/{branchName}/jobs"},
+        "StopJob": {"method": "DELETE", "requestUri": "/apps/{appId}/branches/{branchName}/jobs/{jobId}/stop"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{resourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn}"},
+        "UpdateApp": {"method": "POST", "requestUri": "/apps/{appId}"},
+        "UpdateBranch": {"method": "POST", "requestUri": "/apps/{appId}/branches/{branchName}"},
+        "UpdateDomainAssociation": {"method": "POST", "requestUri": "/apps/{appId}/domains/{domainName}"},
+        "UpdateWebhook": {"method": "POST", "requestUri": "/webhooks/{webhookId}"}
       }
     },
     "apigateway": {

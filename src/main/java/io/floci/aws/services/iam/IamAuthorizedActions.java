@@ -17,7 +17,10 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -127,8 +130,9 @@ public final class IamAuthorizedActions {
      * policy grants Elastic Load Balancing for access logs, what an EventBridge V2 subscriber's delivery role is
      * checked for, what an EventBridge rule needs to reach its targets, what a scraper's managed exporter needs the
      * policy of what it reads to allow the scraper's service-linked role, keyed by the request member naming the
-     * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, and
-     * the requests an operation's service makes as its caller while it runs, by namespace, operation and member.
+     * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, the
+     * requests an operation's service makes as its caller while it runs, by namespace, operation and member, and the
+     * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -144,26 +148,35 @@ public final class IamAuthorizedActions {
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
                  Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
                  Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
-                 Map<String, List<HeldUse>> heldForwarded, Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
+                 Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
+                 SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
+                 RuleTargets ruleTargets, Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, String postObjectFields, String postObjectTaggingField,
+                 List<String> postObject, String postObjectFields, Set<String> postObjectFormFields,
+                 String postObjectTaggingField,
                  String postObjectTaggingHeader, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
-                 Map<String, Map<String, ResourceRequest>> resourceRequests, Map<String, String> roleChains,
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, Map<String, RoleChain> roleChains,
                  StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
+                 Map<String, Map<String, List<String>>> resourcePolicyActions,
+                 Map<String, Map<BrokerCheck, BrokerAction>> brokerActions,
+                 String graphqlAction,
+                 Map<String, Map<String, List<CredentialChoice>>> credentialOperations,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
+                 Map<String, List<GuideRole>> guideRoleGrants,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
-                 Map<String, Map<String, List<RunCheck>>> callerRunChecks) {
+                 Map<String, Map<String, List<RunCheck>>> callerRunChecks,
+                 Map<String, Map<String, List<RunRequest>>> callerRequests) {
     }
 
     /**
@@ -181,6 +194,13 @@ public final class IamAuthorizedActions {
         public boolean onNamed() {
             return name == null;
         }
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, giving the credentials a call connects with when its request
+     * names {@code members}.
+     */
+    record CredentialChoice(List<String> members, String operation) {
     }
 
     /**
@@ -237,7 +257,8 @@ public final class IamAuthorizedActions {
 
     /**
      * A request an operation's service makes to another with the operation's caller's credentials while the operation
-     * runs, with the ARN formats of the resources the reference puts its action on.
+     * runs, with the ARN formats of the resources the reference puts its action on: none for an action it puts on no
+     * resource, which is checked on every resource and describes no ARN.
      */
     public record RunRequest(String action, List<String> arnFormats) {
 
@@ -298,6 +319,27 @@ public final class IamAuthorizedActions {
      * guide gives them names it: that type's ARN formats, and what such a role needs, by the namespace of the resource.
      */
     public record SourceRole(List<String> arnFormats, Map<String, List<RoleGrant>> grants) {
+    }
+
+    /**
+     * A role a service uses, as one page of the service's guide gives its policy: what it needs by the namespace of the
+     * resource ({@code grants}), and the actions it needs that act on no resource, by their namespace
+     * ({@code anywhere}).
+     */
+    public record GuideRole(String page, Map<String, List<RoleGrant>> grants, Map<String, List<String>> anywhere) {
+
+        /** What the role needs on {@code resourceArn}, by the one type of {@code namespace} describing it, if any. */
+        private List<String> actionsOn(String namespace, String resourceArn) {
+            return roleActionsOn(grants, namespace, resourceArn);
+        }
+    }
+
+    /** The actions of the one grant {@code grants} gives on {@code namespace} describing the ARN; none for several. */
+    private static List<String> roleActionsOn(Map<String, List<RoleGrant>> grants, String namespace,
+                                              String resourceArn) {
+        List<RoleGrant> fitting = grants.getOrDefault(namespace, List.of()).stream()
+                .filter(grant -> grant.describes(resourceArn)).toList();
+        return fitting.size() == 1 ? fitting.getFirst().actions() : List.of();
     }
 
     private static boolean describedBy(List<String> arnFormats, String arn) {
@@ -450,6 +492,26 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no subscriber delivery");
         }
         return delivery;
+    }
+
+    /**
+     * An action the identity publishing an Avro or Protobuf event needs on the resources of {@code types} for
+     * EventBridge to read the event's schema, with the condition keys {@code keys} the request carries.
+     */
+    public record RegistryRead(String action, List<String> types, Map<String, List<String>> keys) {
+    }
+
+    /**
+     * What publishing through a schema registry of the kind {@code registry} ({@code Glue}, {@code Confluent}) needs,
+     * as the policies of the EventBridge user guide give it ("Grant the publishing identity permission to read that
+     * connection's credentials").
+     */
+    public static List<RegistryRead> schemaRegistryReads(String registry) {
+        List<RegistryRead> reads = Holder.TABLE.schemaRegistryReads().get(registry);
+        if (reads == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no schemaRegistryReads." + registry);
+        }
+        return reads;
     }
 
     /**
@@ -609,21 +671,39 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * A service-linked role an operation has its service create as the caller when the account has none yet, as the
+     * DynamoDB developer guide's example policies allow it beside the operation's own action: the request the service
+     * makes to IAM, {@code action} on the resource type {@code type} with the members {@code request} holding the
+     * role's service principal ({@code AWSServiceName}), for the role of {@code principal} named {@code role}, made
+     * when the operation's request holds each value of {@code when} in its member ("When you enable Contributor
+     * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty.
+     */
+    public record CreatedRole(String action, String type, String principal, String role, Map<String, String> request,
+                              Map<String, String> when) {
+    }
+
+    /**
      * A request an operation has its service make to another as the caller ({@code use}), on what the record of the
      * resource of type {@code of} each resource the operation acts on is or lies in holds in {@code held}, as botocore
      * names that member of the record: a DynamoDB call on a table's items, {@code kms:Decrypt} on the key its table's
      * {@code SSEDescription.KMSMasterKeyArn} names. It is made only on a target whose record holds {@code manager} in
      * {@code managerMember} (a customer managed key's {@code KeyManager}), and sends {@code contextMember} holding,
-     * under each key of {@code pairs}, the value the resource's ARN gives the variable it names.
+     * under each key of {@code pairs}, the value the resource's ARN gives the variable it names, or the whole ARN for
+     * {@code Arn}. {@code refusals} gives the operation's own error for each of the called service's, by that
+     * service's name for it (Kinesis's {@code KMSAccessDeniedException} for {@code AccessDeniedException}); empty for
+     * an operation that answers a refusal as any other.
      */
     public record HeldUse(Forwarded use, String of, String held, String managerMember, String manager,
-                          String contextMember, Map<String, String> pairs) {
+                          String contextMember, Map<String, String> pairs, Map<String, String> refusals) {
 
-        /** The body of the request made for a resource whose ARN gives its format's variables {@code variables}. */
-        public ObjectNode request(Map<String, String> variables) {
+        private static final String ARN_VARIABLE = "Arn";
+
+        /** The body of the request made for the resource {@code holder}. */
+        public ObjectNode request(RequestResources.Within holder) {
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             ObjectNode context = request.putObject(contextMember);
-            pairs.forEach((key, variable) -> context.put(key, variables.get(variable)));
+            pairs.forEach((key, variable) -> context.put(key,
+                    ARN_VARIABLE.equals(variable) ? holder.arn() : holder.variables().get(variable)));
             return request;
         }
     }
@@ -1270,14 +1350,32 @@ public final class IamAuthorizedActions {
         if (table.callerRunChecks().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no callerRunChecks");
         }
+        if (table.callerRequests().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no callerRequests");
+        }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
+        }
+        if (table.resourcePolicyActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no resourcePolicyActions");
+        }
+        if (table.brokerActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no brokerActions");
+        }
+        if (table.graphqlAction() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no graphqlInvocation");
+        }
+        if (table.credentialOperations().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no credentialOperations");
         }
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
         if (table.optInServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no optInServicePrincipals");
+        }
+        if (table.guideRoleGrants().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no guideRoleGrants");
         }
         if (table.serviceKeyUses().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
@@ -1435,6 +1533,15 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no operation a browser POST upload is served as");
         }
         return operation;
+    }
+
+    /**
+     * Whether a browser POST upload can use a form field named {@code name}, case aside, as a form's field names are
+     * read: one the POST Object page's Form Fields section names. A header of {@link #postObjectFields} whose name is no
+     * such field, {@code If-None-Match} or {@code x-amz-acl}, is not read from the form.
+     */
+    public static boolean postObjectFormField(String name) {
+        return name != null && Holder.TABLE.postObjectFormFields().contains(name.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -1669,9 +1776,35 @@ public final class IamAuthorizedActions {
         if (roles.size() != 1) {
             return List.of();
         }
-        List<RoleGrant> fitting = roles.getFirst().grants().getOrDefault(AwsArnUtils.parse(resourceArn).service(),
-                List.of()).stream().filter(grant -> grant.describes(resourceArn)).toList();
-        return fitting.size() == 1 ? fitting.getFirst().actions() : List.of();
+        return roleActionsOn(roles.getFirst().grants(), AwsArnUtils.parse(resourceArn).service(), resourceArn);
+    }
+
+    /**
+     * What a role {@code service} uses needs for {@code resourceArns}, resources of {@code namespace}, as the one page
+     * of the service's guide giving a role something on each of them has it: kinesis:GetRecords and the other reads on
+     * a stream, and kinesis:ListStreams on no resource, for the role Redshift reads a stream with. The permissions are
+     * in the order of the resources, those on none last.
+     *
+     * @throws IllegalStateException where no page, or more than one, gives such a role, so that no need is dropped
+     */
+    public static List<ServiceRoleAuthorizer.Permission> guideRolePermissions(String service, String namespace,
+                                                                              List<String> resourceArns) {
+        List<GuideRole> roles = Holder.TABLE.guideRoleGrants().getOrDefault(service, List.of()).stream()
+                .filter(role -> resourceArns.stream().noneMatch(arn -> role.actionsOn(namespace, arn).isEmpty()))
+                .toList();
+        if (resourceArns.isEmpty() || roles.size() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + roles.size() + " roles of " + service
+                    + " for " + resourceArns + ", not one");
+        }
+        GuideRole role = roles.getFirst();
+        List<ServiceRoleAuthorizer.Permission> permissions = new ArrayList<>();
+        for (String arn : resourceArns) {
+            role.actionsOn(namespace, arn).forEach(action ->
+                    permissions.add(new ServiceRoleAuthorizer.Permission(action, arn)));
+        }
+        role.anywhere().getOrDefault(namespace, List.of()).forEach(action ->
+                permissions.add(new ServiceRoleAuthorizer.Permission(action, "*")));
+        return List.copyOf(permissions);
     }
 
     /**
@@ -1823,6 +1956,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The service-linked roles {@code operation}, as {@code <namespace>:<Operation>}, has its service create as the
+     * caller when the account has none yet; none for an operation the file gives none.
+     */
+    public static List<CreatedRole> createdRoles(String operation) {
+        return Holder.TABLE.createdRoles().getOrDefault(operation, List.of());
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -1876,16 +2017,25 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The action each role of a chain {@code service} takes assumes the next with, as the policies its guide gives the
-     * two roles of a hop allow it: Amazon Redshift's {@code IAM_ROLE 'RoleA,RoleB'} needs RoleB to trust RoleA for
+     * What a chain of roles a service takes has to be, as its guides and the IAM User Guide say: {@code action} is what
+     * each role assumes the next with, {@code maximum} how many roles one takes, {@code attachedInAccount} whether the
+     * first has to be of the account of the cluster it is attached to, and {@code assumedInPartition} whether each has
+     * to be of the partition of the one before.
+     */
+    public record RoleChain(String action, int maximum, boolean attachedInAccount, boolean assumedInPartition) {
+    }
+
+    /**
+     * What a chain of roles {@code service} takes has to be, its action as the policies its guide gives the two roles of
+     * a hop allow it: Amazon Redshift's {@code IAM_ROLE 'RoleA,RoleB'} needs RoleB to trust RoleA for
      * {@code sts:AssumeRole}, and RoleA to be allowed it on RoleB.
      */
-    public static String roleChainAction(String service) {
-        String action = Holder.TABLE.roleChains().get(service);
-        if (action == null) {
+    public static RoleChain roleChain(String service) {
+        RoleChain chain = Holder.TABLE.roleChains().get(service);
+        if (chain == null) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no roleChains." + service);
         }
-        return action;
+        return chain;
     }
 
     /**
@@ -2062,6 +2212,16 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation} of {@code namespace} has its service make to other services with its caller's
+     * credentials, in the order its guide's example policy allows them: for ImportTable, the DynamoDB developer guide's
+     * policy of a caller starting an import, its Amazon S3 reads and its CloudWatch Logs actions; for
+     * ExportTableToPointInTime, the export's Amazon S3 writes. None where the file gives none.
+     */
+    public static List<RunRequest> callerRequests(String namespace, String operation) {
+        return Holder.TABLE.callerRequests().getOrDefault(namespace, Map.of()).getOrDefault(operation, List.of());
+    }
+
+    /**
      * What {@code operation} of {@code namespace} has its service check again of its caller while it runs, in the
      * order its guide gives the codes the operation fails with: for StartBulkPutItems, the DynamoDB developer guide's
      * "DynamoDB checks the caller's permissions again while the operation runs", {@code dynamodb:BulkPutItems} on the
@@ -2116,6 +2276,70 @@ public final class IamAuthorizedActions {
      */
     public static List<ClusterPolicyRefusal> clusterPolicyRefusals(String namespace) {
         return Holder.TABLE.clusterPolicyRefusals().getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * The only actions the resource-based policy of a resource of {@code type}, the Service Reference's name for it,
+     * may allow, in the order the service's guide or its botocore model lists them: a guardrail's
+     * {@code bedrock:ApplyGuardrail} and {@code bedrock:GetGuardrail}.
+     */
+    public static List<String> resourcePolicyActions(String namespace, String type) {
+        List<String> actions = Holder.TABLE.resourcePolicyActions().getOrDefault(namespace, Map.of()).get(type);
+        if (actions == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives the policy of a " + namespace + " " + type
+                    + " no actions");
+        }
+        return actions;
+    }
+
+    /**
+     * The action a query of a GraphQL API is checked for under {@code AWS_IAM} authorization, as the AWS AppSync
+     * developer guide's policies have it.
+     */
+    public static String graphqlAction() {
+        return Holder.TABLE.graphqlAction();
+    }
+
+    /** What a message broker checks a client's policies for: a request, a published message's flag, or a delivery. */
+    public enum BrokerCheck { CONNECT, PUBLISH, RETAIN, SUBSCRIBE, DELIVERY }
+
+    /**
+     * The action a broker checks and the resource it checks it on, the one variable of {@code resource} standing for
+     * the client ID, the topic or the topic filter ({@code topic/${TopicName}}).
+     */
+    public record BrokerAction(String action, String resource) {
+
+        private static final Pattern RESOURCE = Pattern.compile("[a-z]+/\\$\\{[A-Za-z]+}");
+
+        /** The resource part of the ARN of what {@code name} names. */
+        public String on(String name) {
+            return resource.substring(0, resource.indexOf('$')) + name;
+        }
+    }
+
+    /** What the broker of {@code namespace} ({@code iot}) checks for {@code check}, as its developer guide says. */
+    public static BrokerAction brokerAction(String namespace, BrokerCheck check) {
+        BrokerAction action = Holder.TABLE.brokerActions().getOrDefault(namespace, Map.of()).get(check);
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives the broker of " + namespace + " no action for "
+                    + check);
+        }
+        return action;
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, a call of {@code operation} of {@code namespace} also needs the
+     * permission of, for the temporary credentials it connects with: the choice botocore documents naming the most
+     * members {@code named} says the request has ("When connecting to a cluster as a database user, specify the cluster
+     * identifier, the database name, and the database user name. Also, permission to call the
+     * redshift:GetClusterCredentials operation is required"). Empty where the request makes none of them.
+     */
+    public static Optional<String> credentialOperation(String namespace, String operation, Predicate<String> named) {
+        return Holder.TABLE.credentialOperations().getOrDefault(namespace, Map.of())
+                .getOrDefault(operation, List.of()).stream()
+                .filter(choice -> choice.members().stream().allMatch(named))
+                .max(Comparator.comparingInt(choice -> choice.members().size()))
+                .map(CredentialChoice::operation);
     }
 
     /**
@@ -2319,13 +2543,16 @@ public final class IamAuthorizedActions {
                 anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), heldUses(document.path("heldForwarded")),
+                createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
-                subscriberDelivery(document.path("subscriberDelivery")), ruleTargets(document.path("ruleTargets")),
+                subscriberDelivery(document.path("subscriberDelivery")),
+                schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                postObjectFormFields(document.path("postObjectFormFields")),
                 postObjectTaggingField(document.path("postObjectTaggingField")),
                 postObjectTaggingHeader(document.path("postObjectTaggingHeader")),
                 aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
@@ -2336,11 +2563,17 @@ public final class IamAuthorizedActions {
                 stepFunctionsTasks(document.path("stepFunctionsTasks")),
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
+                resourcePolicyActions(document.path("resourcePolicyActions")),
+                brokerActions(document.path("brokerActions")),
+                graphqlAction(document.path("graphqlInvocation")),
+                credentialOperations(document.path("credentialOperations")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
+                guideRoleGrants(document.path("guideRoleGrants")),
                 serviceKeyUses(document.path("serviceKeyUses")),
                 callerRunRequests(document.path("callerRunRequests")),
-                callerRunChecks(document.path("callerRunChecks")));
+                callerRunChecks(document.path("callerRunChecks")),
+                callerRequests(document.path("callerRequests")));
     }
 
     /**
@@ -2422,26 +2655,10 @@ public final class IamAuthorizedActions {
             Map<String, Map<String, List<RunRequest>>> operations = new LinkedHashMap<>();
             namespace.getValue().properties().forEach(operation -> {
                 Map<String, List<RunRequest>> members = new LinkedHashMap<>();
-                operation.getValue().properties().forEach(member -> {
-                    String where = name + "." + namespace.getKey() + "." + operation.getKey() + "." + member.getKey();
-                    List<RunRequest> requests = new ArrayList<>();
-                    member.getValue().forEach(entry -> {
-                        String action = JsonNodes.asText(entry.path("action"), "");
-                        List<String> formats = texts(entry.path("arnFormats"));
-                        int colon = action.indexOf(':');
-                        if (colon <= 0 || colon == action.length() - 1
-                                || action.substring(0, colon).equals(namespace.getKey()) || formats.isEmpty()
-                                || requests.stream().anyMatch(request -> request.action().equals(action))) {
-                            throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
-                                    + ", which is no action of another namespace, once, with ARN formats");
-                        }
-                        requests.add(new RunRequest(action, formats));
-                    });
-                    if (!member.getValue().isArray() || requests.isEmpty()) {
-                        throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
-                    }
-                    members.put(member.getKey(), List.copyOf(requests));
-                });
+                operation.getValue().properties().forEach(member -> members.put(member.getKey(),
+                        runRequests(member.getValue(),
+                                name + "." + namespace.getKey() + "." + operation.getKey() + "." + member.getKey(),
+                                namespace.getKey(), null)));
                 if (!operation.getValue().isObject() || members.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey() + "."
                             + operation.getKey() + " no members");
@@ -2451,6 +2668,68 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey(), Map.copyOf(operations));
         });
         return Map.copyOf(found);
+    }
+
+    /**
+     * The requests each operation has its service make to other services with its caller's credentials, by its
+     * namespace and the operation, in the order the file gives the other namespaces and their actions: each an action
+     * of the namespace it is listed under, once, with the ARN formats of what it is on, none for an action on none.
+     */
+    private static Map<String, Map<String, List<RunRequest>>> callerRequests(JsonNode section) {
+        String name = "callerRequests";
+        if (section.isMissingNode()) {
+            return Map.of();
+        }
+        if (!section.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + name + " as something other than a map");
+        }
+        Map<String, Map<String, List<RunRequest>>> found = new LinkedHashMap<>();
+        section.properties().forEach(namespace -> {
+            if (!namespace.getValue().isObject() || namespace.getValue().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey()
+                        + " no operations");
+            }
+            Map<String, List<RunRequest>> operations = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(operation -> {
+                String where = name + "." + namespace.getKey() + "." + operation.getKey();
+                List<RunRequest> requests = new ArrayList<>();
+                operation.getValue().properties().forEach(space -> requests.addAll(
+                        runRequests(space.getValue(), where + "." + space.getKey(), namespace.getKey(),
+                                space.getKey())));
+                if (!operation.getValue().isObject() || requests.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
+                }
+                operations.put(operation.getKey(), List.copyOf(requests));
+            });
+            found.put(namespace.getKey(), Map.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The requests {@code entries} gives at {@code where}: each an action of another namespace than {@code namespace},
+     * once, with the ARN formats of what it is on. Listed under the namespace {@code space}, each is an action of it,
+     * and one on no resource has none; with no {@code space}, every one has some.
+     */
+    private static List<RunRequest> runRequests(JsonNode entries, String where, String namespace, String space) {
+        List<RunRequest> requests = new ArrayList<>();
+        entries.forEach(entry -> {
+            String action = JsonNodes.asText(entry.path("action"), "");
+            List<String> formats = texts(entry.path("arnFormats"));
+            int colon = action.indexOf(':');
+            String of = colon > 0 ? action.substring(0, colon) : "";
+            if (colon <= 0 || colon == action.length() - 1 || of.equals(namespace)
+                    || (space == null ? formats.isEmpty() : !of.equals(space) || !entry.path("arnFormats").isArray())
+                    || requests.stream().anyMatch(request -> request.action().equals(action))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
+                        + ", which is no action of another namespace, once, with ARN formats");
+            }
+            requests.add(new RunRequest(action, formats));
+        });
+        if (!entries.isArray() || requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
+        }
+        return List.copyOf(requests);
     }
 
     /**
@@ -2477,6 +2756,29 @@ public final class IamAuthorizedActions {
         return Map.copyOf(found);
     }
 
+    /** The operation giving the credentials of each choice of request members, by namespace and operation. */
+    private static Map<String, Map<String, List<CredentialChoice>>> credentialOperations(JsonNode namespaces) {
+        Map<String, Map<String, List<CredentialChoice>>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, List<CredentialChoice>> operations = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(operation -> {
+                List<CredentialChoice> choices = new ArrayList<>();
+                operation.getValue().forEach(entry -> choices.add(new CredentialChoice(
+                        entry.path("members").valueStream().map(JsonNodes::asText).toList(),
+                        JsonNodes.asText(entry.path("operation"), ""))));
+                if (choices.isEmpty() || choices.stream().anyMatch(choice -> choice.members().isEmpty()
+                        || !ACTION.matcher(choice.operation()).matches())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives credentialOperations." + namespace.getKey()
+                            + "." + operation.getKey() + " " + operation.getValue()
+                            + ", not an operation for each choice of request members");
+                }
+                operations.put(operation.getKey(), List.copyOf(choices));
+            });
+            found.put(namespace.getKey(), Map.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
     /** The clusters of each namespace whose policy may not allow actions of another namespace. */
     private static Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals(JsonNode namespaces) {
         Map<String, List<ClusterPolicyRefusal>> found = new LinkedHashMap<>();
@@ -2496,16 +2798,77 @@ public final class IamAuthorizedActions {
         return Map.copyOf(found);
     }
 
-    /** The action each role of a chain a service takes assumes the next with, by the service. */
-    private static Map<String, String> roleChains(JsonNode services) {
-        Map<String, String> found = new LinkedHashMap<>();
-        services.properties().forEach(service -> {
-            String action = JsonNodes.asText(service.getValue(), "");
-            if (!ACTION.matcher(action).matches()) {
-                throw new IllegalStateException(RESOURCE_NAME + " gives roleChains." + service.getKey()
-                        + " no action");
+    /** The actions the policy of each type of a namespace's resources may allow, each of that namespace. */
+    private static Map<String, Map<String, List<String>>> resourcePolicyActions(JsonNode namespaces) {
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, List<String>> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                List<String> actions = texts(type.getValue());
+                if (actions.isEmpty() || actions.stream().anyMatch(
+                        action -> !action.startsWith(namespace.getKey() + ":"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives resourcePolicyActions."
+                            + namespace.getKey() + "." + type.getKey() + " " + type.getValue()
+                            + ", not actions of its namespace");
+                }
+                types.put(type.getKey(), actions);
+            });
+            found.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** What each namespace's message broker checks: an action of its own for every {@link BrokerCheck}. */
+    private static Map<String, Map<BrokerCheck, BrokerAction>> brokerActions(JsonNode namespaces) {
+        Map<String, Map<BrokerCheck, BrokerAction>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<BrokerCheck, BrokerAction> checks = new EnumMap<>(BrokerCheck.class);
+            namespace.getValue().properties().forEach(check -> checks.put(
+                    Arrays.stream(BrokerCheck.values())
+                            .filter(known -> known.name().equalsIgnoreCase(check.getKey())).findFirst()
+                            .orElseThrow(() -> new IllegalStateException(RESOURCE_NAME + " gives brokerActions."
+                                    + namespace.getKey() + " " + check.getKey() + ", a check the broker does not make")),
+                    new BrokerAction(JsonNodes.asText(check.getValue().path("action"), ""),
+                            JsonNodes.asText(check.getValue().path("resource"), ""))));
+            if (checks.size() != BrokerCheck.values().length || checks.values().stream().anyMatch(
+                    check -> !check.action().startsWith(namespace.getKey() + ":")
+                            || !BrokerAction.RESOURCE.matcher(check.resource()).matches())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives brokerActions." + namespace.getKey() + " "
+                        + namespace.getValue() + ", not an action of its own and what it is on for each of "
+                        + List.of(BrokerCheck.values()));
             }
-            found.put(service.getKey(), action);
+            found.put(namespace.getKey(), Collections.unmodifiableMap(checks));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The action a query of a GraphQL API is checked for; null where the table holds none. */
+    private static String graphqlAction(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return null;
+        }
+        String action = JsonNodes.asText(invocation.path("action"), "");
+        if (!ACTION.matcher(action).matches()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives graphqlInvocation " + invocation
+                    + ", not an action");
+        }
+        return action;
+    }
+
+    /** What a chain of roles a service takes has to be, by the service. */
+    private static Map<String, RoleChain> roleChains(JsonNode services) {
+        Map<String, RoleChain> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            JsonNode chain = service.getValue();
+            String action = JsonNodes.asText(chain.path("action"), "");
+            JsonNode maximum = chain.path("maximum");
+            if (!ACTION.matcher(action).matches() || !maximum.isInt() || maximum.intValue() < 1
+                    || !chain.path("attachedInAccount").isBoolean() || !chain.path("assumedInPartition").isBoolean()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives roleChains." + service.getKey()
+                        + " no action, number of roles, account and partition");
+            }
+            found.put(service.getKey(), new RoleChain(action, maximum.intValue(),
+                    chain.path("attachedInAccount").booleanValue(), chain.path("assumedInPartition").booleanValue()));
         });
         return Map.copyOf(found);
     }
@@ -2603,6 +2966,37 @@ public final class IamAuthorizedActions {
                 }
                 roles.add(new SourceRole(sourceFormats, roleGrants(service.getKey(), source.getValue().path("grants"))));
             });
+            found.put(service.getKey(), List.copyOf(roles));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<GuideRole>> guideRoleGrants(JsonNode services) {
+        Map<String, List<GuideRole>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<GuideRole> roles = new ArrayList<>();
+            service.getValue().forEach(role -> {
+                Map<String, List<String>> anywhere = new LinkedHashMap<>();
+                role.path("anywhere").properties().forEach(namespace -> {
+                    List<String> actions = texts(namespace.getValue());
+                    if (actions.isEmpty()
+                            || actions.stream().anyMatch(action -> !action.startsWith(namespace.getKey() + ":"))) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s role no "
+                                + namespace.getKey() + " action on no resource, or an action of another namespace");
+                    }
+                    anywhere.put(namespace.getKey(), actions);
+                });
+                String page = JsonNodes.asText(role.path("page"), "");
+                Map<String, List<RoleGrant>> grants = roleGrants(service.getKey(), role.path("grants"));
+                if (page.isBlank() || grants.isEmpty() || grants.values().stream().anyMatch(List::isEmpty)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives a role of " + service.getKey()
+                            + " no page or nothing it needs");
+                }
+                roles.add(new GuideRole(page, grants, Map.copyOf(anywhere)));
+            });
+            if (roles.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no guide role");
+            }
             found.put(service.getKey(), List.copyOf(roles));
         });
         return Map.copyOf(found);
@@ -2771,6 +3165,12 @@ public final class IamAuthorizedActions {
         return found;
     }
 
+    private static Set<String> postObjectFormFields(JsonNode fields) {
+        Set<String> found = new HashSet<>();
+        texts(fields).forEach(field -> found.add(field.toLowerCase(Locale.ROOT)));
+        return Set.copyOf(found);
+    }
+
     private static String postObjectFields(JsonNode operation) {
         if (operation.isMissingNode()) {
             return null;
@@ -2826,6 +3226,34 @@ public final class IamAuthorizedActions {
                     + " that is not a call by the service of a target's ARN and a dead-letter action");
         }
         return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
+    }
+
+    /** What publishing through each kind of schema registry needs. */
+    private static Map<String, List<RegistryRead>> schemaRegistryReads(JsonNode registries) {
+        Map<String, List<RegistryRead>> found = new LinkedHashMap<>();
+        registries.properties().forEach(registry -> {
+            List<RegistryRead> reads = new ArrayList<>();
+            registry.getValue().forEach(read -> {
+                String action = JsonNodes.asText(read.path("action"), "");
+                List<String> types = new ArrayList<>();
+                read.path("types").forEach(type -> types.add(JsonNodes.asText(type, "")));
+                Map<String, List<String>> keys = new LinkedHashMap<>();
+                read.path("keys").properties()
+                        .forEach(key -> keys.put(key.getKey(), List.of(JsonNodes.asText(key.getValue(), ""))));
+                if (!ACTION.matcher(action).matches() || types.isEmpty() || types.contains("")
+                        || keys.containsValue(List.of(""))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives schemaRegistryReads." + registry.getKey()
+                            + " " + read + ", no action on resource types");
+                }
+                reads.add(new RegistryRead(action, List.copyOf(types), Map.copyOf(keys)));
+            });
+            if (reads.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives schemaRegistryReads." + registry.getKey()
+                        + " nothing");
+            }
+            found.put(registry.getKey(), List.copyOf(reads));
+        });
+        return Map.copyOf(found);
     }
 
     /** What an EventBridge rule needs to reach its targets; null where the file gives none. */
@@ -2995,6 +3423,43 @@ public final class IamAuthorizedActions {
         return Map.copyOf(found);
     }
 
+    private static Map<String, List<CreatedRole>> createdRoles(JsonNode namespaces) {
+        Map<String, List<CreatedRole>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<CreatedRole> roles = new ArrayList<>();
+            for (JsonNode role : operation.getValue()) {
+                roles.add(createdRole(namespace.getKey(), operation.getKey(), role));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(roles));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** The service-linked role {@code role} gives, which the operation has its service create as the caller. */
+    private static CreatedRole createdRole(String namespace, String operation, JsonNode role) {
+        String action = JsonNodes.asText(role.path("action"), "");
+        String type = JsonNodes.asText(role.path("type"), null);
+        String principal = JsonNodes.asText(role.path("principal"), null);
+        String name = JsonNodes.asText(role.path("role"), null);
+        Map<String, String> request = new LinkedHashMap<>();
+        role.path("request").properties()
+                .forEach(member -> request.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
+        Map<String, String> when = new LinkedHashMap<>();
+        role.path("when").properties()
+                .forEach(member -> when.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
+        if (!role.isObject() || action.indexOf(':') <= 0 || action.startsWith(namespace + ":") || type == null
+                || principal == null || name == null || request.isEmpty()
+                || request.values().stream().anyMatch(value -> !value.equals(principal))
+                || !role.path("when").isObject() || when.containsValue("")) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
+                    + " a created role " + role + " that is not another service's action on a type, the service "
+                    + "principal and name of the role, the members of its request holding the principal, and the "
+                    + "values the operation's request holds when it creates it");
+        }
+        return new CreatedRole(action, type, principal, name, Collections.unmodifiableMap(request),
+                Collections.unmodifiableMap(when));
+    }
+
     /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */
     private static HeldUse heldUse(String namespace, String operation, JsonNode use) {
         String of = JsonNodes.asText(use.path("of"), null);
@@ -3005,18 +3470,22 @@ public final class IamAuthorizedActions {
         Map<String, String> pairs = new LinkedHashMap<>();
         use.path("context").path("pairs").properties()
                 .forEach(pair -> pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
-        if (!use.isObject() || of == null || held == null || managerMember == null || manager == null
+        Map<String, String> refusals = new LinkedHashMap<>();
+        use.path("refusals").properties()
+                .forEach(refusal -> refusals.put(refusal.getKey(), JsonNodes.asText(refusal.getValue(), "")));
+        if (!use.isObject() || refusals.containsValue("") || of == null || held == null || managerMember == null
+                || manager == null
                 || contextMember == null || pairs.isEmpty() || pairs.containsValue("")) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation + " a request "
                     + use + " that is not made on what the record of a type holds, for a manager of its target, with "
                     + "the context pairs it sends");
         }
         ObjectNode forwarded = (ObjectNode) use.deepCopy();
-        for (String field : List.of("of", "held", "keyManager", "context")) {
+        for (String field : List.of("of", "held", "keyManager", "context", "refusals")) {
             forwarded.remove(field);
         }
         return new HeldUse(forwardedUse(namespace, operation, forwarded), of, held, managerMember, manager,
-                contextMember, Collections.unmodifiableMap(pairs));
+                contextMember, Collections.unmodifiableMap(pairs), Map.copyOf(refusals));
     }
 
     /** The request {@code use} gives, which the service of {@code namespace} makes to another for the operation. */

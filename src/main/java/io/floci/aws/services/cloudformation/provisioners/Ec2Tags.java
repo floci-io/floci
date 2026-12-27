@@ -160,14 +160,19 @@ final class Ec2Tags {
      */
     static void restoreOwned(Ec2Service ec2Service, String region, String resourceId, StackResource r,
                              String recordAttr, JsonNode snapshot) {
-        Set<String> touched = new LinkedHashSet<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         Map<String, String> priorTags = new LinkedHashMap<>();
         // EC2 accepts a tag with no value; asText() would turn the saved null into the text "null".
         snapshot.path("tags").properties().forEach(f -> priorTags.put(f.getKey(),
                 f.getValue().isNull() ? null : JsonNodes.asText(f.getValue())));
-        reconcileOwned(ec2Service, region, resourceId, touched, priorTags);
+        reconcileOwned(ec2Service, region, resourceId, touchedKeys(snapshot), priorTags);
         restoreRecord(r, recordAttr, snapshot);
+    }
+
+    /** The keys a {@link #snapshotOwned} snapshot says its update touched; empty when it has none. */
+    static Set<String> touchedKeys(JsonNode snapshot) {
+        Set<String> touched = new LinkedHashSet<>();
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
+        return touched;
     }
 
     /** Puts back the ownership record a snapshot carries in {@code tagKeys}, or its absence. */

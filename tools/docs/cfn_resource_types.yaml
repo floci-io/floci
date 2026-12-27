@@ -47,6 +47,7 @@ order:
   - AWS::ApiGatewayV2
   - AWS::AppSync
   - AWS::AppConfig
+  - AWS::Amplify
   - AWS::StepFunctions
   - AWS::CodePipeline
   - AWS::CodeBuild
@@ -113,7 +114,7 @@ type_order:
   AWS::ElastiCache:
     [CacheCluster, ReplicationGroup, SubnetGroup, User, UserGroup, ServerlessCache]
   AWS::Redshift:
-    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription]
+    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, ScheduledAction]
   AWS::RedshiftServerless:
     [Namespace, Workgroup]
   AWS::EC2:
@@ -129,6 +130,7 @@ type_order:
   AWS::ApiGatewayV2: [Api, Authorizer, Route, Integration, Stage, Deployment, DomainName, ApiMapping]
   AWS::AppSync: [GraphQLApi, GraphQLSchema, DataSource, FunctionConfiguration, Resolver, ApiKey]
   AWS::AppConfig: [Application, Environment, ConfigurationProfile, DeploymentStrategy]
+  AWS::Amplify: [App, Branch, Domain, Webhook]
   AWS::CodePipeline: [Pipeline, CustomActionType, Webhook]
   AWS::Batch: [ComputeEnvironment, JobQueue, JobDefinition]
   AWS::Cognito: [UserPool, UserPoolClient]
@@ -139,6 +141,7 @@ type_order:
 
 # Namespace -> the service name shown in the Service column.
 service_labels:
+  AWS::Amplify: Amplify Hosting
   AWS::ApiGateway: API Gateway (v1)
   AWS::ApiGatewayV2: API Gateway v2
   AWS::AppConfig: AppConfig
@@ -246,6 +249,7 @@ notes:
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
   AWS::Redshift::Cluster: single-node container; Port and non-dev DBName ignored; ManageMasterPassword unsupported
+  AWS::Redshift::ScheduledAction: '`PauseCluster` and `ResumeCluster` targets; a new `ScheduledActionName` replaces it, every other property updates in place and keeps its value when the template drops it'
   AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; GetAtt uses the dotted Namespace.* form'
   AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op
@@ -271,6 +275,8 @@ notes:
   AWS::ApiGateway::Authorizer: 'created with `Name`, `Type`, `AuthorizerUri`, `IdentitySource`, `AuthorizerResultTtlInSeconds` and `ProviderARNs`; updated in place for those, keeping the id; a template that drops `AuthorizerResultTtlInSeconds`, `IdentitySource` or `ProviderARNs` restores the TTL of 300 and clears the identity source and the pools, a dropped `AuthorizerUri` keeps the current one, and dropping `IdentitySource` from a `TOKEN` or `COGNITO_USER_POOLS` authorizer fails the resource, as AWS requires it there; a change to `RestApiId` replaces the authorizer, as the registry marks it create-only, and deletes the old one once the update commits; `AuthorizerCredentials`, `AuthType` and `IdentityValidationExpression` are not stored'
   AWS::ApiGateway::Stage: 'created with `RestApiId`, `StageName`, `DeploymentId`, `Description`, `Variables`, `AccessLogSetting` and `MethodSettings`; updated in place for those settings, keeping other methods and the variables the template never declared, and removing a variable it dropped; a method field dropped from a retained entry keeps its value, as AWS keeps it, and rollback restores the method fields changed by the stack; a template that drops `Description` clears it, and a dropped `DeploymentId` keeps the current one; dropping a previously declared access log member clears it, even if an older deployment ignored it, while members never declared in either template are kept; rollback restores changed log members by API and stage name, including a stage recreated at the same address; stack log writes and undo treat an empty access log object as absent, without changing direct patches or scalar-only updates; settings are stored but do not deliver logs; a change to `RestApiId` or `StageName` replaces the stage, as the registry marks them create-only, and deletes the old one once the update commits unless `UpdateReplacePolicy: Retain` keeps it, a name already taken on the API fails the update; `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion`, `Tags` and `TracingEnabled` are accepted and not stored'
   AWS::KMS::Key: 'created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays` and `Tags`, keeping tags added outside the stack; `RotationPeriodInDays` applies only while `EnableKeyRotation` is true; a template that drops `Description`, `Enabled`, `EnableKeyRotation` or `RotationPeriodInDays` clears the description, enables the key, turns rotation off and sets the period back to 365 days, a dropped `KeyPolicy` keeps the current policy, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back'
+  AWS::ECS::Service: '`Tags` are applied on create and updated in place, keeping tags added outside the stack'
+  AWS::SNS::Topic: '`Tags` are applied on create and updated in place, keeping tags added outside the stack'
   AWS::IoT::DomainConfiguration: '`ServerCertificates` resolves to a JSON string'
   AWS::IoT::Policy: 'deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached'
   AWS::Route53::RecordSetGroup: 'written in one change batch, so a record set that cannot be written leaves the zone unchanged; every record set must be in the group''s hosted zone'
@@ -306,6 +312,8 @@ row_notes:
   AWS::AppConfig: >-
     `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates
     and replacement.
+  AWS::Amplify: >-
+    `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates.
   AWS::AppSync: >-
     `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See
     [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS.

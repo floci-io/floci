@@ -271,6 +271,15 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void jupyterS3ConfIsTheClustersJupyterS3Conf() {
+        assertEquals(Map.of("s3.persistence.enabled", "true", "s3.persistence.bucket", "MyJupyterBackups"),
+                EmrSparkSteps.jupyterS3Conf("""
+                        [{"Classification": "jupyter-sparkmagic-conf", "Properties": {"should_heartbeat": "true"}},
+                         {"Classification": "jupyter-s3-conf", "Properties": {"s3.persistence.enabled": "true",
+                          "s3.persistence.bucket": "MyJupyterBackups"}}]""", objectMapper));
+    }
+
+    @Test
     void livysConfEnvAndLog4jAreTheClustersLivyClassifications() {
         String configurations = """
                 [{"Classification": "livy-conf", "Properties": {"livy.server.session.timeout": "2h"}},

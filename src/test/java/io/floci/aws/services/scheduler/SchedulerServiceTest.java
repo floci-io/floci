@@ -40,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class SchedulerServiceTest {
 
     private static final String REGION = "us-east-1";
+    private static final String TARGET_ARN = "arn:aws:sqs:us-east-1:000000000000:q";
+    private static final String OTHER_TARGET_ARN = "arn:aws:sqs:us-east-1:000000000000:q2";
 
     private SchedulerService service;
 
@@ -60,7 +62,7 @@ class SchedulerServiceTest {
 
     private Schedule createRateSchedule(SchedulerService schedulers, String name) {
         return schedulers.createSchedule(newRequest(name, null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)), REGION);
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)), REGION);
     }
 
     @Test
@@ -70,7 +72,7 @@ class SchedulerServiceTest {
 
         service.recordFire(created, REGION, firedAt);
         service.updateSchedule(newRequest("fired", null, "rate(2 hours)", new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)), REGION);
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)), REGION);
 
         assertEquals(firedAt, service.getSchedule("fired", null, REGION).getLastFiredAt());
     }
@@ -114,7 +116,7 @@ class SchedulerServiceTest {
         schedulers.createScheduleGroup("team", Map.of(), REGION);
         Schedule created = schedulers.createSchedule(newRequest("in-group", "team", "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)), REGION);
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)), REGION);
 
         Thread groupDelete = Thread.ofPlatform().start(() -> schedulers.deleteScheduleGroup("team", REGION));
         assertTrue(deleting.await(5, TimeUnit.SECONDS), "the cascade should reach the schedule");
@@ -303,12 +305,12 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("s1", "cascade-grp", "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.createSchedule(
                 newRequest("s2", "cascade-grp", "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.deleteScheduleGroup("cascade-grp", REGION);
         assertThrows(AwsException.class, () ->
@@ -374,7 +376,7 @@ class SchedulerServiceTest {
 
     @Test
     void createAndUpdateRejectInvalidExpressions() {
-        Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
+        Target target = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null);
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
         for (String expression : List.of("cron(invalid)", "cron(0 10 * * *)",
                 "rate(0 minutes)", "rate(1 week)", "rate(1 hours)", "rate(5 hour)",
@@ -403,7 +405,7 @@ class SchedulerServiceTest {
     @Test
     void anUnknownTimezoneIsNamedBeforeABadExpression() {
         ScheduleRequest request = newRequest("zoned", null, "nope", new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
         request.setScheduleExpressionTimezone("Mars/Phobos");
 
         AwsException refused = assertThrows(AwsException.class, () -> service.createSchedule(request, REGION));
@@ -433,6 +435,25 @@ class SchedulerServiceTest {
         assertEquals("1 validation error detected: " + violation, refused.getMessage());
     }
 
+    @Test
+    void theTargetArnIsCheckedAfterTheTimezoneAndBeforeTheGroup() {
+        Target target = new Target("arn:aws:sqs:us-east-1:000000000000:q/x", "arn:aws:iam::000000000000:role/r", null,
+                null);
+        ScheduleRequest request = newRequest("target-arn", "no-such-group", "invalid",
+                new FlexibleTimeWindow("FLEXIBLE", null), target);
+        String refusal = "Parameter arn:aws:sqs:us-east-1:000000000000:q/x is not valid. "
+                + "Reason: Provided Arn is not in correct format.";
+
+        assertEquals(refusal, assertThrows(AwsException.class,
+                () -> service.createSchedule(request, REGION)).getMessage());
+        assertEquals(refusal, assertThrows(AwsException.class,
+                () -> service.updateSchedule(request, REGION)).getMessage());
+
+        request.setScheduleExpressionTimezone("x");
+        assertEquals("Invalid timezone x.", assertThrows(AwsException.class,
+                () -> service.createSchedule(request, REGION)).getMessage());
+    }
+
     private static ScheduleRequest kinesisRequest(String partitionKey) {
         Target target = new Target("arn:aws:kinesis:us-east-1:000000000000:stream/orders",
                 "arn:aws:iam::000000000000:role/r", null, null);
@@ -446,7 +467,7 @@ class SchedulerServiceTest {
         for (String roleArn : List.of("not-a-role-arn", "arn:aws:iam::123:role/r",
                 "arn:aws:iam::000000000000:user/r")) {
             ScheduleRequest invalid = newRequest("invalid", null, "rate(1 hour)", window,
-                    new Target("arn:t", roleArn, null, null));
+                    new Target(TARGET_ARN, roleArn, null, null));
             AwsException error = assertThrows(AwsException.class,
                     () -> service.createSchedule(invalid, REGION), roleArn);
             assertEquals("ValidationException", error.getErrorCode());
@@ -458,10 +479,10 @@ class SchedulerServiceTest {
                     + "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$", error.getMessage());
         }
 
-        Target validTarget = new Target("arn:t", "arn:aws:iam::000000000000:role/path/r", null, null);
+        Target validTarget = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/path/r", null, null);
         service.createSchedule(newRequest("existing", null, "rate(1 hour)", window, validTarget), REGION);
         ScheduleRequest invalidUpdate = newRequest("existing", null, "rate(1 hour)", window,
-                new Target("arn:t", "not-a-role-arn", null, null));
+                new Target(TARGET_ARN, "not-a-role-arn", null, null));
         AwsException updateError = assertThrows(AwsException.class,
                 () -> service.updateSchedule(invalidUpdate, REGION));
         assertEquals("ValidationException", updateError.getErrorCode());
@@ -509,16 +530,16 @@ class SchedulerServiceTest {
         String role = "arn:aws:iam::111122223333:role/r";
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
         List<ScheduleRequest> requests = List.of(
-                newRequest("bad name!", null, "rate(1 hour)", window, new Target("arn:t", role, null, null)),
-                newRequest("cross", "bad group!", "rate(1 hour)", window, new Target("arn:t", role, null, null)),
-                newRequest("cross", null, null, window, new Target("arn:t", role, null, null)),
-                newRequest("cross", null, "rate(1 hour)", null, new Target("arn:t", role, null, null)),
+                newRequest("bad name!", null, "rate(1 hour)", window, new Target(TARGET_ARN, role, null, null)),
+                newRequest("cross", "bad group!", "rate(1 hour)", window, new Target(TARGET_ARN, role, null, null)),
+                newRequest("cross", null, null, window, new Target(TARGET_ARN, role, null, null)),
+                newRequest("cross", null, "rate(1 hour)", null, new Target(TARGET_ARN, role, null, null)),
                 newRequest("cross", null, "rate(1 hour)", new FlexibleTimeWindow("BAD", null),
-                        new Target("arn:t", role, null, null)),
+                        new Target(TARGET_ARN, role, null, null)),
                 newRequest("cross", null, "rate(1 hour)", window, new Target(null, role, null, null)),
-                newRequest("cross", null, "rate(1 hour)", window, new Target("arn:t", role, "", null)),
+                newRequest("cross", null, "rate(1 hour)", window, new Target(TARGET_ARN, role, "", null)),
                 newRequest("cross", null, "rate(1 hour)", window,
-                        new Target("arn:t", "arn:aws:iam::111122223333:user/u", null, null)));
+                        new Target(TARGET_ARN, "arn:aws:iam::111122223333:user/u", null, null)));
         for (ScheduleRequest request : requests) {
             for (Executable call : List.<Executable>of(() -> service.createSchedule(request, REGION),
                     () -> service.updateSchedule(request, REGION))) {
@@ -532,7 +553,7 @@ class SchedulerServiceTest {
     void anUpdateToARoleOfAnotherAccountLeavesTheSchedule() {
         Schedule created = createRateSchedule(service, "existing");
         ScheduleRequest update = newRequest("existing", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::111122223333:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::111122223333:role/r", null, null));
 
         assertThrows(AwsException.class, () -> service.updateSchedule(update, REGION));
 
@@ -548,13 +569,14 @@ class SchedulerServiceTest {
 
     @Test
     void aRoleIsHeldToThePartitionOfTheSchedulesRegion() {
+        String chinaTarget = "arn:aws-cn:sqs:cn-north-1:000000000000:q";
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
 
         service.createSchedule(newRequest("china", null, "rate(1 hour)", window,
-                new Target("arn:t", "arn:aws-cn:iam::000000000000:role/r", null, null)), "cn-north-1");
+                new Target(chinaTarget, "arn:aws-cn:iam::000000000000:role/r", null, null)), "cn-north-1");
         AwsException error = assertThrows(AwsException.class, () -> service.createSchedule(
                 newRequest("commercial", null, "rate(1 hour)", window,
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)), "cn-north-1"));
+                        new Target(chinaTarget, "arn:aws:iam::000000000000:role/r", null, null)), "cn-north-1"));
 
         assertEquals("The execution role you provide must belong to \"aws-cn\" partition.", error.getMessage());
     }
@@ -575,7 +597,7 @@ class SchedulerServiceTest {
     private void assertRoleIsRefusedBeforeAnExistingScheduleIsNamed(SchedulerService schedulers, String roleArn,
                                                                     String message) {
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
-        Target target = new Target("arn:t", roleArn, null, null);
+        Target target = new Target(TARGET_ARN, roleArn, null, null);
         createRateSchedule(schedulers, "existing");
 
         for (Executable call : List.<Executable>of(
@@ -618,17 +640,17 @@ class SchedulerServiceTest {
         refused.addAll(List.of(kept, other));
 
         Schedule updated = schedulers.updateSchedule(
-                newRequest("existing", null, "rate(2 hours)", window, new Target("arn:t", kept, null, null)), REGION);
+                newRequest("existing", null, "rate(2 hours)", window, new Target(TARGET_ARN, kept, null, null)), REGION);
 
         assertEquals("rate(2 hours)", updated.getScheduleExpression());
         assertThrows(AwsException.class, () -> schedulers.updateSchedule(
-                newRequest("existing", null, "rate(1 hour)", window, new Target("arn:t", other, null, null)), REGION));
+                newRequest("existing", null, "rate(1 hour)", window, new Target(TARGET_ARN, other, null, null)), REGION));
         assertThrows(AwsException.class, () -> createRateSchedule(schedulers, "fresh"));
     }
 
     @Test
     void createAcceptsValidAtRateAndSixFieldCron() {
-        Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
+        Target target = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null);
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
         List<String> expressions = List.of("at(2026-10-01T10:00:00)", "rate(2 days)",
                 "cron(0 10 ? * MON *)");
@@ -657,7 +679,7 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", null, null,
                                 new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -667,7 +689,7 @@ class SchedulerServiceTest {
         AwsException e = assertThrows(AwsException.class, () ->
                 service.createSchedule(
                         newRequest("s", null, "rate(1 hour)", null,
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -699,7 +721,7 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", null, "rate(1 hour)",
                                 new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:t", null, null, null)),
+                                new Target(TARGET_ARN, null, null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -710,7 +732,7 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", null, "rate(1 hour)",
                                 new FlexibleTimeWindow(null, null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -721,7 +743,7 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", null, "rate(1 hour)",
                                 new FlexibleTimeWindow("INVALID", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -732,7 +754,7 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", null, "rate(1 hour)",
                                 new FlexibleTimeWindow("FLEXIBLE", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -743,14 +765,14 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", null, "rate(1 hour)",
                                 new FlexibleTimeWindow("OFF", 10),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
 
     @Test
     void createScheduleDeadLetterConfigMissingArnThrows() {
-        Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
+        Target target = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null);
         target.setDeadLetterConfig(new DeadLetterConfig(null));
         AwsException e = assertThrows(AwsException.class, () ->
                 service.createSchedule(
@@ -844,13 +866,13 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("val-upd", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         AwsException e = assertThrows(AwsException.class, () ->
                 service.updateSchedule(
                         newRequest("val-upd", null, null,
                                 new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -860,13 +882,13 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("dup", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         AwsException e = assertThrows(AwsException.class, () ->
                 service.createSchedule(
                         newRequest("dup", null, "rate(1 hour)",
                                 new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ConflictException", e.getErrorCode());
     }
@@ -928,7 +950,7 @@ class SchedulerServiceTest {
                 service.createSchedule(
                         newRequest("s", "no-such-group", "rate(1 hour)",
                                 new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
     }
@@ -938,7 +960,7 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("find-me", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         Schedule s = service.getSchedule("find-me", null, REGION);
         assertEquals("find-me", s.getName());
@@ -982,7 +1004,7 @@ class SchedulerServiceTest {
         Instant createdAt = time.now();
         ScheduleRequest createReq = newRequest("upd", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
         createReq.setDescription("original desc");
         Schedule created = service.createSchedule(createReq, REGION);
         assertEquals(createdAt, created.getCreationDate());
@@ -991,7 +1013,7 @@ class SchedulerServiceTest {
         time.advance(Duration.ofHours(1));
         ScheduleRequest updateReq = newRequest("upd", null, "rate(5 minutes)",
                 new FlexibleTimeWindow("FLEXIBLE", 10),
-                new Target("arn:t2", "arn:aws:iam::000000000000:role/r2", "{}", null));
+                new Target(OTHER_TARGET_ARN, "arn:aws:iam::000000000000:role/r2", "{}", null));
         updateReq.setScheduleExpressionTimezone("UTC");
         updateReq.setDescription("updated desc");
         updateReq.setState("DISABLED");
@@ -1006,7 +1028,7 @@ class SchedulerServiceTest {
 
     @Test
     void createAndUpdatePreserveRecurringExpressionAndTimezone() {
-        Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
+        Target target = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null);
         FlexibleTimeWindow window = new FlexibleTimeWindow("OFF", null);
         Schedule created = service.createSchedule(
                 newRequest("recurring", null, "rate(1 day)", window, target), REGION);
@@ -1031,7 +1053,7 @@ class SchedulerServiceTest {
                 service.updateSchedule(
                         newRequest("missing", null, "rate(1 hour)",
                                 new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
     }
@@ -1041,7 +1063,7 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("to-del", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.deleteSchedule("to-del", null, REGION);
         assertThrows(AwsException.class, () ->
@@ -1060,12 +1082,12 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("s1", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.createSchedule(
                 newRequest("s2", null, "rate(2 hours)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         List<Schedule> result = service.listSchedules(null, null, null, REGION);
         assertEquals(2, result.size());
@@ -1077,12 +1099,12 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("s-default", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.createSchedule(
                 newRequest("s-group-a", "group-a", "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         List<Schedule> result = service.listSchedules(null, null, null, REGION);
         assertEquals(2, result.size());
@@ -1096,12 +1118,12 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("s-in-default", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.createSchedule(
                 newRequest("s-in-group-b", "group-b", "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         List<Schedule> result = service.listSchedules("group-b", null, null, REGION);
         assertEquals(1, result.size());
@@ -1113,17 +1135,17 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("alpha-1", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.createSchedule(
                 newRequest("alpha-2", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         service.createSchedule(
                 newRequest("beta-1", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 REGION);
         List<Schedule> result = service.listSchedules(null, "alpha", null, REGION);
         assertEquals(2, result.size());
@@ -1134,13 +1156,13 @@ class SchedulerServiceTest {
     void listSchedulesWithStateFilter() {
         ScheduleRequest enabledReq = newRequest("enabled-1", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
         enabledReq.setState("ENABLED");
         service.createSchedule(enabledReq, REGION);
 
         ScheduleRequest disabledReq = newRequest("disabled-1", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
         disabledReq.setState("DISABLED");
         service.createSchedule(disabledReq, REGION);
 
@@ -1169,7 +1191,7 @@ class SchedulerServiceTest {
         for (String name : List.of("p-1", "p-2", "p-3")) {
             ScheduleRequest req = newRequest(name, "paged", "rate(1 hour)",
                     new FlexibleTimeWindow("OFF", null),
-                    new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                    new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
             req.setState("p-2".equals(name) ? "DISABLED" : "ENABLED");
             service.createSchedule(req, REGION);
         }
@@ -1191,7 +1213,7 @@ class SchedulerServiceTest {
         for (String group : List.of("g-a", "g-b")) {
             service.createSchedule(newRequest("same", group, "rate(1 hour)",
                     new FlexibleTimeWindow("OFF", null),
-                    new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)), REGION);
+                    new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)), REGION);
         }
 
         PaginatedResult<Schedule> first = service.listSchedules(null, null, null, 1, null, REGION);
@@ -1270,14 +1292,14 @@ class SchedulerServiceTest {
 
     @Test
     void updateScheduleOverwritesDeadLetterConfig() {
-        Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
+        Target target = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null);
         target.setDeadLetterConfig(new DeadLetterConfig("arn:aws:sqs:us-east-1:000000000000:dlq"));
         service.createSchedule(
                 newRequest("dlc-upd", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null), target),
                 REGION);
 
-        Target updatedTarget = new Target("arn:t2", "arn:aws:iam::000000000000:role/r2", null, null);
+        Target updatedTarget = new Target(OTHER_TARGET_ARN, "arn:aws:iam::000000000000:role/r2", null, null);
         updatedTarget.setDeadLetterConfig(new DeadLetterConfig("arn:aws:sqs:us-east-1:000000000000:dlq-updated"));
         ScheduleRequest updateReq = newRequest("dlc-upd", null, "rate(5 minutes)",
                 new FlexibleTimeWindow("OFF", null), updatedTarget);
@@ -1288,7 +1310,7 @@ class SchedulerServiceTest {
 
     @Test
     void createScheduleWithRetryPolicy() {
-        Target target = new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null);
+        Target target = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null);
         target.setRetryPolicy(new RetryPolicy(3600, 5));
         ScheduleRequest req = newRequest("retry-schedule", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null), target);
@@ -1304,7 +1326,7 @@ class SchedulerServiceTest {
         Instant end = Instant.parse("2026-12-31T23:59:59Z");
         ScheduleRequest req = newRequest("dated-schedule", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
         req.setStartDate(start);
         req.setEndDate(end);
         Schedule s = service.createSchedule(req, REGION);
@@ -1321,7 +1343,7 @@ class SchedulerServiceTest {
         service.createSchedule(
                 newRequest("regional", null, "rate(1 hour)",
                         new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)),
                 "us-east-1");
         assertThrows(AwsException.class, () ->
                 service.getSchedule("regional", null, "us-west-2"));

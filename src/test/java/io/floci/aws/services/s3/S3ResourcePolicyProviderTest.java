@@ -226,6 +226,7 @@ class S3ResourcePolicyProviderTest {
         accessPoint.setPolicy("{\"Statement\":[]}");
         S3AccessPointService service = mock(S3AccessPointService.class);
         when(service.findByArn(point)).thenReturn(Optional.of(accessPoint));
+        when(service.shownPolicy(accessPoint)).thenCallRealMethod();
         Instance<S3AccessPointService> instance = mock(Instance.class);
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(service);

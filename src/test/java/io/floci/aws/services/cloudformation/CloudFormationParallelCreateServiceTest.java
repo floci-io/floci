@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -8,6 +9,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +22,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResource;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -89,6 +94,30 @@ class CloudFormationParallelCreateServiceTest {
         release.countDown();
         create.get(10, TimeUnit.SECONDS);
         assertEquals("CREATE_COMPLETE", stack.getStatus());
+    }
+
+    @Test
+    void describeStackResourceRefusesAResourceTheRunningCreateHasNotStarted() throws Exception {
+        Future<?> create = start("""
+                Resources:
+                  Slow:
+                    Type: AWS::Lambda::Function
+                    Properties: {Description: hold}
+                  Later:
+                    Type: AWS::Lambda::Function
+                    DependsOn: Slow
+                """, 1);
+        try (Response started = describeStackResource(service, STACK, "Slow", REGION);
+                Response unstarted = describeStackResource(service, STACK, "Later", REGION)) {
+            assertEquals("CREATE_IN_PROGRESS",
+                    XmlParser.extractFirst((String) started.getEntity(), "ResourceStatus", null));
+            assertError(unstarted, "ValidationError", missingStackResourceMessage("Later", STACK));
+        }
+        release.countDown();
+        create.get(10, TimeUnit.SECONDS);
+        try (Response created = describeStackResource(service, STACK, "Later", REGION)) {
+            assertEquals(200, created.getStatus());
+        }
     }
 
     @Test

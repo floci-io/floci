@@ -48,8 +48,8 @@ class CloudWatchMetricDataPagingTest {
     void setUp() {
         service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"));
-        json = new CloudWatchMetricsJsonHandler(service, null, null, MAPPER, null, null);
-        query = new CloudWatchMetricsQueryHandler(service, null, null, null, null);
+        json = new CloudWatchMetricsJsonHandler(service, null, null, MAPPER, null, null, null);
+        query = new CloudWatchMetricsQueryHandler(service, null, null, null, null, null);
     }
 
     @ParameterizedTest

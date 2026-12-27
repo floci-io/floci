@@ -55,8 +55,8 @@ class DynamoDbBulkOperationServiceTest {
             table.setTableStatus("ACTIVE");
             return table;
         });
-        DynamoDbBulkCallerAccess callerAccess = mock(DynamoDbBulkCallerAccess.class);
-        when(callerAccess.currentCaller()).thenReturn(DynamoDbBulkCallerAccess.Caller.UNCHECKED);
+        DynamoDbCallerAccess callerAccess = mock(DynamoDbCallerAccess.class);
+        when(callerAccess.currentCaller()).thenReturn(DynamoDbCallerAccess.Caller.UNCHECKED);
         service = new DynamoDbBulkOperationService(tables, mock(S3Service.class), callerAccess,
                 new RegionResolver(REGION, ACCOUNT), MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);
         // The workers never run: these tests are about the operations' records, not their loads.
@@ -163,8 +163,8 @@ class DynamoDbBulkOperationServiceTest {
             null);
 
     /** A caller allowed everything but the requests S3 makes to AWS KMS for {@code action}. */
-    private static DynamoDbBulkCallerAccess.Caller refusingKey(String action) {
-        return new DynamoDbBulkCallerAccess.Caller((requested, resource) -> Optional.empty(),
+    private static DynamoDbCallerAccess.Caller refusingKey(String action) {
+        return new DynamoDbCallerAccess.Caller((requested, resource) -> Optional.empty(),
                 (use, name, account, region, request) -> use.action().equals(action)
                         ? Optional.of("no " + action) : Optional.empty(),
                 (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
@@ -210,11 +210,11 @@ class DynamoDbBulkOperationServiceTest {
         private final DynamoDbBulkOperationService service;
 
         LoadingTable(IamEnforcementFilter.OperationRecheck recheck) {
-            this(new DynamoDbBulkCallerAccess.Caller((action, resource) -> Optional.empty(),
+            this(new DynamoDbCallerAccess.Caller((action, resource) -> Optional.empty(),
                     IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null, recheck));
         }
 
-        LoadingTable(DynamoDbBulkCallerAccess.Caller caller) {
+        LoadingTable(DynamoDbCallerAccess.Caller caller) {
             TableDefinition table = new TableDefinition();
             table.setTableName("Loading");
             table.setTableId("id-Loading");
@@ -236,7 +236,7 @@ class DynamoDbBulkOperationServiceTest {
                         new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))));
             }
             when(s3.listObjects("in", "", null, Integer.MAX_VALUE)).thenReturn(List.copyOf(objects));
-            DynamoDbBulkCallerAccess callerAccess = mock(DynamoDbBulkCallerAccess.class);
+            DynamoDbCallerAccess callerAccess = mock(DynamoDbCallerAccess.class);
             when(callerAccess.currentCaller()).thenReturn(caller);
             service = new DynamoDbBulkOperationService(tables, s3, callerAccess, new RegionResolver(REGION, ACCOUNT),
                     MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);

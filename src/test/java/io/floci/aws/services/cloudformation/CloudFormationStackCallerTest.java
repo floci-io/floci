@@ -71,7 +71,7 @@ class CloudFormationStackCallerTest {
         service.createChangeSet("caller", "create", "CREATE", CLUSTER.formatted("prod"), null, Map.of(), List.of(),
                 Map.of(), REGION);
 
-        service.executeChangeSetWithToken("caller", "create", REGION, null, DEPLOYER).get(10, TimeUnit.SECONDS);
+        service.executeChangeSetWithToken("caller", "create", REGION, null, DEPLOYER, false).get(10, TimeUnit.SECONDS);
 
         assertEquals("CREATE_COMPLETE", service.describeStacks("caller", REGION).getFirst().getStatus());
         assertEquals(DEPLOYER, service.describeStacks("caller", REGION).getFirst().getCallerPrincipalArn());
@@ -90,7 +90,7 @@ class CloudFormationStackCallerTest {
                     Properties: {TemplateURL: 'http://localhost/templates/child.yaml'}
                 """, null, Map.of(), List.of(), Map.of(), REGION);
 
-        service.executeChangeSetWithToken("parent", "create", REGION, null, DEPLOYER).get(10, TimeUnit.SECONDS);
+        service.executeChangeSetWithToken("parent", "create", REGION, null, DEPLOYER, false).get(10, TimeUnit.SECONDS);
 
         assertEquals("CREATE_COMPLETE", service.describeStacks("parent", REGION).getFirst().getStatus());
         verify(eks).createClusterFor(argThat(request -> "nested".equals(request.getName())), eq(DEPLOYER));

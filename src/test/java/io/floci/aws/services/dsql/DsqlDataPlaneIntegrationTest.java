@@ -641,8 +641,8 @@ class DsqlDataPlaneIntegrationTest {
     }
 
     /**
-     * The limits hold whatever a client does to its own table or to its session's settings: DSQL
-     * has neither the triggers nor the settings Floci keeps them with.
+     * The limits hold whatever a client does to its own table, its functions or its session's settings:
+     * DSQL has neither the counting triggers nor the settings Floci keeps them with.
      */
     @Test
     void theLimitsHoldWhateverTheClientChanges() throws Exception {
@@ -670,10 +670,172 @@ class DsqlDataPlaneIntegrationTest {
             assertEquals("54000", rowLimit.getSQLState());
             connection.rollback();
             statement.execute("SELECT set_config(chr(100) || 'sql.internal', 'on', true)");
-            PSQLException trigger = assertThrows(PSQLException.class, () -> statement.execute(
-                    "CREATE TRIGGER mine AFTER INSERT ON guarded FOR EACH STATEMENT EXECUTE FUNCTION sys._count_dml()"));
-            assertEquals("CREATE TRIGGER not supported", trigger.getServerErrorMessage().getMessage());
+            for (String sql : List.of(
+                    "CREATE TRIGGER mine AFTER INSERT ON guarded FOR EACH STATEMENT EXECUTE FUNCTION sys._count_dml()",
+                    "ALTER TRIGGER dsql_rows_inserted ON guarded RENAME TO mine",
+                    "ALTER TRIGGER dsql_rows_truncated ON guarded RENAME TO mine")) {
+                PSQLException reserved = assertThrows(PSQLException.class, () -> statement.execute(sql), sql);
+                assertEquals("0A000", reserved.getSQLState(), sql);
+                connection.rollback();
+            }
+            connection.setAutoCommit(true);
+
+            statement.execute("CREATE FUNCTION create_index_async(a text, b text, c text) RETURNS void LANGUAGE plpgsql"
+                    + " AS $$ BEGIN EXECUTE a; END $$");
+            PSQLException disguised = assertThrows(PSQLException.class, () -> statement.execute(
+                    "SELECT create_index_async('CREATE INDEX guarded_disguised ON guarded (id)', '', '')"));
+            assertEquals("unsupported mode. please use CREATE INDEX ASYNC.",
+                    disguised.getServerErrorMessage().getMessage());
+            statement.execute("CREATE INDEX ASYNC guarded_async ON guarded (id)");
+            statement.execute("DROP FUNCTION create_index_async(text, text, text)");
+        }
+    }
+
+    /** What the checks on DDL read is the catalog, whatever a client's search path puts before it. */
+    @Test
+    void aNameThatShadowsTheCatalogLiftsNoLimit() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE shadowed (id int PRIMARY KEY)");
+            statement.execute("CREATE TABLE pg_trigger (oid oid, tgname name, tgtype smallint, tgfoid oid)");
+            statement.execute("CREATE FUNCTION split_part(a text, b text, c int) RETURNS text LANGUAGE sql"
+                    + " AS $$ SELECT 'none' $$");
+            statement.execute("CREATE FUNCTION _watch_table(relation regclass) RETURNS void LANGUAGE plpgsql AS $$ BEGIN"
+                    + " EXECUTE 'CREATE TABLE unseen_one (id int)'; EXECUTE 'CREATE TABLE unseen_two (id int)'; END $$");
+            statement.execute("SET search_path = public, pg_catalog");
+
+            PSQLException renamed = assertThrows(PSQLException.class, () -> statement.execute(
+                    "ALTER TRIGGER dsql_rows_inserted ON shadowed RENAME TO mine"));
+            assertEquals("0A000", renamed.getSQLState());
+            PSQLException twoDdl = assertThrows(PSQLException.class, () -> statement.execute(
+                    "SELECT _watch_table('shadowed'::regclass)"));
+            assertEquals("multiple ddl statements not supported in a transaction",
+                    twoDdl.getServerErrorMessage().getMessage());
+
+            statement.execute("CREATE TABLE pg_class (oid oid, relkind \"char\", relpersistence \"char\")");
+            statement.execute("CREATE TABLE unwatched (id int PRIMARY KEY)");
+            PSQLException rowLimit = assertThrows(PSQLException.class, () -> statement.execute(
+                    "INSERT INTO unwatched SELECT g FROM generate_series(1, 3001) g"));
+            assertEquals("54000", rowLimit.getSQLState());
+
+            statement.execute("RESET search_path");
+            for (String table : List.of("pg_class", "pg_trigger", "shadowed", "unwatched")) {
+                statement.execute("DROP TABLE public." + table);
+            }
+            statement.execute("DROP FUNCTION public.split_part(text, text, int)");
+            statement.execute("DROP FUNCTION public._watch_table(regclass)");
+        }
+    }
+
+    @Test
+    void aTruncateInAFunctionBodyIsRefused() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE emptied (id int PRIMARY KEY)");
+            statement.execute("INSERT INTO emptied VALUES (1)");
+            statement.execute("ALTER TABLE emptied DISABLE TRIGGER ALL");
+            statement.execute("CREATE TABLE emptying (id int PRIMARY KEY)");
+            statement.execute("CREATE FUNCTION empty_other() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+                    + " TRUNCATE emptied; RETURN NEW; END $$");
+            statement.execute("CREATE TRIGGER empties AFTER INSERT ON emptying FOR EACH ROW EXECUTE FUNCTION empty_other()");
+
+            PSQLException refused = assertThrows(PSQLException.class, () -> statement.execute(
+                    "INSERT INTO emptying VALUES (1)"));
+            assertEquals("0A000", refused.getSQLState());
+            assertEquals("unsupported statement: Truncate", refused.getServerErrorMessage().getMessage());
+            try (ResultSet row = statement.executeQuery("SELECT count(*) FROM emptied")) {
+                assertTrue(row.next());
+                assertEquals(1, row.getInt(1));
+            }
+            statement.execute("DROP TABLE emptying");
+            statement.execute("DROP TABLE emptied");
+            statement.execute("DROP FUNCTION empty_other()");
+        }
+    }
+
+    /** The example of the DSQL user guide's page on triggers. */
+    @Test
+    void anAuditTriggerRecordsWhatItsConditionLetsThrough() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE audited (order_id int PRIMARY KEY, status text, note text)");
+            statement.execute("CREATE TABLE audit (audit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), order_id int,"
+                    + " old_status text, new_status text)");
+            statement.execute("CREATE FUNCTION log_status_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+                    + " INSERT INTO audit (order_id, old_status, new_status) VALUES (NEW.order_id, OLD.status, NEW.status);"
+                    + " RETURN NEW; END $$");
+            statement.execute("CREATE TRIGGER status_audit AFTER UPDATE OF status ON audited FOR EACH ROW"
+                    + " WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION log_status_change()");
+
+            statement.execute("INSERT INTO audited VALUES (1, 'new', NULL)");
+            statement.execute("UPDATE audited SET status = 'paid'");
+            statement.execute("UPDATE audited SET status = 'paid'");
+            statement.execute("UPDATE audited SET note = 'gift'");
+            assertAudit(statement, "1:new:paid");
+
+            statement.execute("ALTER TRIGGER status_audit ON audited RENAME TO status_history");
+            statement.execute("ALTER TABLE audited DISABLE TRIGGER status_history");
+            statement.execute("UPDATE audited SET status = 'sent'");
+            assertAudit(statement, "1:new:paid");
+            statement.execute("DROP TRIGGER status_history ON audited");
+            statement.execute("DROP TABLE audited");
+            statement.execute("DROP TABLE audit");
+            statement.execute("DROP FUNCTION log_status_change()");
+        }
+    }
+
+    private static void assertAudit(Statement statement, String expected) throws SQLException {
+        try (ResultSet row = statement.executeQuery(
+                "SELECT string_agg(concat_ws(':', order_id, old_status, new_status), ',') FROM audit")) {
+            assertTrue(row.next());
+            assertEquals(expected, row.getString(1));
+        }
+    }
+
+    @Test
+    void aTriggerThatRaisesFailsTheWriteWithItsOwnError() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE ledger (id int PRIMARY KEY, amount int)");
+            statement.execute("INSERT INTO ledger VALUES (1, 100)");
+            statement.execute("CREATE FUNCTION append_only() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+                    + " RAISE EXCEPTION 'ledger is append-only'; END $$");
+            statement.execute("CREATE TRIGGER ledger_no_update BEFORE UPDATE OR DELETE ON ledger FOR EACH ROW"
+                    + " EXECUTE FUNCTION append_only()");
+            for (String sql : List.of("UPDATE ledger SET amount = 1", "DELETE FROM ledger")) {
+                PSQLException refused = assertThrows(PSQLException.class, () -> statement.execute(sql), sql);
+                assertEquals("P0001", refused.getSQLState(), sql);
+                assertEquals("ledger is append-only", refused.getServerErrorMessage().getMessage(), sql);
+            }
+            statement.execute("INSERT INTO ledger VALUES (2, 50)");
+
+            PSQLException truncate = assertThrows(PSQLException.class, () -> statement.execute(
+                    "CREATE TRIGGER ledger_no_truncate BEFORE TRUNCATE ON ledger FOR EACH STATEMENT"
+                            + " EXECUTE FUNCTION append_only()"));
+            assertEquals("0A000", truncate.getSQLState());
+
+            connection.setAutoCommit(false);
+            statement.execute("DROP TRIGGER ledger_no_update ON ledger");
+            PSQLException twoDdl = assertThrows(PSQLException.class, () -> statement.execute(
+                    "CREATE TRIGGER ledger_no_update BEFORE UPDATE ON ledger FOR EACH ROW EXECUTE FUNCTION append_only()"));
+            assertEquals("multiple ddl statements not supported in a transaction",
+                    twoDdl.getServerErrorMessage().getMessage());
             connection.rollback();
+            connection.setAutoCommit(true);
+            statement.execute("DROP TABLE ledger");
+            statement.execute("DROP FUNCTION append_only()");
+        }
+    }
+
+    @Test
+    void aPlpgsqlProcedureIsCreatedAndCalled() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE called (id int PRIMARY KEY)");
+            statement.execute("CREATE PROCEDURE add_called(n int) LANGUAGE plpgsql AS $$ BEGIN"
+                    + " INSERT INTO called VALUES (n); END $$");
+            statement.execute("CALL add_called(7)");
+            try (ResultSet row = statement.executeQuery("SELECT id FROM called")) {
+                assertTrue(row.next());
+                assertEquals(7, row.getInt(1));
+            }
+            statement.execute("DROP PROCEDURE add_called(int)");
+            statement.execute("DROP TABLE called");
         }
     }
 

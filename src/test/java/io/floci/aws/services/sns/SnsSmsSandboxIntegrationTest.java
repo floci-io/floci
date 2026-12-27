@@ -22,6 +22,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,6 +44,30 @@ class SnsSmsSandboxIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void theAccountHasNoOriginationNumbers() {
+        query("ListOriginationNumbers", Map.of("MaxResults", "30"))
+                .statusCode(200)
+                .body("ListOriginationNumbersResponse.ListOriginationNumbersResult.PhoneNumbers.member.size()",
+                        equalTo(0));
+        json("ListOriginationNumbers", "{}").statusCode(200).body("PhoneNumbers", hasSize(0));
+
+        query("ListOriginationNumbers", Map.of("MaxResults", "31"))
+                .statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidParameter"));
+        query("ListOriginationNumbers", Map.of("NextToken", "not a token"))
+                .statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidParameter"));
+    }
+
+    @Test
+    void theSmsListsRefuseAPageMemberOfAnotherType() {
+        for (String action : List.of("ListOriginationNumbers", "ListSMSSandboxPhoneNumbers")) {
+            for (String page : List.of("{\"MaxResults\": 0}", "{\"MaxResults\": \"5\"}", "{\"MaxResults\": {}}",
+                    "{\"NextToken\": 5}")) {
+                json(action, page).statusCode(400).body("__type", equalTo("InvalidParameter"));
+            }
+        }
     }
 
     @Test

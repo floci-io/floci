@@ -92,6 +92,60 @@ class EmrServiceTest {
                 "[{\"Classification\":\"spark\"}]"));
     }
 
+    /**
+     * The primary node runs with the cluster's configurations and its master group's over them, a property the group
+     * names in the place of the cluster's, and the cluster's alone where its master group has none; another group's
+     * reach it in neither case.
+     */
+    @Test
+    void aClustersPrimaryNodeRunsWithItsMasterGroupsConfigurationsOverTheClustersAndNoOtherGroups() {
+        EmrCluster cluster = new EmrCluster();
+        cluster.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.driver.memory":"1g",\
+                "spark.executor.memory":"2g"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        EmrInstanceGroup core = group("CORE", 2);
+        core.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.executor.memory":"8g"}}]""");
+        cluster.setInstanceGroups(new ArrayList<>(List.of(core, master)));
+
+        assertEquals(cluster.getConfigurations(), EmrService.primaryConfigurations(cluster));
+        master.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.executor.memory":"4g"}},\
+                {"Classification":"livy-conf","Properties":{"livy.server.port":"8999"}}]""");
+        assertEquals("[{\"Classification\":\"spark-defaults\",\"Properties\":{\"spark.driver.memory\":\"1g\","
+                + "\"spark.executor.memory\":\"4g\"}},"
+                + "{\"Classification\":\"livy-conf\",\"Properties\":{\"livy.server.port\":\"8999\"}}]",
+                EmrService.primaryConfigurations(cluster));
+        // A cluster created with none takes its master group's.
+        cluster.setConfigurations(null);
+        assertEquals(master.getConfigurations(), EmrService.primaryConfigurations(cluster));
+    }
+
+    @Test
+    void aSecurityConfigurationsInstanceMetadataSettingsStayWithinTheBoundsTheGuideGivesThem() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        // Each an integer, as the guide has them: no fraction, string, boolean or number past an int's range, each of
+        // which would read as one.
+        for (String imds : List.of("{\"MinimumInstanceMetadataServiceVersion\": 3}",
+                "{\"MinimumInstanceMetadataServiceVersion\": 0}", "{\"MinimumInstanceMetadataServiceVersion\": 2.9}",
+                "{\"MinimumInstanceMetadataServiceVersion\": \"2\"}", "{\"HttpPutResponseHopLimit\": 0}",
+                "{\"HttpPutResponseHopLimit\": 65}", "{\"HttpPutResponseHopLimit\": true}",
+                "{\"HttpPutResponseHopLimit\": 1.5}", "{\"HttpPutResponseHopLimit\": 4294967297}")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.createSecurityConfiguration("imds",
+                    "{\"InstanceMetadataServiceConfiguration\": " + imds + "}", REGION));
+            assertEquals("InvalidRequestException", refused.getErrorCode());
+            // And none is kept.
+            assertThrows(AwsException.class, () -> service.describeSecurityConfiguration("imds", REGION));
+        }
+        // Its bounds themselves, and a configuration naming neither.
+        service.createSecurityConfiguration("imds-low", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 1, \"HttpPutResponseHopLimit\": 1}}", REGION);
+        service.createSecurityConfiguration("imds-high", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 64}}", REGION);
+        service.createSecurityConfiguration("imds-none", "{\"InstanceMetadataServiceConfiguration\": {}}", REGION);
+    }
+
     @Test
     void aTagCallsResourceIdIsTheClusterTheTagHandlersFind() {
         EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 0);

@@ -1,10 +1,13 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testutil.AppSyncRequestSigner;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -19,6 +22,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import software.amazon.awssdk.services.bedrock.BedrockClient;
+import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
+import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -35,6 +44,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,6 +73,9 @@ class SigV4HeaderSignatureIntegrationTest {
                 .put("/legacy-signature-rejected")
                 .then().statusCode(400).body(containsString("AuthorizationHeaderMalformed"));
     }
+
+    @TestHTTPResource("/")
+    URI endpoint;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -540,7 +553,6 @@ class SigV4HeaderSignatureIntegrationTest {
     @Test
     @Order(20)
     void presignedQueryGetAuthenticatesTheIssuedKeyBeforeDispatch() throws Exception {
-        URI endpoint = URI.create("http://localhost:" + RestAssured.port + "/");
         Map<String, String> query = Map.of(
                 "Action", "DescribeLoadBalancers", "Version", "2012-06-01");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "validate-signatures-presigned-"); HttpClient client = HttpClient.newHttpClient()) {
@@ -585,5 +597,150 @@ class SigV4HeaderSignatureIntegrationTest {
         .then()
             .statusCode(403)
             .body("ErrorResponse.Error.Code", equalTo("SignatureDoesNotMatch"));
+    }
+
+    @ParameterizedTest
+    @Order(22)
+    @CsvSource({"dynamodb, sqs", "dynamodb, dynamo", "kinesis, dynamodb", "scheduler, sqs", "iam, dynamodb"})
+    void headerSignedForAnotherServiceIsRefused(String receiver, String signedFor) {
+        String message = "Credential should be scoped to correct service: '" + receiver + "'";
+        send(receiver, receiver).then().statusCode(200);
+
+        Response refused = send(receiver, signedFor);
+
+        refused.then().statusCode(403);
+        switch (receiver) {
+            case "iam" -> refused.then()
+                    .body("ErrorResponse.Error.Code", equalTo("SignatureDoesNotMatch"))
+                    .body("ErrorResponse.Error.Message", equalTo(message));
+            case "kinesis" -> refused.then().contentType(containsString("cbor"))
+                    .header("x-amzn-query-error", startsWith("InvalidSignatureException"));
+            default -> refused.then()
+                    .header("X-Amzn-Errortype", equalTo("InvalidSignatureException"))
+                    .body("__type", equalTo("InvalidSignatureException"))
+                    .body("message", equalTo(message));
+        }
+    }
+
+    /** One call of {@code receiver}, signed with the right secret for {@code signedFor}. */
+    private static Response send(String receiver, String signedFor) {
+        AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", signedFor);
+        return switch (receiver) {
+            case "dynamodb" -> given().filter(signer).contentType(JSON_1_0)
+                    .header("X-Amz-Target", "DynamoDB_20120810.ListTables").body("{}").post("/");
+            case "kinesis" -> given().filter(signer.signingContentType()).contentType(CBOR_1_1)
+                    .header("X-Amz-Target", "Kinesis_20131202.ListStreams").body(new byte[]{(byte) 0xA0}).post("/");
+            case "scheduler" -> given().filter(signer).get("/schedule-groups");
+            case "iam" -> given().filter(signer).contentType(FORM)
+                    .body("Action=ListUsers&Version=2010-05-08").post("/");
+            default -> throw new IllegalArgumentException(receiver);
+        };
+    }
+
+    @Test
+    @Order(23)
+    void sdkClientsOfServicesThatShareASigningNameAreServed() {
+        try (ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
+             BedrockClient bedrock = AwsTestClients.create(BedrockClient.builder(), "test", Region.US_EAST_1);
+             EventBridgeV2Client buses = AwsTestClients.create(EventBridgeV2Client.builder(), "test", Region.US_EAST_1);
+             ElasticLoadBalancingClient classic = AwsTestClients.create(ElasticLoadBalancingClient.builder(), "test",
+                     Region.US_EAST_1)) {
+            assertEquals(200, apis.getApis().sdkHttpResponse().statusCode());
+            assertEquals(200, bedrock.listGuardrails(request -> { }).sdkHttpResponse().statusCode());
+            assertEquals(200, buses.listEventBuses(request -> { }).sdkHttpResponse().statusCode());
+            assertEquals(200, classic.describeLoadBalancers().sdkHttpResponse().statusCode());
+        }
+    }
+
+    /** Each answer is the service's own, so the request got past the signature check. */
+    @ParameterizedTest
+    @Order(24)
+    @ValueSource(booleans = {false, true})
+    void servicesThatShareASigningNameAreServedUnderIt(boolean presigned) throws Exception {
+        send(presigned, "apigateway", "POST", "/", "{}", JSON_1_1,
+                Map.of("x-amz-target", "AmazonApiGatewayV2.GetApis")).then().statusCode(200);
+        send(presigned, "bedrock", "GET", "/guardrails", null, null, Map.of()).then().statusCode(200);
+        send(presigned, "events", "POST", "/service/AWSEventsV2/operation/ListEventBuses", "", "application/cbor",
+                Map.of("smithy-protocol", "rpc-v2-cbor")).then().statusCode(200);
+        query(presigned, "elasticloadbalancing", "DescribeLoadBalancers", "2012-06-01").then().statusCode(200);
+        query(presigned, "rds", "DescribeDBClusters", "2014-10-31").then().statusCode(200);
+        AwsRequestSigner appConfig = AwsRequestSigner.signedAs("test", "test", "appconfig");
+        Response configuration = presigned
+                ? SignedRestRequests.getPresigned(endpoint.resolve("/configuration"), appConfig,
+                        Map.of("configuration_token", "unknown"))
+                : SignedRestRequests.send(endpoint, appConfig, "GET", "/configuration?configuration_token=unknown",
+                        null, null);
+        configuration.then().statusCode(400).body("message", equalTo("Invalid configuration token"));
+        send(presigned, "bedrock-agentcore", "POST", "/runtimes/unknown/invocations", "{}", "application/json",
+                Map.of()).then().statusCode(200).body("output", equalTo("yes"));
+    }
+
+    /** Sent with the right secret for {@code service}, signed in the header or the query string. */
+    private Response send(boolean presigned, String service, String method, String path, String body,
+                          String contentType, Map<String, String> headers) throws Exception {
+        AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", service);
+        return presigned
+                ? SignedRestRequests.sendPresigned(endpoint, signer, method, path, body, contentType, headers)
+                : SignedRestRequests.send(endpoint, signer, method, path, body, contentType, headers);
+    }
+
+    private Response query(boolean presigned, String service, String action, String version) throws Exception {
+        return presigned
+                ? send(true, service, "POST", "/", "Action=" + action + "&Version=" + version, FORM, Map.of())
+                : SignedRestRequests.query(endpoint, AwsRequestSigner.signedAs("test", "test", service), action,
+                        version, Map.of());
+    }
+
+    @Test
+    @Order(25)
+    void sharedTagRouteIsNotComparedWithTheSignedService() {
+        given()
+            .filter(AwsRequestSigner.signedAs("test", "test", "sqs"))
+            .urlEncodingEnabled(false)
+        .when()
+            .get("/tags/arn%3Aaws%3Ascheduler%3Aus-east-1%3A000000000000%3Aschedule-group%2Fdefault")
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
+    @Order(26)
+    void operationFlociDoesNotServeKeepsItsAnswerOnACollidingRoute() {
+        // AppSync's ListApis is GET /v2/apis too, which only API Gateway V2 serves.
+        given()
+            .filter(AwsRequestSigner.signedAs("test", "test", "appsync"))
+        .when()
+            .get("/v2/apis")
+        .then()
+            .statusCode(404)
+            .body("__type", equalTo("UnknownOperationException"));
+    }
+
+    @Test
+    @Order(27)
+    void queryActionNoServiceDefinesIsLeftToTheDispatcher() {
+        given()
+            .filter(AwsRequestSigner.signedAs("test", "test", "lambda"))
+            .contentType(FORM)
+            .body("Action=NoServiceDefinesThis&Version=2010-05-08")
+        .when()
+            .post("/")
+        .then()
+            .body("ErrorResponse.Error.Code", not(equalTo("SignatureDoesNotMatch")));
+    }
+
+    @Test
+    @Order(28)
+    void queryRequestSignedForAnotherQueryServiceIsAnsweredByThatService() {
+        // Floci has no host to read the service from, so the signature names it, and SQS has no ListUsers.
+        given()
+            .filter(AwsRequestSigner.signedAs("test", "test", "sqs"))
+            .contentType(FORM)
+            .body("Action=ListUsers&Version=2010-05-08")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("UnsupportedOperation"));
     }
 }

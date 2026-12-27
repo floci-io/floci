@@ -11,12 +11,13 @@
       "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
       "https://docs.aws.amazon.com/redshift/latest/mgmt/toc-contents.json",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
-      "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "https://docs.aws.amazon.com/redshift/latest/dg/toc-contents.json",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
       "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/<page>.md"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-26",
-    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and each row of a page's table of Regional service principals, with its Region and principal; and the form a page gives the principal a service acts as from an opt-in Region; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop."
+    "retrieved": "2026-12-27",
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and each row of a page's table of Regional service principals, with its Region and principal; and the form a page gives the principal a service acts as from an opt-in Region; and each statement naming no principal of a guide's page saying its service uses an IAM role, with the sentence saying so; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop, with how many roles each page of its guides says one takes and the sentence on whose role is attached to a cluster; and the IAM User Guide's sentence on the partition a role of another account is assumed within."
   },
   "grants": [
     {
@@ -5918,6 +5919,590 @@
       "format": "redshift.region.amazonaws.com"
     }
   ],
+  "guideRolePolicies": [
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/loading-data-copy-job.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sentence": "If your target data warehouse is a provisioned cluster, you can associate an IAM role to your provisioned cluster using the Amazon Redshift console, Cluster permissions tab in your cluster details."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html",
+      "service": "redshift",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-west-2:123456789012:function:my-function"
+      ],
+      "sentence": "One IAM role that the Amazon Redshift cluster is authorized to assume and call to Lambda."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-getting-started-using-spectrum.html",
+      "service": "redshift",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads/*"
+      ],
+      "sentence": "Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-getting-started-using-spectrum.html",
+      "service": "redshift",
+      "actions": [
+        "glue:*",
+        "lakeformation:GetDataAccess"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetCatalog",
+        "glue:GetDatabase",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:UpdateTable",
+        "glue:DeleteTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:catalog/s3tablescatalog",
+        "arn:aws:glue:us-west-2:111122223333:catalog/s3tablescatalog/*",
+        "arn:aws:glue:us-west-2:111122223333:database/s3tablescatalog/*/*",
+        "arn:aws:glue:us-west-2:111122223333:table/s3tablescatalog/*/*/*",
+        "arn:aws:glue:us-west-2:111122223333:database/*",
+        "arn:aws:glue:us-west-2:111122223333:table/*/*"
+      ],
+      "sentence": "Step 1: Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+      "service": "redshift",
+      "actions": [
+        "s3tables:GetTableBucket",
+        "s3tables:GetNamespace",
+        "s3tables:GetTable",
+        "s3tables:GetTableMetadataLocation",
+        "s3tables:GetTableData",
+        "s3tables:ListTableBuckets",
+        "s3tables:CreateTable",
+        "s3tables:PutTableData",
+        "s3tables:UpdateTableMetadataLocation",
+        "s3tables:ListNamespaces",
+        "s3tables:ListTables",
+        "s3tables:DeleteTable"
+      ],
+      "resources": [
+        "arn:aws:s3tables:us-west-2:111122223333:bucket/*",
+        "arn:aws:s3tables:us-west-2:111122223333:bucket/*/table/*"
+      ],
+      "sentence": "Step 1: Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:ListBucketVersions",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:ListBucketVersions",
+        "s3:ListBucket",
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::bucketname",
+        "arn:aws:s3:::bucketname/folder1/folder2/*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "athena:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetDatabase",
+        "glue:CreateDatabase"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:catalog"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetDatabases"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:database/example_db1",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db2",
+        "arn:aws:glue:us-west-2:111122223333:catalog"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:CreateTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetTables"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl1"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetTable",
+        "glue:UpdateTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:DeleteTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetTable",
+        "glue:BatchCreatePartition"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetPartitions",
+        "glue:GetTables",
+        "glue:GetTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetPartition",
+        "glue:UpdatePartition"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:DeletePartition"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "cloudwatch:PutMetricData",
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer",
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents",
+        "sagemaker:*Job*",
+        "sagemaker:AddTags",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DeleteModel"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "iam:PassRole",
+        "s3:AbortMultipartUpload",
+        "s3:GetObject",
+        "s3:DeleteObject",
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:iam::111122223333:role/<your-role>",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*",
+        "arn:aws:s3:::redshift-downloads/*"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::redshift-downloads"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/<your-kms-key>"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:DescribeStreamSummary",
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "kinesis:ListShards",
+        "kinesis:DescribeStream"
+      ],
+      "resources": [
+        "arn:aws:kinesis:*:111122223333:stream/*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:ListStreams"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:DescribeStreamSummary",
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "kinesis:ListShards",
+        "kinesis:DescribeStream"
+      ],
+      "resources": [
+        "arn:aws:kinesis:*:111122223333:stream/*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:ListStreams"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "kafka-cluster:ReadData",
+        "kafka-cluster:DescribeTopic",
+        "kafka-cluster:Connect"
+      ],
+      "resources": [
+        "arn:aws:kafka:*:111122223333:cluster/MyTestCluster/*",
+        "arn:aws:kafka:*:111122223333:topic/MyTestCluster/*"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "kafka-cluster:AlterGroup",
+        "kafka-cluster:DescribeGroup"
+      ],
+      "resources": [
+        "arn:aws:kafka:*:111122223333:group/MyTestCluster/*"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "acm:ExportCertificate"
+      ],
+      "resources": [
+        "arn:aws:acm:us-east-1:444455556666:certificate/certificate_ID"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-east-1:444455556666:secret:secret_ID"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-rds-secret-VNenFy"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the CREATE DATABASE command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the CREATE DATABASE command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-rds-secret-VNenFy"
+      ],
+      "sentence": "Use the default keyword to have Amazon Redshift use the IAM role that is set as default and associated with the cluster when the CREATE EXTERNAL SCHEMA command runs."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Use the default keyword to have Amazon Redshift use the IAM role that is set as default and associated with the cluster when the CREATE EXTERNAL SCHEMA command runs."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-rds-secret-VNenFy"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the SHOW DATABASES command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the SHOW DATABASES command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    }
+  ],
   "roleChains": [
     {
       "service": "redshift",
@@ -5955,7 +6540,33 @@
           "resources": [],
           "conditions": {}
         }
-      ]
+      ],
+      "limits": [
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+          "maximum": 10
+        }
+      ],
+      "attached": {
+        "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role-associating-with-clusters.html",
+        "sentence": "An IAM role can be associated with an Amazon Redshift cluster only if both the IAM role and the cluster are owned by the same AWS account."
+      }
     }
-  ]
+  ],
+  "roleDelegation": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+    "sentence": "IAM roles and resource-based policies delegate access across accounts only within a single partition."
+  }
 }

@@ -94,7 +94,8 @@ class DynamoDbDescribeJobErrorsServiceTest {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
         request.putObject("S3BucketSource").put("S3Bucket", "bucket");
 
-        ImportTableDescription started = timed.startImport(request, table, REGION);
+        ImportTableDescription started = timed.startImport(request, table, REGION,
+                DynamoDbCallerAccess.Caller.UNCHECKED);
 
         assertTrue(started.getImportArn().contains("/import/01700000000123-"), started.getImportArn());
         assertEquals(1_700_000_000L, started.getStartTime());

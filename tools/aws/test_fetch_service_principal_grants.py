@@ -108,8 +108,9 @@ REGIONAL = """<table id="d0e1"><caption>Opt-in Regions and their Regional servic
 <table><thead><tr><th>Region</th><th>Endpoint</th></tr></thead><tr><td>us-east-1</td><td>x</td></tr></table>"""
 
 
-CHAINING = f.ROLE_CHAIN_PAGES["redshift"]
-ROLE_CHAIN = """<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+CHAINING = f.GUIDES[2] + "authorizing-redshift-service-chaining-roles.html"
+ROLE_CHAIN = """<title>Chaining IAM roles in Amazon Redshift - Amazon Redshift</title>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
   {"Sid": "Stmt1487639602000", "Effect": "Allow", "Action": ["sts:AssumeRole"],
    "Resource": "arn:aws:iam::111122223333:role/RoleB"}]}</code></pre>
 <pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
@@ -122,7 +123,11 @@ iam_role 'arn:aws:iam::123456789012:role/RoleA,arn:aws:iam::210987654321:role/Ro
 
 
 REDSHIFT_GUIDE = f.GUIDES[2]
-REDSHIFT_TOC = json.dumps({"contents": [{"href": "db-auditing.html"}]})
+ATTACHING = REDSHIFT_GUIDE + "copy-unload-iam-role-associating-with-clusters.html"
+ATTACHED = """<li><p>An IAM role can be associated with an Amazon Redshift cluster only if
+    both the IAM role and the cluster are owned by the same AWS account.</p></li>"""
+REDSHIFT_TOC = json.dumps({"contents": [{"href": url.split("/")[-1]} for url in (
+    REDSHIFT_GUIDE + "db-auditing.html", CHAINING, ATTACHING)]})
 AUDIT = REDSHIFT_GUIDE + "db-auditing.html"
 OPT_IN = """<p>Regions that aren't enabled by default, also known as "opt-in" Regions,
     require a Region-specific service principal name. For these, the
@@ -136,11 +141,33 @@ AUDIT_POLICY = """<pre class="programlisting"><code class="json">{"Version":"201
    "Resource": ["arn:aws:s3:::AuditLogs", "arn:aws:s3:::AuditLogs/*"]}]}</code></pre>"""
 
 
+ROLE_GUIDE = f.ROLE_GUIDES["redshift"][0]
+STREAMING = ROLE_GUIDE + "materialized-view-streaming-ingestion-getting-started.html"
+SCHEMA = ROLE_GUIDE + "r_CREATE_EXTERNAL_SCHEMA.html"
+SPECTRUM = ROLE_GUIDE + "c-spectrum-iam-policies.html"
+STREAMING_SAYS = ("Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift "
+                  "Serverless workgroup to assume the role.")
+STREAMING_ROLE = """<title>IAM role, Amazon Redshift.</title><p>Prepare. Create an <b>IAM role</b> with a trust policy
+that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role. Then:</p>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "ReadStream", "Effect": "Allow", "Action": ["kinesis:GetRecords", "kinesis:ListShards"],
+   "Resource": "arn:aws:kinesis:*:111122223333:stream/*"},
+  {"Sid": "ListStream", "Effect": "Allow", "Action": "kinesis:ListStreams", "Resource": "*"},
+  {"Effect": "Allow", "Principal": {"Service": "redshift.amazonaws.com"}, "Action": "s3:GetBucketNotification",
+   "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"}]}</code></pre>"""
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
                  AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS, CHAINING: ROLE_CHAIN,
                  REDSHIFT_GUIDE + "toc-contents.json": REDSHIFT_TOC, AUDIT: AUDIT_POLICY + OPT_IN,
+                 ROLE_GUIDE + "toc-contents.json": json.dumps({"contents": [
+                     {"href": url.split("/")[-1]} for url in (STREAMING, SCHEMA, SPECTRUM)]}),
+                 SCHEMA: "<p>You can chain up to 10\n roles. You can chain up to 10 roles.</p>",
+                 SPECTRUM: "<title>Chaining</title><p>You can chain a maximum of 10 roles.</p>", ATTACHING: ATTACHED,
+                 f.DELEGATION_PAGE: f"<p>{f.DELEGATION} For example, you can't add cross-account access.</p>",
+                 STREAMING: STREAMING_ROLE,
                  SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
@@ -187,7 +214,7 @@ def test_copies_every_statement_allowing_an_aws_principal_with_its_conditions():
     document = f.build(pages().__getitem__)
     assert [grant for grant in document["grants"] if grant["page"] == COLLECTOR] == [
         {"page": COLLECTOR, "service": "scraper.aps", "actions": ["sts:AssumeRole"], "resources": []}]
-    assert document["awsPrincipalGrants"] == [
+    assert [grant for grant in document["awsPrincipalGrants"] if grant["page"] == COLLECTOR] == [
         {"page": COLLECTOR, "principals": ["arn:aws:iam::111122223333:role/Source"], "actions": ["sts:AssumeRole"],
          "resources": [], "conditions": {"StringEquals": {
              "sts:ExternalId": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"}}}]
@@ -205,10 +232,28 @@ def test_copies_the_policy_and_the_trust_of_a_hop_of_a_chain_of_roles():
         "trusts": [{"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": ["sts:AssumeRole"],
                     "resources": [], "conditions": {}},
                    {"principals": ["arn:aws:iam::123456789012:root"], "actions": ["sts:AssumeRole"],
-                    "resources": [], "conditions": {}}]}]
+                    "resources": [], "conditions": {}}],
+        "limits": [{"page": SCHEMA, "maximum": 10}, {"page": SPECTRUM, "maximum": 10}],
+        "attached": {"page": ATTACHING, "sentence": " ".join(f._text(ATTACHED).split())}}]
+    assert document["roleDelegation"] == {"page": f.DELEGATION_PAGE, "sentence": f.DELEGATION}
+    site = pages()
+    site[SCHEMA] = site[SCHEMA].replace("10", "12")
+    assert f.stale(document, site)
     site = pages()
     site[CHAINING] = ROLE_CHAIN.replace("role/RoleA\"", "role/Other\"")
     assert f.stale(document, site)
+
+
+def test_leaves_out_the_number_of_roles_a_guides_changelog_keeps_from_before():
+    site = pages()
+    history = ROLE_GUIDE + "document-history.html"
+    contents = json.loads(site[ROLE_GUIDE + "toc-contents.json"])["contents"] + [{"href": "document-history.html"}]
+    site[ROLE_GUIDE + "toc-contents.json"] = json.dumps({"contents": contents})
+    site[history] = "<title>Document history - Amazon Redshift</title><p>You can chain up to 8 roles.</p>"
+    limits = f.build(site.__getitem__)["roleChains"][0]["limits"]
+    assert limits == [{"page": SCHEMA, "maximum": 10}, {"page": SPECTRUM, "maximum": 10}]
+    site[history] = site[history].replace("Document history", "Chains")
+    assert {"page": history, "maximum": 8} in f.build(site.__getitem__)["roleChains"][0]["limits"]
 
 
 @pytest.mark.parametrize(("old", "new"), [
@@ -218,6 +263,20 @@ def test_refuses_a_page_on_chains_of_roles_missing_either_half_of_a_hop(old, new
     site = pages()
     site[CHAINING] = ROLE_CHAIN.replace(old, new)
     with pytest.raises(ValueError, match="does not give both"):
+        f.build(site.__getitem__)
+
+
+@pytest.mark.parametrize(("page", "old", "message"), [
+    (CHAINING, "Chaining IAM roles in", "a layout changed"), (ATTACHING, "same AWS account", "a layout changed"),
+    (f.DELEGATION_PAGE, "single partition", "its wording changed")])
+def test_refuses_guides_no_longer_saying_what_a_chain_of_roles_has_to_be(page, old, message):
+    site = pages()
+    site[page] = site[page].replace(old, "other")
+    with pytest.raises(ValueError, match=message):
+        f.build(site.__getitem__)
+    site = pages()
+    site[SCHEMA] = site[SPECTRUM] = "<p>No limit here.</p>"
+    with pytest.raises(ValueError, match="a layout changed"):
         f.build(site.__getitem__)
 
 
@@ -514,3 +573,26 @@ def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():
     delivered = {action.lower() for grant in vendored["grants"] if grant["service"] == "sns"
                  for action in grant["actions"]}
     assert {"sqs:sendmessage", "lambda:invokefunction"} <= delivered
+
+
+def test_copies_the_statements_of_the_role_a_guides_page_says_its_service_uses_with_the_sentence_saying_so():
+    built = f.build(pages().__getitem__)
+    assert built["guideRolePolicies"] == [
+        {"page": STREAMING, "service": "redshift", "actions": ["kinesis:GetRecords", "kinesis:ListShards"],
+         "resources": ["arn:aws:kinesis:*:111122223333:stream/*"], "sentence": STREAMING_SAYS},
+        {"page": STREAMING, "service": "redshift", "actions": ["kinesis:ListStreams"], "resources": ["*"],
+         "sentence": STREAMING_SAYS}]
+    # What such a page lets the service do on a resource is of another subject than the pages `grants` is read from.
+    assert not any(grant["page"] == STREAMING for grant in built["grants"])
+
+
+def test_a_page_naming_no_role_of_the_service_gives_none_and_a_guide_giving_none_is_refused():
+    site = pages()
+    site[STREAMING] = STREAMING_ROLE.replace("<b>IAM role</b>", "IAM user")
+    assert f.read_guide_role_policies("redshift", "Amazon Redshift", STREAMING, site[STREAMING]) == []
+    with pytest.raises(ValueError, match="gives the policy of a role Amazon Redshift uses"):
+        f.build(site.__getitem__)
+
+
+def test_every_page_of_a_role_guide_is_read():
+    assert STREAMING in f.fetch_all(pages().__getitem__)

@@ -214,6 +214,18 @@ A cluster's `SecurityConfiguration` names one `CreateSecurityConfiguration` made
 `RunJobFlow` naming one that does not exist is refused with `ValidationException` "Security configuration does not
 exist: <name>"; no source gives AWS's answer, so the code is the one `RunJobFlow` refuses its other input with, and the
 wording that of `DescribeSecurityConfiguration` and `DeleteSecurityConfiguration`.
+A security configuration's Amazon S3 encryption, its `AtRestEncryptionConfiguration`'s `S3EncryptionConfiguration` where
+`EnableAtRestEncryption` is true, applies to what the cluster's nodes write to S3, as EMR's applies to what EMRFS writes
+(Management Guide, "Create a security configuration"). Floci's nodes write S3 through S3A, so `SSE-S3` and `SSE-KMS`
+become S3A's `fs.s3a.encryption.algorithm`, `AES256` or `SSE-KMS`, and `fs.s3a.encryption.key`, the `AwsKmsKey`, in
+`core-site`, and each of its `Overrides` the same for its `BucketName`, so the steps' Spark, `hadoop` command and Hive,
+the Hive metastore, and HBase on S3, whose daemons get them in their `hbase-site`, write objects that Floci's S3 keeps
+with that encryption and key. They come before the cluster's own `Configurations`, which take their place where they
+name the same setting, and `DescribeCluster` gives the cluster's own back alone. That is as the configuration stood when
+`RunJobFlow` created the cluster. `CSE-KMS` and `CSE-Custom`, whose encryption "takes place in the EMRFS client on your
+cluster", are not applied: S3A has no client-side encryption in the images Floci runs, so a cluster that asks for them
+is written without encryption, and so is a bucket whose override asks for them, rather than with the cluster's. Hue's S3
+browser, which does not use EMRFS on EMR either, writes without.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -270,6 +282,36 @@ properties over its own, and its nested configurations are merged the same way; 
 stay. `OVERWRITE`, the default, replaces them. `MERGE` is "supported for Amazon EMR releases 5.35.0 and 6.6.0 and
 later"; on an earlier release it is refused with `ValidationException`, in Floci's wording, and a type that is neither
 with the framework's enum message.
+A group's `Configurations`, given at creation or by `ModifyInstanceGroups`, reach its nodes, as "You can specify a
+separate configuration for each instance group (master, core, and task)": what runs there takes the cluster's
+`Configurations` with the group's over them, as "You can only override, and not delete, cluster configurations that were
+specified during cluster creation": a property the group names takes the place of the cluster's in its classification,
+and the cluster's others stay. The master group's reach the primary node: its daemons, HBase's master, ZooKeeper,
+Phoenix's Query Server and the query engine's coordinator among them, the servers of its applications and the steps,
+which run there. A reconfiguration of the master group starts again at once each of the cluster's Livy, Zeppelin and
+Oozie servers and its HiveServer2 whose settings it changes, as "Amazon EMR restarts the applications to allow the new
+configurations to take effect", the others running on; one that had ended starts again where its settings change. A
+primary node that runs is brought to them at once, as a step would bring it: the Hue or JupyterHub beside it whose
+settings they change starts again, and so does the node itself, on its data, where they change a daemon it runs or a
+port it publishes, the Hive metastore's settings, HBase's or a server's port for one, and the query engine's
+coordinator, with its workers, where they change its own. A step started after it runs with them. A core or task group's
+reach a core node's HBase region server and each node's query engine worker: a reconfiguration of the group reaches its
+nodes as a resize does, and starts each again where it changes what it runs with, a core node on its data. What else a
+core or task node runs, its DataNode and NodeManager, takes Floci's settings, so the group's other classifications
+change nothing there, and HDFS keeps the copies of a block the cluster's own `hdfs-site` gives it, whatever a group's
+says. What HBase's master and its region servers share is the primary node's on every node: whether HBase keeps its data
+on S3 or in the cluster's HDFS, its `hbase.rootdir` and its `hbase.wal.dir`. A worker finds the coordinator at the port
+the primary node's settings give it, whatever port its own group gives the worker. HBase on S3, and Presto, which does
+not run where it is asked to authenticate, run or not as the primary node's settings say, and a query engine that a
+reconfiguration of the master group refuses is removed, with its workers.
+On a cluster of instance fleets, the `Configurations` of an instance type config reach the fleet's nodes of that type,
+as "Reconfigurations are declared at the InstanceTypeConfig level" (Management Guide, "Reconfiguring instance fleets"):
+Floci provisions every node of a fleet as its first instance type, so they take that type's config's over the cluster's,
+as a group's nodes take the group's. The master fleet's reach the primary node, and a core or task fleet's its nodes, as
+a master, core or task group's do. `ModifyInstanceFleet` with new configs reaches them as `ModifyInstanceGroups` does, a
+master fleet's bringing the primary node to them at once, and its configs take the place of the fleet's: "If you want to
+add a configuration to an instance type, you must include all previously specified configurations for that instance type
+in your new `ModifyInstanceFleet` request. Otherwise, the previously specified configurations are removed."
 A managed scaling policy, from `PutManagedScalingPolicy` or `RunJobFlow`, takes a `UtilizationPerformanceIndex` of 1,
 25, 50, 75 or 100 only, as the Management Guide's "Advanced Scaling for Amazon EMR" says: "If you set the index to
 values other than these, it results in a validation error." One outside the model's 1 to 100 is refused with the
@@ -756,7 +798,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   setting for the address it listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays
   on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, and the
   servers of its Livy, Zeppelin and Oozie, which share its network, reach Floci at its address on the cluster's network.
-  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
+  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci
+  started on the cluster's network alone starts again, on its data. So does a node found running that runs other
+  daemons, or other settings of theirs, than its cluster now asks for, as one another version of Floci started, or one
+  from before a setting of Floci's turned on a history server, the Tez UI or HBase; a resize keeps a node. When Floci
+  runs in a container, that container joins the network of each cluster
   with Hive too, as `floci`, which is how the metastore reaches Floci's S3, and leaves it when the HDFS container
   goes. The cluster's first step starts it, and waits for it: a step whose cluster's HDFS is not ready within two
   minutes fails ("The step could not start: The HDFS of EMR cluster ... did not start within 120 seconds"). If its
@@ -1024,10 +1070,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   queries too only on a cluster with no workers as it starts, as Trino's deployment guide has a coordinator with workers
   run none (`node-scheduler.include-coordinator`), and a query it is asked before it has learnt of a worker waits for
   one, as Trino's `query-manager.required-workers`, 1, has it, about 20 seconds after Trino starts (measured on Trino
-  446). It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to
-  use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's `trino-config`, which
-  changes "Trino's config.properties file": its properties go there after Floci's, on the coordinator and on each
-  worker, as "configuration properties must be set on the coordinator and all worker nodes". A worker finds the
+  446). It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to use
+  port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's `trino-config` (a value that
+  is not a port from 1 to 65535 still goes to Trino, which refuses it and does not start; only Floci's routes and the
+  workers' discovery URI use 8889 then), which changes "Trino's config.properties file": its properties go there after
+  Floci's, on the coordinator and on each worker, as "configuration properties must be set on the coordinator and all
+  worker nodes". A worker finds the
   coordinator on the primary node at that port, is reached at its node's host name (`node.internal-address`), as the
   node's addresses include a link-local one, and has the cluster's `trino-node`, `trino-log`, `trino-env`, catalogs,
   exchange manager and password authenticator, as the coordinator does, its catalogs' metastore on the primary node. It
@@ -1126,7 +1174,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   each worker with `presto.worker-memory-mb`, 2048 by default each, up to `presto.max-workers`, 4 by default, 80% of
   each container's memory PrestoDB's heap, where its image fixes 1 GB (EMR's `jvm.config` is "Not configurable"). "Trino
   and Presto can't run simultaneously on the same cluster", so a cluster that names both runs Trino. It listens on 8889,
-  or on the `http-server.http.port` of the cluster's `presto-config`, and its classifications are EMR's:
+  or on the `http-server.http.port` of the cluster's `presto-config` (one that is not a port from 1 to 65535 still goes
+  to Presto, which does not start, and only Floci's routes and the workers' discovery URI use 8889, as for Trino), and
+  its classifications are EMR's:
   `presto-config`, `presto-node`, `presto-log`, `presto-env`, `presto-password-authenticator` and each
   `presto-connector-<catalog>`, which "Change values in Presto's" files as Trino's change Trino's; it has no exchange
   manager. The coordinator runs PrestoDB's discovery server, which its workers announce themselves to; it runs the
@@ -1264,13 +1314,14 @@ holding the driver and its executors, or a command or a script. The cluster itse
   its sessions would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
   `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
   which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
-  the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf`
-  setting that stops it would make it, does not start again, and the host then answers with a `403` saying how it
-  ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so with
-  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
-  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
-  `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
-  `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
+  the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf` setting
+  that stops it would make it, does not start again until a reconfiguration of its master group changes its settings,
+  and the host then answers with a `403` saying how it ended. The server takes no credentials, and on AWS only those who
+  reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and
+  the host answers with a `403`, as whoever reaches Floci's port would otherwise run code on a cluster of any account.
+  The server keeps no cluster busy for its `AutoTerminationPolicy`; its sessions' and batches' YARN applications do.
+  `livy-log4j2`, which releases from `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check
+  covers Livy.
 * **Zeppelin**: "Use Apache Zeppelin as a notebook for interactive data exploration", and "Zeppelin server is found at
   port 8890". No AWS image carries Zeppelin, so Floci runs it only with `zeppelin.enabled` on
   (`FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED=true`), off by default, on a cluster whose `Applications` name Zeppelin, that
@@ -1296,12 +1347,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   next. Clients outside the cluster reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
   UI, whose WebSocket Floci carries too, and its REST API, which Floci's certificate covers with
   `*.emr-zeppelin.localhost` and `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host
-  answers with a `503`. A server that ends while its cluster runs does not start again, and the host then answers with a
-  `403` saying how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network
-  reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`,
-  as whoever reaches Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy
-  for its `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container
-  (see **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
+  answers with a `503`. A server that ends while its cluster runs does not start again until a reconfiguration of its
+  master group changes its settings, and the host then answers with a `403` saying how it ended. The server takes no
+  credentials, and on AWS only those who reach the primary node's network reach it, so with
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
+  `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container (see
+  **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
   left, without Zeppelin, and runs no Zeppelin server. A nightly check runs a note's `%spark`, `%pyspark` and `%sql`
   paragraphs on an `emr-7.5.0` cluster's YARN through the cluster's host, and lists its notes over the web UI's
   WebSocket.
@@ -1340,15 +1392,16 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is
   not supported on Amazon EMR", and Floci's Oozie has none either.
   Until the server answers, the host answers with a `503`. A server that ends while its cluster runs does not start
-  again, and the host then answers with a `403` saying how it ended. The server takes no credentials, and on AWS only
-  those who reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci
-  starts none and the host answers with a `403`, as whoever reaches Floci's port would otherwise run workflows on a
-  cluster of any account. The server keeps no cluster busy for its `AutoTerminationPolicy`; its workflows' YARN
-  applications do. Its workflows' records go with its container (see **Known limitations**). A cluster whose
-  bootstrap actions ran while Floci's Oozie was off keeps the image they left, without Oozie, and runs no Oozie
-  server. "Apache Oozie will be removed from Amazon EMR release 8.x series", and Floci runs none on a release of the
-  AWS runtime for Apache Spark. A nightly check runs a workflow with a shell action and a Spark action on an
-  `emr-7.5.0` cluster's YARN through the cluster's host, and finds it in the job browser of the cluster's Hue.
+  again until a reconfiguration of its master group changes its settings, and the host then answers with a `403` saying
+  how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so
+  with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever
+  reaches Floci's port would otherwise run workflows on a cluster of any account. The server keeps no cluster busy for
+  its `AutoTerminationPolicy`; its workflows' YARN applications do. Its workflows' records go with its container (see
+  **Known limitations**). A cluster whose bootstrap actions ran while Floci's Oozie was off keeps the image they left,
+  without Oozie, and runs no Oozie server. "Apache Oozie will be removed from Amazon EMR release 8.x series", and Floci
+  runs none on a release of the AWS runtime for Apache Spark. A nightly check runs a workflow with a shell action and a
+  Spark action on an `emr-7.5.0` cluster's YARN through the cluster's host, and finds it in the job browser of the
+  cluster's Hue.
 * **Hue**: "Hue (Hadoop User Experience) is an open-source, web-based, graphical user interface for use with Amazon EMR
   and Apache Hadoop". No AWS image carries Hue, so Floci runs it only with `hue.enabled` on
   (`FLOCI_SERVICES_EMR_HUE_ENABLED=true`), off by default, on a cluster whose `Applications` name Hue and that runs YARN
@@ -1403,35 +1456,42 @@ holding the driver and its executors, or a command or a script. The cluster itse
   its own that shares the primary node's network, as Hue's does, started with the primary node as the cluster becomes
   ready. Its image is Floci's, made once from the Jupyter project's image of the JupyterHub version the Release Guide
   gives the release, `jupyter/scipy-notebook:hub-1.5.0` for `emr-6.14.0` and later, `hub-1.4.1` for `emr-5.36.2` (an
-  amd64 image only), a pull of about 890 MB, by installing Sparkmagic 0.20.5 from conda-forge, which checks each
-  package against the checksum its channel publishes, as the image's own packages come; the install takes about a
-  minute, once, before the first cluster's JupyterHub starts, and a cluster whose install fails runs without it, its
-  later steps not trying again, as each would wait on the install. As on
-  EMR, "Spark and Apache Livy are installed automatically when you create a cluster with JupyterHub": with Floci's
-  Livy on (see **Livy**), the cluster runs Livy's server and its Spark History Server whether its `Applications` name
-  Spark and Livy or not. JupyterHub serves HTTPS on 9443, as "By default, JupyterHub on Amazon EMR is available through
-  port 9443 on the master node" and "uses a self-signed certificate", made in the container as it starts, in
-  `/etc/jupyter/conf`, with `jupyterhub_config.py` there. It signs users in with PAM, its administrator `jovyan` with
-  the password `jupyter`, as on EMR, and a browser reaches it at
-  `http://<cluster-id>.emr-jupyterhub.<floci-host>:<port>/`, which Floci's certificate covers with
-  `*.emr-jupyterhub.localhost` and `*.emr-jupyterhub.localhost.floci.io`, as for HBase, Floci reaching JupyterHub's
-  HTTPS behind it, its certificate trusted as the container's own. Until its
-  container runs, the host answers with a `503`, and starts the primary node where none runs. Its administrator's
-  password is every cluster's, and on AWS only those who reach the primary node's network reach it, so with
+  amd64 image only), a pull of about 890 MB, by installing Sparkmagic 0.20.5 and s3contents 0.11.1 from conda-forge,
+  which checks each package against the checksum its channel publishes, as the image's own packages come; the install
+  takes a minute or two, once, before the first cluster's JupyterHub starts, and a cluster whose install fails runs
+  without it, its later steps not trying again, as each would wait on the install. As on EMR, "Spark and Apache Livy are
+  installed automatically when you create a cluster with JupyterHub": with Floci's Livy on (see **Livy**), the cluster
+  runs Livy's server and its Spark History Server whether its `Applications` name Spark and Livy or not. JupyterHub
+  serves HTTPS on 9443, as "By default, JupyterHub on Amazon EMR is available through port 9443 on the master node" and
+  "uses a self-signed certificate", made in the container as it starts, in `/etc/jupyter/conf`, with
+  `jupyterhub_config.py` there. It signs users in with PAM, its administrator `jovyan` with the password `jupyter`, as
+  on EMR, and a browser reaches it at `http://<cluster-id>.emr-jupyterhub.<floci-host>:<port>/`, which Floci's
+  certificate covers with `*.emr-jupyterhub.localhost` and `*.emr-jupyterhub.localhost.floci.io`, as for HBase, Floci
+  reaching JupyterHub's HTTPS behind it, its certificate trusted as the container's own. Until its container runs, the
+  host answers with a `503`, and starts the primary node where none runs. Its administrator's password is every
+  cluster's, and on AWS only those who reach the primary node's network reach it, so with
   `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`. Its notebook
   servers have Jupyter's Python 3 kernel and Sparkmagic's PySpark, Spark and SparkR kernels, which run their code in
   sessions on the cluster's Livy, at the primary node's name and the port its `livy-conf` gives, through Sparkmagic's
   `config.json` in `/etc/jupyter/conf`, then the cluster's `jupyter-sparkmagic-conf`, which "updates values in the
-  `config.json` file for Sparkmagic": each property is a key of the file, its value the JSON it reads as, an object
-  for a kernel's settings as in the Release Guide's example, or a string where it reads as none. Its users' homes,
-  under `/home` in the container, are on a volume of the cluster's that goes when the cluster ends, as on EMR they are
+  `config.json` file for Sparkmagic": each property is a key of the file, its value the JSON it reads as, an object for
+  a kernel's settings as in the Release Guide's example, or a string where it reads as none. Its users' homes, under
+  `/home` in the container, are on a volume of the cluster's that goes when the cluster ends, as on EMR they are
   "ephemeral storage that does not persist through cluster termination". JupyterHub's own database, which holds its
   users' tokens, and the secret its cookies are signed with are on that volume too, readable by root alone, so a new
-  container on a cluster still up, after Floci restarts or after JupyterHub's stops, keeps its users signed in and
-  their tokens working. A nightly check signs in to an `emr-7.5.0` cluster's JupyterHub through the cluster's host,
-  gets a token, starts the administrator's notebook server, lists its kernels, and runs a PySpark statement in a
-  session on the cluster's Livy, waiting for it as long as the cluster's `jupyter-sparkmagic-conf` says. It then stops
-  JupyterHub's container, and once the cluster's next step has started another, it checks that the token still works.
+  container on a cluster still up, after Floci restarts or after JupyterHub's stops, keeps its users signed in and their
+  tokens working. With the cluster's `jupyter-s3-conf`, `s3.persistence.enabled` `true` and `s3.persistence.bucket`
+  naming a bucket, "notebooks saved by a user persist in Amazon S3": as on EMR, "Notebooks for each user are saved to a
+  `jupyter/{{jupyterhub-user-name}}` folder in the specified bucket", which "must already exist", in Floci's S3, which
+  each user's notebook server reaches with a session of the role of the cluster's EC2 instance profile, as Hue does,
+  through s3contents, Floci's `jupyter_notebook_config.py` in `/etc/jupyter/conf` making it the server's contents
+  manager; a cluster with the same configuration opens the notebooks saved there. The session is in variables of Floci's
+  own, not AWS's, so the AWS SDK of a user's notebook does not send it to AWS. A JupyterHub from an image of your own
+  needs s3contents for it. A nightly check signs in to an `emr-7.5.0` cluster's JupyterHub through the cluster's host,
+  gets a token, starts the administrator's notebook server, lists its kernels and the notebook already in its bucket's
+  folder, saves another there, and runs a PySpark statement in a session on the cluster's Livy, waiting for it as long
+  as the cluster's `jupyter-sparkmagic-conf` says. It then stops JupyterHub's container, and once the cluster's next
+  step has started another, it checks that the token still works.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1636,6 +1696,16 @@ holding the driver and its executors, or a command or a script. The cluster itse
   trusts the caller the relay names only from the relays Floci started. A relay that cannot start fails the step that
   would read it, or ends the cluster as bootstrap actions that could not run do. Where the steps share a namespace or
   have none, there is no relay.
+  A cluster whose security configuration's `InstanceMetadataServiceConfiguration` sets
+  `MinimumInstanceMetadataServiceVersion` 2 allows only IMDSv2: "A value of 2 allows only IMDSv2", and "When you specify
+  that IMDSv2 must be used, IMDSv1 no longer works" (Management Guide, "Create a security configuration"), so each of
+  its nodes' metadata answers a read without a token with 401, as an EC2 instance whose `HttpTokens` is `required` does.
+  That is as the configuration stood when `RunJobFlow` created the cluster; deleting it, or making another of the same
+  name, changes nothing for the cluster. `CreateSecurityConfiguration` refuses a `MinimumInstanceMetadataServiceVersion`
+  other than 1 or 2 and an `HttpPutResponseHopLimit` outside 1 to 64, each a JSON integer, the guide's bounds, with
+  `InvalidRequestException` in Floci's wording, as no source gives AWS's. Floci keeps no hop limit, as a request reaches
+  its metadata server through the relay whatever the hops, and an earlier release, on which the guide says "turning off
+  IMDSv1 causes cluster startup failure", starts as any other.
 * **Output**: the driver's output goes to Floci's log, prefixed `emr:<stepId>`. With a `LogUri` on the
   cluster, its standard output and error also go to Floci's S3 once the step ends, gzipped, as
   `stdout.gz` and `stderr.gz` under `<LogUri>/<cluster-id>/steps/<step-id>/`, the step log folder of the

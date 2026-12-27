@@ -35,6 +35,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -492,6 +493,41 @@ class RequestResourceMembersTest {
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
             assertTrue(failure.getMessage().contains("narrower formats"), failure.getMessage());
         }
+    }
+
+    /** A suffix a policy names a type's ARN with is read with its actions, and refused for any not on the type. */
+    @Test
+    void theSuffixAPolicyNamesATypesArnWithIsReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"group": "arn:${Partition}:example:${Region}:${Account}:group:${Name}"}},
+                  "policyActions": {"example": {"ReadGroup": ["group"], "ListGroups": []}},
+                  "suffixedFormats": {"example": {"group": {"suffix": ":*", "name": "[a-z]+",
+                    "actions": ["ReadGroup"]}}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.SuffixedFormat suffixed = parse(document.toString()).suffixedFormats().getFirst();
+        assertEquals(":*", suffixed.suffix());
+        assertEquals(Set.of("example:readgroup"), suffixed.actions());
+        assertTrue(suffixed.names("arn:aws:example:us-east-1:123456789012:group:a"));
+        assertFalse(suffixed.names("arn:aws:example:us-east-1:123456789012:group:a:b"));
+        assertFalse(suffixed.names("arn:aws:example:us-east-1:123456789012:other:a"));
+        assertFalse(suffixed.names("arn:aws:other:us-east-1:123456789012:group:a"));
+        for (String invalid : List.of("{\"example\":{\"other\":{\"suffix\":\":*\",\"name\":\"a\",\"actions\":[\"ReadGroup\"]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\"\",\"name\":\"a\",\"actions\":[\"ReadGroup\"]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\":*\",\"name\":\"a\",\"actions\":[]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\":*\",\"actions\":[\"ReadGroup\"]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\":*\",\"name\":\"a\",\"actions\":[\"ListGroups\"]}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("suffixedFormats", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+        ObjectNode inside = (ObjectNode) MAPPER.readTree(document.toString().replace("group:${Name}",
+                "group:${Name}/part"));
+        assertNotEquals(document, inside);
+        assertThrows(IllegalStateException.class, () -> parse(inside.toString()));
     }
 
     /**
@@ -1724,7 +1760,8 @@ class RequestResourceMembersTest {
         } else if (member.map()) {
             put(body.putObject(member.name()).putObject("table"), member.field(), value);
         } else if (member.list()) {
-            put(body.putArray(member.name()).addObject(), member.field(), value);
+            put(body.get(member.name()) instanceof ArrayNode list && list.get(0) instanceof ObjectNode first ? first
+                    : body.putArray(member.name()).addObject(), member.field(), value);
         } else {
             put(body.get(member.name()) instanceof ObjectNode shared ? shared : body.putObject(member.name()),
                     member.field(), value);

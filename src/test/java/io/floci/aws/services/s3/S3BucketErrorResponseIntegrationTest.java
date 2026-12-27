@@ -3,6 +3,8 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamUser;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,9 @@ class S3BucketErrorResponseIntegrationTest {
 
     @Inject
     CloudFrontService cloudFrontService;
+
+    @Inject
+    IamService iamService;
 
     @Test
     void missingBucketIncludesBucketNameForBucketAndObjectRequests() {
@@ -287,6 +292,38 @@ class S3BucketErrorResponseIntegrationTest {
             given().when().delete("/" + bucket);
             RequestScopes.runAs("222233334444",
                     () -> cloudFrontService.deleteCloudFrontOriginAccessIdentity(identity.getId(), identity.getEtag()));
+        }
+    }
+
+    /**
+     * A bucket policy keeps the user it names by its unique id, which {@code GetBucketPolicy} shows once the user is
+     * deleted, as AWS's evaluation suite records it answering, and still shows once a user is created again under the
+     * name, the IAM User Guide saying "The policy no longer applies, even if you recreate the user".
+     */
+    @Test
+    void aBucketPolicyShowsADeletedUserByItsUniqueId() {
+        String bucket = "error-response-policy-deleted-user-" + Long.toUnsignedString(System.nanoTime(), 36);
+        IamUser user = iamService.createUser(bucket, "/");
+        String arn = "arn:aws:iam::000000000000:user/" + bucket;
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + arn + "\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+        try {
+            given().when().put("/" + bucket).then().statusCode(200);
+            given().body(policy).when().put("/" + bucket + "?policy").then().statusCode(200);
+            given().when().get("/" + bucket + "?policy").then().statusCode(200).body(equalTo(policy));
+
+            iamService.deleteUser(bucket);
+            given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                    .body(equalTo(policy.replace(arn, user.getUserId())));
+            iamService.createUser(bucket, "/");
+            given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                    .body(equalTo(policy.replace(arn, user.getUserId())));
+        } finally {
+            given().when().delete("/" + bucket + "?policy");
+            given().when().delete("/" + bucket);
+            if (iamService.findUser(bucket).isPresent()) {
+                iamService.deleteUser(bucket);
+            }
         }
     }
 

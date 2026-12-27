@@ -1,10 +1,11 @@
 package io.floci.aws.services.appintegrations;
 
-import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appintegrations.model.DataIntegration;
+import io.floci.aws.services.appintegrations.model.DataIntegrationAssociation;
 import io.floci.aws.services.appintegrations.model.EventIntegration;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -15,7 +16,7 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -197,6 +198,59 @@ public class AppIntegrationsController {
         return Response.ok(response).build();
     }
 
+    @POST
+    @Path("/dataIntegrations/{Identifier}/associations")
+    public Response createDataIntegrationAssociation(@PathParam("Identifier") String identifier,
+                                                     @Context HttpHeaders headers, String body) {
+        DataIntegrationAssociation association = appIntegrationsService.createDataIntegrationAssociation(identifier,
+                AppIntegrationsRequests.body(objectMapper, body), regionResolver.resolveRegion(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("DataIntegrationAssociationId", association.getId());
+        response.put("DataIntegrationArn", association.getDataIntegrationArn());
+        return Response.ok(response).build();
+    }
+
+    /** No {@code LastExecutionStatus}: Floci runs no job for an association. */
+    @GET
+    @Path("/dataIntegrations/{Identifier}/associations")
+    public Response listDataIntegrationAssociations(@PathParam("Identifier") String identifier,
+                                                    @Context HttpHeaders headers,
+                                                    @QueryParam("nextToken") String nextToken,
+                                                    @QueryParam("maxResults") String maxResults) {
+        PaginatedResult<DataIntegrationAssociation> page = appIntegrationsService.listDataIntegrationAssociations(
+                identifier, AppIntegrationsRequests.page(objectMapper, nextToken, maxResults),
+                regionResolver.resolveRegion(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode associations = response.putArray("DataIntegrationAssociations");
+        for (DataIntegrationAssociation association : page.items()) {
+            ObjectNode summary = associations.addObject();
+            summary.put("DataIntegrationAssociationArn", association.getArn());
+            summary.put("DataIntegrationArn", association.getDataIntegrationArn());
+            if (association.getClientId() != null) {
+                summary.put("ClientId", association.getClientId());
+            }
+            if (association.getDestinationUri() != null) {
+                summary.put("DestinationURI", association.getDestinationUri());
+            }
+            setIfPresent(summary, "ExecutionConfiguration", association.getExecutionConfiguration());
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @PATCH
+    @Path("/dataIntegrations/{Identifier}/associations/{DataIntegrationAssociationIdentifier}")
+    public Response updateDataIntegrationAssociation(
+            @PathParam("Identifier") String identifier,
+            @PathParam("DataIntegrationAssociationIdentifier") String associationId,
+            @Context HttpHeaders headers, String body) {
+        appIntegrationsService.updateDataIntegrationAssociation(identifier, associationId,
+                AppIntegrationsRequests.body(objectMapper, body), regionResolver.resolveRegion(headers));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
     private ObjectNode eventIntegrationNode(EventIntegration integration) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("Name", integration.getName());
@@ -238,11 +292,7 @@ public class AppIntegrationsController {
     }
 
     private JsonNode readTree(String body) {
-        try {
-            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-        } catch (Exception e) {
-            throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
-        }
+        return AppIntegrationsRequests.body(objectMapper, body);
     }
 
     private String textOrNull(JsonNode node, String field) {

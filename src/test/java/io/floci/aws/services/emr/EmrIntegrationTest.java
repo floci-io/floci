@@ -358,6 +358,18 @@ class EmrIntegrationTest {
                     .body("__type", equalTo("InvalidRequestException"))
                     .body("message", equalTo("SecurityConfiguration must be a JSON object."));
         }
+        // Its instance metadata settings within the bounds the Management Guide gives them.
+        for (String imds : List.of("{\"MinimumInstanceMetadataServiceVersion\": 3}",
+                "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 65}",
+                "{\"HttpPutResponseHopLimit\": 0}")) {
+            emr("CreateSecurityConfiguration", objectMapper.createObjectNode().put("Name", "floci-emr-sec-imds")
+                    .put("SecurityConfiguration", "{\"InstanceMetadataServiceConfiguration\": " + imds + "}")
+                    .toString())
+                    .then().statusCode(400)
+                    .body("__type", equalTo("InvalidRequestException"));
+            emr("DescribeSecurityConfiguration", "{\"Name\":\"floci-emr-sec-imds\"}")
+                    .then().statusCode(400);
+        }
     }
 
     @Test

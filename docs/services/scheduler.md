@@ -72,8 +72,8 @@ targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
 account, region, and ARN (in `resources`), the occurrence time, and `detail`
-set to the string `"{}"`. The event `id` is stable per occurrence, so retries
-and the dead-letter body carry the same event. An EventBridge target without
+set to the string `"{}"`. The event `id` is the execution id.
+An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
 overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
@@ -85,7 +85,9 @@ as the schedule's `RoleArn`, which must be allowed the operation the
 target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
 function its ARN names, qualified by the version or alias it names), `sns:Publish`,
 `states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord` or `events:PutEvents` (each entry with its own
-`events:source` and `events:detail-type`) on the target. `tools/aws/fetch_scheduler_templated_targets.py` vendors
+`events:source` and `events:detail-type`) on the target. A `kinesis:PutRecord` to a stream encrypted under a
+customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request does.
+`tools/aws/fetch_scheduler_templated_targets.py` vendors
 those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
 among the templated targets of the `events` namespace. An ECS target
 needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access
@@ -96,8 +98,8 @@ an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
 
-Floci replaces the Scheduler context attributes in the target's `Input`, and in the `PartitionKey` of a Kinesis
-target, on every invocation, for templated and universal (`aws-sdk`) targets alike:
+Floci replaces the Scheduler context attributes in the target's `Input` and in its parameters, such as
+`SqsParameters.MessageGroupId`, on every invocation, for templated and universal (`aws-sdk`) targets alike:
 `<aws.scheduler.schedule-arn>` with the schedule ARN,
 `<aws.scheduler.scheduled-time>` with the occurrence's scheduled time in UTC
 to the second (for example `2026-04-21T09:17:54Z`), `<aws.scheduler.execution-id>`
