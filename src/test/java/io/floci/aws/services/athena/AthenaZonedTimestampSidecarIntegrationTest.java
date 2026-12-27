@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.athena.AthenaResultSets.types;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1095,13 +1096,6 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     private ResultSet results(String sql) {
-        QueryExecution execution = athena.execute(sql, null);
-        assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
-                execution.getStatus().getStateChangeReason());
-        return athena.results(execution);
-    }
-
-    private static List<String> types(ResultSet results) {
-        return results.getMetadata().getColumnInfo().stream().map(ResultSet.ColumnInfo::getType).toList();
+        return athena.results(sql);
     }
 }

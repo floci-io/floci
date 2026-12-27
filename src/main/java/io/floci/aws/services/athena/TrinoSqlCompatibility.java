@@ -939,13 +939,16 @@ final class TrinoSqlCompatibility {
 
     /**
      * What the parentheses of a {@code lag} or {@code lead} call with a default hold, with the default as the
-     * {@code floci_default} macro gives it; null for a call without one, and for one whose value and default carry
-     * their zones already (see {@link #withMixedZonesPaired}). DuckDB casts the default to the type of
-     * the value, and floci-duck has no cast to a zone's type from DuckDB's zoned type or from another zone's. A
-     * {@code CASE} takes a zone's type when one of its branches has it, so the macro gives a zoned default as the
-     * branch that is taken of a {@code CASE} whose other branch is the value. It picks that by the type of the
-     * default alone, and gives any other default as it is: DuckDB casts a number or a text to the value's type
-     * where a {@code CASE} would refuse to mix the two.
+     * {@code floci_default} macro gives it; null for a call without one, and for one whose default is a
+     * {@code floci_zoned} call, as it is where the value carries its zone beside its instant too (see
+     * {@link #withMixedZonesPaired}). A default that carries one in any other form, such as a
+     * {@code floci_zoned_at} call or a {@code CASE} that mixes zones, goes to the macro, which gives it as it is.
+     *
+     * <p>DuckDB casts the default to the type of the value, and floci-duck has no cast to a zone's type from
+     * DuckDB's zoned type or from another zone's. A {@code CASE} takes a zone's type when one of its branches has
+     * it, so the macro gives a zoned default as the branch that is taken of a {@code CASE} whose other branch is
+     * the value. It picks that by the type of the default alone, and gives any other default as it is: DuckDB
+     * casts a number or a text to the value's type where a {@code CASE} would refuse to mix the two.
      *
      * <p>The macro binds the value and the default as one pair, in the list a lambda reads and not in its body,
      * where DuckDB refuses a subquery; the pair's fields keep their types, a zone's included. The value is
@@ -980,10 +983,14 @@ final class TrinoSqlCompatibility {
      * <p>The macro picks by the value's type, which DuckDB does not know for an aggregate or a window function
      * when it chooses an overload, so it binds the value in a lambda first (see {@link #let}).
      *
-     * <p>A row is compared field by field, so each of its fields is given so. Left as written: a list of values,
-     * which DuckDB compares one by one; a {@code NULL}, which has no type for the macro to pick by; and a left
-     * side that is more than one value (see {@link #operandBefore}), since any sum or difference of a zoned value
-     * that {@link #withZonedIntervals} made no call of has DuckDB's zoned type already.
+     * <p>A row is compared field by field, so each of its fields is given so. That takes a row that is written out:
+     * a macro cannot take apart a column of a row, an array or a map, whose zoned values keep their type and fail
+     * against another zone's.
+     *
+     * <p>Left as written: a list of values, which DuckDB compares one by one; a {@code NULL}, which has no type for
+     * the macro to pick by; and a left side that is more than one value (see {@link #operandBefore}), since any sum
+     * or difference of a zoned value that {@link #withZonedIntervals} made no call of has DuckDB's zoned type
+     * already.
      */
     private static String withInstantComparisons(String sql) {
         String text = sql;

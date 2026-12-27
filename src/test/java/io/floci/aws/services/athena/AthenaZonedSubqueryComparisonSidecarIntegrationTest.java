@@ -1,7 +1,5 @@
 package io.floci.aws.services.athena;
 
-import io.floci.aws.services.athena.model.QueryExecution;
-import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultSet;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,6 +17,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.athena.AthenaResultSets.types;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -61,7 +60,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
 
     @Test
     void aZonedValueIsComparedWithASubquerysRowsByInstant() {
-        ResultSet results = results("SELECT x IN (SELECT " + NEW_YORK + ") AS other_zone, x IN (SELECT " + UTC
+        ResultSet results = athena.results("SELECT x IN (SELECT " + NEW_YORK + ") AS other_zone, x IN (SELECT " + UTC
                 + ") AS no_zone, x NOT IN (SELECT " + NEW_YORK + ") AS not_in, x = ANY (SELECT " + UTC + ") AS any_row, "
                 + "x > ALL (SELECT " + EARLIER + ") AS all_rows, x <> SOME (SELECT " + NEW_YORK + " UNION ALL SELECT "
                 + EARLIER + ") AS some_row, x IN (SELECT " + EARLIER + ") AS absent, x IN (VALUES (" + UTC
@@ -72,7 +71,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
 
     @Test
     void aRowWithAZonedValueIsComparedWithASubquerysRows() {
-        ResultSet results = results("SELECT (x, k) IN (SELECT " + NEW_YORK + ", 1) AS same, (x, k) IN (SELECT " + UTC
+        ResultSet results = athena.results("SELECT (x, k) IN (SELECT " + NEW_YORK + ", 1) AS same, (x, k) IN (SELECT " + UTC
                 + ", 2) AS other_number, ROW(k, x) NOT IN (SELECT 1, " + EARLIER + ") AS other_instant "
                 + "FROM (SELECT " + TOKYO + " AS x, 1 AS k)");
 
@@ -88,17 +87,30 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
                 .map(in -> Arrays.asList(in, in == null ? null : "false", in, null)).toList();
 
         for (String row : List.of("(i, s)", "((i, s))", "(((i, s)))", "(ROW(i, s))", "( /* a row */ (i, s) -- (\n )")) {
-            ResultSet results = results("SELECT " + row + " IN" + rows + " AS a, " + row + " NOT IN" + rows + " AS b, "
+            ResultSet results = athena.results("SELECT " + row + " IN" + rows + " AS a, " + row + " NOT IN" + rows + " AS b, "
                     + row + " = ANY" + rows + " AS c, ((i, NULL)) IN" + rows + " AS d, " + TOKYO + " AS x" + source);
             assertEquals(expected, values(results).stream().skip(1).map(values -> values.subList(0, 4)).toList(), row);
         }
-        assertEquals(List.of("true"), values(results("SELECT ((x, 1)) IN (SELECT " + NEW_YORK + ", 1) AS a FROM (SELECT "
+        assertEquals(List.of("true"), values(athena.results("SELECT ((x, 1)) IN (SELECT " + NEW_YORK + ", 1) AS a FROM (SELECT "
                 + TOKYO + " AS x)")).get(1));
+    }
+
+    /** The type of a column that holds a zoned value inside keeps its zone, and the macros cannot take it apart. */
+    @Test
+    void aColumnThatHoldsAZonedValueIsComparedOnceItIsCastToATypeWithoutTheZone() {
+        String source = " FROM (SELECT ARRAY[" + TOKYO + "] AS a, ROW(" + TOKYO + ", 1) AS r)";
+        String rowType = " AS row(t timestamp with time zone, n integer))";
+        ResultSet results = athena.results("SELECT a IN (SELECT ARRAY[" + TOKYO + "]) AS same_zone, "
+                + "CAST(a AS array(timestamp with time zone)) IN (SELECT ARRAY[" + NEW_YORK + "]) AS array_cast, "
+                + "CAST(r" + rowType + " IN (SELECT ROW(" + NEW_YORK + ", 1)) AS row_cast, lag(CAST(r" + rowType
+                + ", 1, CAST(ROW(" + NEW_YORK + ", 1)" + rowType + ") OVER () = CAST(r" + rowType + " AS row_default" + source);
+
+        assertEquals(List.of("true", "true", "true", "true"), values(results).get(1));
     }
 
     @Test
     void anAggregateOfZonedValuesIsComparedInAFilterOfGroups() {
-        ResultSet results = results("SELECT k, max(x) IN (SELECT " + UTC + ") AS latest FROM (SELECT k, CASE k WHEN 1 THEN "
+        ResultSet results = athena.results("SELECT k, max(x) IN (SELECT " + UTC + ") AS latest FROM (SELECT k, CASE k WHEN 1 THEN "
                 + TOKYO + " ELSE " + TOKYO + " - INTERVAL '1' DAY END AT TIME ZONE 'Asia/Tokyo' AS x FROM " + TWO_ROWS
                 + ") WHERE x IN (SELECT " + NEW_YORK + " UNION ALL SELECT " + EARLIER + ") GROUP BY k HAVING min(x) "
                 + "NOT IN (SELECT " + EARLIER + ") ORDER BY k");
@@ -111,8 +123,8 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
         String comparisons = "i IN (SELECT 10) AS a, s NOT IN (SELECT 'b') AS b, f > ALL (SELECT 15) AS c, "
                 + "(i, s) IN (SELECT 20, 'b') AS d, CAST(i AS bigint) = ANY (SELECT 20) AS e, "
                 + "DATE '2026-12-03' IN (SELECT DATE '2026-12-03') AS g";
-        ResultSet alone = results("SELECT " + comparisons + " FROM " + TWO_ROWS + " ORDER BY k");
-        ResultSet beside = results("SELECT " + comparisons + ", " + TOKYO + " AS x FROM " + TWO_ROWS + " ORDER BY k");
+        ResultSet alone = athena.results("SELECT " + comparisons + " FROM " + TWO_ROWS + " ORDER BY k");
+        ResultSet beside = athena.results("SELECT " + comparisons + ", " + TOKYO + " AS x FROM " + TWO_ROWS + " ORDER BY k");
 
         assertEquals(List.of("true", "true", "false", "false", "false", "true"), values(alone).get(1));
         assertEquals(values(alone).subList(1, 3),
@@ -126,7 +138,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
      */
     @Test
     void aLagOrLeadDefaultOfAnotherZoneOrOfNoneIsShownInTheValuesZone() {
-        ResultSet results = results("SELECT lag(x, 1, " + NEW_YEAR_IN_NEW_YORK + ") OVER (ORDER BY k) AS other_zone, "
+        ResultSet results = athena.results("SELECT lag(x, 1, " + NEW_YEAR_IN_NEW_YORK + ") OVER (ORDER BY k) AS other_zone, "
                 + "lead(x, 1, " + NEW_YEAR_IN_UTC + ") OVER (ORDER BY k) AS no_zone, "
                 + "hour(lag(x, 1, " + NEW_YEAR_IN_NEW_YORK + ") OVER (ORDER BY k)) AS h, "
                 + "lag(x, 1, DATE '2026-01-01') OVER (ORDER BY k) AS a_date "
@@ -141,7 +153,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
 
     @Test
     void aValueWithoutAZoneTakesAZonedDefault() {
-        ResultSet results = results("SELECT lag(" + NEW_YEAR_IN_UTC + ", 1, x) OVER (ORDER BY k) AS no_zone "
+        ResultSet results = athena.results("SELECT lag(" + NEW_YEAR_IN_UTC + ", 1, x) OVER (ORDER BY k) AS no_zone "
                 + "FROM (SELECT k, " + TOKYO + " AS x FROM " + TWO_ROWS + ") ORDER BY k");
 
         assertEquals(List.of(List.of("2026-12-02 20:07:08.946 UTC"), List.of("2026-01-01 00:00:00.000 UTC")),
@@ -152,7 +164,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
     @Test
     void aValueThatMixesZonesIsComparedByInstant() {
         String perRow = "CASE k WHEN 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'America/New_York' END";
-        ResultSet results = results("SELECT " + perRow + " IN (SELECT " + NEW_YORK + ") AS a_case, "
+        ResultSet results = athena.results("SELECT " + perRow + " IN (SELECT " + NEW_YORK + ") AS a_case, "
                 + "ts AT TIME ZONE zone >= ALL (SELECT " + NEW_YORK + ") AS computed "
                 + "FROM (SELECT k, TIMESTAMP '2026-12-02 20:07:08.946' AS ts, "
                 + "CASE k WHEN 1 THEN 'Asia/Tokyo' ELSE 'America/New_York' END AS zone FROM " + TWO_ROWS + ") ORDER BY k");
@@ -165,7 +177,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
     @Test
     void aRowWithAValueThatMixesZonesEqualsItself() {
         String row = "(ts AT TIME ZONE zone, 1)";
-        assertEquals(List.of("true", "true", "true", "true"), values(results("SELECT " + row + " IN (" + row + ", ("
+        assertEquals(List.of("true", "true", "true", "true"), values(athena.results("SELECT " + row + " IN (" + row + ", ("
                 + "ts, 2)), " + row + " BETWEEN " + row + " AND " + row + ", " + row + " IS NOT DISTINCT FROM " + row
                 + ", ROW /* ( */ (n, 1) IN (SELECT 1, 1) FROM (SELECT TIMESTAMP '2026-12-02 20:07:08.946' AS ts, "
                 + "'Asia/Tokyo' AS zone, 1 AS n, " + TOKYO + " AS x)")).get(1));
@@ -175,7 +187,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
     @Test
     void aValueOrADefaultThatMixesZonesIsReadInItsOwn() {
         String perRow = "CASE k WHEN 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'America/New_York' END";
-        ResultSet results = results("SELECT hour(lag(" + perRow + ", 1, y) OVER (ORDER BY k)) AS a_value, "
+        ResultSet results = athena.results("SELECT hour(lag(" + perRow + ", 1, y) OVER (ORDER BY k)) AS a_value, "
                 + "hour(lag(x, 1, ts AT TIME ZONE zone) OVER (ORDER BY k)) AS a_default, "
                 + "hour(lead(" + perRow + ", 1, " + perRow + ") OVER (ORDER BY k)) AS both "
                 + "FROM (SELECT k, " + TOKYO + " AS x, " + NEW_YEAR_IN_NEW_YORK + " AS y, "
@@ -186,14 +198,14 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
 
     @Test
     void aSumThatKeepsTheZoneIsComparedByInstant() {
-        assertEquals(List.of("true", "true"), values(results("SELECT x - INTERVAL '1' DAY IN (SELECT " + EARLIER + "), "
+        assertEquals(List.of("true", "true"), values(athena.results("SELECT x - INTERVAL '1' DAY IN (SELECT " + EARLIER + "), "
                 + "x + INTERVAL '1' MONTH > ALL (SELECT " + NEW_YORK + ") FROM (SELECT " + TOKYO + " AS x)")).get(1));
     }
 
     /** DuckDB refuses a subquery in the body of a lambda, which is where a macro would otherwise copy the value. */
     @Test
     void aScalarSubqueryTakesAZonedDefault() {
-        ResultSet results = results("SELECT lag((SELECT x), 1, y) OVER (ORDER BY k) AS correlated, "
+        ResultSet results = athena.results("SELECT lag((SELECT x), 1, y) OVER (ORDER BY k) AS correlated, "
                 + "lag((SELECT " + NEW_YEAR_IN_UTC + "), 1, y) OVER (ORDER BY k) AS uncorrelated, "
                 + "lag(x, 1, (SELECT y)) OVER (ORDER BY k) AS a_default FROM (SELECT k, " + TOKYO + " AS x, "
                 + NEW_YEAR_IN_NEW_YORK + " AS y FROM " + TWO_ROWS + ") ORDER BY k");
@@ -206,7 +218,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
 
     @Test
     void aLineCommentThatEndsADefaultOrARowsFieldHidesNothing() {
-        ResultSet results = results("SELECT lag(i, 1, 0 -- fallback\n) OVER (ORDER BY k) AS a_default, "
+        ResultSet results = athena.results("SELECT lag(i, 1, 0 -- fallback\n) OVER (ORDER BY k) AS a_default, "
                 + "(x -- instant\n, k -- number\n) IN (SELECT " + NEW_YORK + ", 1) AS a_row "
                 + "FROM (SELECT k, i, " + TOKYO + " AS x FROM " + TWO_ROWS + ") ORDER BY k");
 
@@ -215,7 +227,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
 
     @Test
     void anAggregateTakesADefaultThatIsAnAggregate() {
-        ResultSet results = results("SELECT lag(max(x), 1, min(y)) OVER (ORDER BY k) AS zoned, "
+        ResultSet results = athena.results("SELECT lag(max(x), 1, min(y)) OVER (ORDER BY k) AS zoned, "
                 + "lag(sum(i), 1, max(i)) OVER (ORDER BY k) AS number FROM (SELECT k, i, " + TOKYO + " AS x, "
                 + NEW_YEAR_IN_NEW_YORK + " AS y FROM " + TWO_ROWS + ") GROUP BY k ORDER BY k");
 
@@ -226,7 +238,7 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
     /** DuckDB fails to plan a window function with a lambda in an argument where another lambda takes its type. */
     @Test
     void aWindowOverAValueReadThroughAMacroIsReadInItsZone() {
-        ResultSet results = results("SELECT hour(lag(date_trunc('day', x), 1, " + NEW_YEAR_IN_UTC + ") OVER (ORDER BY k)) AS h, "
+        ResultSet results = athena.results("SELECT hour(lag(date_trunc('day', x), 1, " + NEW_YEAR_IN_UTC + ") OVER (ORDER BY k)) AS h, "
                 + "CAST(lead(x, 1, " + NEW_YEAR_IN_UTC + ") OVER (ORDER BY k) AS varchar) AS text "
                 + "FROM (SELECT k, " + TOKYO + " AS x FROM " + TWO_ROWS + ") ORDER BY k");
 
@@ -244,8 +256,8 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
                 + "lag(s, 1, NULL) OVER w AS d, lag(s, 1, 0) OVER w AS e, lead(s, 1, 'none') OVER w AS g, "
                 + "lag(DATE '2026-12-03', 1, DATE '2026-01-01') OVER w AS h, lag(i, 2) OVER w AS j";
         String rest = " FROM " + TWO_ROWS + " WINDOW w AS (ORDER BY k) ORDER BY k";
-        ResultSet alone = results("SELECT " + neighbours + rest);
-        ResultSet beside = results("SELECT " + neighbours + ", " + TOKYO + " AS x" + rest);
+        ResultSet alone = athena.results("SELECT " + neighbours + rest);
+        ResultSet beside = athena.results("SELECT " + neighbours + ", " + TOKYO + " AS x" + rest);
 
         assertEquals(List.of("99", "10.5", "a", "a", "none", "2026-12-03"), values(alone).get(2).subList(1, 7));
         assertEquals(values(alone).subList(1, 3),
@@ -264,20 +276,9 @@ class AthenaZonedSubqueryComparisonSidecarIntegrationTest {
         String columns = IntStream.range(0, zones.size())
                 .mapToObj(n -> "with_timezone(TIMESTAMP '2026-12-02 20:07:08.946', '" + zones.get(n) + "') AS c" + n)
                 .collect(Collectors.joining(", "));
-        ResultSet results = results("SELECT c0 IN (SELECT c1 FROM (SELECT " + columns + ")) AS same, c0 = ANY (SELECT "
+        ResultSet results = athena.results("SELECT c0 IN (SELECT c1 FROM (SELECT " + columns + ")) AS same, c0 = ANY (SELECT "
                 + UTC + ") AS no_zone, lag(c0, 1, c1) OVER () AS a_default FROM (SELECT " + columns + ")");
 
         assertEquals(List.of("true", "false", "2026-12-02 20:07:08.946 Europe/Amsterdam"), values(results).get(1));
-    }
-
-    private ResultSet results(String sql) {
-        QueryExecution execution = athena.execute(sql, null);
-        assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
-                execution.getStatus().getStateChangeReason());
-        return athena.results(execution);
-    }
-
-    private static List<String> types(ResultSet results) {
-        return results.getMetadata().getColumnInfo().stream().map(ResultSet.ColumnInfo::getType).toList();
     }
 }
