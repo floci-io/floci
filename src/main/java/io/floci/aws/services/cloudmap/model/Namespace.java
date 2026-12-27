@@ -25,6 +25,8 @@ public class Namespace {
     private String region;
     private String vpc;
     private String hostedZoneId;
+    /** The TTL a request set on the SOA record of the zone; null while none did. */
+    private Long soaTtl;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public Namespace() {}
@@ -61,6 +63,9 @@ public class Namespace {
 
     public String getHostedZoneId() { return hostedZoneId; }
     public void setHostedZoneId(String hostedZoneId) { this.hostedZoneId = hostedZoneId; }
+
+    public Long getSoaTtl() { return soaTtl; }
+    public void setSoaTtl(Long soaTtl) { this.soaTtl = soaTtl; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
