@@ -101,8 +101,8 @@
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
 # src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations taking
-# an encryption configuration, an index mode or a logging status, is generated from botocore's S3 Vectors model by
-# tools/aws/regen_s3vectors_shapes.py.
+# an encryption configuration, an index mode, a logging status, a metadata configuration or a query, is generated from
+# botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
 # src/main/resources/aws/sagemaker-runtime-request-shapes.json and sagemaker-endpoint-config-request-shapes.json, the
 # request constraints of InvokeEndpointAsync and of an endpoint configuration's AsyncInferenceConfig, are generated from
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
@@ -157,6 +157,8 @@
 # enrichment republishes as OpenTelemetry time series, is generated from the CloudWatch user guide's
 # "Supported resources and metrics" page by tools/aws/regen_cloudwatch_otel_enrichment.py
 # (make cloudwatch-otel-enrichment-sync).
+# src/main/resources/text/snowball, the stemming algorithms and stopwords S3 Vectors' language analyzers use, is copied
+# from pinned releases of Snowball and Apache Lucene by tools/aws/fetch_snowball_stemmers.py (make snowball-sync).
 # src/main/resources/aws/elasticache-otel-metrics.json, the OpenTelemetry metrics ElastiCache emits for
 # node-based Valkey replication groups, is generated from the ElastiCache user guide's "OpenTelemetry
 # metrics reference for Amazon ElastiCache" page by tools/aws/regen_elasticache_otel_metrics.py
@@ -284,6 +286,7 @@ PREFIX ?= $(HOME)/.local
         cloudtrail-read-only-operations-sync cloudtrail-read-only-operations-check \
         cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
+        snowball-sync snowball-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         bcm-data-exports-tables-sync bcm-data-exports-tables-check bcm-data-exports-tables-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
@@ -2376,6 +2379,12 @@ cloudwatch-otel-enrichment-check: ## CI gate (offline): the vendored OTel enrich
 
 cloudwatch-otel-enrichment-verify: ## CI gate (online): the vendored OTel enrichment table must still be what the CloudWatch user guide gives
 	$(PYTHON) tools/aws/regen_cloudwatch_otel_enrichment.py --verify
+
+snowball-sync: ## Copy the Snowball stemmers and stopwords text search uses from their pinned releases (online; commit the result)
+	$(PYTHON) tools/aws/fetch_snowball_stemmers.py
+
+snowball-verify: ## Compare the vendored Snowball stemmers and stopwords with their pinned releases (online)
+	$(PYTHON) tools/aws/fetch_snowball_stemmers.py --verify
 
 elasticache-otel-metrics-sync: ## Regenerate src/main/resources/aws/elasticache-otel-metrics.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py

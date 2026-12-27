@@ -4512,6 +4512,61 @@
         }
       ]
     },
+    "s3vectors": {
+      "ListVectors": [
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnData",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnMetadata",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "QueryVectors": [
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "filter",
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "queryTexts",
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnMetadata",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "secretsmanager": {
       "AssociateCrossAccountReplica": [
         {

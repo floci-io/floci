@@ -9,7 +9,8 @@
     "PutVectorBucketDefaultIndexMode": "PutVectorBucketDefaultIndexModeInput",
     "PutVectorBucketLogging": "PutVectorBucketLoggingInput",
     "QueryVectors": "QueryVectorsInput",
-    "UpdateIndexMode": "UpdateIndexModeInput"
+    "UpdateIndexMode": "UpdateIndexModeInput",
+    "UpdateMetadataConfiguration": "UpdateMetadataConfigurationInput"
   },
   "shapes": {
     "AnalyzerStatus": {
@@ -152,6 +153,24 @@
       "members": {
         "nonFilterableMetadataKeys": "NonFilterableMetadataKeys",
         "textSearchConfigurations": "MetadataConfigurationTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationAdd": {
+      "type": "structure",
+      "members": {
+        "textSearchConfigurations": "MetadataConfigurationAddTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationAddTextSearchConfigurationsList": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "TextSearchConfiguration"
+    },
+    "MetadataConfigurationDelete": {
+      "type": "structure",
+      "members": {
+        "textSearchConfigurations": "TextSearchConfigurationKeys"
       }
     },
     "MetadataConfigurationTextSearchConfigurationsList": {
@@ -300,6 +319,21 @@
         "status": "AnalyzerStatus"
       }
     },
+    "TextSearchConfigurationKey": {
+      "type": "structure",
+      "required": [
+        "metadataKey"
+      ],
+      "members": {
+        "metadataKey": "MetadataKey"
+      }
+    },
+    "TextSearchConfigurationKeys": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "TextSearchConfigurationKey"
+    },
     "TopK": {
       "type": "integer",
       "min": 1
@@ -314,6 +348,16 @@
         "indexName": "IndexName",
         "indexArn": "IndexArn",
         "indexMode": "IndexMode"
+      }
+    },
+    "UpdateMetadataConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "add": "MetadataConfigurationAdd",
+        "delete": "MetadataConfigurationDelete"
       }
     },
     "VectorBucketArn": {
