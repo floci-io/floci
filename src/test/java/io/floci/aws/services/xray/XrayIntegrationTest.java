@@ -270,6 +270,30 @@ class XrayIntegrationTest {
     }
 
     @Test
+    void getGroupsAnswersTheDefaultGroupThroughTheWire() throws Exception {
+        // Grafana's X-Ray data source calls GetGroups as its health check, with an empty request.
+        xray().body("{}")
+        .when()
+                .post("/Groups")
+        .then()
+                .statusCode(200)
+                .body("Groups", hasSize(1))
+                .body("Groups[0].GroupName", equalTo("Default"))
+                .body("Groups[0].GroupARN",
+                        equalTo("arn:aws:xray:us-east-1:000000000000:group/Default"))
+                .body("Groups[0].InsightsConfiguration.InsightsEnabled", equalTo(false))
+                .body("Groups[0].InsightsConfiguration.NotificationsEnabled", equalTo(false));
+
+        xray("eu-west-1").body("{}")
+        .when()
+                .post("/Groups")
+        .then()
+                .statusCode(200)
+                .body("Groups[0].GroupARN",
+                        equalTo("arn:aws:xray:eu-west-1:000000000000:group/Default"));
+    }
+
+    @Test
     void samplingRulesTargetsAndTelemetryWorkThroughTheWire() throws Exception {
         xray().body(bodyOf(Map.of("SamplingRule", Map.of(
                         "RuleName", "it-rule", "Priority", 5, "FixedRate", 0.5, "ReservoirSize", 4,
