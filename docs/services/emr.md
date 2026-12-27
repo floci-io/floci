@@ -111,19 +111,30 @@ cluster was launched", and `AdditionalMasterSecurityGroups` and `AdditionalSlave
 `SECURITY` for a cluster with a custom AMI that names none, as "If omitted, the default is SECURITY".
 `OSReleaseLabel` is the one asked for, else the latest Amazon Linux release `DescribeReleaseLabel` lists for the
 cluster's release, as "If no Amazon Linux release was specified, the default Amazon Linux release is shown in the
-response". Of `KerberosAttributes` only the `Realm` is kept and given back, never a password, and a cluster without
-them answers an empty structure, as AWS does. A member the model requires (the `Realm` and `KdcAdminPassword`, a
+response". Of `KerberosAttributes` only the `Realm` is kept and given back, never a password, and a cluster without them
+answers an empty structure, as AWS does. `RunJobFlow` with a security configuration whose `AuthenticationConfiguration`
+has a `KerberosConfiguration` and no `KerberosAttributes` is refused, as "A security configuration with Kerberos
+settings can only be used by a cluster that is created with Kerberos attributes or an error occurs" (Management Guide,
+"Create a security configuration"), and so is a `CrossRealmTrustPrincipalPassword` with a security configuration that
+has no `CrossRealmTrustConfiguration`, as "if you specify a principal password for a cross-realm trust ... and the
+specified security configuration is not configured with cross-realm trust parameters, an error occurs" ("Use Kerberos
+authentication"). A cluster that names no security configuration has none with cross-realm trust parameters, and a
+`CrossRealmTrustConfiguration` has them where it names the other realm, its `Realm`, Floci's readings. No source gives
+AWS's answer, so each is `ValidationException`, `RunJobFlow`'s code for its input, in Floci's words: "A security
+configuration with Kerberos settings can only be used by a cluster created with KerberosAttributes." and "A
+CrossRealmTrustPrincipalPassword can only be used with a security configuration that has a
+CrossRealmTrustConfiguration.". Floci runs no KDC, cluster-dedicated or external, so a Kerberized cluster's applications
+authenticate as they would without Kerberos. A member the model requires (the `Realm` and `KdcAdminPassword`, a
 placement group's `InstanceRole`, a CloudWatch log configuration's `Enabled`) or a value outside its enum is refused
 with the framework's `ValidationException`. So are two placement groups for one instance role, and one for the primary
 nodes of a cluster without multiple primary nodes, in AWS's words: "Placement group supports single placement strategy
-for an instance role. Found multiple strategy for the following instance role: MASTER", and "Placement group support
-for master node is available only for multi-master cluster and not for single-master cluster." A cluster has multiple
-primary nodes with "an instance count value of 3 for the primary node instance group", or "the TargetOnDemandCapacity
-of 3, TargetSpotCapacity of 0 for the primary instance fleet". As "only primary node types are supported by the
-placement group strategy, and the SPREAD strategy is applied to those primary nodes", a placement group for another
-role, or with a strategy other than `SPREAD` or `NONE`, is refused with `ValidationException` too, in Floci's words.
-One without a strategy gets `SPREAD`, as "the MASTER instance role automatically uses SPREAD as the placement group
-strategy".
+for an instance role. Found multiple strategy for the following instance role: MASTER", and "Placement group support for
+master node is available only for multi-master cluster and not for single-master cluster." A cluster has multiple
+primary nodes with "an instance count value of 3 for the primary node instance group", or "the TargetOnDemandCapacity of
+3, TargetSpotCapacity of 0 for the primary instance fleet". As "only primary node types are supported by the placement
+group strategy, and the SPREAD strategy is applied to those primary nodes", a placement group for another role, or with
+a strategy other than `SPREAD` or `NONE`, is refused with `ValidationException` too, in Floci's words. One without a
+strategy gets `SPREAD`, as "the MASTER instance role automatically uses SPREAD as the placement group strategy".
 
 The limits the API reference and the Management Guide give steps are checked, in each operation's own error code, in
 Floci's words, as no source gives AWS's: a `StepConcurrencyLevel` from 1 to 256 ("You can specify a minimum of 1 step

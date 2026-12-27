@@ -261,6 +261,8 @@ public class EmrHandler {
         cluster.setRepoUpgradeOnBoot(repoUpgrade == null && cluster.getCustomAmiId() != null
                 ? "SECURITY" : repoUpgrade);
         cluster.setKerberosRealm(kerberosRealm(request.path("KerberosAttributes"), violations));
+        cluster.setKerberosCrossRealmTrust(string(request.path("KerberosAttributes"),
+                "CrossRealmTrustPrincipalPassword") != null);
         cluster.setPlacementGroups(placementGroups(request.path("PlacementGroupConfigs"), violations));
         JsonNode monitoring = request.path("MonitoringConfiguration");
         cluster.setMonitoringConfiguration(monitoringConfiguration(monitoring, CLUSTER_LOGGING));

@@ -276,6 +276,66 @@ class EmrServiceTest {
     }
 
     @Test
+    void aClustersKerberosAttributesMatchTheKerberosSettingsOfItsSecurityConfigurationOrItIsNotCreated() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        service.createSecurityConfiguration("dedicated", "{\"AuthenticationConfiguration\": "
+                + "{\"KerberosConfiguration\": {\"Provider\": \"ClusterDedicatedKdc\", "
+                + "\"ClusterDedicatedKdcConfiguration\": {\"TicketLifetimeInHours\": 24}}}}", REGION);
+        service.createSecurityConfiguration("trusting", "{\"AuthenticationConfiguration\": {\"KerberosConfiguration\": "
+                + "{\"Provider\": \"ClusterDedicatedKdc\", \"ClusterDedicatedKdcConfiguration\": "
+                + "{\"TicketLifetimeInHours\": 24, \"CrossRealmTrustConfiguration\": {\"Realm\": \"AD.EXAMPLE.COM\", "
+                + "\"Domain\": \"ad.example.com\", \"AdminServer\": \"ad.example.com\", "
+                + "\"KdcServer\": \"ad.example.com\"}}}}}", REGION);
+        service.createSecurityConfiguration("external", "{\"AuthenticationConfiguration\": {\"KerberosConfiguration\": "
+                + "{\"Provider\": \"ExternalKdc\", \"ExternalKdcConfiguration\": {\"KdcServerType\": \"Single\", "
+                + "\"AdminServer\": \"kdc.example.com:749\", \"KdcServer\": \"kdc.example.com:88\"}}}}", REGION);
+        service.createSecurityConfiguration("plain", "{\"EncryptionConfiguration\": {\"EnableAtRestEncryption\": false,"
+                + " \"EnableInTransitEncryption\": false}}", REGION);
+        service.createSecurityConfiguration("empty-trust", "{\"AuthenticationConfiguration\": "
+                + "{\"KerberosConfiguration\": {\"Provider\": \"ClusterDedicatedKdc\", "
+                + "\"ClusterDedicatedKdcConfiguration\": {\"CrossRealmTrustConfiguration\": {}}}}}", REGION);
+
+        // Kerberos settings without KerberosAttributes, a cluster-dedicated KDC's or an external one's.
+        for (String kerberized : List.of("dedicated", "external")) {
+            EmrCluster without = cluster("without", true);
+            without.setSecurityConfiguration(kerberized);
+            AwsException refused = assertThrows(AwsException.class, () -> service.runJobFlow(without, REGION));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals("A security configuration with Kerberos settings can only be used by a cluster created with "
+                    + "KerberosAttributes.", refused.getMessage());
+        }
+        // A cross-realm trust's principal password where the security configuration has no cross-realm trust, one
+        // that names no other realm, or where the cluster names no security configuration.
+        List<String> untrusting = new ArrayList<>(List.of("dedicated", "empty-trust"));
+        untrusting.add(null);
+        for (String name : untrusting) {
+            EmrCluster crossRealm = kerberized(name, true);
+            AwsException refused = assertThrows(AwsException.class, () -> service.runJobFlow(crossRealm, REGION));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals("A CrossRealmTrustPrincipalPassword can only be used with a security configuration that has "
+                    + "a CrossRealmTrustConfiguration.", refused.getMessage());
+        }
+        assertEquals(List.of(), service.listClusters(REGION, null, null, null));
+
+        // Each with what it needs; and KerberosAttributes with a security configuration of no Kerberos settings.
+        for (EmrCluster created : List.of(kerberized("dedicated", false), kerberized("trusting", true),
+                kerberized("external", false), kerberized("plain", false))) {
+            EmrCluster ran = service.runJobFlow(created, REGION);
+            assertEquals("EC2.INTERNAL", service.describeCluster(ran.getId()).getKerberosRealm());
+        }
+    }
+
+    // A cluster with that security configuration and KerberosAttributes, with or without a cross-realm trust's
+    // principal password.
+    private static EmrCluster kerberized(String securityConfiguration, boolean crossRealm) {
+        EmrCluster cluster = cluster("kerberized", true);
+        cluster.setSecurityConfiguration(securityConfiguration);
+        cluster.setKerberosRealm("EC2.INTERNAL");
+        cluster.setKerberosCrossRealmTrust(crossRealm);
+        return cluster;
+    }
+
+    @Test
     void aTagCallsResourceIdIsTheClusterTheTagHandlersFind() {
         EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 0);
         EmrService service = fixture.service;

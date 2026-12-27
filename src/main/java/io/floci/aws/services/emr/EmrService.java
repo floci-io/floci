@@ -743,6 +743,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 throw new AwsException("ValidationException",
                         noSecurityConfiguration(cluster.getSecurityConfiguration()).getMessage(), 400);
             }
+            checkKerberos(securityConfigurationJson(region, cluster.getSecurityConfiguration())
+                    .orElseGet(SNAPSHOT_MAPPER::createObjectNode), cluster);
             // A security configuration applies to the cluster as it is created: deleting or reusing its name later
             // changes nothing about the cluster.
             cluster.setRuntimeRoleEnabled(runtimeRoleEnabled(region, cluster.getSecurityConfiguration()));
@@ -3253,6 +3255,32 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // The JSON of the named security configuration of the Region; empty for none, one deleted, or one without any.
+    /**
+     * A cluster's KerberosAttributes against the Kerberos settings of its security configuration, as the Management
+     * Guide has EMR refuse them: "A security configuration with Kerberos settings can only be used by a cluster that
+     * is created with Kerberos attributes or an error occurs" ("Create a security configuration"), and "if you specify
+     * a principal password for a cross-realm trust when you create a cluster using the CLI, and the specified security
+     * configuration is not configured with cross-realm trust parameters, an error occurs" ("Use Kerberos
+     * authentication"). No source gives AWS's answer, so the code is RunJobFlow's own for its input and the wording
+     * Floci's. A cluster that names no security configuration has none with cross-realm trust parameters, and a
+     * CrossRealmTrustConfiguration is configured with them where it names the other realm, its Realm, Floci's
+     * readings.
+     */
+    private static void checkKerberos(JsonNode securityConfiguration, EmrCluster cluster) {
+        JsonNode kerberos = securityConfiguration.path("AuthenticationConfiguration").path("KerberosConfiguration");
+        if (kerberos.isObject() && cluster.getKerberosRealm() == null) {
+            throw new AwsException("ValidationException", "A security configuration with Kerberos settings can only "
+                    + "be used by a cluster created with KerberosAttributes.", 400);
+        }
+        JsonNode trustedRealm = kerberos.path("ClusterDedicatedKdcConfiguration").path("CrossRealmTrustConfiguration")
+                .path("Realm");
+        if (Boolean.TRUE.equals(cluster.getKerberosCrossRealmTrust())
+                && (!trustedRealm.isString() || trustedRealm.stringValue().isBlank())) {
+            throw new AwsException("ValidationException", "A CrossRealmTrustPrincipalPassword can only be used with "
+                    + "a security configuration that has a CrossRealmTrustConfiguration.", 400);
+        }
+    }
+
     private Optional<JsonNode> securityConfigurationJson(String region, String securityConfiguration) {
         if (securityConfiguration == null) {
             return Optional.empty();
