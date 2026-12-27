@@ -731,6 +731,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // changes nothing about the cluster.
             cluster.setRuntimeRoleEnabled(runtimeRoleEnabled(region, cluster.getSecurityConfiguration()));
             cluster.setImdsV2Only(imdsV2Only(region, cluster.getSecurityConfiguration()));
+            cluster.setSecurityConfigurations(securityConfigurationJson(region, cluster.getSecurityConfiguration())
+                    .map(EmrService::s3EncryptionConfigurations).orElse(null));
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
@@ -2742,7 +2744,84 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 return fleetConfigurations(cluster, fleet);
             }
         }
-        return cluster.getConfigurations();
+        return clusterConfigurations(cluster);
+    }
+
+    // The value that sets an S3A setting to none for a bucket, in place of the one it would take from the rest: a
+    // space, as Hadoop drops a property with an empty value from a site file, while S3A takes a blank one as none
+    // (measured on the S3A of the emr-7.5.0 and emr-6.15.0 images).
+    private static final String S3A_BLANK = " ";
+
+    /**
+     * The configurations every node of a cluster runs with before its group's or fleet's: its Configurations, over
+     * those its security configuration gave it as it was created ({@link #s3EncryptionConfigurations}), which EMR
+     * sets on the cluster itself, so a setting the cluster's Configurations name takes their place.
+     */
+    static String clusterConfigurations(EmrCluster cluster) {
+        String security = cluster.getSecurityConfigurations();
+        if (security == null) {
+            return cluster.getConfigurations();
+        }
+        return cluster.getConfigurations() == null ? security
+                : mergedConfigurations(security, cluster.getConfigurations());
+    }
+
+    /**
+     * The configurations a security configuration gives a cluster's nodes for its Amazon S3 encryption, raw JSON; null
+     * where it gives none. Its {@code AtRestEncryptionConfiguration.S3EncryptionConfiguration} applies "when
+     * EnableAtRestEncryption is true" and encrypts what EMRFS writes to S3 (Management Guide, "Create a security
+     * configuration"); Floci's nodes write S3 through S3A, so its {@code SSE-S3} and {@code SSE-KMS} become S3A's
+     * {@code fs.s3a.encryption.algorithm}, {@code AES256} or {@code SSE-KMS}, and {@code fs.s3a.encryption.key}, the
+     * {@code AwsKmsKey}, in {@code core-site}, and each of its {@code Overrides} the same for its {@code BucketName},
+     * an {@code SSE-S3} bucket with a blank key ({@link #S3A_BLANK}), as S3A refuses {@code AES256} with the key it
+     * would otherwise take from the rest. {@code CSE-KMS} and {@code CSE-Custom}, "in the EMRFS client on your
+     * cluster", give none, and a bucket that asks for them a blank algorithm and key, so it is written without the
+     * rest's: S3A has no client-side encryption in the images Floci runs.
+     */
+    static String s3EncryptionConfigurations(JsonNode securityConfiguration) {
+        JsonNode encryption = securityConfiguration.path("EncryptionConfiguration");
+        if (!JsonNodes.asBoolean(encryption.path("EnableAtRestEncryption"), false)) {
+            return null;
+        }
+        JsonNode s3 = encryption.path("AtRestEncryptionConfiguration").path("S3EncryptionConfiguration");
+        Map<String, String> site = new LinkedHashMap<>();
+        putS3aEncryption(site, "fs.s3a.", s3);
+        for (JsonNode override : s3.path("Overrides")) {
+            String bucket = JsonNodes.asText(override.path("BucketName"), null);
+            String prefix = "fs.s3a.bucket." + bucket + ".";
+            if (bucket != null && !putS3aEncryption(site, prefix, override)) {
+                site.put(prefix + "encryption.algorithm", S3A_BLANK);
+                site.put(prefix + "encryption.key", S3A_BLANK);
+            }
+        }
+        if (site.isEmpty()) {
+            return null;
+        }
+        ArrayNode configurations = SNAPSHOT_MAPPER.createArrayNode();
+        ObjectNode coreSite = configurations.addObject().put("Classification", "core-site");
+        ObjectNode properties = coreSite.putObject("Properties");
+        site.forEach(properties::put);
+        return configurations.toString();
+    }
+
+    // Puts the S3A settings, under prefix, of an S3 encryption's EncryptionMode and AwsKmsKey in site, and says whether
+    // it had any: none for a client-side mode.
+    private static boolean putS3aEncryption(Map<String, String> site, String prefix, JsonNode encryption) {
+        String mode = JsonNodes.asText(encryption.path("EncryptionMode"), "");
+        if ("SSE-S3".equals(mode)) {
+            site.put(prefix + "encryption.algorithm", "AES256");
+            site.put(prefix + "encryption.key", S3A_BLANK);
+            return true;
+        }
+        if ("SSE-KMS".equals(mode)) {
+            site.put(prefix + "encryption.algorithm", "SSE-KMS");
+            String key = JsonNodes.asText(encryption.path("AwsKmsKey"), null);
+            if (key != null) {
+                site.put(prefix + "encryption.key", key);
+            }
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -2777,10 +2856,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return null;
     }
 
-    // The cluster's configurations with a group's or an instance type config's own over them; the cluster's alone
-    // where it has none.
+    // The cluster's configurations (clusterConfigurations) with a group's or an instance type config's own over them;
+    // the cluster's alone where it has none.
     private static String overClusters(EmrCluster cluster, String own) {
-        return own == null ? cluster.getConfigurations() : mergedConfigurations(cluster.getConfigurations(), own);
+        String configurations = clusterConfigurations(cluster);
+        return own == null ? configurations : mergedConfigurations(configurations, own);
     }
 
     /**
@@ -5112,13 +5192,35 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return null;
         }
         boolean s3 = EmrHbase.onS3(EmrSparkSteps.hbaseProperties(configurations, SNAPSHOT_MAPPER));
-        return new ClusterStorage.Hbase(EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER),
+        Map<String, String> site = EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER);
+        return new ClusterStorage.Hbase(s3 ? withS3Encryption(cluster, configurations, site) : site,
                 EmrSparkSteps.hbaseLog4j2(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.hbaseEnvironment(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.zookeeperConfig(configurations, SNAPSHOT_MAPPER), s3,
                 s3 ? instanceProfileRole(cluster, regionResolver.getAccountId()) : null,
                 withPhoenix(cluster) ? new ClusterStorage.Phoenix(EmrSparkSteps.phoenixSite(configurations,
                         SNAPSHOT_MAPPER), EmrSparkSteps.phoenixLog4j2(configurations, SNAPSHOT_MAPPER)) : null);
+    }
+
+    // The hbase-site of a cluster's HBase on S3 with, before it, the S3A settings its security configuration gave it
+    // (s3EncryptionConfigurations), as these classifications' core-site has them, the cluster's own in their place
+    // where they name them: HBase's daemons write S3 with their hbase-site, where Floci's S3A settings are
+    // (EmrHbase#site), as EMR's write it through EMRFS, whose writes the security configuration encrypts.
+    private static Map<String, String> withS3Encryption(EmrCluster cluster, String configurations,
+                                                        Map<String, String> hbaseSite) {
+        Set<String> names = EmrSparkSteps.coreSite(cluster.getSecurityConfigurations(), SNAPSHOT_MAPPER).keySet();
+        if (names.isEmpty()) {
+            return hbaseSite;
+        }
+        Map<String, String> coreSite = EmrSparkSteps.coreSite(configurations, SNAPSHOT_MAPPER);
+        Map<String, String> site = new LinkedHashMap<>();
+        for (String name : names) {
+            if (coreSite.containsKey(name)) {
+                site.put(name, coreSite.get(name));
+            }
+        }
+        site.putAll(hbaseSite);
+        return site;
     }
 
     // The variables a step on a cluster with Floci's HBase runs with, as EMR's run on its primary node, where HBase's
