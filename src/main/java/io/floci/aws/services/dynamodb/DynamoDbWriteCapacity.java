@@ -9,10 +9,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * Computes the write ConsumedCapacity of a single item write the way DynamoDB bills it.
@@ -180,60 +183,66 @@ final class DynamoDbWriteCapacity {
         if (keySchema == null) {
             return 0;
         }
-        JsonNode oldView = indexView(table, keySchema, projectionType, nonKeyAttributes, oldItem);
-        JsonNode newView = indexView(table, keySchema, projectionType, nonKeyAttributes, newItem);
-        if (oldView == null) {
-            if (newView == null) {
-                return 0;
-            }
-            return sizeUnits(newView);
-        }
-        if (newView == null) {
-            return sizeUnits(oldView);
-        }
-        if (indexKeyChanged(keySchema, oldItem, newItem)) {
-            return sizeUnits(oldView) + sizeUnits(newView);
-        }
-        if (oldView.equals(newView)) {
+        DynamoDbAccessPath index = DynamoDbAccessPath.ofKeySchema(table, keySchema);
+        boolean oldIn = oldItem != null && index.contains(oldItem);
+        boolean newIn = newItem != null && index.contains(newItem);
+        if (!oldIn && !newIn) {
             return 0;
         }
-        return Math.max(sizeUnits(oldView), sizeUnits(newView));
+        Set<String> stored = storedNames(table, keySchema, projectionType, nonKeyAttributes);
+        if (oldIn && newIn && !indexKeyChanged(keySchema, oldItem, newItem)) {
+            return sameEntry(stored, oldItem, newItem) ? 0
+                    : Math.max(entryUnits(stored, oldItem), entryUnits(stored, newItem));
+        }
+        return (oldIn ? entryUnits(stored, oldItem) : 0) + (newIn ? entryUnits(stored, newItem) : 0);
     }
 
     /**
-     * The projection of the item the index stores, or null when the item is absent from
-     * the index because it lacks an index key attribute (sparse index behavior).
+     * The attributes the index stores, each name once, or null when it stores the whole item. Not
+     * {@link DynamoDbAccessPath#projectedAttributeNames}, with which a write to five indexes took 25 to 70% longer.
      */
-    private static JsonNode indexView(TableDefinition table, List<KeySchemaElement> keySchema,
-                                      String projectionType, List<String> nonKeyAttributes,
-                                      JsonNode item) {
-        if (item == null) {
-            return null;
-        }
-        if (!DynamoDbAccessPath.ofKeySchema(table, keySchema).contains(item)) {
-            return null;
-        }
+    private static Set<String> storedNames(TableDefinition table, List<KeySchemaElement> keySchema,
+                                           String projectionType, List<String> nonKeyAttributes) {
         if (projectionType == null || "ALL".equals(projectionType)) {
-            return item;
+            return null;
         }
-        LinkedHashSet<String> keep = new LinkedHashSet<>();
-        keep.add(table.getPartitionKeyName());
-        if (table.getSortKeyName() != null) {
-            keep.add(table.getSortKeyName());
+        Set<String> names = new HashSet<>();
+        for (KeySchemaElement element : table.getKeySchema()) {
+            names.add(element.getAttributeName());
         }
         for (KeySchemaElement element : keySchema) {
-            keep.add(element.getAttributeName());
+            names.add(element.getAttributeName());
         }
         if ("INCLUDE".equals(projectionType) && nonKeyAttributes != null) {
-            keep.addAll(nonKeyAttributes);
+            names.addAll(nonKeyAttributes);
         }
-        ObjectNode view = JsonNodeFactory.instance.objectNode();
-        for (String name : keep) {
-            if (item.has(name)) {
-                view.set(name, item.get(name));
+        return names;
+    }
+
+    private static boolean sameEntry(Set<String> stored, JsonNode oldItem, JsonNode newItem) {
+        if (stored == null) {
+            return oldItem.equals(newItem);
+        }
+        for (String name : stored) {
+            if (!Objects.equals(oldItem.get(name), newItem.get(name))) {
+                return false;
             }
         }
-        return view;
+        return true;
+    }
+
+    private static long entryUnits(Set<String> stored, JsonNode item) {
+        if (stored == null) {
+            return units(DynamoDbItemSize.calculateItemSize(item));
+        }
+        int bytes = 0;
+        for (String name : stored) {
+            JsonNode value = item.get(name);
+            if (value != null) {
+                bytes += DynamoDbItemSize.utf8Length(name) + DynamoDbItemSize.attributeValueSize(value);
+            }
+        }
+        return units(bytes);
     }
 
     private static boolean indexKeyChanged(List<KeySchemaElement> keySchema,
@@ -249,10 +258,6 @@ final class DynamoDbWriteCapacity {
 
     private static long tableUnits(TableDefinition table, JsonNode item) {
         return item == null ? 0 : units(DynamoDbItemSize.billedItemSize(table, item));
-    }
-
-    private static long sizeUnits(JsonNode image) {
-        return image == null ? 0 : units(DynamoDbItemSize.calculateItemSize(image));
     }
 
     private static long units(int bytes) {
