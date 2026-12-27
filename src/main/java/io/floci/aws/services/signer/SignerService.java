@@ -10,6 +10,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
 import io.floci.core.lifecycle.Resettable;
@@ -67,14 +68,6 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static final Set<String> PROFILE_STATUSES = Set.of("Active", "Canceled", "Revoked");
     private static final Set<String> JOB_STATUSES = Set.of("InProgress", "Failed", "Succeeded");
     private static final Set<String> CATEGORIES = Set.of("AWSIoT", "AWSLambda", "Notation-OCI");
-    /**
-     * The actions AWS lets a profile permission name. {@code signer:SignPayload} is grantable even
-     * though the operation itself is not served: a policy that allows signing a payload is valid,
-     * and refusing the grant would break templates that provision it.
-     */
-    private static final Set<String> PROFILE_PERMISSION_ACTIONS = Set.of("signer:StartSigningJob",
-            "signer:SignPayload", "signer:GetSigningProfile", "signer:RevokeSignature");
-
     private static final int MAX_TAGS = 50;
     /** botocore caps both list operations' {@code maxResults} at 25, which is also their page size. */
     private static final int MAX_PAGE_SIZE = 25;
@@ -319,9 +312,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         requireObject(request, "Request payload");
         SigningProfile profile = requireProfile(profileName, region);
         String action = requiredText(request, "action");
-        if (!PROFILE_PERMISSION_ACTIONS.contains(action)) {
-            throw validation("action " + action + " is not one of " + PROFILE_PERMISSION_ACTIONS
-                    + ".");
+        // One of an operation Floci does not serve (signer:SignPayload) is granted too, as a template may grant it.
+        List<String> grantable = IamAuthorizedActions.resourcePolicyActions("signer", "signing-profile");
+        if (!grantable.contains(action)) {
+            throw validation("action " + action + " is not one of " + grantable + ".");
         }
         String principal = requiredText(request, "principal");
         String statementId = requiredText(request, "statementId");

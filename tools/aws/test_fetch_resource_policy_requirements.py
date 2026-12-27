@@ -201,6 +201,15 @@ def test_the_retiring_page_names_the_permission_the_key_policy_does_not_give():
                                             "resource control policy.")
 
 
+def test_the_retiring_page_gives_the_permission_to_those_the_grant_names():
+    assert built()["notEffective"][0]["givenByGrant"] is True
+    said = ("Principals specified in the grant can retire a grant without the kms:RetireGrant permission.",)
+    assert f.given_by_grant(f.RETIRING, said, "kms:RetireGrant")
+    assert not f.given_by_grant(f.RETIRING, ("Another sentence.",), "kms:RetireGrant")
+    with pytest.raises(ValueError, match="not kms:RevokeGrant, which no policy gives"):
+        f.given_by_grant(f.RETIRING, said, "kms:RevokeGrant")
+
+
 def test_a_permission_no_operation_of_the_type_asks_for_is_refused():
     formats = {**FORMATS, "operations": {"kms:RetireGrant": {"action": "kms:RetireGrant", "types": ["alias"]}}}
     with pytest.raises(ValueError, match="which no operation the IAM request resources table has asks"):
@@ -334,7 +343,8 @@ def test_the_vendored_file_grants_what_the_fetcher_does():
         assert [(entry["namespace"], entry["resourceType"], entry["page"]) for entry in vendored[section]] == [
             (grant["namespace"], resource_type, url) for url, grant in f.PAGES.items()
             for resource_type in grant["resourceTypes"] if grant["section"] == section], section
-    assert [entry["action"] for entry in vendored[f.NOT_EFFECTIVE]] == ["kms:RetireGrant"]
+    assert [(entry["action"], entry["givenByGrant"]) for entry in vendored[f.NOT_EFFECTIVE]] == [
+        ("kms:RetireGrant", True)]
     assert [(entry["namespace"], entry["page"]) for entry in vendored[f.UNSUPPORTED]] == [
         (namespace, source["page"]) for namespace, source in f.UNSUPPORTING.items()]
     assert [(entry["namespace"], entry["page"]) for entry in vendored[f.GIVEN_ONLY]] == [

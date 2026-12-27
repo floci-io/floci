@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -1915,7 +1916,13 @@ class IamAuthorizedActionsTest {
     /** What a service checks again of its caller while an operation runs, for a fixture that has to carry it. */
     private static final String RUN_CHECKS = """
             "callerRunChecks": {"dynamodb": {"StartBulkPutItems": [
-                {"held": "kms", "failureCode": "KmsAccessDeniedException"}]}}""";
+                {"held": "kms", "failureCode": "KmsAccessDeniedException"}]}},
+            "resourcePolicyActions": {"bedrock": {"guardrail": ["bedrock:ApplyGuardrail"]}},
+            "brokerActions": {"iot": {"CONNECT": {"action": "iot:Connect", "resource": "client/${ClientId}"},
+                "PUBLISH": {"action": "iot:Publish", "resource": "topic/${TopicName}"},
+                "RETAIN": {"action": "iot:RetainPublish", "resource": "topic/${TopicName}"},
+                "SUBSCRIBE": {"action": "iot:Subscribe", "resource": "topicfilter/${TopicFilter}"},
+                "delivery": {"action": "iot:Receive", "resource": "topic/${TopicName}"}}}""";
 
     /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
     private static final String REGIONAL_PRINCIPALS = """
@@ -2104,6 +2111,36 @@ class IamAuthorizedActionsTest {
         assertEquals(2, table.exporterGrants().get("kafkaConfiguration").size());
         assertEquals(List.of(new IamAuthorizedActions.ClusterPolicyRefusal("ClusterType", "SERVERLESS",
                 "kafka-cluster")), table.clusterPolicyRefusals().get("kafka"));
+    }
+
+    /**
+     * The vendored file gives what a resource's policy may allow and what a broker checks, as the Bedrock and IoT
+     * guides and botocore's Signer model do, and a file without either, or with a broker's check missing or on no
+     * resource of one variable, is not loaded.
+     */
+    @Test
+    void aResourcesPolicyActionsAndABrokersChecksAreRequiredWhole() {
+        assertEquals(List.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail"),
+                IamAuthorizedActions.resourcePolicyActions("bedrock", "guardrail"));
+        assertEquals(List.of("bedrock:ApplyGuardrail"),
+                IamAuthorizedActions.resourcePolicyActions("bedrock", "guardrail-profile"));
+        assertEquals(List.of("signer:StartSigningJob", "signer:SignPayload", "signer:GetSigningProfile",
+                "signer:RevokeSignature"), IamAuthorizedActions.resourcePolicyActions("signer", "signing-profile"));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.resourcePolicyActions("signer", "signing-job"));
+        IamAuthorizedActions.BrokerAction retained = IamAuthorizedActions.brokerAction("iot", BrokerCheck.RETAIN);
+        assertEquals("iot:RetainPublish", retained.action());
+        assertEquals("topic/a/b", retained.on("a/b"));
+        assertEquals("topicfilter/a/#", IamAuthorizedActions.brokerAction("iot", BrokerCheck.SUBSCRIBE).on("a/#"));
+
+        for (String broken : List.of("\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": []}}",
+                "\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": [\"s3:GetObject\"]}}",
+                "\"brokerActions\": {\"iot\": {\"CONNECT\": {\"action\": \"iot:Connect\", "
+                        + "\"resource\": \"client/${ClientId}\"}}}",
+                RUN_CHECKS.substring(RUN_CHECKS.indexOf("\"brokerActions\"")).replace("client/${ClientId}", "*"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json("{" + broken + "}")), broken);
+        }
     }
 
     // Catches: a table without the Regional service principals loaded, which would decide AMP's alert manager in an

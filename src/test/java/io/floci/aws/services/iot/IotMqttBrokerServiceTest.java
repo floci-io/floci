@@ -17,6 +17,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -1047,6 +1048,36 @@ class IotMqttBrokerServiceTest {
         verify(allowed, timeout(10_000)).accept(eq(false), any(MqttProperties.class));
     }
 
+    /** The guide's policy for a retained will allows {@code iot:RetainPublish} on its topic beside iot:Publish. */
+    @Test
+    void aRetainedWillNeedsRetainPublishOnItsTopicToo() throws Exception {
+        startBrokerRecordingPublishes();
+        String policy = """
+                {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Action": "iot:Connect", "Resource": "*"},
+                    {"Effect": "Allow", "Action": [%s], "Resource": "arn:*:iot:*:*:topic/devices/status"}
+                ]}""";
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("publishes"), any(), any(), any()))
+                .thenReturn(List.of(policy.formatted("\"iot:Publish\"")));
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("retains"), any(), any(), any()))
+                .thenReturn(List.of(policy.formatted("\"iot:Publish\", \"iot:RetainPublish\"")));
+
+        MqttEndpoint publishes = connectWithWill("publishes", true);
+        assertWillRefusal(publishes, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                "Client is not authenticated/authorized to send the message");
+        verify(connectWithWill("retains", true), timeout(10_000)).accept(eq(false), any(MqttProperties.class));
+        verify(connectWithWill("publishes", false), timeout(10_000)).accept(eq(false), any(MqttProperties.class));
+    }
+
+    private MqttEndpoint connectWithWill(String clientId, boolean retained) {
+        MqttEndpoint endpoint = bridgedEndpoint(clientId, IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(endpoint.protocolVersion()).thenReturn(5);
+        when(endpoint.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                0, retained, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(endpoint, false);
+        return endpoint;
+    }
+
     @Test
     void aFailureCheckingTheWillPolicyRefusesTheClient() {
         when(config.defaultAccountId()).thenReturn("111111111111");
@@ -1060,7 +1091,7 @@ class IotMqttBrokerServiceTest {
                 .thenReturn(documents);
         when(service.isConnectAllowedBy(documents, "failed", "203.0.113.7", null)).thenReturn(true);
         when(service.authorizerPolicies(documents, "failed", "203.0.113.7", null)).thenReturn(policies);
-        when(service.isAllowed(policies, "iot:Publish", "topic/devices/status"))
+        when(service.isAllowed(policies, BrokerCheck.PUBLISH, "devices/status"))
                 .thenThrow(new IllegalStateException("storage unavailable"));
         MqttEndpoint endpoint = bridgedEndpoint("failed", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
         when(endpoint.protocolVersion()).thenReturn(5);
@@ -1071,7 +1102,7 @@ class IotMqttBrokerServiceTest {
 
         assertWillRefusal(endpoint, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
                 "Client is not authenticated/authorized to send the message");
-        verify(service).isAllowed(policies, "iot:Publish", "topic/devices/status");
+        verify(service).isAllowed(policies, BrokerCheck.PUBLISH, "devices/status");
         verify(endpoint, never()).accept(anyBoolean(), any(MqttProperties.class));
         assertTrue(broker.connectivity("111111111111", "us-east-1", "failed").isEmpty());
     }

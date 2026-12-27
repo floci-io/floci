@@ -17,7 +17,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -162,6 +164,8 @@ public final class IamAuthorizedActions {
                  StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
+                 Map<String, Map<String, List<String>>> resourcePolicyActions,
+                 Map<String, Map<BrokerCheck, BrokerAction>> brokerActions,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<GuideRole>> guideRoleGrants,
@@ -1316,6 +1320,12 @@ public final class IamAuthorizedActions {
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
         }
+        if (table.resourcePolicyActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no resourcePolicyActions");
+        }
+        if (table.brokerActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no brokerActions");
+        }
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
@@ -2208,6 +2218,47 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The only actions the resource-based policy of a resource of {@code type}, the Service Reference's name for it,
+     * may allow, in the order the service's guide or its botocore model lists them: a guardrail's
+     * {@code bedrock:ApplyGuardrail} and {@code bedrock:GetGuardrail}.
+     */
+    public static List<String> resourcePolicyActions(String namespace, String type) {
+        List<String> actions = Holder.TABLE.resourcePolicyActions().getOrDefault(namespace, Map.of()).get(type);
+        if (actions == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives the policy of a " + namespace + " " + type
+                    + " no actions");
+        }
+        return actions;
+    }
+
+    /** What a message broker checks a client's policies for: a request, a published message's flag, or a delivery. */
+    public enum BrokerCheck { CONNECT, PUBLISH, RETAIN, SUBSCRIBE, DELIVERY }
+
+    /**
+     * The action a broker checks and the resource it checks it on, the one variable of {@code resource} standing for
+     * the client ID, the topic or the topic filter ({@code topic/${TopicName}}).
+     */
+    public record BrokerAction(String action, String resource) {
+
+        private static final Pattern RESOURCE = Pattern.compile("[a-z]+/\\$\\{[A-Za-z]+}");
+
+        /** The resource part of the ARN of what {@code name} names. */
+        public String on(String name) {
+            return resource.substring(0, resource.indexOf('$')) + name;
+        }
+    }
+
+    /** What the broker of {@code namespace} ({@code iot}) checks for {@code check}, as its developer guide says. */
+    public static BrokerAction brokerAction(String namespace, BrokerCheck check) {
+        BrokerAction action = Holder.TABLE.brokerActions().getOrDefault(namespace, Map.of()).get(check);
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives the broker of " + namespace + " no action for "
+                    + check);
+        }
+        return action;
+    }
+
+    /**
      * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
      * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
      * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
@@ -2427,6 +2478,8 @@ public final class IamAuthorizedActions {
                 stepFunctionsTasks(document.path("stepFunctionsTasks")),
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
+                resourcePolicyActions(document.path("resourcePolicyActions")),
+                brokerActions(document.path("brokerActions")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
                 guideRoleGrants(document.path("guideRoleGrants")),
@@ -2584,6 +2637,50 @@ public final class IamAuthorizedActions {
                         + " actions");
             }
             found.put(namespace.getKey(), List.copyOf(refusals));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The actions the policy of each type of a namespace's resources may allow, each of that namespace. */
+    private static Map<String, Map<String, List<String>>> resourcePolicyActions(JsonNode namespaces) {
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, List<String>> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                List<String> actions = texts(type.getValue());
+                if (actions.isEmpty() || actions.stream().anyMatch(
+                        action -> !action.startsWith(namespace.getKey() + ":"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives resourcePolicyActions."
+                            + namespace.getKey() + "." + type.getKey() + " " + type.getValue()
+                            + ", not actions of its namespace");
+                }
+                types.put(type.getKey(), actions);
+            });
+            found.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** What each namespace's message broker checks: an action of its own for every {@link BrokerCheck}. */
+    private static Map<String, Map<BrokerCheck, BrokerAction>> brokerActions(JsonNode namespaces) {
+        Map<String, Map<BrokerCheck, BrokerAction>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<BrokerCheck, BrokerAction> checks = new EnumMap<>(BrokerCheck.class);
+            namespace.getValue().properties().forEach(check -> checks.put(
+                    Arrays.stream(BrokerCheck.values())
+                            .filter(known -> known.name().equalsIgnoreCase(check.getKey())).findFirst()
+                            .orElseThrow(() -> new IllegalStateException(RESOURCE_NAME + " gives brokerActions."
+                                    + namespace.getKey() + " " + check.getKey() + ", a check the broker does not make")),
+                    new BrokerAction(JsonNodes.asText(check.getValue().path("action"), ""),
+                            JsonNodes.asText(check.getValue().path("resource"), ""))));
+            if (checks.size() != BrokerCheck.values().length || checks.values().stream().anyMatch(
+                    check -> !check.action().startsWith(namespace.getKey() + ":")
+                            || !BrokerAction.RESOURCE.matcher(check.resource()).matches())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives brokerActions." + namespace.getKey() + " "
+                        + namespace.getValue() + ", not an action of its own and what it is on for each of "
+                        + List.of(BrokerCheck.values()));
+            }
+            found.put(namespace.getKey(), Collections.unmodifiableMap(checks));
         });
         return Map.copyOf(found);
     }

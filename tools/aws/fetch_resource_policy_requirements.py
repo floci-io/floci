@@ -53,8 +53,9 @@ guide's "Access control list (ACL) overview" says:
 
 Each page is granted for the resource types it speaks of, by the namespace and types the Service Reference names them
 with, which the IAM request resources table must give an ARN format; a permission a page says the type's policy does
-not give is read from its sentence, and must be one the table has an operation of that type's ask for. A page whose
-paragraph no longer says every sentence is refused rather than read short. Nothing in the output is written by hand.
+not give is read from its sentence, and must be one the table has an operation of that type's ask for, and so is
+whether the principals a grant names need it (givenByGrant). A page whose paragraph no longer says every sentence is
+refused rather than read short. Nothing in the output is written by hand.
 
 Across accounts a request is allowed only when the resource's policy allows it too ("To allow cross-account access,
 you attach a resource-based policy to the resource that you want to share", IAM User Guide, "Cross-account policy
@@ -230,7 +231,8 @@ CELL = re.compile(r"<td\b[^>]*>(.*?)</td>", re.S)
 ITEM = re.compile(r"<li\b[^>]*>(.*?)</li>", re.S)
 # The sentence of a page saying which permission a type's policy does not give.
 NOT_EFFECTIVE_SENTENCE = re.compile(r"^The (\S+:\S+) permission is not effective in a ")
-
+# The sentence of the same page saying the principals a grant names need no permission to do what it does.
+BY_GRANT_SENTENCE = re.compile(r"^Principals specified in the grant can .+ without the (\S+:\S+) permission\.$")
 # The sentence of a page saying which actions a type's policy gives on it.
 ALL_ACTIONS_SENTENCE = re.compile(r"to allow all actions \((\S+:\*)\) on the ")
 
@@ -392,6 +394,14 @@ def required_actions(grant: dict, fetch) -> dict:
     return {"actions": named[0], "actionsPage": url, "actionsParagraph": said}
 
 
+def given_by_grant(url: str, says: tuple[str, ...], action: str) -> bool:
+    """Whether `says` gives `action`, the permission it speaks of, to the principals a grant names without it."""
+    actions = [found.group(1) for found in map(BY_GRANT_SENTENCE.match, says) if found]
+    if actions not in ([], [action]):
+        raise ValueError(f"{url} gives those a grant names {actions}, not {action}, which no policy gives")
+    return bool(actions)
+
+
 def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] | None = None) -> dict:
     if request_resources is None:
         request_resources = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
@@ -413,6 +423,7 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
             }
             if grant["section"] == NOT_EFFECTIVE:
                 entry["action"] = not_effective_action(url, grant["says"], resource_type, request_resources)
+                entry["givenByGrant"] = given_by_grant(url, grant["says"], entry["action"])
             if grant["section"] == REQUIREMENTS:
                 entry.update(required_actions(grant, fetch))
             sections[grant["section"]].append(entry)
@@ -428,7 +439,8 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
                     "copied as it stands: each resource type whose own policy must allow a request, which identity "
                     "policies cannot grant without it within the account either, with the actions its policy gives "
                     "(requirements); each whose grants allow their grantees what policies do not (grants); each "
-                    "permission a type's policy does not give (notEffective); by the Service Reference's namespace, each service whose resources "
+                    "permission a type's policy does not give, and whether a grant gives it to the principals it "
+                    "names (notEffective); by the Service Reference's namespace, each service whose resources "
                     "take no resource-based policy, with its page's sentence or its row of the IAM User Guide's "
                     "table (unsupported); each service whose resource-based policy gives only the actions its "
                     "page lists (givenOnly); and each service whose resource-based policies do not restrict the root "

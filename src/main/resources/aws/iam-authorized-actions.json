@@ -3410,6 +3410,18 @@
         }
       ]
     },
+    "iot": {
+      "Publish": [
+        {
+          "action": "iot:RetainPublish",
+          "member": "?retain",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "logs": {
       "DeleteAccountPolicy": [
         {
@@ -8481,6 +8493,49 @@
         "namespace": "kafka-cluster"
       }
     ]
+  },
+  "resourcePolicyActions": {
+    "bedrock": {
+      "guardrail": [
+        "bedrock:ApplyGuardrail",
+        "bedrock:GetGuardrail"
+      ],
+      "guardrail-profile": [
+        "bedrock:ApplyGuardrail"
+      ]
+    },
+    "signer": {
+      "signing-profile": [
+        "signer:StartSigningJob",
+        "signer:SignPayload",
+        "signer:GetSigningProfile",
+        "signer:RevokeSignature"
+      ]
+    }
+  },
+  "brokerActions": {
+    "iot": {
+      "CONNECT": {
+        "action": "iot:Connect",
+        "resource": "client/${ClientId}"
+      },
+      "PUBLISH": {
+        "action": "iot:Publish",
+        "resource": "topic/${TopicName}"
+      },
+      "RETAIN": {
+        "action": "iot:RetainPublish",
+        "resource": "topic/${TopicName}"
+      },
+      "SUBSCRIBE": {
+        "action": "iot:Subscribe",
+        "resource": "topicfilter/${TopicFilter}"
+      },
+      "delivery": {
+        "action": "iot:Receive",
+        "resource": "topic/${TopicName}"
+      }
+    }
   },
   "authTokens": {
     "dsql": {

@@ -50,6 +50,10 @@ class ResourcePolicyRequirementsTest {
 
         assertFalse(ResourcePolicyRequirements.effectiveIn("kms:RetireGrant", KEY));
         assertFalse(ResourcePolicyRequirements.effectiveIn("KMS:retiregrant", KEY));
+        assertTrue(ResourcePolicyRequirements.givenByGrant("kms:RetireGrant"));
+        assertTrue(ResourcePolicyRequirements.givenByGrant("KMS:retiregrant"));
+        assertFalse(ResourcePolicyRequirements.givenByGrant("kms:RevokeGrant"));
+        assertFalse(ResourcePolicyRequirements.givenByGrant(null));
         assertTrue(ResourcePolicyRequirements.effectiveIn("kms:RevokeGrant", KEY));
         assertTrue(ResourcePolicyRequirements.effectiveIn("kms:RetireGrant", "*"));
         assertTrue(ResourcePolicyRequirements.effectiveIn(null, KEY));
@@ -147,6 +151,7 @@ class ResourcePolicyRequirementsTest {
         assertTrue(table.granted().getFirst().names(KEY));
         assertTrue(table.notEffective().getFirst().type().names(KEY));
         assertEquals("kms:retiregrant", table.notEffective().getFirst().action());
+        assertFalse(table.notEffective().getFirst().givenByGrant());
     }
 
     private static ByteArrayInputStream json(String text) {

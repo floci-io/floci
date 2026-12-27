@@ -20,6 +20,8 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iot.model.IotCertificate;
@@ -603,7 +605,7 @@ public class IotService {
         if (clientId == null || clientId.isBlank() || !"ACTIVE".equals(certificate.getStatus()) || !isWithinValidity(certificate)) {
             return false;
         }
-        return isAllowed(devicePolicies(device, clientId, sourceIp, domainName), "iot:Connect", "client/" + clientId);
+        return isAllowed(devicePolicies(device, clientId, sourceIp, domainName), BrokerCheck.CONNECT, clientId);
     }
 
     /**
@@ -612,7 +614,7 @@ public class IotService {
      * variables do not resolve.
      */
     public boolean isConnectAllowedBy(List<String> documents, String clientId, String sourceIp, String domainName) {
-        return isAllowed(authorizerPolicies(documents, clientId, sourceIp, domainName), "iot:Connect", "client/" + clientId);
+        return isAllowed(authorizerPolicies(documents, clientId, sourceIp, domainName), BrokerCheck.CONNECT, clientId);
     }
 
     /**
@@ -632,9 +634,9 @@ public class IotService {
     }
 
     /**
-     * Decides {@code action} on the IoT ARN of {@code resource} in the policies' account and region:
-     * {@code iot:Connect} on {@code client/<clientId>}, {@code iot:Publish} and {@code iot:Receive} on
-     * {@code topic/<topic>}, {@code iot:Subscribe} on {@code topicfilter/<filter>}. The documents are
+     * Decides what the broker checks for {@code check} ({@link IamAuthorizedActions#brokerAction}) on the IoT ARN of
+     * {@code name} in the policies' account and region: {@code iot:Connect} on a client ID, {@code iot:Publish},
+     * {@code iot:RetainPublish} and {@code iot:Receive} on a topic, {@code iot:Subscribe} on a filter. The documents are
      * evaluated as they are written, with the connection's variables offered as condition keys. The
      * {@code ${...}} placeholders are the evaluator's to resolve, from that same context, because the
      * developer guide gives IoT no policy language of its own: its policies "follow the same
@@ -643,15 +645,16 @@ public class IotService {
      * that resolver substitutes and the only place AWS says a variable has meaning. No policy means
      * deny; an explicit deny wins.
      */
-    public boolean isAllowed(ConnectionPolicies policies, String action, String resource) {
+    public boolean isAllowed(ConnectionPolicies policies, BrokerCheck check, String name) {
         List<String> documents = policies.documents().get();
         if (documents.isEmpty()) {
             return false;
         }
         Map<String, List<String>> conditionContext = new LinkedHashMap<>();
         policies.variables().forEach((key, value) -> conditionContext.put(key, List.of(value)));
-        String arn = AwsArnUtils.Arn.of("iot", policies.region(), policies.accountId(), resource).toString();
-        return policyEvaluator.evaluate(CallerContext.of(documents), null, action, arn, conditionContext)
+        IamAuthorizedActions.BrokerAction checked = IamAuthorizedActions.brokerAction("iot", check);
+        String arn = AwsArnUtils.Arn.of("iot", policies.region(), policies.accountId(), checked.on(name)).toString();
+        return policyEvaluator.evaluate(CallerContext.of(documents), null, checked.action(), arn, conditionContext)
                 == IamPolicyEvaluator.Decision.ALLOW;
     }
 

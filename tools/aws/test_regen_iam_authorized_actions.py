@@ -8323,3 +8323,101 @@ def test_a_kind_two_members_name_fails_the_generation():
                                      {"policyType": {"shape": "PolicyType"}, "otherType": {"shape": "PolicyType"}})
     with pytest.raises(ValueError, match="more than one value of its request names"):
         r.kind_companions([document], models)
+
+
+# resource_policy_actions, broker_actions, published_flag_companions: what a resource's policy may allow and what a
+# message broker checks
+
+
+def policy_reference(name: str, actions: dict[str, list[str]], formats: dict[str, str],
+                     operations: dict[str, str] | None = None) -> dict:
+    return {"Name": name,
+            "Actions": [{"Name": action, "Resources": [{"Name": each} for each in types]}
+                        for action, types in actions.items()],
+            "Resources": [{"Name": each, "ARNFormats": [each_format]} for each, each_format in formats.items()],
+            "Operations": [{"Name": operation, "SDK": [{"Name": client, "Method": operation, "Package": "Boto3"}]}
+                           for operation, client in (operations or {}).items()]}
+
+
+GUARDRAILS = {"policies": [{"type": "guardrail", "actions": ["bedrock:ApplyGuardrail", "bedrock:GetGuardrail"]},
+                           {"type": "guardrail-profile", "actions": ["bedrock:ApplyGuardrail"]}]}
+BEDROCK_REFERENCE = policy_reference("bedrock", {"ApplyGuardrail": ["guardrail", "guardrail-profile"],
+                                          "GetGuardrail": ["guardrail"]}, {})
+SIGNER_REFERENCE = policy_reference("signer", {"AddProfilePermission": ["signing-profile"], "SignPayload": ["signing-profile"],
+                                        "RevokeSignature": ["signing-job"]}, {}, {"AddProfilePermission": "signer"})
+
+
+def signer_model(*listed: str) -> dict:
+    said = ("<p>Grant one or more actions.</p> <p>You can designate the following actions to an account.</p> <ul> "
+            + " ".join(f"<li> <p> <code>{each}</code>. For details, see <a>It</a>.</p> </li>" for each in listed)
+            + " </ul><p>Not <code>signer:Other</code>.</p>")
+    return {"signer": {"operations": {"AddProfilePermission": {"input": {"shape": "In"}}},
+                       "shapes": {"In": {"type": "structure", "members": {
+                           "action": {"shape": "String", "documentation": said}, "name": {"shape": "String"}}},
+                           "String": {"type": "string"}}}}
+
+
+def test_the_actions_a_resources_policy_may_allow_are_the_guides_and_botocores():
+    found = r.resource_policy_actions([SIGNER_REFERENCE, BEDROCK_REFERENCE], GUARDRAILS,
+                                      signer_model("signer:SignPayload", "signer:RevokeSignature"))
+    assert found == {"bedrock": {"guardrail": ["bedrock:ApplyGuardrail", "bedrock:GetGuardrail"],
+                                 "guardrail-profile": ["bedrock:ApplyGuardrail"]},
+                     "signer": {"signing-profile": ["signer:SignPayload", "signer:RevokeSignature"]}}
+    assert r._resource_policy_actions_hold(found)
+    assert r.resource_policy_actions([], GUARDRAILS, {}) == {}
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([BEDROCK_REFERENCE], {"policies": [{"type": "guardrail-profile", "actions": ["bedrock:GetGuardrail"]}]}, {},
+     "does not check on one"),
+    ([BEDROCK_REFERENCE], {"policies": [{"type": "guardrail", "actions": ["bedrock:Gone"]}]}, {}, "does not hold"),
+    ([SIGNER_REFERENCE], {"policies": []}, signer_model("signer:Gone"), "does not hold"),
+    ([SIGNER_REFERENCE], {"policies": []}, signer_model(), "not each once"),
+    ([SIGNER_REFERENCE], {"policies": []}, signer_model("signer:SignPayload", "signer:SignPayload"), "not each once")])
+def test_a_policy_action_the_reference_does_not_give_the_type_fails(documents, source, models, message):
+    with pytest.raises(ValueError, match=message):
+        r.resource_policy_actions(documents, source, models)
+
+
+BROKER = {"actions": [{"action": "iot:Publish", "request": "PUBLISH"}, {"action": "iot:Receive", "delivery": True},
+                      {"action": "iot:RetainPublish", "flag": "RETAIN"}]}
+IOT_FORMATS = {"topic": "arn:${Partition}:iot:${Region}:${Account}:topic/${TopicName}"}
+IOT_REFERENCE = policy_reference("iot", {"Publish": ["topic"], "Receive": ["topic"], "RetainPublish": ["topic"]}, IOT_FORMATS,
+                          {"Publish": "iot-data"})
+
+
+def publish_model(**members: dict) -> dict:
+    return {"iot-data": {"operations": {"Publish": {"input": {"shape": "In"}}}, "shapes": {
+        "In": {"type": "structure", "members": {"topic": {"shape": "String"}, **members}},
+        "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}}
+
+
+RETAIN = {"shape": "Boolean", "location": "querystring", "locationName": "retain",
+          "documentation": "<p>Determines whether to set the RETAIN flag when the message is published.</p>"}
+
+
+def test_what_a_broker_checks_is_an_action_on_the_one_variable_of_its_type():
+    topic = "topic/${TopicName}"
+    found = r.broker_actions([IOT_REFERENCE], BROKER)
+    assert found == {"iot": {"PUBLISH": {"action": "iot:Publish", "resource": topic},
+                             "RETAIN": {"action": "iot:RetainPublish", "resource": topic},
+                             "delivery": {"action": "iot:Receive", "resource": topic}}}
+    assert r._broker_actions_hold(found)
+    assert not r._broker_actions_hold({"iot": {"PUBLISH": {"action": "iot:Publish", "resource": "*"}}})
+    assert r.broker_actions([], BROKER) == {}
+    for broken in (policy_reference("iot", {"Publish": []}, {}), policy_reference("iot", {"Publish": ["topic"]}, {"topic": "*"})):
+        with pytest.raises(ValueError, match="not one named by one variable"):
+            r.broker_actions([broken], BROKER)
+
+
+def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
+    assert r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(retain=RETAIN)) == {
+        "iot": {"Publish": [{"action": "iot:RetainPublish", "member": "?retain", "values": ["true"],
+                             "callerPolicyWhenChained": False}]}}
+    assert r.published_flag_companions([IOT_REFERENCE], None, {}) == {}
+    with pytest.raises(ValueError, match="lists no operation iot:Publish, whose request sets the flags .'RETAIN'."):
+        r.published_flag_companions([{**IOT_REFERENCE, "Operations": []}], BROKER, publish_model(retain=RETAIN))
+    for members in ({}, {"retain": {**RETAIN, "location": "header"}}, {"retain": RETAIN, "again": {
+            **RETAIN, "locationName": "again"}}):
+        with pytest.raises(ValueError, match="for the RETAIN flag"):
+            r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(**members))
