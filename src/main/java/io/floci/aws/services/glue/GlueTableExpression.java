@@ -20,6 +20,7 @@ final class GlueTableExpression {
     static final int MAX_LENGTH = 2048;
     private static final long MAX_COMPILED_SIZE = 10_000L;
     private static final int MAX_NESTING_DEPTH = 1000;
+    private static final String REFUSAL_PREFIX = "Invalid table expression: ";
 
     private final List<Pattern> patterns;
     private final String tokenScope;
@@ -34,7 +35,7 @@ final class GlueTableExpression {
             return null;
         }
         if (expression.length() > MAX_LENGTH) {
-            throw refused("Invalid table expression: expression is too long");
+            throw refused(REFUSAL_PREFIX + "expression is too long");
         }
         List<Pattern> patterns = new ArrayList<>();
         long size = 0;
@@ -42,7 +43,7 @@ final class GlueTableExpression {
             try {
                 size += Re2jRegex.size(regex, MAX_COMPILED_SIZE - size, MAX_NESTING_DEPTH);
             } catch (IllegalArgumentException e) {
-                throw refused("Invalid table expression: " + e.getMessage());
+                throw refused(REFUSAL_PREFIX + e.getMessage());
             }
             try {
                 patterns.add(Pattern.compile(regex));
@@ -89,7 +90,7 @@ final class GlueTableExpression {
         } catch (java.util.regex.PatternSyntaxException e) {
             return e.getMessage().replace(System.lineSeparator(), "\n");
         }
-        return "Invalid table expression: " + re2Error.getDescription();
+        return REFUSAL_PREFIX + re2Error.getDescription();
     }
 
     private static AwsException refused(String message) {
