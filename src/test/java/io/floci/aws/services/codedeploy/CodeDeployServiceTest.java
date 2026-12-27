@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import static org.awaitility.Awaitility.await;
@@ -53,6 +54,8 @@ import static org.mockito.Mockito.when;
 
 class CodeDeployServiceTest {
 
+    private static final Map<String, Object> SERVER_REVISION =
+            Map.of("revisionType", "AppSpecContent", "appSpecContent", Map.of("content", "os: linux"));
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/CodeDeployRole";
@@ -92,6 +95,46 @@ class CodeDeployServiceTest {
         assertEquals(created, target.createApplication(REGION, "clock-app", "Server", null).getCreateTime());
         assertEquals(created, target.createDeploymentConfig(REGION, "clock-config",
                 Map.of("type", "HOST_COUNT", "value", 1), "Server", null, null).getCreateTime());
+    }
+
+    @Test
+    void aDeploymentRecordsItsRevisionOnAnApplicationAndGroupRenamedWhileItStarts() {
+        CodeDeployService target = deployWhile(changed -> {
+            changed.updateApplication(REGION, "racing-app", "renamed-app");
+            changed.updateDeploymentGroup(REGION, "renamed-app", "group", "renamed-group", null, null, null);
+        });
+
+        assertEquals(List.of("renamed-group"), target.groupsTargeting(REGION, "renamed-app",
+                target.getApplicationRevision(REGION, "renamed-app", SERVER_REVISION)));
+    }
+
+    @Test
+    void aDeploymentRecordsNoRevisionForAnApplicationDeletedWhileItStarts() {
+        CodeDeployService target = deployWhile(changed -> changed.deleteApplication(REGION, "racing-app"));
+
+        target.createApplication(REGION, "racing-app", "Server", null);
+        assertEquals("RevisionDoesNotExistException", assertThrows(AwsException.class,
+                () -> target.getApplicationRevision(REGION, "racing-app", SERVER_REVISION)).getErrorCode());
+    }
+
+    /** Makes {@code change} when the deployment first reads the clock, which is after it looked its group up. */
+    private CodeDeployService deployWhile(Consumer<CodeDeployService> change) {
+        AtomicReference<Runnable> pending = new AtomicReference<>();
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> {
+            Runnable due = pending.getAndSet(null);
+            if (due != null) {
+                due.run();
+            }
+            return Instant.parse("2026-01-01T00:00:00Z");
+        });
+        CodeDeployService target = newService(Duration.ofHours(1), clock);
+        target.createApplication(REGION, "racing-app", "Server", null);
+        target.createDeploymentGroup(REGION, "racing-app", "group", null, ROLE_ARN, null, null);
+        pending.set(() -> change.accept(target));
+        target.createDeployment(REGION, "racing-app", "group", null, SERVER_REVISION, null);
+        assertNull(pending.get());
+        return target;
     }
 
     @Test
