@@ -1105,6 +1105,7 @@ class TrinoSqlCompatibilityTest {
     /** floci-duck casts between the types of 32 zones, so a statement that names more keeps the timezone macro. */
     @Test
     void atTimeZoneIsKeptInAStatementThatNamesMoreZonesThanHaveCasts() {
+        assertEquals(TrinoSqlCompatibility.CASTABLE_ZONE_TYPES + 1, MORE_THAN_HAVE_CASTS.size());
         String moved = MORE_THAN_HAVE_CASTS.stream().map(zone -> "created AT TIME ZONE '" + zone + "'")
                 .collect(Collectors.joining(", "));
         String sql = "SELECT hour(created), " + moved + " FROM t";
