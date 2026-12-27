@@ -213,8 +213,16 @@ public class AthenaJsonHandler {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
                 String database = JsonNodes.asText(request.path("DatabaseName"), JsonNodes.asText(request.path("Database"), ""));
-                yield Response.ok(Map.of("TableMetadataList",
-                        athenaService.listTableMetadata(catalog, database, text(request, "Expression")))).build();
+                PaginatedResult<Map<String, Object>> page = athenaService.listTableMetadata(region, catalog, database,
+                        text(request, "Expression"),
+                        Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                        Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"));
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("TableMetadataList", page.items());
+                if (page.nextToken() != null) {
+                    response.put("NextToken", page.nextToken());
+                }
+                yield Response.ok(response).build();
             }
             case "GetTableMetadata" -> {
                 String catalog = catalogName(request);

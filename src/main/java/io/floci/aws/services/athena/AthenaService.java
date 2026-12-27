@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -802,10 +803,12 @@ public class AthenaService {
     }
 
     /**
-     * The tables whose name {@code expression} finds, all of them without one. AWS relays Glue's refusals on this
-     * call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
+     * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
      */
-    public List<Map<String, Object>> listTableMetadata(String catalog, String database, String expression) {
+    public PaginatedResult<Map<String, Object>> listTableMetadata(String region, String catalog, String database,
+                                                                  String expression, Integer maxResults,
+                                                                  String nextToken) {
         List<Table> tables;
         try {
             tables = glueService.getTables(database, expression);
@@ -813,10 +816,19 @@ public class AthenaService {
             throw new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
                     e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
         }
-        return tables.stream()
-                .sorted(Comparator.comparing(Table::getName))
-                .map(table -> tableMetadata(catalog, database, table))
-                .toList();
+        PaginatedResult<Table> page = Pagination.paginate(tables, Table::getName,
+                maxResults == null ? 50 : maxResults, nextToken,
+                "ListTableMetadata:" + regionResolver.getAccountId() + ":" + region + ":"
+                        + tableListingDigest(catalog, database, expression),
+                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+        return new PaginatedResult<>(page.items().stream()
+                .map(table -> tableMetadata(catalog, database, table)).toList(), page.nextToken());
+    }
+
+    /** Digested, as the names and the pattern in full could make a token longer than the 1024 characters it may have. */
+    private static String tableListingDigest(String catalog, String database, String expression) {
+        return Digests.sha256Hex(catalog.length() + ":" + catalog + database.length() + ":"
+                + GlueService.normalizeName(database) + (expression == null ? "" : expression));
     }
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {
