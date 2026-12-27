@@ -581,6 +581,37 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A request a service makes for its caller holds the principal of that service under each key the IAM user guide's
+     * forward access sessions page names ("populated with the service principal of the service that initiated the FAS
+     * call"), beside {@code aws:ViaAWSService}: the {@code kms:GenerateDataKey} S3 asks for a PutObject holds
+     * {@code s3.amazonaws.com}, the page's own example being S3's call to KMS.
+     */
+    @Test
+    void aForwardedRequestHoldsThePrincipalOfTheServiceMakingIt() {
+        String key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        IamConditionContextResolver forwarding = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        });
+        IamAuthorizedActions.Forwarded generate = new IamAuthorizedActions.Forwarded("kms:GenerateDataKey", "key",
+                "kms:ViaService", "s3", false, null, null, null, null);
+        Map<String, List<String>> forwarded = forwarding.forwardedConditions(generate, key, "us-east-1", "aws",
+                "111122223333", null);
+        assertEquals(List.of("true"), forwarded.get("aws:ViaAWSService"));
+        for (String calledVia : List.of("aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast")) {
+            assertEquals(List.of("s3.amazonaws.com"), forwarded.get(calledVia), calledVia);
+        }
+        assertEquals(List.of("s3.us-east-1.amazonaws.com"), forwarded.get("kms:ViaService"));
+    }
+
+    /**
      * A key the table gives its own value for a value of its member takes that value, and nothing for another: a
      * CreateKey whose MultiRegion is true holds {@code kms:MultiRegionKeyType} as {@code PRIMARY}, as the KMS developer
      * guide's page on creating multi-Region primary keys answers, beside {@code kms:MultiRegion} as {@code true}, and
