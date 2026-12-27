@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -58,6 +59,61 @@ class SamTransformProcessorTest {
                 .filter(resource -> "AWS::Lambda::Permission".equals(resource.path("Type").asString()))
                 .map(resource -> resource.at("/Properties/Action").asString()).toList();
         assertEquals(List.of("lambda:InvokeFunction"), actions);
+    }
+
+    /** What aws-sam-translator writes for each event: one permission, for the method and path of its route alone. */
+    @Test
+    void eachApiRouteGetsAPermissionForItsMethodAndPath() {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31",
+                 "Globals":{"Api":{"Auth":{"Authorizers":{"Own":{"FunctionPayloadType":"REQUEST",
+                   "FunctionArn":"arn:aws:lambda:us-east-1:000000000000:function:auth",
+                   "Identity":{"Headers":["Authorization"]}}}}}},
+                 "Resources":{
+                  "Web":{"Type":"AWS::Serverless::HttpApi","Properties":{}},
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{
+                    "Runtime":"python3.13","Handler":"index.handler","InlineCode":"pass",
+                    "Events":{
+                      "Root":{"Type":"Api","Properties":{"Path":"/","Method":"get"}},
+                      "Item":{"Type":"Api","Properties":{"Path":"/items/{id}/","Method":"post"}},
+                      "Rest":{"Type":"Api","Properties":{"Path":"/{rest+}","Method":"any"}},
+                      "Order":{"Type":"HttpApi",
+                        "Properties":{"ApiId":{"Ref":"Web"},"Path":"/orders/{id}","Method":"get"}},
+                      "Default":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Web"},"Path":"$default","Method":"any"}}
+                    }}}
+                }}
+                """)).path("Resources");
+
+        String api = "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/";
+        List<List<String>> granted = resources.valueStream()
+                .filter(resource -> "AWS::Lambda::Permission".equals(resource.path("Type").asString()))
+                .map(resource -> resource.path("Properties"))
+                .map(permission -> List.of(permission.path("Action").asString(),
+                        permission.path("Principal").asString(),
+                        permission.at("/SourceArn/Fn::Sub/1/__ApiId__/Ref").asString(),
+                        permission.at("/SourceArn/Fn::Sub/0").asString()))
+                .toList();
+        String invoke = "lambda:InvokeFunction";
+        String principal = "apigateway.amazonaws.com";
+        assertEquals(Set.of(
+                List.of(invoke, principal, "ServerlessRestApi", api + "authorizers/*"),
+                List.of(invoke, principal, "ServerlessRestApi", api + "*/GET/"),
+                List.of(invoke, principal, "ServerlessRestApi", api + "*/POST/items/*"),
+                List.of(invoke, principal, "ServerlessRestApi", api + "*/*/*"),
+                List.of(invoke, principal, "Web", api + "*/GET/orders/*"),
+                List.of(invoke, principal, "Web", api + "*/*")), Set.copyOf(granted));
+        assertEquals(6, granted.size());
+    }
+
+    /** The source ARN aws-sam-translator writes without a method, for any method of the path {@code /$default}. */
+    @Test
+    void anyMethodOfADefaultPathIsGrantedWithoutTheMethod() {
+        JsonNode permission = SamPolicies.apiEventPermission("HttpApi", objectMapper.readTree("\"id\""), "*",
+                "/$default");
+
+        assertEquals("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*/$default",
+                permission.at("/SourceArn/Fn::Sub/0").asString());
+        assertEquals("id", permission.at("/SourceArn/Fn::Sub/1/__ApiId__").asString());
     }
 
     @Test
