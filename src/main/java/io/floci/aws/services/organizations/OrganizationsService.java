@@ -390,6 +390,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return organization;
     }
 
+    /** The organization {@code accountId} belongs to, if any. */
+    public Optional<Organization> findOrganization(String accountId) {
+        return findOrganizationForAccount(accountId);
+    }
+
     public Organization describeOrganization(String callerAccountId) {
         return requireOrganizationForCaller(callerAccountId);
     }
@@ -703,13 +708,20 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         LOG.infov("Created account {0} ({1}) in organization {2}", newAccountId, accountName, organization.getId());
         placementChanged(organization, newAccountId);
+        tellListeners(newAccountId,
+                listener -> listener.accountCreated(organization.getMasterAccountId(), newAccountId));
         return status;
     }
 
     private void placementChanged(Organization organization, String accountId) {
+        tellListeners(accountId,
+                listener -> listener.accountPlacementChanged(organization.getMasterAccountId(), accountId));
+    }
+
+    private void tellListeners(String accountId, Consumer<AccountPlacementListener> notification) {
         for (AccountPlacementListener listener : placementListeners) {
             try {
-                listener.accountPlacementChanged(organization.getMasterAccountId(), accountId);
+                notification.accept(listener);
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Account placement notification failed for account {0}", accountId);
             }
