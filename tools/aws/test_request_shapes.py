@@ -74,6 +74,7 @@ import regen_rekognition_shapes
 import regen_s3vectors_shapes
 import regen_scheduler_shapes
 import regen_securityhub_shapes
+import regen_sesv2_multi_region_endpoint_shapes
 import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
@@ -544,6 +545,8 @@ def test_build_constraints_output_is_stable():
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
      "marketplace-discovery-request-shapes.json", {}),
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
+    (regen_sesv2_multi_region_endpoint_shapes, "sesv2/2019-09-27",
+     "sesv2-multi-region-endpoint-request-shapes.json", {}),
     (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
@@ -682,6 +685,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
     regen_cloudmap_shapes,
+    regen_sesv2_multi_region_endpoint_shapes,
     regen_appintegrations_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,

@@ -21,6 +21,8 @@
 # API Gateway integration types come from the public service model via tools/aws/regen_apigateway_types.py.
 # src/main/resources/aws/sesv2-request-shapes.json is generated from botocore's SES v2 model
 # by tools/aws/regen_sesv2_shapes.py.
+# src/main/resources/aws/sesv2-multi-region-endpoint-request-shapes.json, the constraints of the multi-region endpoint
+# operations, is generated from the same model by tools/aws/regen_sesv2_multi_region_endpoint_shapes.py.
 # src/main/resources/aws/apigateway-request-shapes.json is generated from botocore's API Gateway
 # model by tools/aws/regen_apigateway_shapes.py.
 # src/main/resources/aws/ecs-request-shapes.json is generated from botocore's ECS model
@@ -637,6 +639,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_sts_shapes.py
 	$(PYTHON) tools/aws/regen_apigateway_types.py
 	$(PYTHON) tools/aws/regen_sesv2_shapes.py
+	$(PYTHON) tools/aws/regen_sesv2_multi_region_endpoint_shapes.py
 	$(PYTHON) tools/aws/regen_apigateway_shapes.py
 	$(PYTHON) tools/aws/regen_apigateway_documentation_shapes.py
 	$(PYTHON) tools/aws/regen_apigateway_stage_shapes.py
@@ -925,6 +928,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_sesv2_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sesv2-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_sesv2_multi_region_endpoint_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/sesv2-multi-region-endpoint-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
