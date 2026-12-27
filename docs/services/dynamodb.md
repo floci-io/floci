@@ -156,11 +156,16 @@ table of that name, the one DynamoDB acts on.
   service-linked role, `AWSServiceRoleForDynamoDBCloudWatchContributorInsights`, and the first
   `EnableKinesisStreamingDestination` has Kinesis Data Streams for DynamoDB create
   `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication`, each as the caller ("When you enable Contributor Insights
-  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). So the caller also needs
+  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). The first
+  `UpdateTable` adding a replica (a `ReplicaUpdates` entry with a `Create`) has DynamoDB create
+  `AWSServiceRoleForDynamoDBReplication` the same way ("The following permission allows DynamoDB to create this role
+  automatically when you create a global table for the first time"). So the caller also needs
   `iam:CreateServiceLinkedRole` on that role, as the example policies of the
   [Contributor Insights IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)
   and the [Kinesis Data Streams IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html)
-  allow it beside the operation, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
+  allow it beside the operation, and the
+  [global tables security page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html)
+  lists it among the permissions for creating a global table, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
   `dynamodb.amazonaws.com`, the service creating it. It is decided before the operation runs: a caller IAM refuses
   it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
   is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
@@ -168,6 +173,16 @@ table of that name, the one DynamoDB acts on.
   its role needs the same of that role, and one an integration makes for the caller it passes through the same of
   that caller, decided before the request is made, and has the service-linked role made once it succeeds. An
   integration with neither is decided by resource policies alone, and no resource policy lets it create the role.
+  The multi-account global tables page also says DynamoDB creates
+  `AWSServiceRoleForDynamoDBGlobalTableSettingsManagement` for the first multi-account replica, but no AWS source
+  gives that role's service principal, so nothing asks for it.
+  `AWSServiceRoleForDynamoDBReplication` starts with no attached policy: the global tables page calls its policy
+  `AWSServiceRoleForDynamoDBReplicationPolicy`, which no AWS managed policy is named, and the managed policy
+  reference's `DynamoDBReplicationServiceRolePolicy` names no role. The legacy (2017.11.29) `CreateGlobalTable` and
+  `UpdateGlobalTable` ask for nothing more and make no role: the Service Reference authorizes each by its own action
+  alone, the legacy [IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html)'s
+  example policies grant `dynamodb:CreateGlobalTable` alone, and its sentence saying DynamoDB creates a
+  service-linked role "When you create a global table for the first time" leaves the role's name empty.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB
