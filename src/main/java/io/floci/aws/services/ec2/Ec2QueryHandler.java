@@ -5753,7 +5753,7 @@ public class Ec2QueryHandler {
             xml.start("item")
                     .elem("regionName", r.id())
                     .elem("regionEndpoint", partition.regionalHostname("ec2", r.id()))
-                    .elem("optInStatus", Ec2Service.regionOptInStatus(r))
+                    .elem("optInStatus", service.regionOptInStatus(r))
                     .end("item");
         }
         xml.end("regionInfo").end("DescribeRegionsResponse");

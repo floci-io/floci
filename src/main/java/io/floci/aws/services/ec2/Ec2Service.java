@@ -26,6 +26,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.account.AccountRegions;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.model.Address;
@@ -504,6 +505,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders;
     // Only the CDI constructor receives it; null on the hand-built constructors, which seed every account.
     private jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup;
+    private AccountRegions accountRegions;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -952,7 +954,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       RegionResolver regionResolver, RamService ramService, Clock clock,
                       VpcPeeringRouters peeringRouters, TransitGatewayRouters transitGatewayRouters,
                       jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders,
-                      jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup) {
+                      jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup,
+                      AccountRegions accountRegions) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
                 ramService);
@@ -967,6 +970,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.vpcDependencyProviders = vpcDependencyProviders;
         this.taggableResourceProviders = taggableResourceProviders;
         this.closedAccountLookup = closedAccountLookup;
+        this.accountRegions = accountRegions;
         this.resourceGroupsServices = resourceGroupsServices;
         this.launchTemplateSelections = launchTemplateSelections;
         this.regionResolver = regionResolver;
@@ -19567,23 +19571,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The regions DescribeRegions lists for {@code partition}: the enabled ones by default, which
-     * on AWS means every region that needs no opt-in, or all published regions with
+     * on AWS means every region that needs no opt-in or was opted in, or all published regions with
      * {@code AllRegions}, narrowed to the ones every filter ({@code endpoint}, {@code opt-in-status},
-     * {@code region-name}) admits. Nothing in this emulator opts a region in, so the opt-in ones
-     * only ever report {@code not-opted-in}.
+     * {@code region-name}) admits. The opt-in ones the caller's account enabled through Account
+     * Management are listed with the others and report {@code opted-in}.
      */
     public List<AwsPartition.Region> describeRegions(AwsPartition partition, boolean allRegions,
                                                      List<Map.Entry<String, List<String>>> filters) {
         requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), REGION_FILTERS);
         return partition.regions().stream()
-                .filter(region -> allRegions || !region.optIn())
+                .filter(region -> allRegions || isRegionEnabled(region))
                 .filter(region -> filters.stream().allMatch(filter -> regionMatchesFilter(partition, region, filter)))
                 .toList();
     }
 
     /** The {@code optInStatus} DescribeRegions reports for {@code region}. */
-    static String regionOptInStatus(AwsPartition.Region region) {
-        return region.optIn() ? "not-opted-in" : "opt-in-not-required";
+    public String regionOptInStatus(AwsPartition.Region region) {
+        if (!region.optIn()) {
+            return "opt-in-not-required";
+        }
+        return isRegionEnabled(region) ? "opted-in" : "not-opted-in";
+    }
+
+    private boolean isRegionEnabled(AwsPartition.Region region) {
+        return !region.optIn() || accountRegions.isEnabled(regionResolver.getAccountId(), region);
     }
 
     private boolean regionMatchesFilter(AwsPartition partition, AwsPartition.Region region,
