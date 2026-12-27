@@ -517,7 +517,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts a service updated in place back on the configuration {@link #restoreRequest} captured
      * when the update does not stabilize, and waits for the restored configuration to stabilize,
-     * as CloudFormation's rollback does. CloudFormationService restores the prior resource record
+     * as CloudFormation's rollback does. An update ECS refuses changed only the service's tags, so
+     * {@code restore} puts just those back. CloudFormationService restores the prior resource record
      * and reports the rollback complete unless told otherwise, so without this the stack would
      * claim a rollback while ECS still runs the failed configuration. A restore that fails or does
      * not stabilize is attached to the original failure and recorded as a rollback failure.
