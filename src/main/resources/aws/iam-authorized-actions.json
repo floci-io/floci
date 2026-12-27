@@ -7822,7 +7822,10 @@
         },
         {
           "held": "kms",
-          "failureCode": "KmsAccessDeniedException"
+          "failureCode": "KmsAccessDeniedException",
+          "through": [
+            "s3"
+          ]
         }
       ]
     }

@@ -9,17 +9,18 @@ import java.util.Map;
  * to do when the address does not answer, and how such a request is answered, {@code unansweredStatus} with a page
  * saying {@code unanswered}, or, where that is null, a {@code 502} saying why; else why the request is refused, with
  * its HTTP status; the {@code headers} the request goes on with besides its own, in place of any it has of those
- * names; and how long the interface may send nothing before the request is given up, {@code idleTimeout}, or null for
- * the proxy's own.
+ * names; how long the interface may send nothing before the request is given up, {@code idleTimeout}, or null for
+ * the proxy's own; and whether the interface serves HTTPS, {@code tls}, with a certificate of its own making that
+ * nothing could check, as one in a container Floci started does, in place of HTTP.
  */
 public record AppUiRoute(String host, int port, Map<String, String> rewrites, Runnable unreachable, int status,
                          String refusal, int unansweredStatus, String unanswered, Map<String, String> headers,
-                         Duration idleTimeout) {
+                         Duration idleTimeout, boolean tls) {
 
-    /** A route that adds no header of its own, and whose interface is given up as the proxy's are. */
+    /** A route that adds no header of its own, whose interface is given up as the proxy's are, and serves HTTP. */
     public AppUiRoute(String host, int port, Map<String, String> rewrites, Runnable unreachable, int status,
                       String refusal, int unansweredStatus, String unanswered) {
-        this(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered, Map.of(), null);
+        this(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered, Map.of(), null, false);
     }
 
     /** A route whose interface, when it does not answer, is a {@code 502}. */
@@ -44,12 +45,18 @@ public record AppUiRoute(String host, int port, Map<String, String> rewrites, Ru
     /** This route, its requests going on with {@code headers} too. */
     public AppUiRoute withHeaders(Map<String, String> headers) {
         return new AppUiRoute(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered,
-                Map.copyOf(headers), idleTimeout);
+                Map.copyOf(headers), idleTimeout, tls);
     }
 
     /** This route, its interface given up once it has sent nothing for {@code idleTimeout}, null for the proxy's. */
     public AppUiRoute withIdleTimeout(Duration idleTimeout) {
         return new AppUiRoute(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered,
-                headers, idleTimeout);
+                headers, idleTimeout, tls);
+    }
+
+    /** This route, its interface serving HTTPS with a certificate of its own making, which the proxy takes as it is. */
+    public AppUiRoute withTls() {
+        return new AppUiRoute(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered,
+                headers, idleTimeout, true);
     }
 }

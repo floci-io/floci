@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -26,8 +27,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The hosts of a cluster's own that reach what its primary node runs, Flink's history server and Hue, each starting
- * the node where it is not ready.
+ * The hosts of a cluster's own that reach what its primary node runs, Flink's history server, Hue and JupyterHub, each
+ * starting the node where it is not ready.
  */
 // It names Floci's port, localhost:4566, and opens no socket.
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -38,13 +39,14 @@ class EmrPrimaryNodeRoutesTest {
 
     /**
      * What a primary node runs, as {@code routes} makes its routes on the service: its host's label, its application,
-     * its port and why IAM enforcement refuses it, the service's methods that look its cluster up and reach it, and how
-     * long a request waits on it, null for as long as Floci's proxy waits on any interface.
+     * its port and why IAM enforcement refuses it, the service's methods that look its cluster up and reach it, how
+     * long a request waits on it, null for as long as Floci's proxy waits on any interface, and whether it serves
+     * HTTPS.
      */
     record NodeUi(String label, String application, int port, String refused,
                   BiFunction<EmrService, Clock, EmrClusterHostRoutes> routes,
                   BiFunction<EmrService, String, Optional<EmrClusterHostRoutes.HostedCluster>> cluster,
-                  Reach endpoint, Duration idleTimeout) {
+                  Reach endpoint, Duration idleTimeout, boolean tls) {
 
         String host() {
             return CLUSTER.toLowerCase(Locale.ROOT) + "." + label + ".localhost:4566";
@@ -66,10 +68,15 @@ class EmrPrimaryNodeRoutesTest {
     static List<NodeUi> nodeUis() {
         return List.of(
                 new NodeUi(EmrFlink.HOST_LABEL, EmrFlink.APPLICATION, EmrFlink.HISTORY_WEB_PORT, EmrFlink.UI_REFUSED,
-                        EmrFlinkRoutes::new, EmrService::flinkCluster, EmrService::webInterface, null),
+                        EmrFlinkRoutes::new, EmrService::flinkCluster, EmrService::webInterface, null, false),
                 // As long as Hue itself waits, as a notebook's session opens.
                 new NodeUi(EmrHue.HOST_LABEL, EmrHue.APPLICATION, EmrHue.DEFAULT_PORT, EmrHue.UI_REFUSED,
-                        EmrHueRoutes::new, EmrService::hueCluster, EmrService::hueInterface, EmrHue.REQUEST_TIMEOUT));
+                        EmrHueRoutes::new, EmrService::hueCluster, EmrService::hueInterface, EmrHue.REQUEST_TIMEOUT,
+                        false),
+                // HTTPS, with the certificate the cluster made for itself, as on EMR.
+                new NodeUi(EmrJupyterHub.HOST_LABEL, EmrJupyterHub.APPLICATION, EmrJupyterHub.PORT,
+                        EmrJupyterHub.UI_REFUSED, EmrJupyterHubRoutes::new, EmrService::jupyterHubCluster,
+                        EmrService::jupyterHubInterface, null, true));
     }
 
     @ParameterizedTest
@@ -103,6 +110,7 @@ class EmrPrimaryNodeRoutesTest {
 
         assertEquals(403, route.status());
         assertEquals(String.format(ui.refused(), CLUSTER), route.refusal());
+        assertFalse(route.tls());
         verify(clusters, never()).startPrimaryNode(anyString());
     }
 
@@ -126,6 +134,7 @@ class EmrPrimaryNodeRoutesTest {
         assertEquals("127.0.0.1", route.host());
         assertEquals(41234, route.port());
         assertEquals(ui.idleTimeout(), route.idleTimeout());
+        assertEquals(ui.tls(), route.tls());
     }
 
     @ParameterizedTest

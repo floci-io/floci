@@ -2575,6 +2575,19 @@ CALLER_CREDENTIALS_RE = re.compile(r"^(?P<service>.+?) uses the caller's credent
 ACTION_CODE_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 
 
+def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict, ssm: dict, aps: dict) -> dict:
+    """The requests each service makes to another as the caller of its operations, by its namespace, the generated
+    `forwarded`: S3's from its user guide's `page`, and those of Step Functions, Systems Manager and AMP from their
+    vendored KMS pages (`stepfunctions`, `ssm`, `aps`), Amazon MWAA's and DynamoDB's from theirs. The generation and
+    its verification both take them from here, as `caller_run_checks` reads them too."""
+    return {**forwarded(documents, page),
+            **stepfunctions_forwarded(documents, stepfunctions),
+            **ssm_forwarded(documents, ssm),
+            **aps_forwarded(documents, aps),
+            **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
+            **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())}
+
+
 def caller_run_requests(documents: list[dict], source: dict, models=None) -> dict:
     """The requests an operation's service makes to another with the operation's caller's credentials while the
     operation runs, by the service's namespace, the operation and the member of its request naming what they are on,
@@ -2658,7 +2671,8 @@ RECHECK_RE = re.compile(r"^(?P<service>.+?) checks the caller's permissions agai
 RECHECK_LOSS_RE = re.compile(r"^If the caller loses .+, the operation ends FAILED with .+\.$")
 
 
-def caller_run_checks(documents: list[dict], source: dict, held: dict, failures: dict, models=None) -> dict:
+def caller_run_checks(documents: list[dict], source: dict, held: dict, failures: dict, models=None, *,
+                      run_requests: dict, forwarded_uses: dict) -> dict:
     """The permissions an operation's service checks again, while the operation runs, of the caller that started it,
     and the code the operation fails with when one is lost, by the service's namespace and the operation, from the
     DynamoDB developer guide's bulk put items page (`source`, `load_dynamodb_bulk_access`): "DynamoDB checks the
@@ -2675,12 +2689,18 @@ def caller_run_checks(documents: list[dict], source: dict, held: dict, failures:
     table or the Amazon S3 objects during the operation"; never by its place in the sentence or its name. A service
     named by an action is that action again, with the ARN formats of the resources the reference puts it on; one named
     in words is the operation's requests to it on what the resource it acts on holds (`held`, the generated
-    `heldForwarded`: DynamoDB's kms:Decrypt on the table's customer managed key), which must hold some. `models` reads
+    `heldForwarded`: DynamoDB's kms:Decrypt on the table's customer managed key), which must hold some. Such a code's
+    row can name, by botocore's name as a word, a service other than the operation's and the one checked again, whose
+    requests the operation makes as the caller (`run_requests`, the generated `callerRunRequests`) have it make
+    requests to the service checked again (`forwarded_uses`, the generated `forwarded`): "an AWS KMS key for the table
+    or the Amazon S3 objects", S3's kms:Decrypt for GetObject and kms:GenerateDataKey for PutObject. A refusal of
+    those fails the operation with the same code, so the check lists each such service as `through`. `models` reads
     botocore's model of a service by its name, `_botocore_model` unless given. Nothing where the source says no such
-    thing, or of a service the reference does not hold; a sentence giving no second one, an operation not named once,
-    a code the table lists in more than one row, a code whose row names no service checked again or two, a service
-    checked with two codes or none, or a service the held requests give nothing of fails the generation: the sources
-    no longer say one thing."""
+    thing, or of a service the reference does not hold, nor through one; a sentence giving no second one, an operation
+    not named once, a code the table lists in more than one row, a code whose row names no service checked again or
+    two, a service checked with two codes or none, a service the held requests give nothing of, or a row naming a
+    service whose requests of the operation have it make none to the service checked again fails the generation: the
+    sources no longer say one thing."""
     models = models or _botocore_model
     sections = source.get("sections") or []
     by_namespace = {reference.get("Name"): reference for reference in documents}
@@ -2713,6 +2733,11 @@ def caller_run_checks(documents: list[dict], source: dict, held: dict, failures:
                                    for use in (held.get(owner) or {}).get(operation) or []):
                             raise ValueError(f"the bulk put items page checks {check['held']} access again, which "
                                              f"{operation}'s requests on what its resource holds give nothing of")
+                        through = _run_check_through(owner, operation, check,
+                                                     [each for each in candidates if each in by_namespace], models,
+                                                     failures.get("rows") or [], run_requests, forwarded_uses)
+                        if through:
+                            check["through"] = through
                         continue
                     formats = _action_arn_formats(by_namespace[check["service"]])
                     if not formats.get(check["action"]):
@@ -2722,9 +2747,34 @@ def caller_run_checks(documents: list[dict], source: dict, held: dict, failures:
                 if operation in found.get(owner, {}):
                     raise ValueError(f"the bulk put items page checks the caller of {operation} again twice")
                 found.setdefault(owner, {})[operation] = [
-                    {key: check[key] for key in ("action", "arnFormats", "held", "failureCode") if key in check}
+                    {key: check[key] for key in ("action", "arnFormats", "held", "failureCode", "through")
+                     if key in check}
                     for check in checks]
     return found
+
+
+def _run_check_through(owner: str, operation: str, check: dict, candidates: list[str], models, rows: list[dict],
+                       run_requests: dict, forwarded_uses: dict) -> list[str]:
+    """The services of `candidates` (those the reference holds), other than `owner` and the one `check` asks again,
+    that the row of its failure code names by botocore's name as a word, each having `operation`'s requests to it
+    (`run_requests`) make requests to the service checked again (`forwarded_uses`), in their order
+    (`caller_run_checks`)."""
+    row = next(row for row in rows if check["failureCode"] in row["codes"])
+    said = [row["cause"], row["remedy"]]
+    through = [namespace for namespace in candidates
+               if namespace not in {owner, check["held"]}
+               and any(re.search(rf"\b{re.escape(name)}\b", each["text"])
+                       for name in _model_names(models, namespace) for each in said)]
+    for namespace in through:
+        requests = [request["action"] for member in ((run_requests.get(owner) or {}).get(operation) or {}).values()
+                    for request in member if request["action"].split(":", 1)[0] == namespace]
+        if not any(use["action"].split(":", 1)[0] == check["held"]
+                   for action in requests
+                   for use in (forwarded_uses.get(namespace) or {}).get(action.split(":", 1)[1]) or []):
+            raise ValueError(f"the bulk put items running page fails {check['held']} requests with "
+                             f"{check['failureCode']} for {namespace} too, whose requests {operation} makes as the "
+                             f"caller have it make none to {check['held']}")
+    return through
 
 
 def _run_checks(loss: dict, candidates: list[str], models, rows: list[dict]) -> list[dict]:
@@ -7690,6 +7740,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
     held = dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies())
+    forwarded_uses = all_forwarded(documents, page, load_stepfunctions_kms_permissions(), load_ssm_kms_permissions(),
+                                   load_aps_kms_permissions())
+    run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -7716,12 +7769,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "defaultKmsKey": default_kms_key(),
         "settingHeaders": setting_headers(documents, page, load_s3_api_permissions(),
                                           conditionally_required(documents, page)),
-        "forwarded": {**forwarded(documents, page),
-                      **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
-                      **ssm_forwarded(documents, load_ssm_kms_permissions()),
-                      **aps_forwarded(documents, load_aps_kms_permissions()),
-                      **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
-                      **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
+        "forwarded": forwarded_uses,
         "heldForwarded": held,
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
@@ -7757,9 +7805,10 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             documents, load_sqs_mapping_permissions(), load_managed_policy_documents()),
         "onFailureDestinationRoleActions": on_failure_destination_role_actions(
             documents, load_sqs_mapping_permissions()),
-        "callerRunRequests": caller_run_requests(documents, load_dynamodb_bulk_access()),
+        "callerRunRequests": run_requests,
         "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
-                                             load_dynamodb_bulk_failure_codes()),
+                                             load_dynamodb_bulk_failure_codes(), run_requests=run_requests,
+                                             forwarded_uses=forwarded_uses),
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
@@ -8521,7 +8570,8 @@ def _caller_run_requests_hold(requests: object) -> bool:
 def _caller_run_checks_hold(checks: object) -> bool:
     """Whether the section gives each namespace's operations, each what its service checks again of the caller while
     it runs: an action of its own with the ARN formats of the resources it is on, or another namespace whose requests
-    on what its resource holds are, each with a failure code of its own."""
+    on what its resource holds are, with, where given, the other namespaces whose requests fail with its code too,
+    each with a failure code of its own."""
     def check_holds(namespace: str, check: object) -> bool:
         if not isinstance(check, dict) or not re.match(r"^[A-Z][A-Za-z0-9]+$", str(check.get("failureCode", ""))):
             return False
@@ -8530,8 +8580,14 @@ def _caller_run_checks_hold(checks: object) -> bool:
             return (ACTION_CODE_RE.match(str(check["action"])) is not None
                     and str(check["action"]).split(":", 1)[0] == namespace and isinstance(formats, list)
                     and bool(formats) and all(isinstance(each, str) and each.startswith("arn:") for each in formats))
-        return (set(check) == {"held", "failureCode"} and isinstance(check["held"], str)
-                and re.match(r"^[a-z0-9-]+$", check["held"]) is not None and check["held"] != namespace)
+        if set(check) - {"through"} != {"held", "failureCode"} or not isinstance(check["held"], str) \
+                or re.match(r"^[a-z0-9-]+$", check["held"]) is None or check["held"] == namespace:
+            return False
+        through = check.get("through")
+        return "through" not in check or (
+            isinstance(through, list) and bool(through) and len(set(map(str, through))) == len(through)
+            and all(isinstance(each, str) and re.match(r"^[a-z0-9-]+$", each) is not None
+                    and each not in {namespace, check["held"]} for each in through))
 
     return isinstance(checks, dict) and all(
         isinstance(operations, dict) and operations and all(
@@ -9400,6 +9456,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         grants = acl_grants(documents, post_object_permissions)
         held = dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies())
+        forwarded_uses = all_forwarded(documents, page, stepfunctions_permissions, ssm_permissions, aps_permissions)
+        run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
         sections = {**named,
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
@@ -9417,12 +9475,7 @@ def main(argv: list[str] | None = None) -> int:
                     "defaultKmsKey": default_kms_key(encryption_context),
                     "settingHeaders": setting_headers(documents, page, s3_api_permissions,
                                                       conditionally_required(documents, page)),
-                    "forwarded": {**forwarded(documents, page),
-                                  **stepfunctions_forwarded(documents, stepfunctions_permissions),
-                                  **ssm_forwarded(documents, ssm_permissions),
-                                  **aps_forwarded(documents, aps_permissions),
-                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
-                                  **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
+                    "forwarded": forwarded_uses,
                     "heldForwarded": held,
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
@@ -9461,9 +9514,10 @@ def main(argv: list[str] | None = None) -> int:
                         documents, sqs_mapping_permissions, load_managed_policy_documents()),
                     "onFailureDestinationRoleActions": on_failure_destination_role_actions(
                         documents, sqs_mapping_permissions),
-                    "callerRunRequests": caller_run_requests(documents, load_dynamodb_bulk_access()),
+                    "callerRunRequests": run_requests,
                     "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
-                                                         load_dynamodb_bulk_failure_codes()),
+                                                         load_dynamodb_bulk_failure_codes(),
+                                                         run_requests=run_requests, forwarded_uses=forwarded_uses),
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),

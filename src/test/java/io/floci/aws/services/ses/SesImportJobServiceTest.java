@@ -81,7 +81,7 @@ class SesImportJobServiceTest {
         contactService.createContactList(LIST, null,
                 List.of(new Topic("Sports", "Sports", "OPT_OUT", null),
                         new Topic("Cycling", "Cycling", "OPT_IN", null)),
-                null, REGION);
+                null, null, REGION);
         jobStore = new InMemoryStorage<>();
         service = newService(Runnable::run);
     }
@@ -524,6 +524,25 @@ class SesImportJobServiceTest {
         assertEquals(5, stored.getProcessedRecordsCount());
         assertEquals(4, stored.getFailedRecordsCount());
         assertEquals(1, contactService.listContacts(LIST, REGION).contacts().size());
+    }
+
+    @Test
+    void contactRecords_thatDoNotFitTheAttributesSchema_areFailedRecords() {
+        contactService.createContact(LIST, "alice@example.com", null, null, "{\"plan\":\"old\"}", REGION);
+        contactService.updateContactList(LIST, null, null, Map.of("plan", "STRING"), REGION);
+        stubObject("contacts.json", """
+                {"emailAddress":"alice@example.com","attributesData":"{\\"plan\\":1}"}
+                {"emailAddress":"bob@example.com","attributesData":"{\\"other\\":\\"x\\"}"}
+                {"emailAddress":"carol@example.com","attributesData":"{\\"plan\\":\\"new\\"}"}
+                """);
+
+        ImportJob job = service.createContactListImportJob(REGION, ACCOUNT, url("contacts.json"), "JSON", LIST, "PUT");
+
+        ImportJob stored = service.getImportJob(REGION, job.getJobId());
+        assertEquals(ImportJob.STATUS_COMPLETED, stored.getJobStatus());
+        assertEquals(2, stored.getFailedRecordsCount());
+        assertEquals(List.of("{\"plan\":\"old\"}", "{\"plan\":\"new\"}"),
+                contactService.listContacts(LIST, REGION).contacts().stream().map(Contact::getAttributesData).toList());
     }
 
     @Test

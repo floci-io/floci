@@ -7,6 +7,7 @@ import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.BackupPolicy;
 import io.floci.aws.services.efs.model.CreateAccessPointRequest;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
+import io.floci.aws.services.efs.model.CreateMountSessionRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
 import io.floci.aws.services.efs.model.CreateReplicationConfigurationRequest;
 import io.floci.aws.services.efs.model.CreateTagsRequest;
@@ -23,6 +24,7 @@ import io.floci.aws.services.efs.model.FileSystem;
 import io.floci.aws.services.efs.model.FileSystemProtectionDescription;
 import io.floci.aws.services.efs.model.ModifyMountTargetSecurityGroupsRequest;
 import io.floci.aws.services.efs.model.MountTarget;
+import io.floci.aws.services.efs.model.PutAccountPreferencesRequest;
 import io.floci.aws.services.efs.model.PutBackupPolicyRequest;
 import io.floci.aws.services.efs.model.PutBackupPolicyResponse;
 import io.floci.aws.services.efs.model.PutFileSystemPolicyRequest;
@@ -362,6 +364,31 @@ public class EfsController {
         PutLifecycleConfigurationResponse res = new PutLifecycleConfigurationResponse();
         res.setLifecyclePolicies(efsService.getLifecycleConfiguration(region, fileSystemId));
         return Response.ok(res).build();
+    }
+
+    // --- Mount Sessions ---
+
+    @POST
+    @Path("/file-systems/{FileSystemId}/mount-sessions")
+    public Response createMountSession(@Context HttpHeaders headers, @PathParam("FileSystemId") String fileSystemId,
+                                       CreateMountSessionRequest request) {
+        String region = regionResolver.resolveRegion(headers);
+        return Response.ok(efsService.createMountSession(region, fileSystemId, request)).build();
+    }
+
+    // --- Account Preferences ---
+
+    @GET
+    @Path("/account-preferences")
+    public Response describeAccountPreferences(@QueryParam("MaxResults") String maxResults,
+                                               @QueryParam("NextToken") String nextToken) {
+        return Response.ok(efsService.describeAccountPreferences(parseMaxResults(maxResults), nextToken)).build();
+    }
+
+    @PUT
+    @Path("/account-preferences")
+    public Response putAccountPreferences(PutAccountPreferencesRequest request) {
+        return Response.ok(efsService.putAccountPreferences(request)).build();
     }
 
     private static Integer parseMaxResults(String value) {

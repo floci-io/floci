@@ -94,6 +94,7 @@ class EmrServiceContainerStepsTest {
     private static final String SQOOP = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
     private static final String HUE = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Spark\"}, {\"Name\": \"Hue\"}]";
+    private static final String JUPYTERHUB = "[{\"Name\": \"JupyterHub\"}]";
     // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
     private static final String HBASE_ON_S3 = """
             [{"Classification": "hbase", "Properties": {"hbase.emr.storageMode": "s3"}},
@@ -2726,7 +2727,7 @@ class EmrServiceContainerStepsTest {
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, null), yarn.hue());
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, null), hueOf(yarn));
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
@@ -2745,7 +2746,7 @@ class EmrServiceContainerStepsTest {
             withIam.runStepThread();
         }
 
-        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", withIam.clusterStorage.yarns.get(0).hue().role());
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", hueOf(withIam.clusterStorage.yarns.get(0)).role());
     }
 
     @Test
@@ -2766,7 +2767,7 @@ class EmrServiceContainerStepsTest {
         }
 
         // Its Spark notebook and Oozie editor reach the servers at the ports the cluster's classifications name.
-        ClusterStorage.Hue hue = fixture.clusterStorage.yarns.get(0).hue();
+        ClusterStorage.Hue hue = hueOf(fixture.clusterStorage.yarns.get(0));
         assertEquals(8999, hue.livyPort());
         assertEquals(11001, hue.ooziePort());
         // Oozie lets Hue act for any user from any host, before the cluster's oozie-site, which may narrow it.
@@ -2795,7 +2796,7 @@ class EmrServiceContainerStepsTest {
         }
 
         // Its Hive editor reaches the server at the port the cluster's hive-site names.
-        assertEquals(10010, fixture.clusterStorage.yarns.get(0).hue().hiveServerPort());
+        assertEquals(10010, hueOf(fixture.clusterStorage.yarns.get(0)).hiveServerPort());
         // The server lets Hue act for any user, as the nodes do, before the cluster's own Hive classifications.
         SparkJobRunner.Job hiveServer = runner.jobs.stream().filter(job -> job.runId().startsWith("hiveserver2-"))
                 .findFirst().orElseThrow();
@@ -2850,7 +2851,7 @@ class EmrServiceContainerStepsTest {
         }
         assertFalse(fixture.clusterStorage.yarns.isEmpty());
         fixture.clusterStorage.yarns.forEach(yarn -> {
-            assertNull(yarn.hue());
+            assertNull(hueOf(yarn));
             assertEquals(Map.of(), yarn.coreSite());
         });
         // A cluster of emr-5.36.2 runs its release's Hue, 4.10.0.
@@ -2863,7 +2864,87 @@ class EmrServiceContainerStepsTest {
             fixture.runStepThread();
         }
         assertFalse(fixture.clusterStorage.yarns.isEmpty());
-        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals("gethue/hue:4.10.0", yarn.hue().image()));
+        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals("gethue/hue:4.10.0", hueOf(yarn).image()));
+    }
+
+    @Test
+    void aClusterWithFlocisJupyterHubStartsItsPrimaryNodeAndJupyterHubOfItsReleaseAsItBecomesReady() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHub = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, false);
+        EmrCluster requested = cluster("hub", true);
+        requested.setApplications(JUPYTERHUB);
+        requested.setConfigurations("""
+                [{"Classification": "livy-conf", "Properties": {"livy.server.port": "8999"}},
+                 {"Classification": "jupyter-sparkmagic-conf",
+                  "Properties": {"livy_session_startup_timeout_seconds": "120"}}]""");
+
+        String clusterId = withHub.runJobFlow(requested, REGION).getId();
+
+        assertEquals("WAITING", withHub.describeCluster(clusterId).getState());
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        // The release's JupyterHub, from Floci's image of the Jupyter project's, its kernels on the cluster's Livy at
+        // the port its livy-conf names, then its jupyter-sparkmagic-conf; and the Spark History Server, as a cluster
+        // with JupyterHub has Spark.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        String host = EmrService.masterPrivateDnsName(withHub.describeCluster(clusterId));
+        assertEquals(List.of(new ClusterStorage.JupyterHub("jupyter/scipy-notebook:hub-1.5.0", 2048,
+                EmrJupyterHub.sparkmagicConfig(host, 8999, Map.of("livy_session_startup_timeout_seconds", "120"),
+                        EmrService.SNAPSHOT_MAPPER), null, EmrJupyterHub.INSTALL)), yarn.sidecars());
+        assertTrue(yarn.sparkHistory());
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aJupyterHubFromAnImageOfTheUsersOwnRunsItAsItIs() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hub", true, sparkStep("step", "CONTINUE"));
+        requested.setApplications(JUPYTERHUB);
+
+        fixture.withJupyterHub("my/jupyterhub:%s", false, false).runJobFlow(requested, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        ClusterStorage.JupyterHub hub = (ClusterStorage.JupyterHub) fixture.clusterStorage.yarns.get(0).sidecars()
+                .getFirst();
+        assertEquals("my/jupyterhub:1.5.0", hub.image());
+        assertNull(hub.install());
+    }
+
+    @Test
+    void aClustersJupyterHubIsFoundByItsIdAtItsPortAndRefusedWithIamEnforcementOnWhereNoneRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHub = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, false);
+        EmrCluster hub = cluster("hub", true);
+        hub.setApplications(JUPYTERHUB);
+        String hubId = withHub.runJobFlow(hub, REGION).getId();
+        String sparkId = withHub.runJobFlow(cluster("spark", true), REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
+                null)), withHub.jupyterHubCluster(hubId));
+        assertEquals(Optional.empty(), withHub.jupyterHubCluster(sparkId));
+        assertEquals(Optional.empty(), withHub.jupyterHubCluster("j-NOSUCHCLUSTER"));
+        // Off, there is no JupyterHub of Floci's to reach.
+        assertEquals(Optional.empty(), service.jupyterHubCluster(hubId));
+        // Its administrator's password is every cluster's, so IAM enforcement refuses it, and none runs.
+        EmrService enforced = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, true);
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
+                String.format(EmrJupyterHub.UI_REFUSED, hubId))), enforced.jupyterHubCluster(hubId));
+        // The first cluster's node starts as it became ready, with IAM enforcement off.
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        fixture.clusterStorage.yarns.clear();
+        EmrCluster refused = cluster("refused", true, sparkStep("step", "CONTINUE"));
+        refused.setApplications(JUPYTERHUB);
+        enforced.runJobFlow(refused, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        assertFalse(fixture.clusterStorage.yarns.isEmpty());
+        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals(List.of(), yarn.sidecars()));
     }
 
     /**
@@ -4544,5 +4625,11 @@ class EmrServiceContainerStepsTest {
         public void removeLeftoverDrivers(String service) {
             // A test's drivers live no longer than its runs.
         }
+    }
+
+    // The Hue among the servers yarn's primary node runs beside it, null where it runs none.
+    private static ClusterStorage.Hue hueOf(ClusterStorage.Yarn yarn) {
+        return yarn.sidecars().stream().filter(ClusterStorage.Hue.class::isInstance)
+                .map(ClusterStorage.Hue.class::cast).findFirst().orElse(null);
     }
 }

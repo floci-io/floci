@@ -2495,6 +2495,15 @@ STARTED_HELD_USES = {"dynamodb": {"StartBulkPutItems": [{"action": "kms:Decrypt"
 RUN_CHECKS = [{"action": "dynamodb:BulkPutItems", "arnFormats": [TABLE_FORMAT],
                "failureCode": "DynamoDBAccessDeniedException"},
               {"held": "kms", "failureCode": "KmsAccessDeniedException"}]
+# The generated callerRunRequests and forwarded, as far as a bulk operation goes: S3 asks AWS KMS as its caller for
+# the object it reads and the one it writes.
+OBJECT_KEY_USE = {"type": "key", "viaService": "kms:ViaService", "endpoint": "s3",
+                  "context": {"member": "EncryptionContext", "key": "aws:s3:arn", "arn": "object",
+                              "bucketKeyArn": "bucket", "provided": True}}
+RUNS = {"run_requests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS,
+                                                            "OutputS3Configuration": CALLER_WRITES}}},
+        "forwarded_uses": {"s3": {"GetObject": [{"action": "kms:Decrypt", **OBJECT_KEY_USE}],
+                                  "PutObject": [{"action": "kms:GenerateDataKey", **OBJECT_KEY_USE}]}}}
 
 
 def failure_row(codes: list[str], cause: dict, remedy: dict) -> dict:
@@ -2546,7 +2555,8 @@ RECHECKED = rechecking(paragraph(CALLING), paragraph(said(RECHECK), LOSS))
 
 
 def test_an_operation_its_service_checks_again_fails_each_lost_permission_with_its_services_code():
-    assert r.caller_run_checks(CHECKED_SERVICES, RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {
+    assert r.caller_run_checks(CHECKED_SERVICES, RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models,
+                               **RUNS) == {
         "dynamodb": {"StartBulkPutItems": RUN_CHECKS}}
 
 
@@ -2555,25 +2565,66 @@ def test_each_code_is_paired_with_the_check_its_row_names_not_its_place():
                                         "KmsAccessDeniedException or DynamoDBAccessDeniedException"),
                    "dynamodb:BulkPutItems", "FAILED", "KmsAccessDeniedException", "DynamoDBAccessDeniedException")
     source = rechecking(paragraph(CALLING), paragraph(said(RECHECK), swapped))
-    assert r.caller_run_checks(CHECKED_SERVICES, source, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {
+    assert r.caller_run_checks(CHECKED_SERVICES, source, STARTED_HELD_USES, FAILURE_CODES, caller_models, **RUNS) == {
         "dynamodb": {"StartBulkPutItems": [RUN_CHECKS[1], RUN_CHECKS[0]]}}
 
 
 def test_each_code_is_paired_with_the_check_its_row_names_not_its_name():
     crossed = failure_codes(failure_row(["KmsAccessDeniedException"], TABLE_ROW["cause"], TABLE_ROW["remedy"]),
                             failure_row(["DynamoDBAccessDeniedException"], KMS_ROW["cause"], KMS_ROW["remedy"]))
-    assert r.caller_run_checks(CHECKED_SERVICES, RECHECKED, STARTED_HELD_USES, crossed, caller_models) == {
+    assert r.caller_run_checks(CHECKED_SERVICES, RECHECKED, STARTED_HELD_USES, crossed, caller_models, **RUNS) == {
         "dynamodb": {"StartBulkPutItems": [{"held": "kms", "failureCode": "DynamoDBAccessDeniedException"},
                                            {**RUN_CHECKS[0], "failureCode": "KmsAccessDeniedException"}]}}
 
 
 def test_a_page_not_saying_its_service_checks_the_caller_again_gives_no_checks():
     source = rechecking(paragraph(CALLING), paragraph(said("Keep the caller's permissions in place.")))
-    assert r.caller_run_checks(CHECKED_SERVICES, source, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {}
+    assert r.caller_run_checks(CHECKED_SERVICES, source, STARTED_HELD_USES, FAILURE_CODES, caller_models, **RUNS) == {}
+
+
+# The page granting S3's requests too, so Amazon S3 is one of the services it can mean.
+S3_RECHECKED = rechecking(paragraph(CALLING), paragraph(said(RECHECK), LOSS),
+                          statements=(BULK_PUT_STATEMENT, READ_INPUT_STATEMENT, KMS_STATEMENT))
+S3_SERVICES = CHECKED_SERVICES + CALLER_SERVICES[1:]
+
+
+def test_a_held_checks_code_whose_row_names_a_service_asking_for_it_too_fails_that_services_requests_too():
+    # "an AWS KMS key for the table or the Amazon S3 objects": S3's kms:Decrypt for GetObject and
+    # kms:GenerateDataKey for PutObject, made as the caller for the operation's own requests to S3.
+    assert r.caller_run_checks(S3_SERVICES, S3_RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models,
+                               **RUNS) == {
+        "dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["s3"]}]}}
+
+
+def test_a_row_not_naming_a_service_fails_nothing_of_its_requests_with_the_code():
+    table_key = failure_row(KMS_ROW["codes"],
+                            said("DynamoDB could not use an AWS KMS key for the table during the operation"),
+                            KMS_ROW["remedy"])
+    assert r.caller_run_checks(S3_SERVICES, S3_RECHECKED, STARTED_HELD_USES,
+                               failure_codes(TIMEOUT_ROW, table_key, TABLE_ROW), caller_models, **RUNS) == {
+        "dynamodb": {"StartBulkPutItems": RUN_CHECKS}}
+
+
+def test_a_service_the_reference_does_not_hold_fails_nothing_with_the_code():
+    assert r.caller_run_checks(CHECKED_SERVICES, S3_RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models,
+                               **RUNS) == {"dynamodb": {"StartBulkPutItems": RUN_CHECKS}}
+
+
+@pytest.mark.parametrize("runs", [
+    {**RUNS, "forwarded_uses": {}},
+    {**RUNS, "run_requests": {}},
+    {**RUNS, "forwarded_uses": {"s3": {"GetObject": [{"action": "sqs:SendMessage", **OBJECT_KEY_USE}]}}},
+    {**RUNS, "forwarded_uses": {"s3": {"CopyObject": [{"action": "kms:Decrypt", **OBJECT_KEY_USE}]}}},
+])
+def test_a_row_naming_a_service_whose_requests_ask_nothing_of_the_one_checked_again_fails_the_generation(runs):
+    with pytest.raises(ValueError, match="fails kms requests with KmsAccessDeniedException for s3 too, whose requests "
+                                         "StartBulkPutItems makes as the caller have it make none to kms"):
+        r.caller_run_checks(S3_SERVICES, S3_RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models, **runs)
 
 
 def test_an_operations_service_the_reference_does_not_hold_is_left_out():
-    assert r.caller_run_checks(CHECKED_SERVICES[1:], RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models) == {}
+    assert r.caller_run_checks(CHECKED_SERVICES[1:], RECHECKED, STARTED_HELD_USES, FAILURE_CODES, caller_models,
+                               **RUNS) == {}
 
 
 @pytest.mark.parametrize(("source", "held", "failures", "message"), [
@@ -2611,25 +2662,26 @@ def test_an_operations_service_the_reference_does_not_hold_is_left_out():
 ])
 def test_caller_run_check_sources_that_no_longer_say_one_thing_fail_the_generation(source, held, failures, message):
     with pytest.raises(ValueError, match=message):
-        r.caller_run_checks(CHECKED_SERVICES, source, held, failures, caller_models)
+        r.caller_run_checks(CHECKED_SERVICES, source, held, failures, caller_models, **RUNS)
 
 
 def test_an_action_checked_again_that_the_reference_puts_on_no_resource_fails_the_generation():
     with pytest.raises(ValueError, match="checks dynamodb:BulkPutItems again, which the reference puts on no resource"):
         r.caller_run_checks([service("dynamodb", {}, ["BulkPutItems"]), CHECKED_SERVICES[1]], RECHECKED,
-                            STARTED_HELD_USES, FAILURE_CODES, caller_models)
+                            STARTED_HELD_USES, FAILURE_CODES, caller_models, **RUNS)
 
 
 def test_a_reference_lacking_a_service_or_an_action_checked_again_gives_no_checks():
-    assert r.caller_run_checks(CHECKED_SERVICES[:1], RECHECKED, {}, FAILURE_CODES, caller_models) == {}
+    assert r.caller_run_checks(CHECKED_SERVICES[:1], RECHECKED, {}, FAILURE_CODES, caller_models, **RUNS) == {}
     assert r.caller_run_checks([service("dynamodb", {}, ["GetItem"]), CHECKED_SERVICES[1]], RECHECKED, {},
-                               FAILURE_CODES, caller_models) == {}
+                               FAILURE_CODES, caller_models, **RUNS) == {}
 
 
 def test_the_vendored_bulk_pages_give_what_a_bulk_operation_checks_again_of_its_caller():
     # botocore's own models, as the generation reads them.
-    assert r.caller_run_checks(CHECKED_SERVICES, r.load_dynamodb_bulk_access(), STARTED_HELD_USES,
-                               r.load_dynamodb_bulk_failure_codes()) == {"dynamodb": {"StartBulkPutItems": RUN_CHECKS}}
+    assert r.caller_run_checks(CHECKED_SERVICES + CALLER_SERVICES[1:], r.load_dynamodb_bulk_access(),
+                               STARTED_HELD_USES, r.load_dynamodb_bulk_failure_codes(), **RUNS) == {
+        "dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["s3"]}]}}
 
 
 @pytest.mark.parametrize("checks", [
@@ -2647,6 +2699,14 @@ def test_the_vendored_bulk_pages_give_what_a_bulk_operation_checks_again_of_its_
                                          "failureCode": "DynamoDBAccessDeniedException"}]}},
     {"dynamodb": {"StartBulkPutItems": [{"held": "dynamodb", "failureCode": "KmsAccessDeniedException"}]}},
     {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[1], "action": "kms:Decrypt"}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": []}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": None}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": "s3"}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["s3", "s3"]}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["S3"]}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["kms"]}]}},
+    {"dynamodb": {"StartBulkPutItems": [RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["dynamodb"]}]}},
+    {"dynamodb": {"StartBulkPutItems": [{**RUN_CHECKS[0], "through": ["s3"]}, RUN_CHECKS[1]]}},
 ])
 def test_malformed_caller_run_checks_are_rejected(checks):
     document = anchored()
@@ -2658,6 +2718,9 @@ def test_well_formed_caller_run_checks_validate():
     document = anchored()
     document["callerRunChecks"] = {"dynamodb": {"StartBulkPutItems": [
         RUN_CHECKS[0], {"held": "kms", "failureCode": "S3AccessDenied"}]}}
+    assert r.validate(document, []) == []
+    document["callerRunChecks"] = {"dynamodb": {"StartBulkPutItems": [
+        RUN_CHECKS[0], {**RUN_CHECKS[1], "through": ["s3"]}]}}
     assert r.validate(document, []) == []
 
 

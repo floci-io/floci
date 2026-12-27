@@ -24,7 +24,10 @@ import java.util.function.Supplier;
  * {@code kms:Decrypt} on the key, a write under one {@code kms:GenerateDataKey}, as the page's {@code AllowKMSAccess}
  * statement grants "If you use AWS KMS encryption on the Amazon S3 objects". The page also says "DynamoDB checks the
  * caller's permissions again while the operation runs", which the generated table gives StartBulkPutItems
- * ({@link IamAuthorizedActions#callerRunChecks}) with the code a lost one fails the operation with.
+ * ({@link IamAuthorizedActions#callerRunChecks}) with the code a lost one fails the operation with; the guide's table
+ * of failure codes gives the code of a lost key "an AWS KMS key for the table or the Amazon S3 objects", so the
+ * generated check fails a refused request S3 makes to AWS KMS for an object with it too
+ * ({@link IamAuthorizedActions.RunCheck#failsThrough}).
  */
 @ApplicationScoped
 public class DynamoDbBulkCallerAccess {
@@ -92,7 +95,7 @@ public class DynamoDbBulkCallerAccess {
 
         private static void lost(IamAuthorizedActions.RunCheck check, Optional<String> refusal) {
             if (refusal.isPresent()) {
-                throw new AwsException(check.failureCode(), refusal.get(), 403);
+                throw new OperationFailure(check.failureCode(), refusal.get());
             }
         }
 
@@ -108,26 +111,46 @@ public class DynamoDbBulkCallerAccess {
         }
 
         /**
-         * Throws S3's {@code AccessDenied} for the first request S3 makes to AWS KMS as the caller, for those
+         * Throws, the refusal its message, for the first request S3 makes to AWS KMS as the caller, for those
          * {@link #requireAllowed(String, String)} decides, that the caller may not make, on {@code key}: the KMS key
          * the object is read or written under, null for none, as {@link S3Service#objectKmsKey(S3Object)} and
-         * {@link S3Service#creationKmsKey} answer. It is looked up only where a request is decided on it, so never
-         * with IAM enforcement off.
+         * {@link S3Service#creationKmsKey} answer. It fails the operation with the code of the check the table fails
+         * it through ({@link IamAuthorizedActions.RunCheck#failsThrough}), and is S3's {@code AccessDenied} where
+         * none does. The key is looked up only where a request is decided on it, so never with IAM enforcement off.
          */
         void requireKeyAllowed(String member, String arn, Supplier<S3Service.NamedKmsKey> key) {
             if (forwarded == IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED) {
                 return;
             }
-            List<IamAuthorizedActions.Forwarded> uses = describing(member, arn).stream()
-                    .flatMap(request -> forwardedFor(request.action()).stream()).toList();
-            S3Service.NamedKmsKey named = uses.isEmpty() ? null : key.get();
+            List<IamAuthorizedActions.RunRequest> requests = describing(member, arn);
+            if (requests.stream().allMatch(request -> forwardedFor(request.action()).isEmpty())) {
+                return;
+            }
+            S3Service.NamedKmsKey named = key.get();
             if (named == null) {
                 return;
             }
-            for (IamAuthorizedActions.Forwarded use : uses) {
-                refuse(forwarded.refusal(use, named.name(), named.account(), named.region(),
-                        keyRequest.apply(use.context(), named)));
+            for (IamAuthorizedActions.RunRequest request : requests) {
+                for (IamAuthorizedActions.Forwarded use : forwardedFor(request.action())) {
+                    Optional<String> refusal = forwarded.refusal(use, named.name(), named.account(), named.region(),
+                            keyRequest.apply(use.context(), named));
+                    if (refusal.isPresent()) {
+                        throw keyRefused(request.action(), use, refusal.get());
+                    }
+                }
             }
+        }
+
+        /**
+         * What a refusal of {@code use}, a request S3 makes to AWS KMS for {@code action}'s, throws: the failure with
+         * the code of the first check the table fails it through, S3's {@code AccessDenied} where none does.
+         */
+        private static AwsException keyRefused(String action, IamAuthorizedActions.Forwarded use, String refusal) {
+            return IamAuthorizedActions.callerRunChecks(NAMESPACE, OPERATION).stream()
+                    .filter(check -> check.failsThrough(action, use))
+                    .<AwsException>map(check -> new OperationFailure(check.failureCode(), refusal))
+                    .findFirst()
+                    .orElseGet(() -> accessDenied(refusal));
         }
 
         /** The requests the table gives the member {@code member} whose ARN formats describe {@code arn}. */
@@ -138,8 +161,12 @@ public class DynamoDbBulkCallerAccess {
 
         private static void refuse(Optional<String> refusal) {
             if (refusal.isPresent()) {
-                throw new AwsException("AccessDenied", refusal.get(), 403);
+                throw accessDenied(refusal.get());
             }
+        }
+
+        private static AwsException accessDenied(String refusal) {
+            return new AwsException("AccessDenied", refusal, 403);
         }
 
         /**
@@ -152,6 +179,17 @@ public class DynamoDbBulkCallerAccess {
             String operation = action.substring(colon + 1);
             return action.equals(IamAuthorizedActions.actionFor(action.substring(0, colon), operation))
                     ? IamAuthorizedActions.forwarded(action) : List.of();
+        }
+    }
+
+    /**
+     * A refusal that fails the operation with its own code, the one the generated table gives it
+     * ({@link IamAuthorizedActions#callerRunChecks}): never a bucket's or an object's failure.
+     */
+    static final class OperationFailure extends AwsException {
+
+        OperationFailure(String code, String refusal) {
+            super(code, refusal, 403);
         }
     }
 }

@@ -208,30 +208,35 @@ starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/py
 # EmrClusterShrinkNightlyIntegrationTest a cluster shrink, EmrTrinoNightlyIntegrationTest a cluster's trino-cli
 # steps, EmrZeppelinNightlyIntegrationTest a cluster's Zeppelin server and its Spark interpreter,
 # EmrOozieNightlyIntegrationTest a cluster's Oozie server, the conversion of its packages and its workflow's actions,
-# and EmrHueNightlyIntegrationTest a cluster's Spark step, which Hue's job browser lists, its Livy server and its
-# HiveServer2.
+# EmrHueNightlyIntegrationTest a cluster's Spark step, which Hue's job browser lists, its Livy server and its
+# HiveServer2, and EmrJupyterHubNightlyIntegrationTest a cluster's Livy server, which a PySpark kernel opens a session
+# on.
 starts EmrDockerRunnerNightlyIntegrationTest EmrHiveStepsNightlyIntegrationTest EmrServerlessCustomImageNightlyIntegrationTest \
     EmrFlociContainerNightlyIntegrationTest EmrPigStepsNightlyIntegrationTest EmrNotebookExecutionNightlyIntegrationTest \
     EmrAppUiNightlyIntegrationTest EmrClusterShrinkNightlyIntegrationTest EmrTrinoNightlyIntegrationTest \
     EmrZeppelinNightlyIntegrationTest EmrOozieNightlyIntegrationTest EmrHueNightlyIntegrationTest \
-    && ecr public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest
+    EmrJupyterHubNightlyIntegrationTest && ecr public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest
 # EmrServerlessHiveDockerNightlyIntegrationTest runs EMR Serverless Hive job runs, and EmrHiveStepsNightlyIntegrationTest EMR
 # Hive steps, in the emr-7.5.0 Hive image the runner's default Hive template names, 2.7 GB; every EMR cluster runs its
 # HDFS in it, EmrDockerRunnerNightlyIntegrationTest's and the nightly EmrFlociContainerNightlyIntegrationTest's,
 # EmrPigStepsNightlyIntegrationTest's, EmrSessionServerNightlyIntegrationTest's, EmrZeppelinNightlyIntegrationTest's,
-# EmrOozieNightlyIntegrationTest's and EmrHueNightlyIntegrationTest's included (an emr-spark-* cluster's Hadoop comes
-# from it too).
+# EmrOozieNightlyIntegrationTest's, EmrHueNightlyIntegrationTest's and EmrJupyterHubNightlyIntegrationTest's included
+# (an emr-spark-* cluster's Hadoop comes from it too).
 starts EmrServerlessHiveDockerNightlyIntegrationTest EmrHiveStepsNightlyIntegrationTest EmrDockerRunnerNightlyIntegrationTest \
     EmrFlociContainerNightlyIntegrationTest EmrPigStepsNightlyIntegrationTest EmrSessionServerNightlyIntegrationTest \
     EmrNotebookExecutionNightlyIntegrationTest EmrAppUiNightlyIntegrationTest EmrClusterShrinkNightlyIntegrationTest \
     EmrTrinoNightlyIntegrationTest EmrZeppelinNightlyIntegrationTest EmrOozieNightlyIntegrationTest \
-    EmrHueNightlyIntegrationTest && ecr public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest
+    EmrHueNightlyIntegrationTest EmrJupyterHubNightlyIntegrationTest \
+    && ecr public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest
 # EmrTrinoNightlyIntegrationTest runs a cluster's Trino coordinator from the Trino project's image of emr-7.5.0's
 # Trino, 446, about 1 GB, from Docker Hub.
 starts EmrTrinoNightlyIntegrationTest && pull trinodb/trino:446
 # EmrHueNightlyIntegrationTest and EmrOozieNightlyIntegrationTest run a cluster's Hue from the Hue project's image of
 # emr-7.5.0's Hue, 4.11.0, about 600 MB, from Docker Hub.
 starts EmrHueNightlyIntegrationTest EmrOozieNightlyIntegrationTest && pull gethue/hue:4.11.0
+# EmrJupyterHubNightlyIntegrationTest runs a cluster's JupyterHub from Floci's image of the Jupyter project's image of
+# emr-7.5.0's JupyterHub, 1.5.0, about 890 MB, from Docker Hub, which Floci adds Sparkmagic to.
+starts EmrJupyterHubNightlyIntegrationTest && pull jupyter/scipy-notebook:hub-1.5.0
 # The nightly EmrServerlessSparkConnectNightlyIntegrationTest runs a session's Spark Connect server, and its client, in
 # the emr-7.13.0 image, 3.7 GB, the first release with sessions, and EmrServerlessDashboardNightlyIntegrationTest a job
 # run and a session in it, whose dashboards it opens.
