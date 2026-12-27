@@ -14,6 +14,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectProxy;
@@ -59,6 +60,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.security.SecureRandom;
@@ -187,6 +189,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final AccountAwareStorageBackend<EmrSession> sessionStore;
     // A security configuration is Regional: keyed by Region and name (securityConfigurationKey).
     private final AccountAwareStorageBackend<SecurityConfiguration> secConfigStore;
+    // Held while a security configuration is created or deleted, so two calls for one name do not both find it free.
+    private final Object securityConfigurationLock = new Object();
+    // The Markers ListSecurityConfigurations gives, signed, so one no call gave is refused.
+    private final SignedMarkers securityConfigurationMarkers = new SignedMarkers();
     // Block public access is an account setting per Region, so this store is keyed by Region.
     private final StorageBackend<String, EmrBlockPublicAccess> blockPublicAccessStore;
     private final RegionResolver regionResolver;
@@ -334,6 +340,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // is 100. With earlier releases, the maximum is 256 steps per request" ("Cancel steps"). No source gives AWS's
     // answer to any of them, so their words are Floci's.
     private static final int MAX_STEP_CONCURRENCY = 256;
+    // What EMR answers for a security configuration it refuses, and for a name none has, and how many
+    // ListSecurityConfigurations gives at a time: AWS's evaluation suite, which records each against AWS
+    // (behavioral/emr: a hop limit past 64 drew "Invalid security configuration; ..." with this ErrorCode, a name
+    // none has 'Security configuration with name "<name>" does not exist.' with ResourceNotFound, and "A page holds 50
+    // configurations and takes no page size").
+    private static final String INVALID_SECURITY_CONFIGURATION = "INVALID_SECURITY_CONFIGURATION";
+    private static final int SECURITY_CONFIGURATIONS_PAGE = 50;
+    // A security configuration's S3 EncryptionMode, as EMR lists them refusing another: "allowed values: [SSE-S3,
+    // SSE-KMS, CSE-KMS, CSE-Custom]" (the suite).
+    private static final List<String> S3_ENCRYPTION_MODES = List.of("SSE-S3", "SSE-KMS", "CSE-KMS", "CSE-Custom");
     private static final int MAX_ACTIVE_STEPS = 256;
     private static final int MAX_CANCELLED_STEPS = 256;
     private static final int MAX_CANCELLED_STEPS_FROM_7_14 = 100;
@@ -725,7 +741,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     && secConfigStore.get(securityConfigurationKey(region, cluster.getSecurityConfiguration()))
                     .isEmpty()) {
                 throw new AwsException("ValidationException",
-                        "Security configuration does not exist: " + cluster.getSecurityConfiguration(), 400);
+                        noSecurityConfiguration(cluster.getSecurityConfiguration()).getMessage(), 400);
             }
             // A security configuration applies to the cluster as it is created: deleting or reusing its name later
             // changes nothing about the cluster.
@@ -3092,52 +3108,120 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidRequestException", "Name is required.", 400);
         }
-        if (json != null && !isJsonObject(json)) {
-            // A configuration that is no JSON object could not be read when a cluster names it; no source gives AWS's
-            // refusal, so the wording is Floci's.
-            throw new AwsException("InvalidRequestException", "SecurityConfiguration must be a JSON object.", 400);
-        }
         if (json != null) {
-            checkInstanceMetadataService(rawJson(json).path("InstanceMetadataServiceConfiguration"));
+            checkSecurityConfiguration(json);
         }
         String key = securityConfigurationKey(region, name);
-        if (secConfigStore.get(key).isPresent()) {
-            throw new AwsException("InvalidRequestException",
-                    "Security configuration already exists: " + name, 400);
+        synchronized (securityConfigurationLock) {
+            Optional<SecurityConfiguration> stored = secConfigStore.get(key);
+            if (stored.isPresent()) {
+                // The same configuration again is accepted, leaving the one created; another under its name is
+                // refused (the suite). The same members in another order or spacing are the same, as for a retry.
+                if (sameRequest(stored.get().getSecurityConfiguration(), json)) {
+                    return stored.get();
+                }
+                throw new AwsException("InvalidRequestException",
+                        "SecurityConfiguration with name '" + name + "' already exists.", 400);
+            }
+            SecurityConfiguration sc = new SecurityConfiguration();
+            sc.setName(name);
+            sc.setSecurityConfiguration(json);
+            sc.setCreationDateTime(Instant.now());
+            secConfigStore.put(key, sc);
+            return sc;
         }
-        SecurityConfiguration sc = new SecurityConfiguration();
-        sc.setName(name);
-        sc.setSecurityConfiguration(json);
-        sc.setCreationDateTime(Instant.now());
-        secConfigStore.put(key, sc);
-        return sc;
+    }
+
+    /**
+     * A security configuration as EMR checks it, with its words, which AWS's evaluation suite records: JSON it cannot
+     * read, "Malformed Json string."; an S3 EncryptionMode other than the four it lists; SSE-KMS or CSE-KMS without
+     * an AwsKmsKey; CSE-Custom without its S3Object and EncryptionKeyProviderClass, which the Management Guide's
+     * "Create a security configuration" also has each needing; and its instance metadata settings past the guide's
+     * bounds ({@link #checkInstanceMetadataService}). JSON other than an object, which no cluster could read, has the
+     * words of JSON EMR cannot read, and each Overrides entry is checked as the configuration's own S3 encryption is,
+     * Floci's readings.
+     */
+    private static void checkSecurityConfiguration(String json) {
+        if (!isJsonObject(json)) {
+            throw invalidSecurityConfiguration("Malformed Json string.");
+        }
+        JsonNode root = rawJson(json);
+        checkInstanceMetadataService(root.path("InstanceMetadataServiceConfiguration"));
+        JsonNode s3 = root.path("EncryptionConfiguration").path("AtRestEncryptionConfiguration")
+                .path("S3EncryptionConfiguration");
+        if (s3.isObject()) {
+            checkS3Encryption(s3);
+            for (JsonNode override : s3.path("Overrides")) {
+                checkS3Encryption(override);
+            }
+        }
+    }
+
+    // An S3 encryption's EncryptionMode and the settings it needs, as EMR refuses them (the suite).
+    private static void checkS3Encryption(JsonNode encryption) {
+        JsonNode mode = encryption.path("EncryptionMode");
+        if (mode.isMissingNode()) {
+            return;
+        }
+        if (!mode.isString() || !S3_ENCRYPTION_MODES.contains(mode.stringValue())) {
+            throw invalidSecurityConfiguration("instance value (" + instanceValue(mode) + ") is not allowed; "
+                    + "allowed values: " + S3_ENCRYPTION_MODES + ".");
+        }
+        String name = mode.stringValue();
+        if (("SSE-KMS".equals(name) || "CSE-KMS".equals(name)) && absent(encryption.path("AwsKmsKey"))) {
+            throw invalidSecurityConfiguration("AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.");
+        }
+        if ("CSE-Custom".equals(name) && (absent(encryption.path("S3Object"))
+                || absent(encryption.path("EncryptionKeyProviderClass")))) {
+            throw invalidSecurityConfiguration(
+                    "S3Object and EncryptionKeyProviderClass are required for 'CSE-Custom' EncryptionMode.");
+        }
+    }
+
+    private static boolean absent(JsonNode node) {
+        return node.isMissingNode() || node.isNull();
+    }
+
+    // A refused value as EMR's refusals name it: a string's text, any other the JSON it is.
+    private static String instanceValue(JsonNode value) {
+        return value.isString() ? value.stringValue() : value.toString();
+    }
+
+    private static AwsException invalidSecurityConfiguration(String detail) {
+        return new AwsException("InvalidRequestException", "Invalid security configuration; " + detail, 400,
+                Map.of("ErrorCode", INVALID_SECURITY_CONFIGURATION));
     }
 
     /**
      * A security configuration's InstanceMetadataServiceConfiguration as the Management Guide's "Create a security
      * configuration" bounds it: MinimumInstanceMetadataServiceVersion "Specify 1 or 2", HttpPutResponseHopLimit
-     * "Specify an integer from 1 to 64", each an integer, as the guide's {@code integer} has them. No source gives
-     * AWS's refusal of others, so the wording is Floci's.
+     * "Specify an integer from 1 to 64", each an integer, as the guide's {@code integer} has them.
      */
     private static void checkInstanceMetadataService(JsonNode imds) {
         if (imds.isMissingNode() || imds.isNull()) {
             return;
         }
-        JsonNode version = imds.path("MinimumInstanceMetadataServiceVersion");
-        if (!version.isMissingNode()) {
-            Integer minimum = integerOf(version);
-            if (minimum == null || minimum < 1 || minimum > 2) {
-                throw new AwsException("InvalidRequestException",
-                        "MinimumInstanceMetadataServiceVersion must be 1 or 2.", 400);
-            }
+        checkBounded(imds.path("MinimumInstanceMetadataServiceVersion"), 1, 2);
+        checkBounded(imds.path("HttpPutResponseHopLimit"), 1, 64);
+    }
+
+    // A setting that is an integer from minimum to maximum: one past the maximum is refused as EMR refuses a hop limit
+    // of 65, "instance value (65) is not allowed; maximum allowed value is: 64." (the suite); one below the minimum
+    // in the same words for it, and one that is no integer naming what it needs, Floci's readings.
+    private static void checkBounded(JsonNode value, int minimum, int maximum) {
+        if (value.isMissingNode()) {
+            return;
         }
-        JsonNode hopLimit = imds.path("HttpPutResponseHopLimit");
-        if (!hopLimit.isMissingNode()) {
-            Integer hops = integerOf(hopLimit);
-            if (hops == null || hops < 1 || hops > 64) {
-                throw new AwsException("InvalidRequestException",
-                        "HttpPutResponseHopLimit must be an integer from 1 to 64.", 400);
-            }
+        String refused = "instance value (" + instanceValue(value) + ") is not allowed; ";
+        if (!value.isIntegralNumber()) {
+            throw invalidSecurityConfiguration(refused + "an integer is required.");
+        }
+        BigDecimal number = JsonNodes.decimalValue(value);
+        if (number.compareTo(BigDecimal.valueOf(maximum)) > 0) {
+            throw invalidSecurityConfiguration(refused + "maximum allowed value is: " + maximum + ".");
+        }
+        if (number.compareTo(BigDecimal.valueOf(minimum)) < 0) {
+            throw invalidSecurityConfiguration(refused + "minimum allowed value is: " + minimum + ".");
         }
     }
 
@@ -3239,17 +3323,25 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     public SecurityConfiguration describeSecurityConfiguration(String name, String region) {
-        return secConfigStore.get(securityConfigurationKey(region, name)).orElseThrow(() -> new AwsException(
-                "InvalidRequestException", "Security configuration does not exist: " + name, 400));
+        return secConfigStore.get(securityConfigurationKey(region, name))
+                .orElseThrow(() -> noSecurityConfiguration(name));
     }
 
     public void deleteSecurityConfiguration(String name, String region) {
         String key = securityConfigurationKey(region, name);
-        if (secConfigStore.get(key).isEmpty()) {
-            throw new AwsException("InvalidRequestException",
-                    "Security configuration does not exist: " + name, 400);
+        synchronized (securityConfigurationLock) {
+            if (secConfigStore.get(key).isEmpty()) {
+                throw noSecurityConfiguration(name);
+            }
+            secConfigStore.delete(key);
         }
-        secConfigStore.delete(key);
+    }
+
+    // EMR's answer for a name no security configuration has (the suite).
+    private static AwsException noSecurityConfiguration(String name) {
+        return new AwsException("InvalidRequestException",
+                "Security configuration with name \"" + name + "\" does not exist.", 400,
+                Map.of("ErrorCode", "ResourceNotFound"));
     }
 
     private static String securityConfigurationKey(String region, String name) {
@@ -3409,6 +3501,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public List<SecurityConfiguration> listSecurityConfigurations(String region) {
         String prefix = region + KEY_SEPARATOR;
         return new ArrayList<>(secConfigStore.scan(k -> k.startsWith(prefix)));
+    }
+
+    /**
+     * The security configurations of {@code region} ListSecurityConfigurations gives after {@code marker}, 50 at a
+     * time by name, as a page "holds 50 configurations and takes no page size"; a Marker no call gave, or one given
+     * for another account's or Region's list, is refused as EMR refuses it, "Marker '<marker>' is not valid." with the
+     * ErrorCode MalformedMarker (AWS's evaluation suite).
+     */
+    public PaginatedResult<SecurityConfiguration> listSecurityConfigurations(String region, String marker) {
+        String scope = regionResolver.getAccountId() + KEY_SEPARATOR + region + KEY_SEPARATOR;
+        return Pagination.paginate(listSecurityConfigurations(region), SecurityConfiguration::getName,
+                SECURITY_CONFIGURATIONS_PAGE, marker, securityConfigurationMarkers, scope,
+                token -> new AwsException("InvalidRequestException", "Marker '" + token + "' is not valid.", 400,
+                        Map.of("ErrorCode", "MalformedMarker")));
     }
 
     // ──────────────────────────── Tags ────────────────────────────

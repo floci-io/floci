@@ -211,9 +211,28 @@ other state, such as `STARTING` or `BOOTSTRAPPING`. `AddInstanceFleet` gives a `
 instances terminated in the last 30 days, up to a maximum of 2,000", a call lists at most 2,000 and gives a `Marker`
 for the next; a `Marker` no call gave is refused with `InvalidRequestException`.
 A cluster's `SecurityConfiguration` names one `CreateSecurityConfiguration` made, and `DescribeCluster` gives it back.
-`RunJobFlow` naming one that does not exist is refused with `ValidationException` "Security configuration does not
-exist: <name>"; no source gives AWS's answer, so the code is the one `RunJobFlow` refuses its other input with, and the
-wording that of `DescribeSecurityConfiguration` and `DeleteSecurityConfiguration`.
+`RunJobFlow` naming one that does not exist is refused with `ValidationException` 'Security configuration with name
+"<name>" does not exist.'; no source gives AWS's answer, so the code is the one `RunJobFlow` refuses its other input
+with, and the wording that of `DescribeSecurityConfiguration` and `DeleteSecurityConfiguration`.
+The security configuration calls answer as AWS's evaluation suite records EMR answering them.
+`DescribeSecurityConfiguration` and `DeleteSecurityConfiguration` of a name none has are refused with
+`InvalidRequestException` 'Security configuration with name "<name>" does not exist.' and the `ErrorCode`
+`ResourceNotFound`. `CreateSecurityConfiguration` of a name one has is refused with "SecurityConfiguration with name
+'<name>' already exists.", unless it is the same configuration again, which is accepted and leaves the one created; the
+same members in another order or spacing count as the same, Floci's reading, as the suite records only the identical
+text. It refuses a configuration with `InvalidRequestException`, "Invalid security configuration; " and the `ErrorCode`
+`INVALID_SECURITY_CONFIGURATION`: JSON it cannot read, "Malformed Json string."; an S3 `EncryptionMode` other than the
+four, "instance value (<mode>) is not allowed; allowed values: [SSE-S3, SSE-KMS, CSE-KMS, CSE-Custom]."; `SSE-KMS` or
+`CSE-KMS` without an `AwsKmsKey`, "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode."; `CSE-Custom`
+without its `S3Object` and `EncryptionKeyProviderClass`, "S3Object and EncryptionKeyProviderClass are required for
+'CSE-Custom' EncryptionMode."; and an `HttpPutResponseHopLimit` past 64, "instance value (65) is not allowed; maximum
+allowed value is: 64.". Floci's readings, as the suite records none of them: JSON that is no object has the words of
+JSON EMR cannot read, an `Overrides` entry is checked as the configuration's own S3 encryption is, an instance metadata
+setting below its minimum is refused in the same words for it ("minimum allowed value is: 1."), a
+`MinimumInstanceMetadataServiceVersion` past 2 as a hop limit past 64 is, and either setting that is no JSON integer
+with "instance value (<value>) is not allowed; an integer is required.". `ListSecurityConfigurations` gives 50 at a
+time, by name, with a `Marker` for the next, and refuses a `Marker` no call gave, or one given for another account's or
+Region's list, with "Marker '<marker>' is not valid." and the `ErrorCode` `MalformedMarker`.
 A security configuration's Amazon S3 encryption, its `AtRestEncryptionConfiguration`'s `S3EncryptionConfiguration` where
 `EnableAtRestEncryption` is true, applies to what the cluster's nodes write to S3, as EMR's applies to what EMRFS writes
 (Management Guide, "Create a security configuration"). Floci's nodes write S3 through S3A, so `SSE-S3` and `SSE-KMS`
@@ -1702,8 +1721,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   its nodes' metadata answers a read without a token with 401, as an EC2 instance whose `HttpTokens` is `required` does.
   That is as the configuration stood when `RunJobFlow` created the cluster; deleting it, or making another of the same
   name, changes nothing for the cluster. `CreateSecurityConfiguration` refuses a `MinimumInstanceMetadataServiceVersion`
-  other than 1 or 2 and an `HttpPutResponseHopLimit` outside 1 to 64, each a JSON integer, the guide's bounds, with
-  `InvalidRequestException` in Floci's wording, as no source gives AWS's. Floci keeps no hop limit, as a request reaches
+  other than 1 or 2 and an `HttpPutResponseHopLimit` outside 1 to 64, each a JSON integer, the guide's bounds, as the
+  security configuration calls above say. Floci keeps no hop limit, as a request reaches
   its metadata server through the relay whatever the hops, and an earlier release, on which the guide says "turning off
   IMDSv1 causes cluster startup failure", starts as any other.
 * **Output**: the driver's output goes to Floci's log, prefixed `emr:<stepId>`. With a `LogUri` on the
