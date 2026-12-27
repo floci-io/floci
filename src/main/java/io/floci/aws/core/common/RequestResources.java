@@ -1173,6 +1173,30 @@ public final class RequestResources {
     }
 
     /**
+     * The other ARN a policy names {@code resource} by for {@code action}, given in lower case ({@code
+     * suffixedFormats}): a CloudWatch Logs log group's with a trailing {@code :*}, which botocore says is the one "to
+     * refer to the ARN in IAM policies when specifying permissions for most API actions", or the one without it when
+     * {@code resource} has it; empty for an action or a resource no such suffix is documented for, and for an ARN
+     * naming no one resource by a name its type can have.
+     */
+    public static Optional<String> otherPolicyArn(String action, String resource) {
+        if (action == null || !AwsArnUtils.isArn(resource)) {
+            return Optional.empty();
+        }
+        for (RequestResourceMembers.SuffixedFormat format : RequestResourceMembers.table().suffixedFormats()) {
+            if (!format.actions().contains(action)) {
+                continue;
+            }
+            boolean suffixed = resource.endsWith(format.suffix());
+            String bare = suffixed ? resource.substring(0, resource.length() - format.suffix().length()) : resource;
+            if (format.names(bare)) {
+                return Optional.of(suffixed ? bare : bare + format.suffix());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The resource types the Service Reference lists each action of {@code namespace} as acting on, by the action's
      * name in lower case, action names not being case-sensitive ({@code policyActions}): what a resource policy of the
      * namespace may name as an action, and what each acts on. Empty for a namespace the table does not read.

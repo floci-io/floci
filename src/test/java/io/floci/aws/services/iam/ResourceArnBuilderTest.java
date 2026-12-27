@@ -1019,8 +1019,8 @@ class ResourceArnBuilderTest {
 
     /**
      * A group call is checked on the group its name names, as the Service Reference formats a log group, with no
-     * trailing {@code :*}; the evaluator matches a policy naming the group with one for the group's own management
-     * actions ({@code LogGroupArnPolicyCompatibilityTest}).
+     * trailing {@code :*}; the evaluator matches a policy naming the group with one for every action on a group but
+     * the three ARN tagging ones ({@code LogGroupArnPolicyCompatibilityTest}).
      */
     @Test
     void logGroupTargetsAreTheGroupTheRequestNamesFromTheTable() {

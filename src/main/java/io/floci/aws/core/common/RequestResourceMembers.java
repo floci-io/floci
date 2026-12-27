@@ -896,6 +896,19 @@ final class RequestResourceMembers {
         }
     }
 
+    /**
+     * A suffix an ARN of {@code format} takes in a policy naming one of {@code actions}, lowercased with their
+     * namespace, that the format leaves out ({@code suffixedFormats}), after a name {@code name} matches: a CloudWatch
+     * Logs log group's {@code :*}.
+     */
+    record SuffixedFormat(ArnFormat format, String suffix, Pattern name, Set<String> actions) {
+
+        /** Whether {@code arn} is one of the format, without the suffix, whose name is one the type's can have. */
+        boolean names(String arn) {
+            return format.pattern().matcher(arn).matches() && name.matcher(format.variable(arn)).matches();
+        }
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -915,7 +928,7 @@ final class RequestResourceMembers {
                  Map<String, AccessPoints> accessPoints,
                  Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
                  Map<String, RecordForwarded> recordForwarded, Map<String, Map<String, List<String>>> policyActions,
-                 Map<String, PolicyConditionKeys> policyConditionKeys) {
+                 Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1409,7 +1422,33 @@ final class RequestResourceMembers {
                 multiRegionAccessPoints(document.path("multiRegionAccessPoints"), actsOn, formats),
                 recordForwarded(document.path("recordForwarded"), actsOn),
                 policyActions(document.path("policyActions"), namespaces, formats),
-                policyConditionKeys(document.path("policyConditionKeys"), namespaces));
+                policyConditionKeys(document.path("policyConditionKeys"), namespaces),
+                suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats));
+    }
+
+    /**
+     * Each type a policy names by its ARN with a suffix ({@code suffixedFormats}); refused unless the type has an ARN
+     * format ending in its name and every action acts on it.
+     */
+    private static List<SuffixedFormat> suffixedFormats(JsonNode node, JsonNode policyActions,
+            Map<String, Map<String, ArnFormat>> formats) {
+        List<SuffixedFormat> found = new ArrayList<>();
+        node.properties().forEach(namespace -> namespace.getValue().properties().forEach(type -> {
+            ArnFormat format = formats.getOrDefault(namespace.getKey(), Map.of()).get(type.getKey());
+            String suffix = JsonNodes.asText(type.getValue().path("suffix"), "");
+            String name = JsonNodes.asText(type.getValue().path("name"), "");
+            Set<String> actions = names(type.getValue().path("actions"));
+            if (format == null || !ONE_VARIABLE.matcher(AwsArnUtils.parse(format.format()).resource()).matches()
+                    || suffix.isEmpty() || name.isEmpty() || actions.isEmpty() || !actions.stream().allMatch(
+                    action -> names(policyActions.path(namespace.getKey()).path(action)).contains(type.getKey()))) {
+                throw new IllegalStateException(RESOURCE_NAME + " suffixedFormats gives " + namespace.getKey() + "'s "
+                        + type.getKey() + " " + type.getValue() + ", not a suffix, a name's pattern and actions on the type");
+            }
+            found.add(new SuffixedFormat(format, suffix, Pattern.compile(name), actions.stream()
+                    .map(action -> (namespace.getKey() + ":" + action).toLowerCase(Locale.ROOT))
+                    .collect(Collectors.toUnmodifiableSet())));
+        }));
+        return List.copyOf(found);
     }
 
     /**

@@ -4542,6 +4542,11 @@ whose stored group identity belongs to another historical group. These four oper
 or `*` in a group name. Historical names remain taggable through the ARN tagging APIs below;
 they cannot be newly created or deleted through the group lifecycle APIs. Stored names are not migrated.
 
+**CloudWatch Logs group ARNs.** A policy may name a log group with or without a trailing `:*` for every action the
+Service Reference gives the log group type but `logs:TagResource`, `logs:UntagResource` and `logs:ListTagsForResource`,
+which take the ARN without it. The rule and its exceptions are read from botocore's documentation of `LogGroup.arn`
+("Use this version to refer to the ARN in IAM policies when specifying permissions for most API actions").
+
 **CloudWatch Logs ARN tagging.** `logs:TagResource`, `logs:UntagResource` and
 `logs:ListTagsForResource` are checked on the ARN their `resourceArn` carries, from the generated table, for each
 type the Service Reference gives them: a log group, a destination, a delivery source, a delivery destination or a

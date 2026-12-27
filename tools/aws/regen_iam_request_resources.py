@@ -264,6 +264,8 @@ whose variable holds an id it lists with that `/` (SSM's `SettingId`: the exampl
 `/ssm/parameter-store/high-throughput-enabled`). `lowercasedVariables` records the variables whose member's botocore
 documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`), which a request's name fills
 in lower case, as the service finds the resource it stored; a whole ARN a request gives keeps its spelling.
+`suffixedFormats` records each type botocore documents an ARN of with a suffix its format leaves out, for a policy to
+name it by in every action on the type but the ones it lists (a CloudWatch Logs log group's `:*`), with those actions.
 `headerArns` records the ARN members a header of the request's raw message stands in for when the request leaves the
 member out, as the member's botocore documentation says (SES's SendRawEmail: "Instead of using this parameter, you can
 use the X-header X-SES-SOURCE-ARN in the raw message of the email"; v2's SendEmail: "For Raw emails, the
@@ -10050,6 +10052,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                                for operation, entry in dataset.items()}}.items()))
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
+    listed_actions = policy_actions(documents, read_namespaces)
     keys = resource_keys(documents, data, namespaces)
     tag_keys = resource_tag_keys(documents, formats)
     points = access_points(formats, operations, data, namespaces)
@@ -10069,7 +10072,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                   if namespace not in NAMESPACES and namespace not in NOT_COVERED),
         "arnFormats": formats,
         "pathFormats": path_formats,
-        "policyActions": policy_actions(documents, read_namespaces),
+        "policyActions": listed_actions,
         "policyConditionKeys": policy_condition_keys(documents, read_namespaces),
         "resourceTagKeys": tag_keys,
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
@@ -10093,6 +10096,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "keyResources": key_resources(operations, namespaces, data, formats),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
+        "suffixedFormats": suffixed_formats(namespaces, data, formats, listed_actions),
         "tagParents": tag_parents(formats, path_formats),
         "forwardedActions": forwarded,
         "statementActions": statement_types,
@@ -10611,6 +10615,48 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
             for namespace, types in sorted(found.items())}
 
 
+# A member's documentation of an ARN with a suffix its type's format leaves out, saying which actions a policy names it
+# by that ARN for: CloudWatch Logs' `LogGroup.arn`.
+SUFFIXED_ARN = "This version of the ARN includes a trailing "
+SUFFIXED_ARN_RE = re.compile(
+    r"^The Amazon Resource Name \(ARN\) of the (?P<type>[a-z][a-z ]*)\. "
+    + SUFFIXED_ARN + r"(?P<suffix>\S+) after the (?P=type) name\. Use this version to refer to the ARN in IAM policies "
+    r"when specifying permissions for most API actions\. The exception is when specifying permissions for "
+    r"(?P<except>\w+(?:, \w+)*,? and \w+)\. ")
+
+
+def suffixed_formats(namespaces: dict[str, list[str]], data: Path, formats: dict[str, dict[str, str]],
+                     actions: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, dict]]:
+    """Each type an ARN of which botocore documents with a suffix its format leaves out, "to refer to the ARN in IAM
+    policies when specifying permissions for most API actions" (CloudWatch Logs' `LogGroup.arn`, `:*`): the suffix,
+    the pattern botocore's shape of the format's one variable (`LogGroupName`) gives the name the suffix follows, and
+    every action the Service Reference gives the type but those the documentation excepts. A documentation of such an
+    ARN read as none, or naming a type or an action the reference does not have, is refused."""
+    found: dict[str, dict[str, dict]] = {}
+    for namespace, prefixes in sorted(namespaces.items()):
+        for model in load_models(data, set(prefixes)).values():
+            for name, shape in model["shapes"].items():
+                for member, spec in (shape.get("members") or {}).items():
+                    if SUFFIXED_ARN not in spec.get("documentation", ""):
+                        continue
+                    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", spec["documentation"])).strip()
+                    said = SUFFIXED_ARN_RE.match(text)
+                    kind = said and said["type"].replace(" ", "-")
+                    excepted = set(re.findall(r"\w+", said["except"])) - {"and"} if said else set()
+                    listed = {action for action, types in actions.get(namespace, {}).items() if kind in types}
+                    named = [variable for variable in VARIABLE_RE.findall(formats.get(namespace, {}).get(kind, ""))
+                             if variable not in KNOWN_VARIABLES]
+                    pattern = model["shapes"].get(named[0], {}).get("pattern") if len(named) == 1 else None
+                    if said is None or pattern is None or not excepted <= listed:
+                        raise ValueError(f"botocore documents {namespace}'s {name}.{member} as an ARN with a suffix, "
+                                         f"but its type or the actions it excepts are not in the Service Reference: "
+                                         f"{text[:400]}")
+                    entry = {"suffix": said["suffix"], "name": pattern, "actions": sorted(listed - excepted)}
+                    if found.setdefault(namespace, {}).setdefault(kind, entry) != entry:
+                        raise ValueError(f"botocore documents two suffixes of the ARN of {namespace}'s {kind}")
+    return found
+
+
 def _slashed(documentation: str, arn_format: str, variable: str) -> bool:
     """Whether the documentation gives an example ARN of the format whose variable holds an id it lists with one
     leading `/` more."""
@@ -10785,7 +10831,7 @@ def render(document: dict) -> str:
                 "unqualified",
                 "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
-                "alternateFormats", "narrowerFormats", "tagParents",
+                "alternateFormats", "narrowerFormats", "suffixedFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
@@ -10978,6 +11024,17 @@ def validate(document: dict) -> list[str]:
                     return [f"{section} names no ARN variables for {namespace}:{kind}"]
                 if variables != sorted(set(variables)):
                     return [f"{section} repeats or misorders variables for {namespace}:{kind}"]
+    suffixed = document.get("suffixedFormats", {})
+    if not isinstance(suffixed, dict) or any(
+            not isinstance(entry, dict) or set(entry) != {"suffix", "name", "actions"}
+            or kind not in formats.get(namespace, {})
+            or any(not isinstance(entry[key], str) or not entry[key] for key in ("suffix", "name"))
+            or not isinstance(entry["actions"], list) or not entry["actions"]
+            or any(kind not in document.get("policyActions", {}).get(namespace, {}).get(action, [])
+                   for action in entry["actions"])
+            for namespace, types in suffixed.items() for kind, entry in types.items()):
+        problems.append("suffixedFormats is not, by namespace and type with an ARN format, a suffix, the "
+                        "pattern of the name before it and the actions on the type a policy names its ARN with it for")
     tag_formats = document.get("tagKeyFormats", {})
     if not isinstance(tag_formats, dict) or any(
             namespace not in formats or not isinstance(written, dict) or set(written) != {"prefix", "suffix", "request"}
@@ -11503,6 +11560,12 @@ def derive(document: dict, data: Path) -> list[str]:
         return problems + [str(e)]
     if document.get("keyResources", {}) != keyed:
         problems.append(f"keyResources differ from the vendored sources and botocore: expected {json.dumps(keyed)}")
+    try:
+        suffixed = suffixed_formats(document["namespaces"], data, document["arnFormats"], document["policyActions"])
+    except ValueError as e:
+        return problems + [str(e)]
+    if document.get("suffixedFormats", {}) != suffixed:
+        problems.append(f"suffixedFormats differ from botocore: expected {json.dumps(suffixed)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")

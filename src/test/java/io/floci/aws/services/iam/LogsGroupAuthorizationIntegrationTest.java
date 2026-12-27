@@ -103,6 +103,23 @@ class LogsGroupAuthorizationIntegrationTest {
         assertChanged(action, other);
     }
 
+    /**
+     * botocore's {@code LogGroup.arn}, with its trailing {@code :*}, is the one "to refer to the ARN in IAM policies
+     * when specifying permissions for most API actions", reads of the group among them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeLogStreams", "FilterLogEvents"})
+    void aReadIsAllowedByEitherFormOfTheGroupsArn(String action) {
+        String selected = group("DeleteLogGroup");
+        String other = group("DeleteLogGroup");
+        for (String allowed : List.of(arn(selected), bareArn(selected))) {
+            String caller = user(policy("Allow", action, allowed));
+            call(endpoint.getPort(), caller, action, Map.of("logGroupName", selected)).statusCode(200);
+            call(endpoint.getPort(), caller, action, Map.of("logGroupName", other)).statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy"})
     void exactGroupDenyOverridesWildcardAllow(String action) {
