@@ -7802,8 +7802,9 @@ def companions(documents: list[dict], page: dict | None,
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
-    needs for the kind of thing a member's value says it acts on (`kind_companions`). Each request is read in
-    botocore's model of its client (`models` by client, botocore's own unless given)."""
+    needs for the kind of thing a member's value says it acts on (`kind_companions`) and for the options of the
+    request it lists (`option_companions`). Each request is read in botocore's model of its client (`models` by
+    client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -7833,7 +7834,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *published_flag_companions(documents, broker, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions, kind_companions):
+    for reading in (documented_companions, member_flag_companions, kind_companions, option_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -8053,6 +8054,14 @@ GRANTABLE_ITEM_RE = re.compile(r"<li>\s*(?:<p>\s*)?<code>(?P<action>[a-z0-9-]+:[
 # data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.").
 KIND_RE = re.compile(r"\bTo [a-z]+ (?:an? |the )?(?P<words>[a-z]+(?: [a-z]+)*), you must have the "
                      r"(?P<first>[a-z0-9-]+:[A-Za-z]+) and (?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
+# A sentence of the operation's saying the options it names need an action beside its own ("To use queryTexts, a
+# metadata filter, or returnMetadata set to true with this operation, you must have both the s3vectors:QueryVectors
+# and s3vectors:GetVectors permissions.", "If you set returnData or returnMetadata to true, you must have both ..."),
+# and one of those options, with the value it is set to where the sentence gives one.
+OPTIONS_RE = re.compile(r"\b(?:To use (?P<used>[^.:]+?) with this operation|If you set (?P<set>[^.:]+?) to true) ?, "
+                        r"you must have both (?:the )?(?P<first>[a-z0-9-]+:[A-Za-z]+) and "
+                        r"(?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
+OPTION_RE = re.compile(r"^(?:an? |the )?(?P<words>[A-Za-z]+(?: [a-z]+)*?)(?P<true> set to true)?$")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -8346,6 +8355,68 @@ def kind_companions(documents: list[dict], models: dict[str, dict] | None = None
                 found.setdefault(namespace, {})[name] = [
                     {"action": action, "member": member, "values": [value], "callerPolicyWhenChained": False}
                     for member, value, action in sorted(needed)]
+    return found
+
+
+def option_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                      given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own for the options of
+    its request it lists: "To use queryTexts, a metadata filter, or returnMetadata set to true with this operation, you
+    must have both the s3vectors:QueryVectors and s3vectors:GetVectors permissions." (S3 Vectors' QueryVectors), "If
+    you set returnData or returnMetadata to true, you must have both ..." (its ListVectors). Each option is the one
+    member of the request it names, as it is or as the generators' names go (`stem`, `related`: a metadata filter is
+    `filter`); the action is needed where the request gives the member, or sets it to true where the sentence says so,
+    on the operation's own resources of the types the reference gives both actions (step 3.1). The reference need not
+    list the action for the operation: it lists none for S3 Vectors. An option naming no member of the request, or more
+    than one, and an action the reference does not have or gives none of the operation's types, fail the generation, as
+    the check would be lost. An action another reading gives the operation (`given`) gives none. Read in botocore's
+    model of each client the reference lists the operation for (`models` by client, botocore's own unless given)."""
+    from regen_iam_request_resources import related, stem
+
+    def named(words: str, members: dict) -> str:
+        found = [member for member in members if member == words] \
+            or [member for member in members if related(stem(member), stem(words))]
+        if len(found) != 1:
+            raise ValueError(f"botocore's documentation needs an action for '{words}', which names {found or 'none'} "
+                             f"of its request's members, not one")
+        return found[0]
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+            needed: set[tuple[str, str, bool]] = set()
+            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
+                for sentence in OPTIONS_RE.finditer(_plain(spec.get("documentation") or "")):
+                    both = {sentence["first"], sentence["second"]}
+                    others = both - {f"{namespace}:{name}"}
+                    if len(both) != 2 or len(others) != 1:
+                        continue
+                    action = others.pop()
+                    service, each = action.split(":", 1)
+                    if service != namespace or _tagging(actions, each) or action in already:
+                        continue
+                    members = shapes[spec["input"]["shape"]].get("members", {})
+                    for words in re.split(r" ?, (?:or )?| or ", sentence["used"] or sentence["set"]):
+                        option = OPTION_RE.match(words.strip())
+                        if option is None:
+                            raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for "
+                                             f"'{words}', which names no option as it did")
+                        needed.add((named(option["words"], members), action,
+                                    bool(option["true"] or sentence["set"])))
+            for member, action, flag in sorted(needed):
+                _, own = _own_types(actions, action.split(":", 1)[1], name)
+                if not own:
+                    raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action}, which the "
+                                     f"reference gives none of the operation's resource types")
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": action, "member": member, **({"values": ["true"]} if flag else {}), "types": own,
+                     "callerPolicyWhenChained": False})
     return found
 
 

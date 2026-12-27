@@ -8625,6 +8625,64 @@ def test_a_sentence_naming_no_kind_or_no_second_action_of_the_service_is_left_un
     assert r.kind_companions([document], models) == {}
 
 
+def option_document(sentence: str, types: tuple[str, ...] = ("Index",)) -> tuple[dict, dict]:
+    """S3 Vectors' reference, listing QueryVectors as authorized by nothing, and botocore's model of its request, whose
+    documentation says `sentence`."""
+    document = {"Name": "s3vectors", "Operations": [{"Name": "QueryVectors", "SDK": [{"Name": "s3vectors"}]}],
+                "Actions": [{"Name": "QueryVectors", "Resources": [{"Name": "Index"}]},
+                            {"Name": "GetVectors", "Resources": [{"Name": name} for name in types]}]}
+    model = {"operations": {"QueryVectors": {
+        "input": {"shape": "In"}, "documentation": f"<p>Queries them.</p> <ul> <li> <p>{sentence}</p> </li> </ul>"}},
+        "shapes": {"Any": {"type": "structure"},
+                   "In": {"type": "structure", "members": {name: {"shape": "Any"} for name in (
+                       "queryTexts", "filter", "returnMetadata", "returnDistance")}}}}
+    return document, {"s3vectors": model}
+
+
+BOTH = ("you must have both the <code>s3vectors:QueryVectors</code> and <code>s3vectors:GetVectors</code> "
+        "permissions. If you use any of these options without it, it answers an error.")
+USES = ("To use <code>queryTexts</code>, a metadata filter, or <code>returnMetadata</code> set to <code>true</code> "
+        "with this operation, " + BOTH)
+
+
+def option_companion(member: str, flag: bool = False) -> dict:
+    return {"action": "s3vectors:GetVectors", "member": member, **({"values": ["true"]} if flag else {}),
+            "types": ["Index"], "callerPolicyWhenChained": False}
+
+
+def test_each_option_a_sentence_lists_needs_its_second_action():
+    document, models = option_document(USES)
+    assert r.option_companions([document], models) == {"s3vectors": {"QueryVectors": [
+        option_companion("filter"), option_companion("queryTexts"), option_companion("returnMetadata", True)]}}
+    assert r.option_companions([document], models, {"s3vectors": {"QueryVectors": [
+        {"action": "s3vectors:GetVectors"}]}}) == {}
+
+
+def test_the_options_a_sentence_says_are_set_to_true_need_it_only_then():
+    document, models = option_document("If you set <code>returnDistance</code> or <code>returnMetadata</code> to true, "
+                                       + BOTH.replace("both the", "both"))
+    assert r.option_companions([document], models) == {"s3vectors": {"QueryVectors": [
+        option_companion("returnDistance", True), option_companion("returnMetadata", True)]}}
+
+
+@pytest.mark.parametrize("sentence", [
+    USES.replace("s3vectors:QueryVectors", "s3vectors:ListVectors"), USES.replace("s3vectors:GetVectors", "s3:GetObject"),
+    "You must have the <code>s3vectors:QueryVectors</code> permission to use this operation."])
+def test_a_sentence_on_options_giving_no_second_action_of_the_service_is_left_unread(sentence):
+    document, models = option_document(sentence)
+    assert r.option_companions([document], models) == {}
+
+
+@pytest.mark.parametrize("sentence, types, message", [
+    (USES.replace("a metadata filter", "a query plan"), ("Index",), "'query plan', which names none"),
+    (USES.replace("a metadata filter", "2 filters"), ("Index",), "names no option as it did"),
+    (USES, (), "none of the operation's resource types")])
+def test_an_option_the_generator_cannot_place_fails_rather_than_dropping_the_check(sentence, types, message):
+    document, models = option_document(sentence, types)
+    with pytest.raises(ValueError, match=message):
+        r.option_companions([document], models)
+
+
 def test_a_kind_two_members_name_fails_the_generation():
     document, models = kind_document(SEES.format("data protection policies"),
                                      {"policyType": {"shape": "PolicyType"}, "otherType": {"shape": "PolicyType"}})
