@@ -131,6 +131,10 @@
 # under and whether it is read-only, is generated from botocore's S3 model, the S3 user guide's data
 # events table, which tools/aws/fetch_cloudtrail_s3_data_events.py vendors, and AWS's S3 service
 # reference by tools/aws/regen_cloudtrail_s3_data_events.py (make cloudtrail-s3-data-events-sync).
+# src/main/resources/aws/cloudtrail-read-only-operations.json, whether CloudTrail records each of its
+# own API operations read-only, is generated from botocore's CloudTrail model and AWS's CloudTrail
+# service reference by tools/aws/regen_cloudtrail_read_only_operations.py
+# (make cloudtrail-read-only-operations-sync).
 # src/main/resources/aws/cloudwatch-otel-enrichment.json, the vended metrics CloudWatch's OTel
 # enrichment republishes as OpenTelemetry time series, is generated from the CloudWatch user guide's
 # "Supported resources and metrics" page by tools/aws/regen_cloudwatch_otel_enrichment.py
@@ -255,6 +259,8 @@ PREFIX ?= $(HOME)/.local
         iam-tag-on-create-verify iam-tag-on-create-test iam-request-resources-sync iam-request-resources-check \
         iam-request-resources-verify iam-request-resources-test iam-data-verify \
         cloudtrail-s3-data-events-sync cloudtrail-s3-data-events-check cloudtrail-s3-data-events-verify \
+        cloudtrail-read-only-operations-sync cloudtrail-read-only-operations-check \
+        cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
@@ -964,6 +970,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		exit 1; \
 	}
 	@$(MAKE) --no-print-directory cloudtrail-s3-data-events-check
+	@$(MAKE) --no-print-directory cloudtrail-read-only-operations-check
 	@$(MAKE) --no-print-directory public-access-trusted-keys-check
 	@$(MAKE) --no-print-directory sns-source-owner-check
 	@$(MAKE) --no-print-directory lambda-permission-conditions-check
@@ -1446,6 +1453,8 @@ CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-eve
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
 	tools/aws/test_regen_cloudtrail_s3_data_events.py
+CLOUDTRAIL_READ_ONLY_OPERATIONS_PATHS := src/main/resources/aws/cloudtrail-read-only-operations.json \
+	tools/aws/regen_cloudtrail_read_only_operations.py tools/aws/test_regen_cloudtrail_read_only_operations.py
 CLOUDWATCH_OTEL_ENRICHMENT_PATHS := src/main/resources/aws/cloudwatch-otel-enrichment.json \
 	tools/aws/regen_cloudwatch_otel_enrichment.py tools/aws/test_regen_cloudwatch_otel_enrichment.py
 ELASTICACHE_OTEL_METRICS_PATHS := src/main/resources/aws/elasticache-otel-metrics.json \
@@ -1576,7 +1585,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1630,6 +1639,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if covers "$(CLOUDTRAIL_S3_DATA_EVENTS_PATHS)" "the names CloudTrail records S3 data events under"; then \
 		$(MAKE) --no-print-directory cloudtrail-s3-data-events-verify || cloudtrail=$$?; \
+	fi; \
+	if covers "$(CLOUDTRAIL_READ_ONLY_OPERATIONS_PATHS)" "the CloudTrail operations it records read-only"; then \
+		$(MAKE) --no-print-directory cloudtrail-read-only-operations-verify || cloudtrailreadonly=$$?; \
 	fi; \
 	if covers "$(CLOUDWATCH_OTEL_ENRICHMENT_PATHS)" "the metrics CloudWatch's OTel enrichment republishes"; then \
 		$(MAKE) --no-print-directory cloudwatch-otel-enrichment-verify || otelenrichment=$$?; \
@@ -1730,7 +1742,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
-			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
+			|| [ $$cloudtrail -ne 0 ] || [ $$cloudtrailreadonly -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
 			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] || [ $$apseksaccess -ne 0 ] \
 			|| [ $$eksaccesspolicies -ne 0 ] || [ $$apsscraperlimits -ne 0 ] || [ $$apscwmetrics -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
@@ -1770,6 +1782,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$requestkeys -ne 0 ]; then echo "       the request condition key table"; fi; \
 		if [ $$routes -ne 0 ]; then echo "       the REST routes AWS documents, see its message above"; fi; \
 		if [ $$cloudtrail -ne 0 ]; then echo "       the names CloudTrail records S3 data events under, see its message above"; fi; \
+		if [ $$cloudtrailreadonly -ne 0 ]; then echo "       the CloudTrail operations it records read-only, see its message above"; fi; \
 		if [ $$otelenrichment -ne 0 ]; then echo "       the metrics CloudWatch's OTel enrichment republishes, see its message above"; fi; \
 		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
 		if [ $$apsapis -ne 0 ]; then echo "       the Prometheus-compatible APIs AMP serves, see its message above"; fi; \
@@ -2123,6 +2136,20 @@ cloudtrail-s3-data-events-verify: ## CI gate (online): the S3 data event names a
 	$(PYTHON) tools/aws/fetch_cloudtrail_s3_data_events.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_cloudtrail_s3_data_events.py --verify || status=1; \
 	exit $$status
+
+cloudtrail-read-only-operations-sync: ## Regenerate src/main/resources/aws/cloudtrail-read-only-operations.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_cloudtrail_read_only_operations.py
+
+cloudtrail-read-only-operations-check: ## CI gate (offline): the operations the CloudTrail read-only table lists must be botocore's
+	@$(PYTHON) tools/aws/regen_cloudtrail_read_only_operations.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/cloudtrail-read-only-operations.json is out of date."; \
+		echo "       Run 'make cloudtrail-read-only-operations-sync' and commit the result."; \
+		exit 1; \
+	}
+
+cloudtrail-read-only-operations-verify: ## CI gate (online): the CloudTrail read-only flags must still be what AWS gives
+	$(PYTHON) tools/aws/regen_cloudtrail_read_only_operations.py --verify
 
 public-access-trusted-keys-sync: ## Regenerate src/main/resources/aws/public-access-trusted-keys.json from the vendored pages (commit the result)
 	$(PYTHON) tools/aws/regen_public_access_trusted_keys.py
