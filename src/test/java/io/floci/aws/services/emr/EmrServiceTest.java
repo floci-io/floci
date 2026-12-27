@@ -92,6 +92,36 @@ class EmrServiceTest {
                 "[{\"Classification\":\"spark\"}]"));
     }
 
+    /**
+     * The primary node runs with the cluster's configurations and its master group's over them, a property the group
+     * names in the place of the cluster's, and the cluster's alone where its master group has none; another group's
+     * reach it in neither case.
+     */
+    @Test
+    void aClustersPrimaryNodeRunsWithItsMasterGroupsConfigurationsOverTheClustersAndNoOtherGroups() {
+        EmrCluster cluster = new EmrCluster();
+        cluster.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.driver.memory":"1g",\
+                "spark.executor.memory":"2g"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        EmrInstanceGroup core = group("CORE", 2);
+        core.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.executor.memory":"8g"}}]""");
+        cluster.setInstanceGroups(new ArrayList<>(List.of(core, master)));
+
+        assertEquals(cluster.getConfigurations(), EmrService.primaryConfigurations(cluster));
+        master.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.executor.memory":"4g"}},\
+                {"Classification":"livy-conf","Properties":{"livy.server.port":"8999"}}]""");
+        assertEquals("[{\"Classification\":\"spark-defaults\",\"Properties\":{\"spark.driver.memory\":\"1g\","
+                + "\"spark.executor.memory\":\"4g\"}},"
+                + "{\"Classification\":\"livy-conf\",\"Properties\":{\"livy.server.port\":\"8999\"}}]",
+                EmrService.primaryConfigurations(cluster));
+        // A cluster created with none takes its master group's.
+        cluster.setConfigurations(null);
+        assertEquals(master.getConfigurations(), EmrService.primaryConfigurations(cluster));
+    }
+
     @Test
     void aTagCallsResourceIdIsTheClusterTheTagHandlersFind() {
         EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 0);

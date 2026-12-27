@@ -270,6 +270,18 @@ properties over its own, and its nested configurations are merged the same way; 
 stay. `OVERWRITE`, the default, replaces them. `MERGE` is "supported for Amazon EMR releases 5.35.0 and 6.6.0 and
 later"; on an earlier release it is refused with `ValidationException`, in Floci's wording, and a type that is neither
 with the framework's enum message.
+A master group's `Configurations`, given at creation or by `ModifyInstanceGroups`, reach the primary node: its daemons,
+the servers of its applications and the steps, which run there, take the cluster's `Configurations` with the group's
+over them, as "You can only override, and not delete, cluster configurations that were specified during cluster
+creation": a property the group names takes the place of the cluster's in its classification, and the cluster's others
+stay. A reconfiguration starts again at once each of the cluster's Livy, Zeppelin and Oozie servers and its HiveServer2
+whose settings it changes, as "Amazon EMR restarts the applications to allow the new configurations to take effect", the
+others running on; one that had ended starts again where its settings change. A primary node that runs is brought to
+them at once, as a step would bring it: the Hue or JupyterHub beside it whose settings they change starts again, and so
+does the node itself, on its data, where they change a daemon it runs or a port it publishes, the Hive metastore's
+settings or a server's port for one. A step started after it runs with them. HBase and the query engine, whose daemons
+run on the core and task nodes too, take the cluster's `Configurations` alone, as the core and task nodes do: a core or
+task group's `Configurations` are kept and given back, and change nothing.
 A managed scaling policy, from `PutManagedScalingPolicy` or `RunJobFlow`, takes a `UtilizationPerformanceIndex` of 1,
 25, 50, 75 or 100 only, as the Management Guide's "Advanced Scaling for Amazon EMR" says: "If you set the index to
 values other than these, it results in a validation error." One outside the model's 1 to 100 is refused with the
@@ -1272,13 +1284,14 @@ holding the driver and its executors, or a command or a script. The cluster itse
   its sessions would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
   `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
   which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
-  the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf`
-  setting that stops it would make it, does not start again, and the host then answers with a `403` saying how it
-  ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so with
-  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
-  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
-  `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
-  `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
+  the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf` setting
+  that stops it would make it, does not start again until a reconfiguration of its master group changes its settings,
+  and the host then answers with a `403` saying how it ended. The server takes no credentials, and on AWS only those who
+  reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and
+  the host answers with a `403`, as whoever reaches Floci's port would otherwise run code on a cluster of any account.
+  The server keeps no cluster busy for its `AutoTerminationPolicy`; its sessions' and batches' YARN applications do.
+  `livy-log4j2`, which releases from `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check
+  covers Livy.
 * **Zeppelin**: "Use Apache Zeppelin as a notebook for interactive data exploration", and "Zeppelin server is found at
   port 8890". No AWS image carries Zeppelin, so Floci runs it only with `zeppelin.enabled` on
   (`FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED=true`), off by default, on a cluster whose `Applications` name Zeppelin, that
@@ -1304,12 +1317,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   next. Clients outside the cluster reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
   UI, whose WebSocket Floci carries too, and its REST API, which Floci's certificate covers with
   `*.emr-zeppelin.localhost` and `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host
-  answers with a `503`. A server that ends while its cluster runs does not start again, and the host then answers with a
-  `403` saying how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network
-  reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`,
-  as whoever reaches Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy
-  for its `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container
-  (see **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
+  answers with a `503`. A server that ends while its cluster runs does not start again until a reconfiguration of its
+  master group changes its settings, and the host then answers with a `403` saying how it ended. The server takes no
+  credentials, and on AWS only those who reach the primary node's network reach it, so with
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
+  `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container (see
+  **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
   left, without Zeppelin, and runs no Zeppelin server. A nightly check runs a note's `%spark`, `%pyspark` and `%sql`
   paragraphs on an `emr-7.5.0` cluster's YARN through the cluster's host, and lists its notes over the web UI's
   WebSocket.
@@ -1348,15 +1362,16 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is
   not supported on Amazon EMR", and Floci's Oozie has none either.
   Until the server answers, the host answers with a `503`. A server that ends while its cluster runs does not start
-  again, and the host then answers with a `403` saying how it ended. The server takes no credentials, and on AWS only
-  those who reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci
-  starts none and the host answers with a `403`, as whoever reaches Floci's port would otherwise run workflows on a
-  cluster of any account. The server keeps no cluster busy for its `AutoTerminationPolicy`; its workflows' YARN
-  applications do. Its workflows' records go with its container (see **Known limitations**). A cluster whose
-  bootstrap actions ran while Floci's Oozie was off keeps the image they left, without Oozie, and runs no Oozie
-  server. "Apache Oozie will be removed from Amazon EMR release 8.x series", and Floci runs none on a release of the
-  AWS runtime for Apache Spark. A nightly check runs a workflow with a shell action and a Spark action on an
-  `emr-7.5.0` cluster's YARN through the cluster's host, and finds it in the job browser of the cluster's Hue.
+  again until a reconfiguration of its master group changes its settings, and the host then answers with a `403` saying
+  how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so
+  with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever
+  reaches Floci's port would otherwise run workflows on a cluster of any account. The server keeps no cluster busy for
+  its `AutoTerminationPolicy`; its workflows' YARN applications do. Its workflows' records go with its container (see
+  **Known limitations**). A cluster whose bootstrap actions ran while Floci's Oozie was off keeps the image they left,
+  without Oozie, and runs no Oozie server. "Apache Oozie will be removed from Amazon EMR release 8.x series", and Floci
+  runs none on a release of the AWS runtime for Apache Spark. A nightly check runs a workflow with a shell action and a
+  Spark action on an `emr-7.5.0` cluster's YARN through the cluster's host, and finds it in the job browser of the
+  cluster's Hue.
 * **Hue**: "Hue (Hadoop User Experience) is an open-source, web-based, graphical user interface for use with Amazon EMR
   and Apache Hadoop". No AWS image carries Hue, so Floci runs it only with `hue.enabled` on
   (`FLOCI_SERVICES_EMR_HUE_ENABLED=true`), off by default, on a cluster whose `Applications` name Hue and that runs YARN

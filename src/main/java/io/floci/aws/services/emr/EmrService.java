@@ -88,6 +88,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -506,12 +507,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
         this.serverProbes = livyEnabled || zeppelinEnabled || oozieEnabled
                 ? HttpClient.newBuilder().connectTimeout(SERVER_PROBE_TIMEOUT).build() : null;
-        this.livyServers = new ClusterServers(EmrLivy.APPLICATION, "livy", "/version", this::withLivy);
+        this.livyServers = new ClusterServers(EmrLivy.APPLICATION, "livy", "/version", this::withLivy,
+                this::livyLaunch);
         this.zeppelinServers = new ClusterServers(EmrZeppelin.APPLICATION, "zeppelin", EmrZeppelin.PROBE_PATH,
-                this::withZeppelin);
-        this.oozieServers = new ClusterServers(EmrOozie.APPLICATION, "oozie", EmrOozie.PROBE_PATH, this::withOozie);
+                this::withZeppelin, this::zeppelinLaunch);
+        this.oozieServers = new ClusterServers(EmrOozie.APPLICATION, "oozie", EmrOozie.PROBE_PATH, this::withOozie,
+                this::oozieLaunch);
         this.hiveServers = new ClusterServers(EmrHiveServer2.APPLICATION, "hiveserver2", null,
-                this::withHiveServer2);
+                this::withHiveServer2, this::hiveServerLaunch);
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
         EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
@@ -1242,18 +1245,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         clusterStore.put(cluster.getId(), cluster);
         String runRole = role != null ? role : instanceProfileRole(cluster, accountId);
+        String configurations = primaryConfigurations(cluster);
         SparkJobRunner.Job job = (engine == SparkJobRunner.Engine.HIVE
                 ? hiveJob(cluster, runId, accountId, region, onCluster.image(), runRole, arguments, command, limit,
                 null, environment, onCluster.storage())
                 : new SparkJobRunner.Job(SERVICE, runId, accountId, region,
                 cluster.getReleaseLabel(), SparkJobRunner.Engine.SPARK, onCluster.image(), null, dockerNetwork,
-                runRole, EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER), List.of(), command,
+                runRole, EmrSparkSteps.sparkDefaults(configurations, SNAPSHOT_MAPPER), List.of(), command,
                 limit, null, null, environment, List.of(), onCluster.storage(),
-                EmrSparkSteps.coreSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.mapredSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.hadoopLog4j(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null))
+                EmrSparkSteps.coreSite(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.sparkLog4j2(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.mapredSite(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.hadoopLog4j(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.hadoopEnvironment(configurations, SNAPSHOT_MAPPER), null))
                 .listeningOn(listenPort);
         if (listenPort > 0) {
             job = job.onPrimaryNode();
@@ -1391,7 +1395,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     EmrCluster cluster = located.cluster();
                     return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
                             cluster.getId(), cluster.getState(), EmrFlink.historyWebPort(
-                                    EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                                    EmrSparkSteps.flinkConf(primaryConfigurations(cluster), SNAPSHOT_MAPPER)),
                             iamEnforced ? String.format(EmrFlink.UI_REFUSED, cluster.getId()) : null);
                 });
     }
@@ -1403,7 +1407,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     Optional<EmrClusterHostRoutes.HostedCluster> hueCluster(String clusterId) {
         return sidecarCluster(clusterId, this::withHue,
-                cluster -> EmrHue.port(EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                cluster -> EmrHue.port(EmrSparkSteps.hueIni(primaryConfigurations(cluster), SNAPSHOT_MAPPER)),
                 EmrHue.UI_REFUSED);
     }
 
@@ -1503,19 +1507,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * batches' YARN applications are. A cluster with Livy starts it as it becomes ready, and a client of its host
      * where none has run, after Floci restarts; the primary node it runs on, which it stops with, starts it again in
      * place of one that has stopped. One that has ended while its cluster runs, a {@code livy-conf} setting that
-     * stops it for one, does not start again, and its host says how it ended. With IAM enforcement on, which its host
-     * refuses, none starts.
+     * stops it for one, does not start again until a reconfiguration of the cluster's master group changes its
+     * settings, and its host says how it ended. With IAM enforcement on, which its host refuses, none starts.
      */
     public void startLivyServer(String clusterId) {
-        livyServers.start(clusterId, cluster -> {
-            String configurations = cluster.getConfigurations();
-            Map<String, String> livyConf = EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER);
-            return new ServerLaunch(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME),
-                    EmrLivy.environment(livyConf, EmrSparkSteps.livyEnvironment(configurations, SNAPSHOT_MAPPER),
-                            EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER),
-                            masterPrivateDnsName(cluster)),
-                    EmrLivy.port(livyConf));
-        });
+        livyServers.start(clusterId);
+    }
+
+    // What runs the cluster's Livy server, as its primary node's configurations say.
+    private ServerLaunch livyLaunch(EmrCluster cluster) {
+        String configurations = primaryConfigurations(cluster);
+        Map<String, String> livyConf = EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER);
+        return new ServerLaunch(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME),
+                EmrLivy.environment(livyConf, EmrSparkSteps.livyEnvironment(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER), masterPrivateDnsName(cluster)),
+                EmrLivy.port(livyConf));
     }
 
     /**
@@ -1544,14 +1550,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * not again once it has ended while its cluster runs.
      */
     public void startZeppelinServer(String clusterId) {
-        zeppelinServers.start(clusterId, cluster -> {
-            String configurations = cluster.getConfigurations();
-            Map<String, String> zeppelinEnv = EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER);
-            Map<String, String> zeppelinSite = EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER);
-            return new ServerLaunch(List.of(EmrZeppelin.COMMAND_FOLDER + "/" + EmrZeppelin.COMMAND_NAME),
-                    EmrZeppelin.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
-                            zeppelinEnv, zeppelinSite), EmrZeppelin.port(zeppelinEnv, zeppelinSite));
-        });
+        zeppelinServers.start(clusterId);
+    }
+
+    // What runs the cluster's Zeppelin server, as its primary node's configurations say.
+    private ServerLaunch zeppelinLaunch(EmrCluster cluster) {
+        String configurations = primaryConfigurations(cluster);
+        Map<String, String> zeppelinEnv = EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER);
+        Map<String, String> zeppelinSite = EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER);
+        return new ServerLaunch(List.of(EmrZeppelin.COMMAND_FOLDER + "/" + EmrZeppelin.COMMAND_NAME),
+                EmrZeppelin.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
+                        zeppelinEnv, zeppelinSite), EmrZeppelin.port(zeppelinEnv, zeppelinSite));
     }
 
     /**
@@ -1580,18 +1589,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * ended while its cluster runs.
      */
     public void startOozieServer(String clusterId) {
-        oozieServers.start(clusterId, cluster -> {
-            String configurations = cluster.getConfigurations();
-            // On a cluster whose Hue runs, Hue acts for the user signed in to it, before the cluster's oozie-site.
-            Map<String, String> oozieSite = new LinkedHashMap<>(runsHue(cluster) ? EmrOozie.proxyUser(EmrHue.USER)
-                    : Map.of());
-            oozieSite.putAll(EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER));
-            return new ServerLaunch(List.of(EmrOozie.COMMAND_FOLDER + "/" + EmrOozie.COMMAND_NAME),
-                    EmrOozie.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
-                            EmrSparkSteps.oozieEnvironment(configurations, SNAPSHOT_MAPPER), oozieSite,
-                            cluster.getReleaseLabel(), masterPrivateDnsName(cluster)),
-                    EmrOozie.port(oozieSite));
-        });
+        oozieServers.start(clusterId);
+    }
+
+    // What runs the cluster's Oozie server, as its primary node's configurations say.
+    private ServerLaunch oozieLaunch(EmrCluster cluster) {
+        String configurations = primaryConfigurations(cluster);
+        // On a cluster whose Hue runs, Hue acts for the user signed in to it, before the cluster's oozie-site.
+        Map<String, String> oozieSite = new LinkedHashMap<>(runsHue(cluster) ? EmrOozie.proxyUser(EmrHue.USER)
+                : Map.of());
+        oozieSite.putAll(EmrSparkSteps.oozieSite(configurations, SNAPSHOT_MAPPER));
+        return new ServerLaunch(List.of(EmrOozie.COMMAND_FOLDER + "/" + EmrOozie.COMMAND_NAME),
+                EmrOozie.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.oozieEnvironment(configurations, SNAPSHOT_MAPPER), oozieSite,
+                        cluster.getReleaseLabel(), masterPrivateDnsName(cluster)),
+                EmrOozie.port(oozieSite));
     }
 
     /**
@@ -1603,14 +1615,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * hive-site} names. With IAM enforcement on none starts (see {@link ClusterServers#start}).
      */
     public void startHiveServer2(String clusterId) {
-        hiveServers.start(clusterId, cluster -> {
-            String configurations = cluster.getConfigurations();
-            List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers(cluster)));
-            arguments.addAll(EmrSparkSteps.hiveClassifications(configurations, SNAPSHOT_MAPPER));
-            return new ServerLaunch(SparkJobRunner.Engine.HIVE, List.of(EmrHiveServer2.COMMAND), arguments,
-                    EmrHiveServer2.environment(EmrSparkSteps.hiveEnvironment(configurations, SNAPSHOT_MAPPER)),
-                    hiveServerPort(cluster));
-        });
+        hiveServers.start(clusterId);
+    }
+
+    // What runs the cluster's HiveServer2, as its primary node's configurations say.
+    private ServerLaunch hiveServerLaunch(EmrCluster cluster) {
+        String configurations = primaryConfigurations(cluster);
+        List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers(cluster)));
+        arguments.addAll(EmrSparkSteps.hiveClassifications(configurations, SNAPSHOT_MAPPER));
+        return new ServerLaunch(SparkJobRunner.Engine.HIVE, List.of(EmrHiveServer2.COMMAND), arguments,
+                EmrHiveServer2.environment(EmrSparkSteps.hiveEnvironment(configurations, SNAPSHOT_MAPPER)),
+                hiveServerPort(cluster));
     }
 
     // How a server a cluster runs ended of itself, as the message of its host completes it
@@ -1635,13 +1650,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
     }
 
-    // A cluster's server: the run id of its command, the port it listens on, and where Floci reaches it once its
-    // container runs.
+    // A cluster's server: the run id of its command, the port it listens on, where Floci reaches it once its
+    // container runs, what it was started with, and whether a reconfiguration stopped it, to start again once it ends.
     private static final class ClusterServer {
 
         private final String runId;
         private volatile int port;
         private volatile ContainerLifecycleManager.EndpointInfo endpoint;
+        private volatile ServerLaunch launch;
+        private volatile boolean replaced;
 
         private ClusterServer(String runId) {
             this.runId = runId;
@@ -1652,10 +1669,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * The servers an application runs on the clusters that run it ({@code runs}), each a command on its cluster
      * ({@link #runOnCluster}), Livy's, Zeppelin's, Oozie's and HiveServer2: by account and cluster id, each from its
      * start until its command ends, and how each ended where it ended of itself while its cluster ran, after which none
-     * starts again for it, as it would end again, a container each time a client asks; one stopped with its primary
-     * node has not ended of itself, and starts again with the node in its place. A server answers once a request to
-     * {@code probePath} gets an answer; one with none, HiveServer2, whose Thrift no HTTP route carries, Floci never
-     * asks. A reset drops both, which stops each server that still runs.
+     * starts again for it, as it would end again, a container each time a client asks, until a reconfiguration changes
+     * what it starts with; one stopped with its primary node has not ended of itself, and starts again with the node in
+     * its place. A server answers once a request to {@code probePath} gets an answer; one with none, HiveServer2, whose
+     * Thrift no HTTP route carries, Floci never asks. Each starts as {@code launch} says for its cluster. A reset drops
+     * both, which stops each server that still runs.
      */
     private final class ClusterServers {
 
@@ -1663,15 +1681,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         private final String runPrefix;
         private final String probePath;
         private final Predicate<EmrCluster> runs;
+        private final Function<EmrCluster, ServerLaunch> launch;
         private final Map<String, ClusterServer> servers = new ConcurrentHashMap<>();
         private final AtomicLong count = new AtomicLong();
-        private final Map<String, String> ends = new ConcurrentHashMap<>();
+        private final Map<String, Ended> ends = new ConcurrentHashMap<>();
 
-        private ClusterServers(String application, String runPrefix, String probePath, Predicate<EmrCluster> runs) {
+        private ClusterServers(String application, String runPrefix, String probePath, Predicate<EmrCluster> runs,
+                               Function<EmrCluster, ServerLaunch> launch) {
             this.application = application;
             this.runPrefix = runPrefix;
             this.probePath = probePath;
             this.runs = runs;
+            this.launch = launch;
         }
 
         // The cluster of that id, whichever account and Region holds it, at the port its server listens on, refused
@@ -1682,14 +1703,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     .filter(located -> runsOnClusters() && runs.test(located.cluster()))
                     .map(located -> {
                         EmrCluster cluster = located.cluster();
-                        String ended = EmrClusterLifecycle.RUNNING.equals(cluster.getState())
+                        Ended ended = EmrClusterLifecycle.RUNNING.equals(cluster.getState())
                                 || EmrClusterLifecycle.WAITING.equals(cluster.getState())
-                                ? ends.get(located.accountId() + "/" + cluster.getId()) : null;
+                                ? ends.get(key(located.accountId(), cluster.getId())) : null;
                         return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
                                 cluster.getId(), cluster.getState(), port.applyAsInt(cluster),
                                 iamEnforced ? String.format(refused, cluster.getId())
                                         : ended != null ? String.format(EmrClusterHostRoutes.NOT_RUN,
-                                                cluster.getId(), application, ended) : null);
+                                                cluster.getId(), application, ended.how()) : null);
                     });
         }
 
@@ -1698,7 +1719,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         // cluster's network where Floci runs in a container; else, as on a node in a namespace the cluster's steps
         // share, where its run says it listens.
         Optional<ContainerLifecycleManager.EndpointInfo> endpoint(String clusterId) {
-            ClusterServer server = servers.get(regionResolver.getAccountId() + "/" + clusterId);
+            ClusterServer server = servers.get(key(regionResolver.getAccountId(), clusterId));
             ContainerLifecycleManager.EndpointInfo listening = server != null ? server.endpoint : null;
             if (listening == null || serverProbes == null) {
                 return Optional.empty();
@@ -1722,11 +1743,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         // with a runtime role would act as through HiveServer2, whose clients Hive does not authenticate, where that
         // role's jobs "can't ... use the EC2 instance profile of the cluster" (Management Guide, "Runtime roles for
         // Amazon EMR steps").
-        void start(String clusterId, Function<EmrCluster, ServerLaunch> launch) {
+        void start(String clusterId) {
             if (iamEnforced) {
                 return;
             }
-            String key = regionResolver.getAccountId() + "/" + clusterId;
+            String accountId = regionResolver.getAccountId();
+            String key = key(accountId, clusterId);
             // Each request a starting server answers with a 503 asks again, and takes no run id.
             if (servers.containsKey(key) || ends.containsKey(key)) {
                 return;
@@ -1742,6 +1764,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             ServerLaunch command = launch.apply(cluster);
             server.port = command.port();
+            server.launch = command;
+            String region = regionOf(cluster);
             runOnCluster(clusterId, server.runId, null, command.engine(), command.command(), command.arguments(),
                     command.environment(), Duration.ZERO, command.port(), new ClusterRun() {
                         @Override
@@ -1754,20 +1778,34 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             server.endpoint = new ContainerLifecycleManager.EndpointInfo(host, port);
                         }
 
-                        // One stopped, by its cluster's end or a reset, has not ended of itself.
+                        // One stopped, by its cluster's end or a reset, has not ended of itself; one a reconfiguration
+                        // stopped starts again, as its cluster's account's, off the thread that ran it. Gone from
+                        // the servers and its end kept in one step, which a refresh reads in one too.
                         @Override
                         public void ended(SparkJobRunner.Outcome outcome) {
-                            if (servers.remove(key, server) && !outcome.stopped()) {
-                                String ended = serverEnd(outcome);
-                                ends.put(key, ended);
-                                LOG.warnv("The {0} server of EMR cluster {1} has ended, and does not start again: {2}",
-                                        application, clusterId, ended);
+                            String ended = outcome.stopped() ? null : serverEnd(outcome);
+                            boolean replaced;
+                            synchronized (ClusterServers.this) {
+                                if (!servers.remove(key, server)) {
+                                    return;
+                                }
+                                replaced = server.replaced;
+                                if (!replaced && ended != null) {
+                                    ends.put(key, new Ended(ended, command));
+                                }
+                            }
+                            if (replaced) {
+                                restart(clusterId, accountId, region);
+                            } else if (ended != null) {
+                                LOG.warnv("The {0} server of EMR cluster {1} has ended, and does not start again until"
+                                        + " its settings change: {2}", application, clusterId, ended);
                             }
                         }
 
+                        // One a reconfiguration has replaced, which never starts where it has not started yet.
                         @Override
                         public boolean cancelled() {
-                            return false;
+                            return server.replaced;
                         }
 
                         @Override
@@ -1777,10 +1815,70 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     });
         }
 
+        // Starts the server of the cluster of that id, in the account of the request, again where what it would start
+        // with now is not what it runs with, a reconfiguration of the cluster's primary node having changed it, as
+        // "Amazon EMR restarts the applications to allow the new configurations to take effect" (Release Guide,
+        // "Reconfigure an instance group in a running cluster"): its command is stopped, and it starts once that has
+        // ended. One that has ended of itself starts again where what it would start with has changed, as a
+        // reconfiguration can mend a setting that ended it; one that runs as it would start, or is starting, stays.
+        void refresh(String clusterId) {
+            if (iamEnforced) {
+                return;
+            }
+            String accountId = regionResolver.getAccountId();
+            String key = key(accountId, clusterId);
+            EmrCluster cluster = findDescribedCluster(clusterId).orElse(null);
+            if (cluster == null || !runs.test(cluster)) {
+                return;
+            }
+            ServerLaunch now = launch.apply(cluster);
+            boolean endedChanged = false;
+            ClusterServer replaced = null;
+            synchronized (this) {
+                Ended ended = ends.get(key);
+                ClusterServer server = servers.get(key);
+                if (ended != null) {
+                    endedChanged = !now.equals(ended.launch()) && ends.remove(key, ended);
+                } else if (server != null && !now.equals(server.launch)) {
+                    // One still starting, whose launch may have been read before the reconfiguration, is replaced too:
+                    // it is cancelled before it runs, or stopped once it does, and starts again either way.
+                    server.replaced = true;
+                    replaced = server;
+                }
+            }
+            if (endedChanged) {
+                restart(clusterId, accountId, regionOf(cluster));
+            } else if (replaced != null) {
+                LOG.infov("EMR cluster {0} restarts its {1} server, whose configurations have changed", clusterId,
+                        application);
+                stopOnCluster(replaced.runId);
+            }
+        }
+
+        // Starts the server of the cluster of that id in its account and Region, off the caller's thread; one the
+        // executor refuses, as Floci shuts down, does not.
+        private void restart(String clusterId, String accountId, String region) {
+            try {
+                stepExecutor.execute(() -> RequestScopes.runAs(accountId, region, () -> start(clusterId)));
+            } catch (RejectedExecutionException e) {
+                LOG.warnv(e, "Could not start the {0} server of EMR cluster {1} again: {2}", application, clusterId,
+                        e.getMessage());
+            }
+        }
+
+        // What its servers and their ends are kept by: the account and the cluster's id.
+        private static String key(String accountId, String clusterId) {
+            return accountId + "/" + clusterId;
+        }
+
         void clear() {
             servers.clear();
             ends.clear();
         }
+    }
+
+    // How a server ended of itself, as its host says, and what it had been started with.
+    private record Ended(String how, ServerLaunch launch) {
     }
 
     // A cluster with the account and Region that hold it.
@@ -1987,9 +2085,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * Runs a session's Spark Connect server on its cluster, as a step runs, a YARN application there: its driver in a
      * container on the cluster, in the image its steps run in, reached through Floci. Its {@code spark-defaults} are
-     * the cluster's, then the session's engine configurations, "applied to the Spark Connect Server for that session
-     * only", with the server's port; it runs as the session's runtime role, else the cluster's instance profile. The
-     * server is in Spark's own jars on the AWS runtime for Apache Spark, which sessions need.
+     * its primary node's ({@link #primaryConfigurations}), then the session's engine configurations, "applied to the
+     * Spark Connect Server for that session only", with the server's port; it runs as the session's runtime role, else
+     * the cluster's instance profile. The server is in Spark's own jars on the AWS runtime for Apache Spark, which
+     * sessions need.
      */
     private void launchSessionServer(EmrCluster cluster, EmrSession session) {
         String accountId = regionResolver.getAccountId();
@@ -1997,8 +2096,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         OnCluster onCluster = onCluster(cluster, accountId, region, true);
         // The cluster keeps its storage from now, which its end releases once its servers have gone.
         clusterStore.put(cluster.getId(), cluster);
+        String configurations = primaryConfigurations(cluster);
         Map<String, String> sparkDefaults = new LinkedHashMap<>(
-                EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+                EmrSparkSteps.sparkDefaults(configurations, SNAPSHOT_MAPPER));
         if (session.getEngineConfigurations() != null) {
             sparkDefaults.putAll(EmrSparkSteps.sparkDefaults(session.getEngineConfigurations(), SNAPSHOT_MAPPER));
         }
@@ -2009,11 +2109,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 cluster.getReleaseLabel(), SparkJobRunner.Engine.SPARK, onCluster.image(), null, dockerNetwork, role,
                 sparkDefaults, List.of("--class", EmrSessions.SPARK_CONNECT_SERVER, "spark-internal"), null,
                 Duration.ZERO, null, null, Map.of(), List.of(), onCluster.storage(),
-                EmrSparkSteps.coreSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.mapredSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.hadoopLog4j(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
+                EmrSparkSteps.coreSite(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.sparkLog4j2(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.mapredSite(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.hadoopLog4j(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.hadoopEnvironment(configurations, SNAPSHOT_MAPPER), null)
                 .listeningOn(EmrSessions.SPARK_CONNECT_PORT);
         sessionServers.launch(job, new ClusterPreparation(cluster.getId(), accountId, region,
                 onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary()), sessionOwner);
@@ -2325,10 +2425,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * checked before any is applied. A group's EC2InstanceIdsToTerminate end those of its instances: "After you
      * terminate the instances, the instance group will not return to its original requested size", so its requested
      * count goes down by as many, and the others keep their ids, addresses and nodes. An InstanceCount beside them is
-     * the group's size after that.
+     * the group's size after that. A master group's new Configurations reach its primary node
+     * ({@link #primaryConfigurations}): each server of the cluster's whose settings they change starts again, and a
+     * primary node that runs is brought to them as a step would bring it ({@link #startPrimaryNode}), so the node, and
+     * the Hue or JupyterHub beside it, start again where the settings of a daemon of theirs change.
      */
     public void modifyInstanceGroups(String clusterId, String region, List<InstanceGroupModification> modifications) {
-        run(() -> modify(clusterId, region, modifications, null));
+        Set<String> reconfigured = call(() -> modify(clusterId, region, modifications, null));
+        // Not holding the service, as a server that runs stops off it.
+        for (String reconfiguredId : reconfigured) {
+            livyServers.refresh(reconfiguredId);
+            zeppelinServers.refresh(reconfiguredId);
+            oozieServers.refresh(reconfiguredId);
+            hiveServers.refresh(reconfiguredId);
+            if (findDescribedCluster(reconfiguredId).map(EmrCluster::isStorageCreated).orElse(false)) {
+                startPrimaryNode(reconfiguredId);
+            }
+        }
     }
 
     /**
@@ -2365,9 +2478,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // ModifyInstanceGroups, holding the service: {@code ruleCoolDown} is the CoolDown of the automatic scaling rule
-    // that asks it, which holds the group's rules back from then on, null for none.
-    private void modify(String clusterId, String region, List<InstanceGroupModification> modifications,
-                        Integer ruleCoolDown) {
+    // that asks it, which holds the group's rules back from then on, null for none. The ids of the clusters whose
+    // master group it gave Configurations.
+    private Set<String> modify(String clusterId, String region, List<InstanceGroupModification> modifications,
+                               Integer ruleCoolDown) {
         if (modifications.isEmpty()) {
             throw invalid("InstanceGroups must contain at least one instance group.");
         }
@@ -2376,6 +2490,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         List<EmrCluster> owners = new ArrayList<>();
         List<List<Integer>> terminations = new ArrayList<>();
         Map<String, Set<Integer>> endings = new HashMap<>();
+        Set<String> reconfigured = new LinkedHashSet<>();
         for (int position = 1; position <= modifications.size(); position++) {
             InstanceGroupModification mod = modifications.get(position - 1);
             EmrCluster found = clusterId != null
@@ -2452,10 +2567,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         ? mergedConfigurations(group.getConfigurations(), mod.configurations())
                         : mod.configurations());
                 group.setConfigurationsVersion(group.getConfigurationsVersion() + 1);
+                if (isMasterGroup(group)) {
+                    reconfigured.add(owners.get(i).getId());
+                }
             }
         }
         touched.forEach(clusterStore::put);
         touched.values().forEach(this::resizeNodes);
+        return reconfigured;
     }
 
     /**
@@ -2592,6 +2711,25 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw new AwsException("ValidationException", "MERGE reconfiguration is supported for Amazon EMR releases"
                     + " 5.35.0 and 6.6.0 and later, and the cluster runs " + releaseLabel + ".", 400);
         }
+    }
+
+    /**
+     * The configurations the cluster's primary node runs with, and so its steps and the servers of its applications,
+     * which run there: the cluster's, with those of its master instance group over them, as a group's override the
+     * cluster's: "You can only override, and not delete, cluster configurations that were specified during cluster
+     * creation" (Release Guide, "Reconfigure an instance group in a running cluster"). So a property the group names
+     * takes the place of the cluster's of its classification, and the rest of the cluster's stay, as a MERGE
+     * reconfiguration keeps them ({@link #mergedConfigurations}). The cluster's alone where the group has none, or it
+     * runs instance fleets. HBase and the query engine, whose daemons run on its core and task nodes too, read the
+     * cluster's.
+     */
+    static String primaryConfigurations(EmrCluster cluster) {
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            if (isMasterGroup(group) && group.getConfigurations() != null) {
+                return mergedConfigurations(cluster.getConfigurations(), group.getConfigurations());
+            }
+        }
+        return cluster.getConfigurations();
     }
 
     /**
@@ -4197,7 +4335,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 SNAPSHOT_MAPPER);
         ClusterStorage.HiveMetastore hiveMetastore = withHiveImage(cluster)
                 ? new ClusterStorage.HiveMetastore(instanceProfileRole(cluster, accountId),
-                        EmrSparkSteps.hiveMetastoreSettings(cluster.getConfigurations(), SNAPSHOT_MAPPER),
+                        EmrSparkSteps.hiveMetastoreSettings(primaryConfigurations(cluster), SNAPSHOT_MAPPER),
                         queryEngine, withHdfs)
                 : null;
         SparkJobRunner.Storage onlyVolumes = volumes;
@@ -4236,8 +4374,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 executing.add(stepKey(accountId, step.getId()));
                 return;
             }
+            String configurations = primaryConfigurations(cluster);
             EmrSparkSteps.HiveCommand hive = EmrSparkSteps.hive(step, cluster.getReleaseLabel(),
-                    cluster.getApplications(), cluster.getConfigurations(), SNAPSHOT_MAPPER);
+                    cluster.getApplications(), configurations, SNAPSHOT_MAPPER);
             boolean yarn = runsYarn(cluster);
             boolean pig = withPig(cluster);
             boolean pigMissing = !pig && EmrSparkSteps.installsPig(cluster.getReleaseLabel(), cluster.getApplications(),
@@ -4267,7 +4406,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (hive != null) {
                 job = hiveJob(cluster, step.getId(), accountId, region, image, executionRole(cluster, step, accountId),
                         hive.arguments(), hive.runner(), Duration.ZERO, EmrSparkSteps.logFolder(cluster, step),
-                        EmrSparkSteps.hiveEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), storage)
+                        EmrSparkSteps.hiveEnvironment(configurations, SNAPSHOT_MAPPER), storage)
                         .asInterruptible();
             } else if (application == null && command == null) {
                 job = null;
@@ -4275,18 +4414,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 job = new SparkJobRunner.Job(SERVICE, step.getId(), accountId, region, cluster.getReleaseLabel(),
                         SparkJobRunner.Engine.SPARK, image, null, dockerNetwork,
                         executionRole(cluster, step, accountId),
-                        EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER),
+                        EmrSparkSteps.sparkDefaults(configurations, SNAPSHOT_MAPPER),
                         application != null ? application : List.of(), command, Duration.ZERO,
                         EmrSparkSteps.logFolder(cluster, step), null,
                         stepEnvironment(step, cluster, command != null && pig, command != null && withFlink(cluster),
                                 runsQueryEngine(cluster) ? runningEngineOf(cluster) : null,
                                 hbaseStepEnvironment(cluster)),
                         List.of(),
-                        storage, EmrSparkSteps.coreSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                        EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                        EmrSparkSteps.mapredSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                        EmrSparkSteps.hadoopLog4j(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                        EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
+                        storage, EmrSparkSteps.coreSite(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.sparkLog4j2(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.mapredSite(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.hadoopLog4j(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.hadoopEnvironment(configurations, SNAPSHOT_MAPPER), null)
                         .asInterruptible();
             }
             StepLaunch launch = new StepLaunch(accountId, region, cluster.getId(), step.getId(), generation,
@@ -4715,7 +4854,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // reaches S3 with "Amazon EMR IAM roles" (Release Guide, "Supported and unsupported features of Hue on Amazon
     // EMR").
     private ClusterStorage.Hue hueOf(EmrCluster cluster) {
-        EmrHue.Section ini = EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER);
+        EmrHue.Section ini = EmrSparkSteps.hueIni(primaryConfigurations(cluster), SNAPSHOT_MAPPER);
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrHue.APPLICATION)
                 .orElseThrow();
         return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
@@ -4745,7 +4884,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private ClusterStorage.JupyterHub jupyterHubOf(EmrCluster cluster) {
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrJupyterHub.APPLICATION)
                 .orElseThrow();
-        String configurations = cluster.getConfigurations();
+        String configurations = primaryConfigurations(cluster);
         return new ClusterStorage.JupyterHub(EmrJupyterHub.image(jupyterHubImage, version), jupyterHubMemoryMb,
                 EmrJupyterHub.sparkmagicConfig(masterPrivateDnsName(cluster),
                         EmrLivy.port(EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER)),
@@ -4887,13 +5026,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // and hbase, those of a cluster's HBase, before the step's own.
     private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig, boolean flink,
                                                        EmrQueryEngine engine, Map<String, String> hbase) {
+        String configurations = primaryConfigurations(cluster);
         Map<String, String> variables = new LinkedHashMap<>(hbase);
-        variables.putAll(EmrSparkSteps.environment(step, cluster.getConfigurations(), SNAPSHOT_MAPPER));
+        variables.putAll(EmrSparkSteps.environment(step, configurations, SNAPSHOT_MAPPER));
         if (pig) {
-            variables.putAll(EmrSparkSteps.pigEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+            variables.putAll(EmrSparkSteps.pigEnvironment(configurations, SNAPSHOT_MAPPER));
         }
         if (flink) {
-            variables.putAll(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+            variables.putAll(EmrSparkSteps.flinkEnvironment(configurations, SNAPSHOT_MAPPER));
         }
         if (engine != null) {
             variables.put(engine.serverVariable(), EmrQueryEngine.server(masterPrivateDnsName(cluster),
@@ -4950,26 +5090,26 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // The port of a cluster's Livy server, 0 where it runs none.
     private int livyPort(EmrCluster cluster) {
-        return withLivy(cluster) ? EmrLivy.port(EmrSparkSteps.livyConf(cluster.getConfigurations(), SNAPSHOT_MAPPER))
+        return withLivy(cluster) ? EmrLivy.port(EmrSparkSteps.livyConf(primaryConfigurations(cluster), SNAPSHOT_MAPPER))
                 : 0;
     }
 
     // The port of a cluster's Zeppelin server, 0 where it runs none.
     private int zeppelinPort(EmrCluster cluster) {
-        String configurations = cluster.getConfigurations();
+        String configurations = primaryConfigurations(cluster);
         return withZeppelin(cluster) ? EmrZeppelin.port(EmrSparkSteps.zeppelinEnvironment(configurations,
                 SNAPSHOT_MAPPER), EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER)) : 0;
     }
 
     // The port of a cluster's Oozie server, 0 where it runs none.
     private int ooziePort(EmrCluster cluster) {
-        return withOozie(cluster) ? EmrOozie.port(EmrSparkSteps.oozieSite(cluster.getConfigurations(),
+        return withOozie(cluster) ? EmrOozie.port(EmrSparkSteps.oozieSite(primaryConfigurations(cluster),
                 SNAPSHOT_MAPPER)) : 0;
     }
 
     // The port of a cluster's HiveServer2, 0 where it runs none.
     private int hiveServerPort(EmrCluster cluster) {
-        return withHiveServer2(cluster) ? EmrHiveServer2.port(EmrSparkSteps.hiveSite(cluster.getConfigurations(),
+        return withHiveServer2(cluster) ? EmrHiveServer2.port(EmrSparkSteps.hiveSite(primaryConfigurations(cluster),
                 SNAPSHOT_MAPPER)) : 0;
     }
 
@@ -4992,11 +5132,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // step's Flink takes the cluster's flink-conf and Log4j lines from, without what marks a step's image as having
     // Floci's Flink.
     private static ClusterStorage.FlinkHistory flinkHistoryOf(EmrCluster cluster) {
-        Map<String, String> variables = new LinkedHashMap<>(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(),
+        String configurations = primaryConfigurations(cluster);
+        Map<String, String> variables = new LinkedHashMap<>(EmrSparkSteps.flinkEnvironment(configurations,
                 SNAPSHOT_MAPPER));
         variables.remove(EmrServerlessSparkRunner.FLINK_VARIABLE);
         return new ClusterStorage.FlinkHistory(EmrFlink.historyWebPort(
-                EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)), Map.copyOf(variables));
+                EmrSparkSteps.flinkConf(configurations, SNAPSHOT_MAPPER)), Map.copyOf(variables));
     }
 
     // What a cluster asks of YARN when it is read, which may be later than now; what it asks now, if it has gone by

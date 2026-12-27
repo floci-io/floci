@@ -3867,6 +3867,37 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aHueRunningOnItsPrimaryNodeStartsAgainOnceItsClusterAsksForOtherSettingsOfItsAndIsKeptOtherwise() {
+        String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("h-2", Map.of()));
+        primaryFoundRunningAtTheNextStep();
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
+        when(lifecycle.probeContainer(hueName)).thenReturn(ContainerLiveness.RUNNING);
+        runningOn(hueName, "container:c6c6c6");
+
+        // Asked for as it was, by settings read again: kept.
+        ClusterStorage.Hue same = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(), HUE.clusterIni(),
+                HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(), HUE.role());
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(same)), NOT_STOPPED);
+        verify(lifecycle, times(2)).createAndStart(any());
+        clearInvocations(lifecycle);
+
+        // A reconfiguration of its primary node gives its hue-ini another time zone.
+        ClusterStorage.Hue reconfigured = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(),
+                "[desktop]\ntime_zone=Europe/Madrid\n", HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(),
+                HUE.role());
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(reconfigured)), NOT_STOPPED);
+
+        // The one there goes first.
+        verify(lifecycle).removeIfExistsStrict(hueName);
+        verify(lifecycle).createAndStart(any());
+    }
+
+    @Test
     void aHueImageDockerCannotPullLeavesTheClusterRunningWithoutHue() {
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
         hueBesidePrimary();
