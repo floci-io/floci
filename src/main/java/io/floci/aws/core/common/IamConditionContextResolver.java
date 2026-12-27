@@ -673,6 +673,20 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The condition keys of the request a service makes to IAM to create {@code created}, a service-linked role an
+     * operation has it create as the caller: those its members carry as IAM reads them from a request it receives
+     * ({@link #iamRequestConditions}, {@code iam:AWSServiceName}), and the ones every call a service makes for its
+     * caller holds ({@link #putForwardedCallValues}). The filter deciding the role for the signer of a request and a
+     * service deciding it for a role it acts as both read them here.
+     */
+    public Map<String, List<String>> createdRoleConditions(IamAuthorizedActions.CreatedRole created) {
+        Map<String, List<String>> conditions = new HashMap<>(iamRequestConditions(created.action(),
+                created.request()));
+        putForwardedCallValues(conditions);
+        return conditions;
+    }
+
+    /**
      * The condition keys an IAM request for {@code action} carries in its members, each read from the member of
      * {@code request} holding it, as from the form of a request IAM receives: {@code iam:AWSServiceName} from the
      * {@code AWSServiceName} of a request a service makes to create its service-linked role.

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -460,6 +461,144 @@ class RoleResourceAccessAuthorizerTest {
         when(kms.unusableError(TABLE_KEY))
                 .thenReturn(Optional.of(new AwsException("DisabledException", TABLE_KEY + " is disabled.", 400)));
         assertThat(held.heldUseRefusal(ROLE, read, stream), equalTo(Optional.of(TABLE_KEY + " is disabled.")));
+    }
+
+    /**
+     * A request sent as the role also needs what the same request made directly has its service ask of another as the
+     * caller, on what the records of the resources it names hold: DynamoDB's {@code kms:Decrypt} on the customer
+     * managed key of the table a GetItem reads.
+     */
+    @Test
+    void aRequestSentAsTheRoleNeedsWhatItsServiceAsksOnTheTablesKey() {
+        RoleResourceAccessAuthorizer held = authorizerOver(TableKeyFixtures.keys(true));
+        String readTable = allowing("dynamodb:GetItem", TABLE);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(readTable)));
+        SentRequest get = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE));
+
+        assertThat(held.requestRefusal(ROLE, "dynamodb:GetItem", get, "aws", "us-east-1", ACCOUNT).orElseThrow(),
+                containsString("kms:Decrypt on resource: " + TABLE_KEY));
+
+        when(iamService.resolvePrincipalContext(anyString()))
+                .thenReturn(CallerContext.of(List.of(readTable, allowing("kms:Decrypt", TABLE_KEY))));
+        assertThat(held.requestRefusal(ROLE, "dynamodb:GetItem", get, "aws", "us-east-1", ACCOUNT),
+                equalTo(Optional.empty()));
+    }
+
+    /**
+     * A request sent as the role that has its service create a service-linked role the account has none of yet needs
+     * the role's {@code iam:CreateServiceLinkedRole} on it, with the {@code iam:AWSServiceName} IAM reads from the
+     * request, as the same request made directly does: DynamoDB's Contributor Insights role on an
+     * {@code UpdateContributorInsights} enabling it.
+     */
+    @Test
+    void aRequestSentAsTheRoleNeedsTheServiceLinkedRoleItsServiceCreates() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/" + created.principal() + "/"
+                + created.role();
+        when(iamService.serviceLinkedRoleArn(created.principal())).thenReturn(roleArn);
+        when(conditionContext.createdRoleConditions(created))
+                .thenReturn(Map.of("iam:AWSServiceName", List.of(created.principal())));
+        String update = allowing("dynamodb:UpdateContributorInsights", TABLE);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(update)));
+        SentRequest enable = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE)
+                .put("ContributorInsightsAction", "ENABLE"));
+
+        assertThat(authorizer.requestRefusal(ROLE, "dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT).orElseThrow(), containsString(created.action() + " on resource: " + roleArn));
+
+        String createFor = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s",
+                  "Condition":{"StringEquals":{"iam:AWSServiceName":"%s"}}}]}"""
+                .formatted(created.action(), roleArn, created.principal());
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(update, createFor)));
+        assertThat(authorizer.requestRefusal(ROLE, "dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT), equalTo(Optional.empty()));
+    }
+
+    /**
+     * A request decided as its caller decides each check, as an API Gateway integration passing its caller through
+     * decides the signer's, has that decision asked for the service-linked role its service creates too, so a caller
+     * refused {@code iam:CreateServiceLinkedRole} on it is refused the request.
+     */
+    @Test
+    void aRequestDecidedAsItsCallerHasTheServiceLinkedRoleItsServiceCreatesDecidedTheSameWay() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/" + created.principal() + "/"
+                + created.role();
+        when(iamService.serviceLinkedRoleArn(created.principal())).thenReturn(roleArn);
+        SentRequest enable = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE)
+                .put("ContributorInsightsAction", "ENABLE"));
+        List<String> asked = new ArrayList<>();
+        RoleResourceAccessAuthorizer.CheckDecision refusingRoles = (check, context) -> {
+            asked.add(check.action() + " " + check.resource());
+            return created.action().equals(check.action()) ? Optional.of("refused " + check.resource())
+                    : Optional.empty();
+        };
+
+        assertThat(authorizer.requestRefusalAs("dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT, refusingRoles), equalTo(Optional.of("refused " + roleArn)));
+        assertThat(asked.getLast(), equalTo(created.action() + " " + roleArn));
+
+        when(iamService.serviceLinkedRole(created.principal())).thenReturn(Optional.of(new IamRole()));
+        assertThat(authorizer.requestRefusalAs("dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT, refusingRoles), equalTo(Optional.empty()));
+    }
+
+    /**
+     * A request sent as the role with the roles it passes looked up, as EventBridge Scheduler and EventBridge V2 send
+     * theirs, needs what its service asks on what the records of its resources hold too: Kinesis's
+     * {@code kms:GenerateDataKey} on the customer managed key of the stream a PutRecord writes to.
+     */
+    @Test
+    void aRequestSentAsTheRoleWithItsPassedRolesNeedsWhatItsServiceAsksOnTheStreamsKey() {
+        String stream = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders";
+        String key = TABLE_KEY;
+        IamAuthorizedActions.HeldUse put = IamAuthorizedActions.heldUses("kinesis:PutRecord").getFirst();
+        StoredResourceArns streams = mock(StoredResourceArns.class);
+        when(streams.namespace()).thenReturn("kinesis");
+        when(streams.recordedValues(stream, List.of(put.held()))).thenReturn(Map.of(put.held(), List.of(key)));
+        StoredResourceArns keys = mock(StoredResourceArns.class);
+        when(keys.namespace()).thenReturn("kms");
+        when(keys.findInAccount("key", List.of(key), ACCOUNT, "us-east-1")).thenReturn(Optional.of(key));
+        when(keys.recorded(key, put.managerMember())).thenReturn(Optional.of(put.manager()));
+        when(keys.usable(key)).thenReturn(true);
+        RoleResourceAccessAuthorizer held = authorizerWith(TableKeyFixtures.builder(streams, keys));
+        String write = allowing("kinesis:PutRecord", stream);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(write)));
+        ObjectNode putRecord = JacksonConfig.jsonMapper().createObjectNode().put("StreamARN", stream)
+                .put("PartitionKey", "p").put("Data", "aGk=");
+
+        assertThat(held.requestRefusal(ROLE, "kinesis:PutRecord", putRecord, "aws", "us-east-1", ACCOUNT, null)
+                .orElseThrow(), containsString("kms:GenerateDataKey on resource: " + key));
+
+        when(iamService.resolvePrincipalContext(anyString()))
+                .thenReturn(CallerContext.of(List.of(write, allowing("kms:GenerateDataKey", key))));
+        assertThat(held.requestRefusal(ROLE, "kinesis:PutRecord", putRecord, "aws", "us-east-1", ACCOUNT, null),
+                equalTo(Optional.empty()));
+    }
+
+    /** A service-linked role the account already has is not created again, so the role needs nothing for it. */
+    @Test
+    void aRequestSentAsTheRoleNeedsNothingForAServiceLinkedRoleTheAccountHas() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        when(iamService.serviceLinkedRole(created.principal())).thenReturn(Optional.of(new IamRole()));
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(
+                allowing("dynamodb:UpdateContributorInsights", TABLE))));
+        SentRequest enable = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("TableName", TABLE)
+                .put("ContributorInsightsAction", "ENABLE"));
+
+        assertThat(authorizer.requestRefusal(ROLE, "dynamodb:UpdateContributorInsights", enable, "aws", "us-east-1",
+                ACCOUNT), equalTo(Optional.empty()));
+        verify(iamService, never()).serviceLinkedRoleArn(anyString());
+    }
+
+    private static String allowing(String action, String resource) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
+                .formatted(action, resource);
     }
 
     /** This test's authorizer, over DynamoDB holding {@link #TABLE} under {@link #TABLE_KEY} and {@code keys}. */

@@ -161,17 +161,33 @@ class DynamoDbJsonHandlerTest {
         verify(roles, never()).create(anyString(), any());
     }
 
+    /**
+     * A request served for another service's role, an API Gateway integration's or a Step Functions task's, has the
+     * service-linked roles it creates made once it succeeds, the service having decided the role beforehand: nothing
+     * is decided for the caller of the request it serves.
+     */
     @Test
-    void aRequestServedForAnotherServicesRoleCreatesNoRoleOfItsCaller() throws Exception {
+    void aRequestServedForAnotherServicesRoleMakesItsRolesWithoutDecidingItsCaller() throws Exception {
         List<Call> calls = new ArrayList<>();
         CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
         DynamoDbJsonHandler handler = handlerRecording(calls, roles);
+        JsonNode request = json("{\"TableName\":\"orders\",\"ContributorInsightsAction\":\"ENABLE\"}");
 
-        handler.handle("UpdateContributorInsights",
+        handler.handle("UpdateContributorInsights", request, null);
+
+        verify(roles, never()).refusal(anyString(), any());
+        verify(roles).create("dynamodb:UpdateContributorInsights", request);
+        assertEquals(1, calls.size());
+    }
+
+    @Test
+    void aRequestServedForAnotherServicesRoleTheBackendFailsMakesNoRole() throws Exception {
+        CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
+
+        handlerRecording(new ArrayList<>(), roles, 400).handle("UpdateContributorInsights",
                 json("{\"TableName\":\"orders\",\"ContributorInsightsAction\":\"ENABLE\"}"), null);
 
         verifyNoInteractions(roles);
-        assertEquals(1, calls.size());
     }
 
     @Test
