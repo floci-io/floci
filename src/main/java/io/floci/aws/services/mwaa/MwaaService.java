@@ -259,10 +259,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     private List<Environment> environmentsOf(String accountId, String region) {
-        List<Environment> environments = storage instanceof AccountAwareStorageBackend<Environment> aware
-                ? aware.scanForAccount(accountId, k -> true)
-                : storage.scan(k -> true);
-        return environments.stream().filter(environment -> region.equals(environmentRegion(environment))).toList();
+        return AccountAwareStorageBackend.scanInAccount(storage, accountId, k -> true).stream()
+                .filter(environment -> region.equals(environmentRegion(environment)))
+                .toList();
     }
 
     @PreDestroy
@@ -726,13 +725,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /** The stored environment's status, or null when it is gone or another environment was created under its name. */
     private EnvironmentStatus storedStatus(RestoringEnvironment restoring) {
-        return storage instanceof AccountAwareStorageBackend<Environment> aware
-                ? aware.getForAccount(restoring.accountId(), restoring.key())
-                        .filter(current -> Objects.equals(current.getCreatedAt(),
-                                restoring.environment().getCreatedAt()))
-                        .map(Environment::getStatus)
-                        .orElse(null)
-                : null;
+        return AccountAwareStorageBackend.getInAccount(storage, restoring.accountId(), restoring.key())
+                .filter(current -> Objects.equals(current.getCreatedAt(), restoring.environment().getCreatedAt()))
+                .map(Environment::getStatus)
+                .orElse(null);
     }
 
     private Object storedEnvironmentLock(String accountId, String key) {
@@ -1017,11 +1013,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (storage instanceof AccountAwareStorageBackend<Environment> aware) {
             migrateLegacyEnvironments(aware, accountId, region);
         }
-        List<Environment> environments = storage instanceof AccountAwareStorageBackend<Environment> aware
-                ? aware.scanForAccount(accountId, k -> true)
-                : storage.scan(k -> true);
-        return environments.stream()
-                .filter(environment -> region.equals(environmentRegion(environment)))
+        return environmentsOf(accountId, region).stream()
                 .map(Environment::getName)
                 .collect(Collectors.toList());
     }
@@ -2193,10 +2185,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     private List<Environment> allEnvironments() {
-        if (storage instanceof AccountAwareStorageBackend<Environment> aware) {
-            return aware.scanAllAccounts();
-        }
-        return storage.scan(k -> true);
+        return AccountAwareStorageBackend.valuesInEveryAccount(storage, k -> true);
     }
 
     void putEnvironment(Environment environment) {
@@ -2230,11 +2219,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private void deleteEnvironment(Environment environment) {
         String key = environmentKey(environmentRegion(environment), environment.getName());
         String accountId = environmentAccount(environment);
-        if (accountId != null && storage instanceof AccountAwareStorageBackend<Environment> aware) {
-            aware.deleteForAccount(accountId, key);
-        } else {
-            storage.delete(key);
-        }
+        AccountAwareStorageBackend.deleteInAccount(storage, accountId, key);
         runtimeStorage.deleteForAccount(accountId, key);
         sendStatus(environment, EnvironmentStatus.DELETED);
     }
