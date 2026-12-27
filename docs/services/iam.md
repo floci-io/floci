@@ -2665,7 +2665,14 @@ says of each that "The request context key also returns false when the principal
 generated `iam-global-condition-keys.json` gives each key the value its entry states for a direct call and for one a
 service makes with forward access sessions. This makes Boolean conditions distinguish direct access from forward
 access sessions.
-Forward access session propagation is not implemented by this context default.
+A request a service makes for its caller from the IAM tables' `forwarded` entries (S3's calls to KMS among them)
+also holds the principal of the service making it under `aws:CalledVia`, `aws:CalledViaFirst` and
+`aws:CalledViaLast`: the IAM User Guide's forward access sessions page says "When FAS requests are made,
+aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of
+the service that initiated the FAS call", and the generated table marks those three keys `forwardedCallService`. One
+service makes each such call, so each key holds that one principal (`s3.amazonaws.com` for S3). A direct call holds
+none of them. The requests other services make for their caller outside those entries (Athena's, Cloud Control
+API's, DynamoDB's bulk operations and API Gateway's caller passthrough) carry `aws:ViaAWSService` alone.
 
 ### Enable enforcement
 
@@ -3512,8 +3519,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   credential), `CopyObject`'s destination, `CreateMultipartUpload`,
   `UploadPart` and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
   `SelectObjectContent`, `ListParts`, `CompleteMultipartUpload` and a copy's source. They are the table's
-  `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true and
-  `kms:ViaService` naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
+  `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true,
+  `aws:CalledVia`, `aws:CalledViaFirst` and `aws:CalledViaLast` naming `s3.amazonaws.com`, and `kms:ViaService`
+  naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
   carries the encryption context S3 sends, which the user guide gives as the object's ARN under `aws:s3:arn` ("If you
   use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption context"), or its bucket's
   for an object under an S3 Bucket Key ("If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as

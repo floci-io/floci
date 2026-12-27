@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -116,6 +117,50 @@ class IamViaServiceContextTest {
         IamConditionContextResolver.putDirectCallValues(forwarded);
         IamGlobalConditionKeys.forwardedCallValues().forEach(
                 (key, value) -> assertEquals(List.of(value), forwarded.get(key)));
+    }
+
+    /**
+     * The IAM user guide's forward access sessions page: "When FAS requests are made, aws:CalledVia,
+     * aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of the service
+     * that initiated the FAS call". A call S3 makes holds S3's principal under each, and a call the principal makes
+     * directly none.
+     */
+    @Test
+    void aForwardedCallHoldsThePrincipalOfTheServiceMakingItUnderEachKeyTheGuideNames() {
+        assertEquals(Set.of("aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast"),
+                IamGlobalConditionKeys.forwardedCallServiceKeys());
+        Map<String, List<String>> forwarded = new HashMap<>();
+        IamConditionContextResolver.putForwardingService(forwarded, "s3");
+        IamGlobalConditionKeys.forwardedCallServiceKeys().forEach(
+                key -> assertEquals(List.of("s3.amazonaws.com"), forwarded.get(key)));
+        Map<String, List<String>> direct = IamConditionContextResolver.withGlobalContext(
+                Map.of(), "arn:aws:iam::000000000000:user/example", "us-east-1", "000000000000", "000000000000");
+        IamGlobalConditionKeys.forwardedCallServiceKeys().forEach(key -> assertFalse(direct.containsKey(key), key));
+        Map<String, List<String>> unnamed = new HashMap<>();
+        IamConditionContextResolver.putForwardingService(unnamed, null);
+        assertTrue(unnamed.isEmpty());
+    }
+
+    /**
+     * Every call a service makes for its caller, whichever check asks it, holds the same keys: the forwarded call's
+     * values, the principal of the service making it, and its endpoint in the request's Region and partition under the
+     * action's {@code ViaService} key.
+     */
+    @Test
+    void everyForwardedCallHoldsItsValuesItsServiceAndItsEndpointInThePartition() {
+        Map<String, List<String>> commercial = new HashMap<>();
+        IamConditionContextResolver.putForwardedCall(commercial, "kms:ViaService", "s3", "us-east-1", "aws");
+        assertEquals(List.of("true"), commercial.get("aws:ViaAWSService"));
+        IamGlobalConditionKeys.forwardedCallServiceKeys().forEach(
+                key -> assertEquals(List.of("s3.amazonaws.com"), commercial.get(key)));
+        assertEquals(List.of("s3.us-east-1.amazonaws.com"), commercial.get("kms:ViaService"));
+        Map<String, List<String>> china = new HashMap<>();
+        IamConditionContextResolver.putForwardedCall(china, "kms:ViaService", "s3", "cn-north-1", "aws-cn");
+        assertEquals(List.of("s3.cn-north-1.amazonaws.com.cn"), china.get("kms:ViaService"));
+        Map<String, List<String>> withoutVia = new HashMap<>();
+        IamConditionContextResolver.putForwardedCall(withoutVia, null, "s3", "us-east-1", "aws");
+        assertFalse(withoutVia.containsKey("kms:ViaService"));
+        assertEquals(List.of("s3.amazonaws.com"), withoutVia.get("aws:CalledVia"));
     }
 
     @Test

@@ -1192,10 +1192,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * A request whose service then asks another service, as the caller, to act on what a resource it is checked on
      * holds (see {@link RequestResources#forwarded}) also needs that action on that resource, checked as the caller
      * against the resource's own policy in its own account (a snapshot's KMS key, against its key policy), with
-     * {@code aws:ViaAWSService} true, as AWS's forward access sessions carry it, the action's {@code ViaService}
-     * key naming the service's endpoint in the request's Region and partition where it takes one, and the keys that
-     * say who is calling. One naming what the action's service does not hold (a key since deleted) is refused, as
-     * that service refuses it. Returns true when the request was aborted.
+     * the keys every such call holds ({@link IamConditionContextResolver#putForwardedCall}): {@code aws:ViaAWSService}
+     * true, as AWS's forward access sessions carry it, the principal of the service making it under each key the IAM
+     * user guide says such a call holds it in, and the action's {@code ViaService} key naming the service's endpoint
+     * in the request's Region and partition where it takes one; and the keys that say who is calling. One naming what
+     * the action's service does not hold (a key since deleted) is refused, as that service refuses it. Returns true
+     * when the request was aborted.
      */
     private boolean abortIfForwardedDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                            CallerArns callerArns, String action, String operation,
@@ -1203,13 +1205,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                            String accountId, String akid) {
         for (RequestResources.Forwarded forwarded : arnBuilder.forwarded(operation, resources, accountId)) {
             Map<String, List<String>> context = new HashMap<>();
-            IamConditionContextResolver.putForwardedCallValues(context);
-            if (forwarded.viaService() != null) {
-                // The endpoint in the request's partition, which a custom Region of a China or GovCloud deployment keeps.
-                AwsPartition partition = AwsPartitions.find(requestPartition())
-                        .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
-                context.put(forwarded.viaService(), List.of(partition.regionalHostname(forwarded.endpoint(), region)));
-            }
+            IamConditionContextResolver.putForwardedCall(context, forwarded.viaService(), forwarded.endpoint(), region,
+                    requestPartition());
             if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, forwarded, context, action,
                     credentialScope, region, accountId, akid)) {
                 return true;

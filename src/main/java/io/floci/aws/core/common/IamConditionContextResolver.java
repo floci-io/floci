@@ -1994,9 +1994,9 @@ public class IamConditionContextResolver {
 
     /**
      * The condition keys of the request {@code use} gives, which a service makes on {@code target} for its caller:
-     * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), those its action
-     * holds on such a call alone ({@link RequestConditionKeys#forwardedValues}), the service it comes through under
-     * the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
+     * those its body carries, the ones every such call holds ({@link #putForwardedCall}), those its action holds on
+     * such a call alone ({@link RequestConditionKeys#forwardedValues}), and those the resource gives it
+     * ({@link #withResourceContext}).
      *
      * @param partition     the partition of the caller, whose service endpoint the request comes through
      * @param callerAccount the caller's account, whose resources the request names by name
@@ -2011,14 +2011,27 @@ public class IamConditionContextResolver {
         if (carried != null) {
             context.putAll(carried);
         }
-        putForwardedCallValues(context);
+        putForwardedCall(context, use.viaService(), use.endpoint(), region, partition);
         RequestConditionKeys.forwardedValues(use.action()).forEach((key, value) -> context.put(key, List.of(value)));
-        if (use.viaService() != null) {
+        return withResourceContext(context, use.action(), target);
+    }
+
+    /**
+     * Adds the keys every call a service makes for its caller holds, in place of any the context holds: the values the
+     * IAM user guide gives such a call ({@link #putForwardedCallValues}), the principal of the service making it, whose
+     * endpoint {@code endpoint} names ({@link #putForwardingService}), and, under {@code viaService} where the action
+     * takes one, that endpoint in {@code region} of {@code partition}, the request's, which a custom Region of a China
+     * or GovCloud deployment keeps.
+     */
+    public static void putForwardedCall(Map<String, List<String>> conditions, String viaService, String endpoint,
+                                        String region, String partition) {
+        putForwardedCallValues(conditions);
+        putForwardingService(conditions, endpoint);
+        if (viaService != null) {
             AwsPartition endpoints = AwsPartitions.find(partition)
                     .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
-            context.put(use.viaService(), List.of(endpoints.regionalHostname(use.endpoint(), region)));
+            conditions.put(viaService, List.of(endpoints.regionalHostname(endpoint, region)));
         }
-        return withResourceContext(context, use.action(), target);
     }
 
     /**
@@ -2027,6 +2040,22 @@ public class IamConditionContextResolver {
      */
     public static void putForwardedCallValues(Map<String, List<String>> conditions) {
         IamGlobalConditionKeys.forwardedCallValues().forEach((key, value) -> conditions.put(key, List.of(value)));
+    }
+
+    /**
+     * Adds the principal of the service whose endpoint {@code endpoint} names, which makes a call with forward access
+     * sessions, under each key the IAM user guide says such a call holds it in
+     * ({@link IamGlobalConditionKeys#forwardedCallServiceKeys}), in place of any the context holds: the
+     * {@code kms:GenerateDataKey} S3 asks for a PutObject under a customer managed key holds {@code aws:CalledVia}
+     * {@code s3.amazonaws.com}. One service makes the call, so each key holds that one principal. Nothing is added for
+     * a null {@code endpoint}.
+     */
+    public static void putForwardingService(Map<String, List<String>> conditions, String endpoint) {
+        if (endpoint == null) {
+            return;
+        }
+        String principal = ServicePrincipals.of(endpoint);
+        IamGlobalConditionKeys.forwardedCallServiceKeys().forEach(key -> conditions.put(key, List.of(principal)));
     }
 
     /**
