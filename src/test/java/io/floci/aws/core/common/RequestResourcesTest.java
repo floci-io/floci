@@ -2959,4 +2959,16 @@ class RequestResourcesTest {
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
     }
+
+    @Test
+    void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
+        Map<String, RequestResources.ResponseAction> selected =
+                RequestResources.responseActions("pi:ListAvailableResourceDimensions");
+
+        assertEquals(Set.of("DescribeDimensionKeys", "GetDimensionKeyDetails", "GetResourceMetrics"),
+                selected.keySet());
+        selected.forEach((value, response) -> assertEquals(new RequestResources.ResponseAction("pi:" + value,
+                List.of("pi:Dimensions")), response));
+        assertEquals(Map.of(), RequestResources.responseActions("pi:GetResourceMetrics"));
+    }
 }

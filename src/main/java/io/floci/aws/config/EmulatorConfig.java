@@ -778,6 +778,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         ElastiCacheServiceConfig elasticache();
         MemoryDbServiceConfig memorydb();
         RdsServiceConfig rds();
+        PiServiceConfig pi();
         RedshiftServiceConfig redshift();
         RdsDataServiceConfig rdsData();
         DsqlServiceConfig dsql();
@@ -2320,6 +2321,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("false")
         boolean spectrumLakeFormationEnforcement();
+    }
+
+    interface PiServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
     }
 
     interface RdsServiceConfig {
