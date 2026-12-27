@@ -167,6 +167,12 @@ class EmrClusterStorageTest {
             .onNodes(List.of(CORE_NODE, TASK_NODE), 1, "s3://logs/j-1/containers/");
     private static final ClusterStorage.Yarn CORE_ONLY = new ClusterStorage.Yarn(4096, 4)
             .onNodes(List.of(CORE_NODE), 1, "s3://logs/j-1/containers/");
+    // A core node whose group gives its HDFS a key length of its own, beside the primary node's.
+    private static final ClusterStorage.Yarn OWN_KEY_LENGTH = new ClusterStorage.Yarn(4096, 4)
+            .onNodes(List.of(new ClusterStorage.Node("1-1", CORE_HOST, true, null, null, null,
+                    Map.of("dfs.encrypt.data.transfer.cipher.key.bitlength", "128")), TASK_NODE), 1,
+                    "s3://logs/j-1/containers/")
+            .withHdfsSite(Map.of("dfs.encrypt.data.transfer.cipher.key.bitlength", "256"));
     // A cluster with Hive, whose EC2 instance profile's role is r, with no core-site or hive-site.
     private static final ClusterStorage.HiveMetastore METASTORE =
             new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of());
@@ -295,10 +301,58 @@ class EmrClusterStorageTest {
                 () -> new ClusterStorage.Yarn(4096, 4).onNodes(List.of(CORE_NODE, TASK_NODE), 2, null), NOT_STOPPED);
 
         verify(spec, times(3)).withEnv("FLOCI_HDFS_REPLICATION", "2");
+        verify(spec, never()).withEnv(eq("FLOCI_HDFS_SITE"), any());
         verify(spec, times(3)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
                 "<name>dfs.replication</name><value>${FLOCI_HDFS_REPLICATION:-1}</value>")
                 && entrypoint.get(2).contains("datanode_name=; [ -z \"$FLOCI_NODE_HOST\" ] || datanode_name=\"<property>"
                         + "<name>dfs.datanode.hostname</name><value>$FLOCI_NODE_HOST</value></property>\"")));
+    }
+
+    @Test
+    void everyNodesHdfsSiteEndsWithTheSettingsItsSecurityConfigurationGaveTheCluster() {
+        nodesStart(coreName, taskName);
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES.withHdfsSite(Map.of("dfs.encrypt.data.transfer", "true")),
+                NOT_STOPPED);
+
+        verify(spec, times(3)).withEnv("FLOCI_HDFS_SITE",
+                "<property><name>dfs.encrypt.data.transfer</name><value>true</value></property>");
+        verify(spec, times(3)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "<value>$FLOCI_HDFS_BIND:9867</value></property>\" \"$FLOCI_HDFS_SITE\" '</configuration>'"
+                        + " > /tmp/floci-hdfs-conf/hdfs-site.xml")));
+        // The steps, clients of its HDFS on the primary node, as its daemons there.
+        assertEquals(Map.of("dfs.encrypt.data.transfer", "true"), started.hdfsSite());
+    }
+
+    @Test
+    void aNodeWhoseGroupGivesItsHdfsOtherSettingsThanThePrimaryNodesRunsItsDaemonsWithThem() {
+        nodesStart(coreName, taskName);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> OWN_KEY_LENGTH, NOT_STOPPED);
+
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.encrypt.data.transfer.cipher.key.bitlength"
+                + "</name><value>128</value></property>");
+        // The primary node and the task node, whose group has none of its own.
+        verify(spec, times(2)).withEnv("FLOCI_HDFS_SITE", "<property><name>"
+                + "dfs.encrypt.data.transfer.cipher.key.bitlength</name><value>256</value></property>");
+    }
+
+    @Test
+    void aNodeFoundRunningWithItsGroupsHdfsSettingsStays() {
+        nodesStart(coreName, taskName);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true, EmrClusterStorage.nodeSpec(
+                        OWN_KEY_LENGTH.withHdfsSite(Map.of("dfs.encrypt.data.transfer.cipher.key.bitlength", "128")),
+                        true, null)),
+                node(taskName, "running", IMAGE, TASK_HOST, false, EmrClusterStorage.nodeSpec(OWN_KEY_LENGTH, false,
+                        null)));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> OWN_KEY_LENGTH, NOT_STOPPED);
+
+        verify(spec, never()).withName(coreName);
+        verify(spec, never()).withName(taskName);
     }
 
     @Test
@@ -1715,6 +1769,7 @@ class EmrClusterStorageTest {
                 yarn.withHistories(false, true), yarn.withHbase(hbase),
                 yarn.withFlinkHistory(new ClusterStorage.FlinkHistory(8082, Map.of())),
                 yarn.withServerPorts(List.of(8998)), yarn.withCoreSite(Map.of("hadoop.proxyuser.hue.hosts", "*")),
+                yarn.withHdfsSite(Map.of("dfs.encrypt.data.transfer", "true")),
                 yarn.withHadoopFolder("/opt/hadoop"), new ClusterStorage.Yarn(8192, 4))) {
             assertNotEquals(primary, EmrClusterStorage.primarySpec(false, null, changed), changed::toString);
         }
@@ -1746,7 +1801,7 @@ class EmrClusterStorageTest {
         Set<String> resized = Set.of("nodes", "replication", "primaryWorks");
         Set<String> readByNoNode = Set.of("logFolder");
         Set<String> inSpec = Set.of("memoryMb", "vcores", "hadoopFolder", "sparkHistory", "timelineServer", "tezUi",
-                "hbase", "flinkHistory", "sidecars", "coreSite", "serverPorts");
+                "hbase", "flinkHistory", "sidecars", "coreSite", "hdfsSite", "serverPorts");
         Set<String> all = new HashSet<>(resized);
         all.addAll(readByNoNode);
         all.addAll(inSpec);
@@ -2905,9 +2960,10 @@ class EmrClusterStorageTest {
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).indexOf("hive --service metastore")
                 < entrypoint.get(2).indexOf("until curl -sf -m 5 \"http://$(cat /tmp/floci-hdfs-bind):9870/jmx")));
         // With the Hive image's Hadoop configuration, as Hive steps run, its core-site.xml with the properties the
-        // node's daemons get after the image's, which Hadoop takes its proxy users from; in a folder Derby can write
-        // its log in; its database on the primary node's own volume, its warehouse in the HDFS, ready only once it
-        // listens, and the node gone if it exits while starting.
+        // node's daemons get after the image's, which Hadoop takes its proxy users from, and an hdfs-site.xml with
+        // those the node's daemons get from the cluster's security configuration, where it has any; in a folder Derby
+        // can write its log in; its database on the primary node's own volume, its warehouse in the HDFS, ready only
+        // once it listens, and the node gone if it exits while starting.
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
                 "if [ -n \"$FLOCI_HIVE_METASTORE\" ]; then",
                 "  mkdir -p /tmp/floci-metastore-conf && cp -rL /etc/hadoop/conf.hive/. /tmp/floci-metastore-conf/"
@@ -2916,6 +2972,9 @@ class EmrClusterStorageTest {
                         + " '<xi:include href=\"file:///etc/hadoop/conf.hive/core-site.xml\"/>'"
                         + " \"$FLOCI_HDFS_CORE_SITE\" '</configuration>' > /tmp/floci-metastore-conf/core-site.xml"
                         + " || exit",
+                "  [ -z \"$FLOCI_HDFS_SITE\" ] || printf '%s\\n'"
+                        + " '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">'  \"$FLOCI_HDFS_SITE\""
+                        + " '</configuration>' > /tmp/floci-metastore-conf/hdfs-site.xml || exit",
                 "fi",
                 "exec setpriv "))
                 && entrypoint.get(2).contains(
