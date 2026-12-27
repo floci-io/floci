@@ -170,6 +170,7 @@ public final class IamAuthorizedActions {
                  Map<String, Map<BrokerCheck, BrokerAction>> brokerActions,
                  String graphqlAction,
                  Map<String, Map<String, List<CredentialChoice>>> credentialOperations,
+                 Map<String, Map<String, String>> clientActions,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<GuideRole>> guideRoleGrants,
@@ -1371,6 +1372,9 @@ public final class IamAuthorizedActions {
         if (table.credentialOperations().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no credentialOperations");
         }
+        if (table.clientActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no clientActions");
+        }
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
@@ -2303,6 +2307,22 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.graphqlAction();
     }
 
+    /**
+     * The action a client of a {@code type} of {@code namespace}'s resources is checked for where it calls no operation
+     * of an API: the only one the Service Reference puts on the type that no operation needs, such as
+     * lambda:InvokeWebFunctionEndpoint for a request to a web function's endpoint.
+     *
+     * @throws IllegalStateException where the reference gives the type no such action, or several
+     */
+    public static String clientAction(String namespace, String type) {
+        String action = Holder.TABLE.clientActions().getOrDefault(namespace, Map.of()).get(type);
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a client of a " + namespace + " " + type
+                    + " no one action");
+        }
+        return action;
+    }
+
     /** What a message broker checks a client's policies for: a request, a published message's flag, or a delivery. */
     public enum BrokerCheck { CONNECT, PUBLISH, RETAIN, SUBSCRIBE, DELIVERY }
 
@@ -2570,6 +2590,7 @@ public final class IamAuthorizedActions {
                 brokerActions(document.path("brokerActions")),
                 graphqlAction(document.path("graphqlInvocation")),
                 credentialOperations(document.path("credentialOperations")),
+                clientActions(document.path("clientActions")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
                 guideRoleGrants(document.path("guideRoleGrants")),
@@ -2843,6 +2864,24 @@ public final class IamAuthorizedActions {
                         + List.of(BrokerCheck.values()));
             }
             found.put(namespace.getKey(), Collections.unmodifiableMap(checks));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The one action of its namespace a client of each resource type is checked for. */
+    private static Map<String, Map<String, String>> clientActions(JsonNode namespaces) {
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, String> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                String action = JsonNodes.asText(type.getValue(), "");
+                if (!action.startsWith(namespace.getKey() + ":")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives clientActions." + namespace.getKey() + "."
+                            + type.getKey() + " " + type.getValue() + ", not an action of its namespace");
+                }
+                types.put(type.getKey(), action);
+            });
+            found.put(namespace.getKey(), Map.copyOf(types));
         });
         return Map.copyOf(found);
     }

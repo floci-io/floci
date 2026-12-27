@@ -1161,7 +1161,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private boolean abortIfConnectorPassDenied(ContainerRequestContext ctx, CallerContext caller,
                                                CallerArns callerArns, String operation, String region,
                                                String accountId, String akid) {
-        String action = PassedNetworkConnectors.ACTION;
+        String action = PassedNetworkConnectors.action();
         for (String connector : PassedNetworkConnectors.of(operation, ctx, region)) {
             Map<String, List<String>> context = new HashMap<>();
             if (callerArns != null) {

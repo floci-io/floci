@@ -1927,7 +1927,8 @@ class IamAuthorizedActionsTest {
                 "RETAIN": {"action": "iot:RetainPublish", "resource": "topic/${TopicName}"},
                 "SUBSCRIBE": {"action": "iot:Subscribe", "resource": "topicfilter/${TopicFilter}"},
                 "delivery": {"action": "iot:Receive", "resource": "topic/${TopicName}"}}},
-            "graphqlInvocation": {"action": "appsync:GraphQL"}""";
+            "graphqlInvocation": {"action": "appsync:GraphQL"},
+            "clientActions": {"lambda": {"webFunctionEndpoint": "lambda:InvokeWebFunctionEndpoint"}}""";
 
     /** What a service asks of others as an operation's caller, for a fixture that has to carry it. */
     private static final String CALLER_REQUESTS = """
@@ -2161,10 +2162,14 @@ class IamAuthorizedActionsTest {
         assertEquals("topic/a/b", retained.on("a/b"));
         assertEquals("topicfilter/a/#", IamAuthorizedActions.brokerAction("iot", BrokerCheck.SUBSCRIBE).on("a/#"));
         assertEquals("appsync:GraphQL", IamAuthorizedActions.graphqlAction());
+        assertEquals("lambda:InvokeWebFunctionEndpoint",
+                IamAuthorizedActions.clientAction("lambda", "webFunctionEndpoint"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.clientAction("lambda", "function"));
 
         for (String broken : List.of("\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": []}}",
                 "\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": [\"s3:GetObject\"]}}",
                 "\"graphqlInvocation\": {\"action\": \"GraphQL\"}}",
+                "\"clientActions\": {\"lambda\": {\"webFunctionEndpoint\": \"s3:GetObject\"}}}",
                 "\"brokerActions\": {\"iot\": {\"CONNECT\": {\"action\": \"iot:Connect\", "
                         + "\"resource\": \"client/${ClientId}\"}}}",
                 RUN_CHECKS.substring(RUN_CHECKS.indexOf("\"brokerActions\"")).replace("client/${ClientId}", "*"))) {

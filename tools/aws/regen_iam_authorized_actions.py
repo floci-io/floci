@@ -287,28 +287,25 @@ Control's signs `cloudcontrolapi` and is listed under `cloudformation`, and the 
 The endpoint is live rather than a pinned dependency, so a fresh generation is not byte-identical.
 As with `regen_iam_action_resources.py`, what must hold is that nothing here is invented:
 
-- `--check` is offline and structural: sorted, every name usable, every action in its own
-  namespace and differing from the operation or of its name under another namespace, and the anchor
-  cases still present; the actions
-  without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
-  an operation authorized by method is one a route of its scope serves, named nowhere else here;
-  every name `scopeNamespaces` moves is a usable name moved to another namespace; and
-  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
-  `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
-  its namespace; and `eventSourceMappingRoleActions` and `onFailureDestinationRoleActions` give
-  each namespace its own actions, each once, the latter's with their ARN formats; and `exporterGrants` gives each
-  exporter's request member its actions, each once with a resource type, its ARN format and the member it is decided
-  for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster policy with actions of another namespace;
-  `resourcePolicyActions` the only actions the policy of a type of resource may allow, and `brokerActions` what a
-  message broker checks for each request of a client, and `graphqlInvocation` the one action a query of a GraphQL API
-  is checked for;
-  and `credentialOperations` gives an operation, for each choice of request members, another operation;
-  and `authTokens` gives
-  each namespace one action of its own, another of its own for each database role that names one, and global
-  condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
-  own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
-  of its own a package manager's reads and publishes are checked for, and by format those a format's publish needs
-  beside them and those changing a format's tags needs, each on one resource type.
+- `--check` is offline and structural: sorted, every name usable, every action in its own namespace and differing from
+  the operation or of its name under another namespace, and the anchor cases still present; the actions without
+  resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and an operation authorized by
+  method is one a route of its scope serves, named nowhere else here; every name `scopeNamespaces` moves is a usable
+  name moved to another namespace; and `functionUrlInvocation` gives lambda: actions, each once, with each key's
+  member or value; and `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda
+  authorizer's policy action in its namespace; and `eventSourceMappingRoleActions` and
+  `onFailureDestinationRoleActions` give each namespace its own actions, each once, the latter's with their ARN
+  formats; and `exporterGrants` gives each exporter's request member its actions, each once with a resource type, its
+  ARN format and the member it is decided for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster
+  policy with actions of another namespace; `resourcePolicyActions` the only actions the policy of a type of resource
+  may allow, and `brokerActions` what a message broker checks for each request of a client, and `graphqlInvocation`
+  the one action a query of a GraphQL API is checked for; `credentialOperations` gives an operation, for each choice
+  of request members, another operation; and `clientActions` the one action of a type of resource that no operation
+  needs; and `authTokens` gives each namespace one action of its own, another of its own for each database role that
+  names one, and global condition keys by resource type; and `bearerTokens` gives each namespace one action and one
+  condition key of its own, with a different value of the key for each kind of key; and `packageEndpoints` gives each
+  namespace the actions of its own a package manager's reads and publishes are checked for, and by format those a
+  format's publish needs beside them and those changing a format's tags needs, each on one resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
@@ -3209,6 +3206,29 @@ def graphql_invocation(documents: list[dict], source: dict) -> dict:
         raise ValueError(f"the AWS AppSync developer guide allows {action} on {resources}, not each a GraphQL API's "
                          f"everything or a field of it")
     return {"action": action}
+
+
+def client_actions(documents: list[dict]) -> dict[str, dict[str, str]]:
+    """The action a client of a type of resource is checked for where no operation of an API is called, by namespace and
+    the reference's type: the only action the reference puts on the type that none of its operations needs, such as
+    lambda:InvokeWebFunctionEndpoint for a request to a web function's endpoint. A type with several such actions is
+    left out, since the reference does not say which a request needs, and so is a namespace with no operations."""
+    needed = {f"{entry.get('Service')}:{entry.get('Name')}" for document in documents
+              for operation in document.get("Operations") or [] for entry in operation.get("AuthorizedActions") or []}
+    found = {}
+    for document in documents:
+        if not document.get("Operations"):
+            continue
+        by_type: dict[str, list[str]] = {}
+        for action in document.get("Actions") or []:
+            name = f"{document['Name']}:{action['Name']}"
+            if name not in needed:
+                for resource in action.get("Resources") or []:
+                    by_type.setdefault(resource["Name"], []).append(name)
+        only = {kind: actions[0] for kind, actions in sorted(by_type.items()) if len(actions) == 1}
+        if only:
+            found[document["Name"]] = only
+    return dict(sorted(found.items()))
 
 
 def published_flag_companions(documents: list[dict], source: dict | None,
@@ -8535,6 +8555,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
         "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
         "credentialOperations": credential_operations(documents),
+        "clientActions": client_actions(documents),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -9198,6 +9219,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _credential_operations_hold(document.get("credentialOperations")):
         problems.append("credentialOperations is not a map from a namespace's operations to the operation giving the "
                         "credentials each choice of request members connects with")
+    if not _client_actions_hold(document.get("clientActions")):
+        problems.append("clientActions is not a map from a namespace to the one action of its own a client of each "
+                        "resource type is checked for")
     if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
         problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
                         "whose policy may not allow actions of another namespace, with that namespace")
@@ -9554,6 +9578,15 @@ def _credential_operations_hold(namespaces: object) -> bool:
                 and len({tuple(entry["members"]) for entry in entries}) == len(entries)
                 for name, entries in operations.items())
         for namespace, operations in namespaces.items())
+
+
+def _client_actions_hold(namespaces: object) -> bool:
+    """Whether the client actions section gives a namespace an action of its own for each resource type."""
+    return isinstance(namespaces, dict) and all(
+        isinstance(types, dict) and types
+        and all(isinstance(kind, str) and kind and ACTION_RE.match(str(action)) is not None
+                and action.startswith(f"{namespace}:") for kind, action in types.items())
+        for namespace, types in namespaces.items())
 
 
 def _cluster_policy_refusals_hold(refusals: object) -> bool:
@@ -10428,6 +10461,7 @@ def main(argv: list[str] | None = None) -> int:
                     "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
                     "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
                     "credentialOperations": credential_operations(documents),
+                    "clientActions": client_actions(documents),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

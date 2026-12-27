@@ -184,8 +184,9 @@
 # tools/aws/regen_sns_publisher_keys.py (make sns-source-owner-sync).
 # src/main/resources/aws/lambda-permission-conditions.json, the condition each AddPermission member
 # becomes in the statement Lambda adds, as Lambda spells it, is generated from the AWS Lambda developer
-# guide's add-permission examples that print the statement, which
-# tools/aws/fetch_lambda_permission_outputs.py vendors, and botocore's Lambda model, by
+# guide's add-permission examples that show the statement and the condition keys the Service Reference
+# gives the actions they grant, which tools/aws/fetch_lambda_permission_outputs.py vendors, the global
+# condition keys table and botocore's Lambda model, by
 # tools/aws/regen_lambda_permission_conditions.py (make lambda-permission-conditions-sync).
 # src/main/resources/aws/sns-default-topic-policy.json, the policy Amazon SNS gives a new topic with the
 # places holding the topic's ARN and its owner, is generated from the Amazon SNS developer guide's
@@ -1519,7 +1520,7 @@ PUBLIC_ACCESS_TRUSTED_KEYS_PATHS := src/main/resources/aws/public-access-trusted
 LAMBDA_PERMISSION_CONDITIONS_PATHS := src/main/resources/aws/lambda-permission-conditions.json \
 	tools/aws/sources/lambda-permission-outputs.json tools/aws/fetch_lambda_permission_outputs.py \
 	tools/aws/test_fetch_lambda_permission_outputs.py tools/aws/regen_lambda_permission_conditions.py \
-	tools/aws/test_regen_lambda_permission_conditions.py
+	tools/aws/test_regen_lambda_permission_conditions.py src/main/resources/aws/iam-global-condition-keys.json
 SNS_DEFAULT_TOPIC_POLICY_PATHS := src/main/resources/aws/sns-default-topic-policy.json \
 	tools/aws/sources/sns-default-topic-policy.json tools/aws/fetch_sns_default_topic_policy.py \
 	tools/aws/test_fetch_sns_default_topic_policy.py tools/aws/regen_sns_default_topic_policy.py \
