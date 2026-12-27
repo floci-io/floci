@@ -194,4 +194,114 @@ class RedshiftDateSqlRewriterTest {
             assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql), sql);
         }
     }
+
+    @Test
+    void rewritesDateSyntaxInsideProcedureFunctionAndDoDollarQuotedBodies() {
+        assertEquals(
+                "CREATE OR REPLACE PROCEDURE p() AS $$ DECLARE v_now timestamp := pg_catalog.sysdate(); "
+                        + "BEGIN v_now := dateadd('day', 1, v_now); "
+                        + "IF pg_catalog.sysdate() > v_now THEN PERFORM datediff('day', v_now, pg_catalog.sysdate()); END IF; "
+                        + "ELSIF pg_catalog.sysdate() < v_now THEN NULL; "
+                        + "WHILE pg_catalog.sysdate() = v_now LOOP NULL; END LOOP; "
+                        + "INSERT INTO t VALUES (pg_catalog.sysdate()); "
+                        + "UPDATE t SET c = pg_catalog.sysdate(); "
+                        + "SELECT pg_catalog.sysdate() INTO v_now; "
+                        + "SELECT INTO v_now pg_catalog.sysdate(); "
+                        + "RAISE NOTICE '%', pg_catalog.sysdate(); "
+                        + "RETURN; END; $$ LANGUAGE plpgsql",
+                RedshiftDateSqlRewriter.rewrite(
+                        "CREATE OR REPLACE PROCEDURE p() AS $$ DECLARE v_now timestamp := sysdate; "
+                                + "BEGIN v_now := dateadd(day, 1, v_now); "
+                                + "IF sysdate > v_now THEN PERFORM datediff(day, v_now, sysdate); END IF; "
+                                + "ELSIF sysdate < v_now THEN NULL; "
+                                + "WHILE sysdate = v_now LOOP NULL; END LOOP; "
+                                + "INSERT INTO t VALUES (sysdate); "
+                                + "UPDATE t SET c = sysdate; "
+                                + "SELECT sysdate INTO v_now; "
+                                + "SELECT INTO v_now sysdate; "
+                                + "RAISE NOTICE '%', sysdate; "
+                                + "RETURN; END; $$ LANGUAGE plpgsql"));
+
+        assertEquals(
+                "CREATE PROCEDURE p() LANGUAGE plpgsql AS $body$ BEGIN PERFORM dateadd('month', 2, pg_catalog.sysdate()); END; $body$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "CREATE PROCEDURE p() LANGUAGE plpgsql AS $body$ BEGIN PERFORM dateadd(month, 2, sysdate); END; $body$"));
+
+        assertEquals(
+                "CREATE OR REPLACE FUNCTION f() RETURNS timestamp LANGUAGE sql AS $$ SELECT dateadd('day', 1, pg_catalog.sysdate()); $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "CREATE OR REPLACE FUNCTION f() RETURNS timestamp LANGUAGE sql AS $$ SELECT dateadd(day, 1, sysdate); $$"));
+
+        assertEquals(
+                "DO $$ BEGIN PERFORM datediff('day', '2025-01-01', pg_catalog.sysdate()); END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN PERFORM datediff(day, '2025-01-01', sysdate); END; $$"));
+
+        assertEquals(
+                "DO LANGUAGE plpgsql $$ BEGIN PERFORM dateadd('hour', 1, pg_catalog.sysdate()); END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO LANGUAGE plpgsql $$ BEGIN PERFORM dateadd(hour, 1, sysdate); END; $$"));
+    }
+
+    @Test
+    void preservesSysdateVariableAndColumnNamesInsidePlpgsqlBody() {
+        assertEquals(
+                "CREATE PROCEDURE p() AS $$ DECLARE sysdate TIMESTAMP := pg_catalog.sysdate(); "
+                        + "BEGIN sysdate := pg_catalog.sysdate(); "
+                        + "RETURN NEXT sysdate; END; $$ LANGUAGE plpgsql",
+                RedshiftDateSqlRewriter.rewrite(
+                        "CREATE PROCEDURE p() AS $$ DECLARE sysdate TIMESTAMP := sysdate; "
+                                + "BEGIN sysdate := pg_catalog.sysdate; "
+                                + "RETURN NEXT sysdate; END; $$ LANGUAGE plpgsql"));
+        assertSame(
+                "DO $$ DECLARE sysdate timestamp[]; BEGIN PERFORM sysdate[1]; RETURN NEXT sysdate; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ DECLARE sysdate timestamp[]; BEGIN PERFORM sysdate[1]; RETURN NEXT sysdate; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN UPDATE t SET sysdate = pg_catalog.sysdate(); END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN UPDATE t SET sysdate = sysdate; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN ASSERT pg_catalog.sysdate() IS NOT NULL; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN ASSERT sysdate IS NOT NULL; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN SELECT INTO STRICT v_now pg_catalog.sysdate(); END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN SELECT INTO STRICT v_now sysdate; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN SELECT INTO v_a, v_b pg_catalog.sysdate(), 1; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN SELECT INTO v_a, v_b sysdate, 1; END; $$"));
+        assertSame(
+                "DO $$ BEGIN SELECT INTO v_now col sysdate; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN SELECT INTO v_now col sysdate; END; $$"));
+        assertSame(
+                "DO $$ DECLARE sysdate timestamp; BEGIN SELECT INTO STRICT sysdate; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ DECLARE sysdate timestamp; BEGIN SELECT INTO STRICT sysdate; END; $$"));
+    }
+
+    @Test
+    void stopsRewritingDeeplyNestedRoutineBodiesAtDepthLimit() {
+        StringBuilder nested = new StringBuilder("DO $d20$ BEGIN PERFORM sysdate; END; $d20$");
+        for (int i = 19; i >= 0; i--) {
+            nested = new StringBuilder("DO $d" + i + "$ " + nested + " $d" + i + "$");
+        }
+        String input = nested.toString();
+        assertSame(input, RedshiftDateSqlRewriter.rewrite(input));
+    }
+
+    @Test
+    void leavesNonSqlOrNonPlpgsqlRoutineBodiesAndPlainDollarLiteralsAlone() {
+        for (String sql : new String[] {
+                "CREATE FUNCTION f() RETURNS int AS $$ dateadd(day, 1, sysdate) $$ LANGUAGE plpythonu",
+                "CREATE FUNCTION f() RETURNS int AS $$ dateadd(day, 1, sysdate) $$ LANGUAGE c",
+                "SELECT $$dateadd(day, 1, sysdate)$$",
+                "INSERT INTO t VALUES ($$dateadd(day, 1, sysdate)$$)"
+        }) {
+            assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql), sql);
+        }
+    }
 }
