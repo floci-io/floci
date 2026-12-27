@@ -840,6 +840,64 @@ class DsqlDataPlaneIntegrationTest {
     }
 
     @Test
+    void aDoBlockRunsWithinTheLimitsOfItsTransaction() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE done (id int PRIMARY KEY)");
+            try {
+                statement.execute("DO $$ DECLARE r record; BEGIN FOR r IN SELECT g FROM generate_series(1, 3) g LOOP"
+                        + " INSERT INTO done VALUES (r.g); END LOOP; END $$");
+                assertDone(statement, 3);
+
+                PSQLException rowLimit = assertThrows(PSQLException.class, () -> statement.execute(
+                        "DO $$ BEGIN INSERT INTO done SELECT g FROM generate_series(4, 3004) g; END $$"));
+                assertEquals("54000", rowLimit.getSQLState());
+                for (String body : List.of(
+                        "CREATE TABLE done_one (id int); CREATE TABLE done_two (id int);",
+                        "INSERT INTO done VALUES (4); CREATE TABLE done_one (id int);",
+                        "CREATE INDEX done_plain ON done (id);",
+                        "TRUNCATE done;",
+                        "PERFORM pg_advisory_lock(42);")) {
+                    PSQLException refused = assertThrows(PSQLException.class, () -> statement.execute(
+                            "DO $$ BEGIN " + body + " END $$"), body);
+                    assertEquals("0A000", refused.getSQLState(), body);
+                }
+                assertDone(statement, 3);
+            } finally {
+                for (String table : List.of("done", "done_one", "done_two")) {
+                    statement.execute("DROP TABLE IF EXISTS " + table);
+                }
+            }
+        }
+    }
+
+    private static void assertDone(Statement statement, int expected) throws SQLException {
+        try (ResultSet row = statement.executeQuery("SELECT count(*) FROM done")) {
+            assertTrue(row.next());
+            assertEquals(expected, row.getInt(1));
+        }
+    }
+
+    @Test
+    void anExceptionBlockOrAnExplicitCursorIsRefused() throws Exception {
+        try (Connection connection = admin(); Statement statement = connection.createStatement()) {
+            try {
+                for (String body : List.of(
+                        "BEGIN PERFORM 1; EXCEPTION WHEN unique_violation THEN RAISE NOTICE 'duplicate'; END",
+                        "DECLARE c CURSOR FOR SELECT 1; BEGIN OPEN c; CLOSE c; END",
+                        "DECLARE c refcursor; BEGIN OPEN c FOR SELECT 1; CLOSE c; END")) {
+                    for (String sql : List.of("DO $$ " + body + " $$",
+                            "CREATE PROCEDURE refused() LANGUAGE plpgsql AS $$ " + body + " $$")) {
+                        PSQLException refused = assertThrows(PSQLException.class, () -> statement.execute(sql), sql);
+                        assertEquals("0A000", refused.getSQLState(), sql);
+                    }
+                }
+            } finally {
+                statement.execute("DROP PROCEDURE IF EXISTS refused()");
+            }
+        }
+    }
+
+    @Test
     void anUnnamedUniqueIndexOverDuplicatesFailsItsJob() throws Exception {
         try (Connection connection = admin(); Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE dupes (id int PRIMARY KEY, n int)");

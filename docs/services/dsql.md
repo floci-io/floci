@@ -121,16 +121,17 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   the failed transaction. The limit holds for a statement outside a transaction block too. A failed
   transaction left idle as long is closed with `25P03`. A connection closes after an hour.
 - Refused with DSQL's SQLSTATE and message: temporary and partitioned tables, `CREATE TABLE AS`,
-  `SELECT INTO` and materialized views, `CREATE TYPE`, PL/pgSQL `DO` blocks, extensions, array
+  `SELECT INTO` and materialized views, `CREATE TYPE`, extensions, array
   columns, `jsonb` and `bytea` keys (an expression's, or a domain's over either, included), `TRUNCATE`,
   `LISTEN`/`NOTIFY`, `VACUUM`, sequences without a `CACHE` of 1 or at least 65536,
   `ALTER TABLE ... ADD COLUMN` with a constraint or default, `ADD CONSTRAINT` other than a
   foreign key or a check added `NOT VALID`, `VALIDATE CONSTRAINT`, `ALTER DATABASE ... SET`,
   `FOR SHARE` and `FOR NO KEY UPDATE`, advisory locks, and isolation levels other than repeatable
   read, whether chosen for a transaction, set for the session, set with `set_config` or set for a role.
-- Triggers and PL/pgSQL functions and procedures work as on DSQL: `BEFORE`, `AFTER` and `INSTEAD OF`,
-  for each row or statement, with `WHEN`, `UPDATE OF` and transition tables, and constraint triggers. A
-  trigger on `TRUNCATE` is refused with `0A000`.
+- Triggers and PL/pgSQL functions, procedures and `DO` blocks work as on DSQL: `BEFORE`, `AFTER` and
+  `INSTEAD OF`, for each row or statement, with `WHEN`, `UPDATE OF` and transition tables, and
+  constraint triggers. A trigger on `TRUNCATE` is refused with `0A000`, and so is PL/pgSQL with an
+  `EXCEPTION` block or an explicit cursor (`CURSOR` or `refcursor`).
 - Foreign keys work as on DSQL: declared in `CREATE TABLE`, enforced, with their `ON DELETE` and
   `ON UPDATE` actions and `DEFERRABLE`; rows a cascade changes count toward the 3,000-row limit.
   A foreign key or a check added with `ALTER TABLE ... ADD [CONSTRAINT name] ... NOT VALID` is
@@ -163,9 +164,12 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   triggers, so an `AFTER` trigger that raises hides the `23505` or `23503`. Floci keeps PostgreSQL's
   order: a duplicate key fails with `23505` before any `AFTER` trigger runs, and a foreign key is
   checked among the row's `AFTER` triggers, in name order, usually before a client's own.
-- DSQL refuses parts of PL/pgSQL that Floci runs: `EXCEPTION` blocks, explicit cursors, `RAISE LOG` and
-  `RAISE DEBUG`, and system error codes in `RAISE`. DSQL accepts `DO` blocks, which Floci still refuses.
-- Floci checks the statements a client sends, not what a SQL function's body runs. In one, `SET`,
+- DSQL refuses parts of PL/pgSQL that Floci runs: `RAISE LOG` and `RAISE DEBUG`, and system error codes
+  in `RAISE`. Floci refuses an `EXCEPTION` block or an explicit cursor when the function is created or
+  the `DO` block sent, with a message of its own, and does not see one in a function that a body
+  creates with `EXECUTE`.
+- Floci checks the statements a client sends, not what a function's or a `DO` block's body runs, but
+  for an advisory lock a PL/pgSQL body calls, which it refuses when the body is sent. In a body, `SET`,
   `RESET` and `set_config` of a `dsql.` parameter set it where DSQL refuses it, since only a
   PostgreSQL extension written in C can reserve a prefix, and so does `set_config` of a name built
   at run time, as in `set_config(chr(100) || 'sql.x', ...)`. Nothing Floci reads lives in such a
