@@ -184,7 +184,7 @@ public class ScheduleInvoker {
      * Delivers one attempt of the occurrence of {@code schedule} scheduled at {@code scheduledAt}
      * to its target and returns the JSON request that was sent (see {@link #materializeRequest}).
      * {@code executionId} and the 1-based {@code attemptNumber} fill the context attributes of
-     * the target's {@code Input}.
+     * the target's {@code Input} and of a Kinesis target's {@code PartitionKey}.
      */
     public String invoke(Schedule schedule, Instant scheduledAt, String executionId, int attemptNumber) {
         Target target = schedule.getTarget();
