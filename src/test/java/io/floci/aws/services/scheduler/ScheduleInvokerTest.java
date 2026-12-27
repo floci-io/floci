@@ -1672,18 +1672,12 @@ class ScheduleInvokerTest {
 
     @Test
     void ecsGroupHasContextAttributesReplaced() {
-        Target target = new Target();
-        target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/c");
-        EcsParameters ecs = new EcsParameters();
-        ecs.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/t:1");
-        ecs.setGroup("g:<aws.scheduler.execution-id>");
-        target.setEcsParameters(ecs);
+        Target target = ecsTarget();
+        target.getEcsParameters().setGroup("g:<aws.scheduler.execution-id>");
 
         invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
-        ArgumentCaptor<RunTaskRequest> request = ArgumentCaptor.forClass(RunTaskRequest.class);
-        verify(ecsService).runTask(request.capture(), eq("us-east-1"));
-        assertEquals("g:" + EXECUTION_ID, request.getValue().getGroup());
+        assertEquals("g:" + EXECUTION_ID, deliveredRunTask("us-east-1").getGroup());
     }
 
     @Test
