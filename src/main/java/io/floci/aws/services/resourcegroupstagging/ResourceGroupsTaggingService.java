@@ -29,13 +29,16 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -396,17 +399,31 @@ public class ResourceGroupsTaggingService implements Resettable {
 
     public record PageResult(List<ResourceTagMapping> items, String nextPaginationToken) {}
 
+    /** A tagged resource, or one that was, in its Region, with the types its ARN and its owning service give it. */
+    public record TaggedResource(String arn, String service, String region, Set<String> types,
+                                 Map<String, String> tags) {
+    }
+
     public PageResult getResources(List<String> resourceArnList,
                                    List<TagFilter> tagFilters,
                                    List<String> resourceTypeFilters,
                                    String paginationToken,
                                    int resourcesPerPage,
                                    String region) {
+        return getResources(resourceArnList, tagFilters, resourceTypeFilters, paginationToken, resourcesPerPage,
+                region, resource -> true);
+    }
+
+    /** As above, of the resources {@code included} takes too. */
+    PageResult getResources(List<String> resourceArnList, List<TagFilter> tagFilters,
+                            List<String> resourceTypeFilters, String paginationToken, int resourcesPerPage,
+                            String region, Predicate<TaggedResource> included) {
         List<ResourceTagMapping> all = visibleEntries(region).stream()
                 .filter(e -> resourceArnList == null || resourceArnList.isEmpty()
                         || resourceArnList.contains(e.mapping().getResourceArn()))
                 .filter(e -> matchesTagFilters(e.mapping(), tagFilters))
                 .filter(e -> matchesResourceTypeFilters(e, resourceTypeFilters))
+                .filter(e -> included.test(e.resource(region)))
                 .map(ViewEntry::mapping)
                 .collect(Collectors.toList());
 
@@ -416,6 +433,36 @@ public class ResourceGroupsTaggingService implements Resettable {
         List<ResourceTagMapping> page = all.subList(offset, end);
         String nextToken = (end < all.size()) ? encodePaginationToken(end) : null;
         return new PageResult(page, nextToken);
+    }
+
+    /** The resources of the types in every Region of the caller's account, each in one Region only. */
+    List<TaggedResource> taggedResources(List<String> resourceTypeFilters) {
+        ProviderScan scan = providerResources();
+        Set<String> regions = new TreeSet<>();
+        Set<String> stored = new HashSet<>();
+        synchronized (this) {
+            stored.addAll(store.keySet());
+        }
+        stored.forEach(storeKey -> regions.add(storeKey.split("::", 2)[0]));
+        for (ExplorerResource resource : scan.resources()) {
+            String resourceRegion = providerRegion(withoutWildcard(resource.arn()), resource.region());
+            if (resourceRegion != null) {
+                regions.add(resourceRegion);
+            }
+        }
+        List<TaggedResource> resources = new ArrayList<>();
+        for (String region : regions) {
+            for (ViewEntry entry : visibleEntries(region, scan)) {
+                String arn = entry.mapping().getResourceArn();
+                // An ARN without a region that only the store holds is visible in every region.
+                boolean inRegion = !AwsArnUtils.regionOrDefault(arn, "").isEmpty() || !entry.declaredTypes().isEmpty()
+                        || stored.contains(key(region, arn));
+                if (inRegion && matchesResourceTypeFilters(entry, resourceTypeFilters)) {
+                    resources.add(entry.resource(region));
+                }
+            }
+        }
+        return resources;
     }
 
     private boolean matchesTagFilters(ResourceTagMapping m, List<TagFilter> tagFilters) {
@@ -479,7 +526,23 @@ public class ResourceGroupsTaggingService implements Resettable {
     private record ViewEntry(ResourceTagMapping mapping, Set<String> declaredTypes) {
 
         static ViewEntry of(String arn) {
-            return new ViewEntry(new ResourceTagMapping(arn), new HashSet<>());
+            return new ViewEntry(new ResourceTagMapping(arn), new TreeSet<>());
+        }
+
+        TaggedResource resource(String region) {
+            String arn = mapping.getResourceArn();
+            if (!AwsArnUtils.isArn(arn)) {
+                return new TaggedResource(arn, "", region, Set.of(), mapping.getTags());
+            }
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            Set<String> types = new LinkedHashSet<>(declaredTypes);
+            // The resource part of an ARN such as a queue's is its name alone, which is no type.
+            if (TYPE_DELIMITER.matcher(stripLeadingSlash(parsed.resource())).find()) {
+                types.add(parsedType(parsed.resource()));
+            }
+            return new TaggedResource(arn, parsed.service(), region,
+                    types.stream().map(type -> parsed.service() + ":" + type)
+                            .collect(Collectors.toCollection(LinkedHashSet::new)), mapping.getTags());
         }
     }
 
@@ -489,6 +552,10 @@ public class ResourceGroupsTaggingService implements Resettable {
      * key. Entries are copies, so the stored mappings are never mutated.
      */
     private List<ViewEntry> visibleEntries(String region) {
+        return visibleEntries(region, providerResources());
+    }
+
+    private List<ViewEntry> visibleEntries(String region, ProviderScan scan) {
         String accountId = regionResolver != null ? regionResolver.getAccountId() : null;
         // TreeMap keeps the ARN order offset pagination depends on
         Map<String, ViewEntry> byArn = new TreeMap<>();
@@ -501,7 +568,7 @@ public class ResourceGroupsTaggingService implements Resettable {
                 }
             }
         }
-        for (ExplorerResource resource : providerResources().resources()) {
+        for (ExplorerResource resource : scan.resources()) {
             String arn = withoutWildcard(resource.arn());
             String resourceRegion = providerRegion(arn, resource.region());
             // A global resource, or one owned in another region, hides any store copy of its ARN too.

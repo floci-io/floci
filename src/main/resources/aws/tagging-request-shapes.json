@@ -1,0 +1,105 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_tagging_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "GetComplianceSummary": "GetComplianceSummaryInput",
+    "ListRequiredTags": "ListRequiredTagsInput"
+  },
+  "shapes": {
+    "AmazonResourceType": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[\\s\\S]*"
+    },
+    "GetComplianceSummaryInput": {
+      "type": "structure",
+      "members": {
+        "TargetIdFilters": "TargetIdFilterList",
+        "RegionFilters": "RegionFilterList",
+        "ResourceTypeFilters": "ResourceTypeFilterList",
+        "TagKeyFilters": "TagKeyFilterList",
+        "GroupBy": "GroupBy",
+        "MaxResults": "MaxResultsGetComplianceSummary",
+        "PaginationToken": "PaginationToken"
+      }
+    },
+    "GroupBy": {
+      "type": "list",
+      "member": "GroupByAttribute"
+    },
+    "GroupByAttribute": {
+      "type": "string",
+      "enum": [
+        "TARGET_ID",
+        "REGION",
+        "RESOURCE_TYPE"
+      ]
+    },
+    "ListRequiredTagsInput": {
+      "type": "structure",
+      "members": {
+        "NextToken": "PaginationToken",
+        "MaxResults": "MaxResultsForListRequiredTags"
+      }
+    },
+    "MaxResultsForListRequiredTags": {
+      "type": "integer",
+      "min": 1,
+      "max": 200
+    },
+    "MaxResultsGetComplianceSummary": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "PaginationToken": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[\\s\\S]*"
+    },
+    "Region": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[\\s\\S]*"
+    },
+    "RegionFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "Region"
+    },
+    "ResourceTypeFilterList": {
+      "type": "list",
+      "member": "AmazonResourceType"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\s\\S]*"
+    },
+    "TagKeyFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "TagKey"
+    },
+    "TargetId": {
+      "type": "string",
+      "min": 6,
+      "max": 68,
+      "pattern": "[a-zA-Z0-9-]*"
+    },
+    "TargetIdFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "TargetId"
+    }
+  }
+}
