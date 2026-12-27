@@ -122,6 +122,11 @@ Firehose targets accept any text. The first value of an ECS target's `Input` mus
 the RunTask `overrides`, so an unknown member, a value of the wrong type or a blank
 `Input` is rejected.
 
+Parameters that the target does not take, such as `SqsParameters` on a Lambda function or on a universal target,
+are refused. So are an ECS target without `EcsParameters`, a SageMaker pipeline without `SageMakerPipelineParameters`
+and a FIFO queue without a `MessageGroupId`. A task definition must be in the Region and account of its cluster.
+Floci stores a schedule for a SageMaker pipeline but does not start the pipeline.
+
 A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
 and holds every member the action requires. Unknown services and actions, actions that
 only read (such as `sqs:receiveMessage`), `sfn:startSyncExecution`, and a `lambda:invoke`
@@ -232,8 +237,8 @@ Floci recovery limitation; AWS requires `ContinueUpdateRollback` to complete a f
 rollback before accepting another stack update.
 
 Target parameters are limited to those the Scheduler API currently models:
-retry/dead-letter configuration, SQS, ECS, EventBridge (classic and V2) and Kinesis parameters. SageMaker
-pipeline parameters are rejected instead of silently discarded.
+retry/dead-letter configuration, SQS, ECS, EventBridge (classic and V2), Kinesis and SageMaker pipeline parameters.
+Others are rejected instead of silently discarded.
 Invocation support and time-window limitations are the same as the Scheduler API.
 
 ## Configuration

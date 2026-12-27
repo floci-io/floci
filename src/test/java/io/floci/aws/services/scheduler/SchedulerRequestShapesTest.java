@@ -1,22 +1,29 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
 import io.floci.aws.services.scheduler.model.EventBridgePutRawEventsParameters;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Target;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SchedulerRequestShapesTest {
 
@@ -58,7 +65,7 @@ class SchedulerRequestShapesTest {
     @ParameterizedTest
     @MethodSource("acceptedEvents")
     void eventParametersInsideTheModelAreAccepted(String detailType, String source) {
-        assertDoesNotThrow(() -> SchedulerRequestShapes.checkEventBridgeV2Parameters(events(detailType, source)));
+        assertDoesNotThrow(() -> SchedulerRequestShapes.checkParameters(events(detailType, source)));
     }
 
     static Stream<Arguments> refusedMetadata() {
@@ -93,15 +100,45 @@ class SchedulerRequestShapesTest {
     @ParameterizedTest
     @MethodSource("acceptedMetadata")
     void metadataInsideTheModelIsAccepted(Map<String, String> metadata) {
-        assertDoesNotThrow(() -> SchedulerRequestShapes.checkEventBridgeV2Parameters(rawEvents(metadata)));
+        assertDoesNotThrow(() -> SchedulerRequestShapes.checkParameters(rawEvents(metadata)));
+    }
+
+    @Test
+    void anEcsTargetNeedsATaskDefinition() {
+        Target target = target();
+        target.setEcsParameters(new EcsParameters());
+        assertRefused("Value null at 'target.ecsParameters.taskDefinitionArn'", "Member must not be null", target);
+
+        target.getEcsParameters().setTaskDefinitionArn("");
+        assertRefused("Value '' at 'target.ecsParameters.taskDefinitionArn'",
+                "Member must have length greater than or equal to 1", target);
+    }
+
+    @Test
+    void aPipelineParameterIsNotNull() {
+        Target target = target();
+        target.setSageMakerPipelineParameters(new SageMakerPipelineParameters(Collections.singletonList(null)));
+        AwsException refusal = assertThrows(AwsException.class, () -> SchedulerRequestShapes.checkParameters(target));
+        assertEquals("ValidationException", refusal.getErrorCode());
+        assertTrue(refusal.getMessage().contains("target.sageMakerPipelineParameters.pipelineParameterList"),
+                refusal.getMessage());
+    }
+
+    @Test
+    void aPipelineParameterNeedsANameAndAValue() {
+        Target target = target();
+        target.setSageMakerPipelineParameters(new SageMakerPipelineParameters(
+                List.of(new SageMakerPipelineParameters.Parameter("n", "v"),
+                        new SageMakerPipelineParameters.Parameter("n", null))));
+        AwsException refusal = assertThrows(AwsException.class, () -> SchedulerRequestShapes.checkParameters(target));
+        assertEquals("ValidationException", refusal.getErrorCode());
+        assertTrue(refusal.getMessage().contains("Value null at 'target.sageMakerPipelineParameters."
+                + "pipelineParameterList.2.member.value'"), refusal.getMessage());
     }
 
     private static void assertRefused(String value, String constraint, Target target) {
-        AwsException refusal = assertThrows(AwsException.class,
-                () -> SchedulerRequestShapes.checkEventBridgeV2Parameters(target));
-        assertEquals("ValidationException", refusal.getErrorCode());
-        assertEquals("1 validation error detected: " + value + " failed to satisfy constraint: " + constraint,
-                refusal.getMessage());
+        assertValidationException("1 validation error detected: " + value + " failed to satisfy constraint: "
+                + constraint, () -> SchedulerRequestShapes.checkParameters(target));
     }
 
     private static Map<String, String> entries(int count) {

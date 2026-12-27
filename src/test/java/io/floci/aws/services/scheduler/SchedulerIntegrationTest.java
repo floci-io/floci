@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.Method;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -1654,5 +1655,70 @@ class SchedulerIntegrationTest {
                 .header("x-amzn-ErrorType", containsString("ValidationException"))
                 .body("Message", equalTo(message));
         given().when().get("/schedules/v2-bus-missing").then().statusCode(404);
+    }
+
+    @Test
+    @Order(56)
+    void createScheduleWithSageMakerPipelineParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted(""))
+                    .when().post("/schedules/pipeline").then().statusCode(400)
+                    .body("Message", equalTo("Parameters not valid due to the following reason: Parameters "
+                            + "SageMakerPipelineParameters must be specified."));
+            given().contentType("application/json").body(body.formatted(",\"SageMakerPipelineParameters\":"
+                            + "{\"PipelineParameterList\":[{\"Name\":\"day\",\"Value\":\"mon\"}]}"))
+                    .when().post("/schedules/pipeline").then().statusCode(200);
+            given().when().get("/schedules/pipeline").then().statusCode(200)
+                    .body("Target.SageMakerPipelineParameters",
+                            equalTo(Map.of("PipelineParameterList", List.of(Map.of("Name", "day", "Value", "mon")))));
+        } finally {
+            given().when().delete("/schedules/pipeline");
+        }
+    }
+
+    @Test
+    @Order(57)
+    void createScheduleWithParametersOfAnotherTargetReturns400() {
+        given().contentType("application/json").body("""
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sqs:us-east-1:000000000000:q",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "SqsParameters":null,"SageMakerPipelineParameters":{}}}
+                """)
+                .when().post("/schedules/other-parameters").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("Parameters SageMakerPipelineParameters not supported for the target."));
+        given().when().get("/schedules/other-parameters").then().statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(58)
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"bad\" | Expected null",
+            "[] | Start of list found where not expected",
+            "{\"PipelineParameterList\":\"bad\"} | Expected list or null",
+            "{\"PipelineParameterList\":{}} | Start of structure or map found where not expected.",
+            "{\"PipelineParameterList\":[\"bad\"]} | Expected null",
+            "{\"PipelineParameterList\":[{\"Name\":\"n\",\"Value\":1}]} | NUMBER_VALUE can not be converted to a String",
+            "{\"PipelineParameterList\":[{\"Name\":true,\"Value\":\"v\"}]} | TRUE_VALUE can not be converted to a String"})
+    void pipelineParametersOfTheWrongTypeReturnSerializationException(String parameters, String message) {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "SageMakerPipelineParameters":%s}}
+                """.formatted(parameters);
+        for (Method method : List.of(Method.POST, Method.PUT)) {
+            given().contentType("application/json").body(body)
+                    .when().request(method, "/schedules/pipeline-types").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("Message", equalTo(message));
+        }
+        given().when().get("/schedules/pipeline-types").then().statusCode(404);
     }
 }
