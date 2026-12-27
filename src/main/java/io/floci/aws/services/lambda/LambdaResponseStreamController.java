@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -92,7 +93,7 @@ public class LambdaResponseStreamController {
             throw e;
         }
         return Response.ok(stream.body(invocation, logTail))
-                .type(LambdaInvokeResponseStream.EVENT_STREAM)
+                .type(AwsEventStreamWriter.MEDIA_TYPE)
                 .header("X-Amz-Executed-Version", target.function().getVersion())
                 .header("x-amzn-Remapped-Content-Type", contentType)
                 .build();

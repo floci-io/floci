@@ -7,12 +7,14 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Invokes the container behind an endpoint, for SageMaker Runtime's InvokeEndpoint and for the services that call an
@@ -22,6 +24,13 @@ import java.time.Duration;
 public class SageMakerRuntimeInvoker {
 
     public static final String TARGET_MODEL_HEADER = "X-Amzn-SageMaker-Target-Model";
+    static final String CUSTOM_ATTRIBUTES_HEADER = "X-Amzn-SageMaker-Custom-Attributes";
+
+    /** How long a model may take to answer a regular invocation. */
+    private static final Duration INVOCATION_TIMEOUT = Duration.ofSeconds(60);
+    /** How long a model may take to finish a streamed answer. */
+    static final Duration STREAM_TIMEOUT = Duration.ofMinutes(8);
+    static final int MAX_ERROR_BYTES = 64 * 1024;
 
     private static final Logger LOG = Logger.getLogger(SageMakerRuntimeInvoker.class);
 
@@ -33,6 +42,13 @@ public class SageMakerRuntimeInvoker {
 
     /** The container's answer below 500, whose content type is null when it gave none. */
     public record Reply(int statusCode, String contentType, byte[] body) { }
+
+    /**
+     * A container's answer being read as it comes; the caller closes the body. A header the container did not
+     * send and an unknown variant are null, and {@code timeLeft} is what the wait for the answer's start left of {@link #STREAM_TIMEOUT}.
+     */
+    record StreamedReply(String contentType, String customAttributes, String variant, InputStream body,
+                         Duration timeLeft) { }
 
     @Inject
     public SageMakerRuntimeInvoker(SageMakerService service) {
@@ -48,13 +64,9 @@ public class SageMakerRuntimeInvoker {
      * @throws SageMakerModelErrorException when the container answers 5xx or cannot be reached
      */
     public Reply invoke(String accountId, String region, String endpointName, Invocation invocation) {
-        EndpointResource endpoint = service.endpoint(accountId, region, endpointName)
-                .orElseThrow(() -> validation("Endpoint " + endpointName + " of account " + accountId
-                        + " not found."));
-        if (!"InService".equals(endpoint.endpointStatus) || endpoint.invokeHost == null) {
-            throw validation("Endpoint " + endpointName + " is not InService.");
-        }
-        HttpResponse<byte[]> response = send(endpoint, endpointName, invocation);
+        EndpointResource endpoint = requireInService(accountId, region, endpointName);
+        HttpResponse<byte[]> response = send(endpoint, endpointName, invocation, null, INVOCATION_TIMEOUT,
+                HttpResponse.BodyHandlers.ofByteArray());
         if (response.statusCode() >= 500) {
             throw new SageMakerModelErrorException(response.statusCode(),
                     new String(response.body(), StandardCharsets.UTF_8));
@@ -63,17 +75,68 @@ public class SageMakerRuntimeInvoker {
                 response.body());
     }
 
-    private HttpResponse<byte[]> send(EndpointResource endpoint, String endpointName, Invocation invocation) {
+    /**
+     * Sends the invocation to the endpoint's container and returns once its answer starts.
+     *
+     * @throws AwsException {@code ValidationError} as {@link #invoke} does, and when {@code targetVariant} is not the
+     *                      variant the endpoint's container runs
+     * @throws SageMakerModelErrorException when the container answers 4xx or 5xx, or cannot be reached
+     */
+    StreamedReply stream(String accountId, String region, String endpointName, Invocation invocation,
+                         String customAttributes, String targetVariant) {
+        EndpointResource endpoint = requireInService(accountId, region, endpointName);
+        String variant = endpoint.hostedVariant;
+        if (targetVariant != null && !targetVariant.equals(variant)) {
+            throw validation("Variant " + targetVariant + " of endpoint " + endpointName + " is not hosted.");
+        }
+        long start = System.nanoTime();
+        HttpResponse<InputStream> response = send(endpoint, endpointName, invocation, customAttributes,
+                STREAM_TIMEOUT, HttpResponse.BodyHandlers.ofInputStream());
+        Duration timeLeft = STREAM_TIMEOUT.minusNanos(System.nanoTime() - start);
+        if (response.statusCode() >= 400) {
+            throw new SageMakerModelErrorException(response.statusCode(), errorText(response.body(), timeLeft));
+        }
+        return new StreamedReply(response.headers().firstValue("Content-Type").orElse(null),
+                response.headers().firstValue(CUSTOM_ATTRIBUTES_HEADER).orElse(null), variant, response.body(), timeLeft);
+    }
+
+    /** The start of an error's body, up to {@link #MAX_ERROR_BYTES}; empty when it breaks off or takes too long. */
+    static String errorText(InputStream body, Duration timeLeft) {
+        CompletableFuture<Void> deadline = SageMakerResponseStream.closeAfter(body, timeLeft, () -> { });
+        try (body) {
+            return new String(body.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            LOG.debugv("The container's error broke off: {0}", e.getMessage());
+            return "";
+        } finally {
+            deadline.cancel(false);
+        }
+    }
+
+    private EndpointResource requireInService(String accountId, String region, String endpointName) {
+        EndpointResource endpoint = service.endpoint(accountId, region, endpointName)
+                .orElseThrow(() -> validation("Endpoint " + endpointName + " of account " + accountId
+                        + " not found."));
+        if (!"InService".equals(endpoint.endpointStatus) || endpoint.invokeHost == null) {
+            throw validation("Endpoint " + endpointName + " is not InService.");
+        }
+        return endpoint;
+    }
+
+    private <T> HttpResponse<T> send(EndpointResource endpoint, String endpointName, Invocation invocation,
+                                     String customAttributes, Duration timeout,
+                                     HttpResponse.BodyHandler<T> bodyHandler) {
         try {
             byte[] body = invocation.body() == null ? new byte[0] : invocation.body();
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://" + endpoint.invokeHost + ":"
                             + endpoint.invokePort + "/invocations"))
-                    .timeout(Duration.ofSeconds(60))
+                    .timeout(timeout)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
             header(request, "Content-Type", invocation.contentType());
             header(request, "Accept", invocation.accept());
             header(request, TARGET_MODEL_HEADER, invocation.targetModel());
-            return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+            header(request, CUSTOM_ATTRIBUTES_HEADER, customAttributes);
+            return httpClient.send(request.build(), bodyHandler);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw unreachable(endpointName, e);

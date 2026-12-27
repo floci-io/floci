@@ -54,6 +54,8 @@ public final class SageMakerEntities {
         public String containerId;
         public String invokeHost;
         public int invokePort;
+        /** The production variant whose model the running container serves, null while none runs. */
+        public String hostedVariant;
         // Bumped every time a start (create or update) is kicked off; a start worker only
         // persists its result while it is still the current one for this endpoint, so a
         // superseding update or a delete does not get overwritten by a stale worker finishing

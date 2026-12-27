@@ -1,5 +1,6 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.testing.ParallelLocks;
@@ -43,7 +44,8 @@ class SageMakerRuntimeControllerTest {
         endpoint.invokePort = closedPort();
         when(service.endpoint("000000000000", "us-east-1", "gone")).thenReturn(Optional.of(endpoint));
 
-        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver)
+        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver,
+                JacksonConfig.jsonMapper())
                 .invoke("gone", "text/plain", null, null, mock(HttpHeaders.class),
                         "hello".getBytes(StandardCharsets.UTF_8));
 
@@ -58,7 +60,8 @@ class SageMakerRuntimeControllerTest {
         SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
         when(invoker.invoke(any(), any(), any(), any())).thenThrow(new SageMakerModelErrorException(500, "boom"));
 
-        Response response = new SageMakerRuntimeController(invoker, mock(RegionResolver.class))
+        Response response = new SageMakerRuntimeController(invoker, mock(RegionResolver.class),
+                JacksonConfig.jsonMapper())
                 .invoke("broken", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(424, response.getStatus());
@@ -75,7 +78,8 @@ class SageMakerRuntimeControllerTest {
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         when(service.endpoint("000000000000", "us-east-1", "missing")).thenReturn(Optional.empty());
 
-        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver)
+        Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service), regionResolver,
+                JacksonConfig.jsonMapper())
                 .invoke("missing", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(400, response.getStatus());
