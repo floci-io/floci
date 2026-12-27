@@ -20,9 +20,9 @@ own form names the action, so where every message on a resource says "this opera
 in MEASURED_MESSAGES answers every refusal with the one message it gives.
 
 Each API is named as botocore names it, with what a request tells it apart by: its signing name, its protocol and its
-API version, and those of every other API botocore gives that signs as it does. A JSON or CBOR request names no API
-version, so an API of theirs signed as another takes its endpoint prefix too, where no other signed so has the same.
-Nothing in the output is written by hand.
+API version, and those of every other API botocore gives that signs as it does. Floci reads no API version from a JSON
+or CBOR request, so an API of theirs signed as another takes its endpoint prefix too, where no other signed so has the
+same. Nothing in the output is written by hand but the messages in MEASURED_MESSAGES.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_access_denied_forms.py          # rewrite the table
@@ -58,7 +58,7 @@ ANY = "*"
 NAMED = "arn"
 # What a message naming its resource in words, rather than as `*`, an ARN or a value, records it on.
 WORDS = "named"
-# The protocols whose requests name no API version.
+# The protocols Floci reads no API version from a request of.
 UNVERSIONED = ("json", "smithy-rpc-v2-cbor", "smithy-rpc-v2-json")
 # How a form ends that names the reason.
 REASON = " {reason}"
@@ -163,8 +163,8 @@ def apis(data: Path) -> dict[str, dict]:
 
 
 def endpoint(api: str, botocore: dict[str, dict], alike: list[str]) -> dict[str, str]:
-    """The endpoint prefix that tells `api` from `alike`, the others signed as it is, where its protocol names no API
-    version in a request and none of them has the same."""
+    """The endpoint prefix that tells `api` from `alike`, the others signed as it is, where Floci reads no API version
+    from its requests and none of them has the same."""
     own = botocore[api]["endpoint"]
     if botocore[api]["protocol"] not in UNVERSIONED or not alike or own in {botocore[o]["endpoint"] for o in alike}:
         return {}
@@ -211,9 +211,10 @@ def build(source: dict, botocore: dict[str, dict], provenance: str, measured: li
                     "as `{caller}`, the action as `{action}`, the resource as `{resource}` and the reason as "
                     "`{reason}`; under `actions`, where those of the API disagree, each action's where those of the "
                     "action agree, a form saying \"this operation\" naming no action. A form with no part is the "
-                    "message of every refusal of the API. `signedAlike` gives the protocol and API version of each "
+                    "message of every refusal of the API, measured on AWS and written by hand in the generator "
+                    "(`MEASURED_MESSAGES`), not read from the suite or `refusals`. `signedAlike` gives the protocol and API version of each "
                     "other API botocore gives signing as it does, and `endpoint` the endpoint prefix that tells the "
-                    "API from them where its protocol names no API version in a request.",
+                    "API from them where Floci reads no API version from its requests.",
         },
         "apis": {api: {**{key: botocore[api][key] for key in ("signingName", "protocol", "apiVersion")},
                        **endpoint(api, botocore, alike[api]),

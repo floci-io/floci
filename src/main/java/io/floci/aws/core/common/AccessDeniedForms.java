@@ -26,9 +26,9 @@ public final class AccessDeniedForms {
 
     /**
      * An API as botocore names it ({@code name}): the name its requests are signed as, its protocol and API version as
-     * {@code <protocol>/<version>}, the endpoint prefix that tells it from those signed as it is where its requests
-     * name no version, or null, each other API signed as it is, so written, its form by the resource refused, and
-     * each action's whose own differ, by the action, its case aside.
+     * {@code <protocol>/<version>}, the endpoint prefix that tells it from those signed as it is where Floci reads no
+     * version from its requests, or null, each other API signed as it is, so written, its form by the resource
+     * refused, and each action's whose own differ, by the action, its case aside.
      */
     private record Api(String name, String signingName, String api, String endpoint, List<String> signedAlike,
                        Map<String, String> forms, Map<String, Map<String, String>> actions) {
