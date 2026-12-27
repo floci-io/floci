@@ -255,6 +255,12 @@ public final class CfnRollback {
      */
     public static final String AMPLIFY_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUpdateSnapshot";
 
+    /**
+     * The Amplify UI Builder component, form or theme as it was stored before an in-place update, so a failed stack
+     * update can put it back. Written and spent by {@code AmplifyUiBuilderCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UI_BUILDER_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUiBuilderUpdateSnapshot";
+
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
     /**
