@@ -10,6 +10,7 @@ import io.floci.aws.services.amplify.AmplifySiteController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
 import io.floci.aws.services.appconfig.AppConfigDataController;
+import io.floci.aws.services.appintegrations.AppIntegrationsApplicationsController;
 import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
@@ -845,7 +846,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "appintegrations", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("app-integrations"), Set.of(),
-                        Set.of(AppIntegrationsController.class)),
+                        Set.of(AppIntegrationsController.class, AppIntegrationsApplicationsController.class)),
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

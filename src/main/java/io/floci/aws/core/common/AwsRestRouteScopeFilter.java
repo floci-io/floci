@@ -50,8 +50,7 @@ public class AwsRestRouteScopeFilter implements ContainerRequestFilter {
     // on shared JAX-RS path templates when operations are unimplemented for the signed service.
     private static final List<RouteCollision> ROUTE_COLLISIONS = List.of(
             new RouteCollision(ApiGatewayController.class, "/v2/apis", Set.of("appsync")),
-            new RouteCollision(AppConfigController.class, "/applications",
-                    Set.of("app-integrations", "servicecatalog")),
+            new RouteCollision(AppConfigController.class, "/applications", Set.of("servicecatalog")),
             new RouteCollision(MskController.class, "/v1/configurations", Set.of("mq")),
             new RouteCollision(CodeGuruReviewerController.class, "/associations", Set.of("securityhub")),
             new RouteCollision(IotController.class, "/jobs", Set.of("macie2")),
