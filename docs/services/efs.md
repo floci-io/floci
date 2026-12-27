@@ -39,11 +39,20 @@ The EFS emulator provides a metadata control plane for file systems, mount targe
 | `DescribeBackupPolicy` | - |
 | `PutLifecycleConfiguration` | - |
 | `DescribeLifecycleConfiguration` | - |
+| `CreateMountSession` | - |
+| `DescribeAccountPreferences` | - |
+| `PutAccountPreferences` | - |
 <!-- floci:actions:end -->
 
 ### Replication
 
 A replication configuration names one source and one destination file system, and a file system is part of only one. The destination is an existing file system whose replication overwrite protection is `DISABLED`, or, when `CreateReplicationConfiguration` names none, a new file system in the destination Region, which is encrypted with the Region's default key unless the request names one. The destination goes to `REPLICATING` and its status is `ENABLED` at once; floci copies no data. `DeleteReplicationConfiguration` (and deleting either file system) ends the configuration and puts the destination's protection back to `ENABLED`; while it is a destination, `UpdateFileSystemProtection` refuses to change its protection with `ReplicationAlreadyExists`. A file system is named by its ID or by its ARN, which must be of this account and Region. `DescribeReplicationConfigurations` finds a configuration through its source or its destination.
+
+### Mount sessions and account preferences
+
+`CreateMountSession` returns one endpoint, in the preferred Availability Zone when the Region has it, or in the file system's own zone for a One Zone file system. It refuses a file system that is not `available` or uses the Max I/O performance mode, a zone of another Region and the `EXTERNAL_NETWORK` origin. Floci runs no NFS server, so the endpoint's addresses are ones reserved for documentation and its token opens nothing.
+
+Account preferences are always `LONG_ID`: `PutAccountPreferences` refuses `SHORT_ID`, as AWS has since October 2021.
 
 ## CloudFormation
 
