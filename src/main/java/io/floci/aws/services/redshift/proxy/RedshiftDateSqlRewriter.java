@@ -405,19 +405,23 @@ public final class RedshiftDateSqlRewriter {
                     return;
                 }
                 // Implicit column or table alias.
-                if (isSymbol(prev, ")")
-                        || isSymbol(prev, "]")
-                        || prev.kind() == Kind.STRING
-                        || prev.kind() == Kind.IDENTIFIER) {
-                    return;
-                }
-                if (prev.kind() == Kind.WORD) {
-                    String prevLower = lower(prev);
-                    boolean allowed = EXPRESSION_LEADING_KEYWORDS.contains(prevLower)
-                            || (inPlpgsqlBody && (PLPGSQL_EXPRESSION_LEADING_KEYWORDS.contains(prevLower)
-                                    || ("next".equals(prevLower) && isWord(prev2, "return"))));
-                    if (!allowed) {
+                boolean afterSelectIntoTarget = inPlpgsqlBody && depth == 0
+                        && isAfterSelectIntoTarget(tokens, i);
+                if (!afterSelectIntoTarget) {
+                    if (isSymbol(prev, ")")
+                            || isSymbol(prev, "]")
+                            || prev.kind() == Kind.STRING
+                            || prev.kind() == Kind.IDENTIFIER) {
                         return;
+                    }
+                    if (prev.kind() == Kind.WORD) {
+                        String prevLower = lower(prev);
+                        boolean allowed = EXPRESSION_LEADING_KEYWORDS.contains(prevLower)
+                                || (inPlpgsqlBody && (PLPGSQL_EXPRESSION_LEADING_KEYWORDS.contains(prevLower)
+                                        || ("next".equals(prevLower) && isWord(prev2, "return"))));
+                        if (!allowed) {
+                            return;
+                        }
                     }
                 }
             }
@@ -487,16 +491,35 @@ public final class RedshiftDateSqlRewriter {
         return new RoutineContext(kind, isPlpgsql);
     }
 
+    private static boolean isAfterSelectIntoTarget(List<Token> tokens, int i) {
+        int cursor = i - 1;
+        if (cursor < 2 || !isIdentToken(tokens.get(cursor)) || isWord(tokens.get(cursor), "strict")) {
+            return false;
+        }
+        while (true) {
+            while (cursor >= 2 && isSymbol(tokens.get(cursor - 1), ".")
+                    && isIdentToken(tokens.get(cursor - 2))) {
+                cursor -= 2;
+            }
+            if (cursor >= 2 && isSymbol(tokens.get(cursor - 1), ",")
+                    && isIdentToken(tokens.get(cursor - 2))) {
+                cursor -= 2;
+                continue;
+            }
+            break;
+        }
+        int beforeTarget = cursor - 1;
+        if (beforeTarget >= 1 && isWord(tokens.get(beforeTarget), "strict")) {
+            beforeTarget--;
+        }
+        return beforeTarget >= 1
+                && isWord(tokens.get(beforeTarget), "into")
+                && isWord(tokens.get(beforeTarget - 1), "select");
+    }
+
     private static String extractDollarDelimiter(String text) {
-        if (text.length() < 4 || text.charAt(0) != '$') {
-            return null;
-        }
-        int close = text.indexOf('$', 1);
-        if (close < 0) {
-            return null;
-        }
-        String delimiter = text.substring(0, close + 1);
-        if (text.length() < delimiter.length() * 2 || !text.endsWith(delimiter)) {
+        String delimiter = RedshiftAuditSql.dollarDelimiter(text, 0);
+        if (delimiter == null || text.length() < delimiter.length() * 2 || !text.endsWith(delimiter)) {
             return null;
         }
         return delimiter;

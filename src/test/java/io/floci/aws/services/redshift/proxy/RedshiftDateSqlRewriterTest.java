@@ -206,6 +206,7 @@ class RedshiftDateSqlRewriterTest {
                         + "INSERT INTO t VALUES (pg_catalog.sysdate()); "
                         + "UPDATE t SET c = pg_catalog.sysdate(); "
                         + "SELECT pg_catalog.sysdate() INTO v_now; "
+                        + "SELECT INTO v_now pg_catalog.sysdate(); "
                         + "RAISE NOTICE '%', pg_catalog.sysdate(); "
                         + "RETURN; END; $$ LANGUAGE plpgsql",
                 RedshiftDateSqlRewriter.rewrite(
@@ -217,6 +218,7 @@ class RedshiftDateSqlRewriterTest {
                                 + "INSERT INTO t VALUES (sysdate); "
                                 + "UPDATE t SET c = sysdate; "
                                 + "SELECT sysdate INTO v_now; "
+                                + "SELECT INTO v_now sysdate; "
                                 + "RAISE NOTICE '%', sysdate; "
                                 + "RETURN; END; $$ LANGUAGE plpgsql"));
 
@@ -263,6 +265,22 @@ class RedshiftDateSqlRewriterTest {
                 "DO $$ BEGIN ASSERT pg_catalog.sysdate() IS NOT NULL; END; $$",
                 RedshiftDateSqlRewriter.rewrite(
                         "DO $$ BEGIN ASSERT sysdate IS NOT NULL; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN SELECT INTO STRICT v_now pg_catalog.sysdate(); END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN SELECT INTO STRICT v_now sysdate; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN SELECT INTO v_a, v_b pg_catalog.sysdate(), 1; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN SELECT INTO v_a, v_b sysdate, 1; END; $$"));
+        assertSame(
+                "DO $$ BEGIN SELECT INTO v_now col sysdate; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN SELECT INTO v_now col sysdate; END; $$"));
+        assertSame(
+                "DO $$ DECLARE sysdate timestamp; BEGIN SELECT INTO STRICT sysdate; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ DECLARE sysdate timestamp; BEGIN SELECT INTO STRICT sysdate; END; $$"));
     }
 
     @Test
