@@ -53,8 +53,13 @@ class CodeDeployServicePersistenceTest {
         first.tagResource(first.applicationArn(REGION, "web-app"),
                 List.of(Map.of("Key", "env", "Value", "prod")));
 
+        Map<String, Object> revision = Map.of("revisionType", "GitHub",
+                "gitHubLocation", Map.of("repository", "acme/site", "commitId", "abc123"));
+        first.registerApplicationRevision(REGION, "web-app", "kept", revision);
+
         CodeDeployService reloaded = serviceWithStorage(storage);
 
+        assertEquals("kept", reloaded.getApplicationRevision(REGION, "web-app", revision).description());
         assertEquals(List.of("web-app"), reloaded.listApplications(REGION));
         DeploymentGroup group = reloaded.getDeploymentGroup(REGION, "web-app", "prod-group");
         assertEquals("CodeDeployDefault.OneAtATime", group.getDeploymentConfigName());
