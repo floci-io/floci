@@ -2,6 +2,9 @@ package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
@@ -15,7 +18,9 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.AutoBranchCreationConfig;
+import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
+import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,14 +38,16 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Amplify Hosting's apps and branches, kept per account and Region. */
+/** Amplify Hosting's apps, branches, webhooks and backend environments, kept per account and Region. */
 @ApplicationScoped
 public class AmplifyService implements Resettable, TagHandler {
 
@@ -53,27 +60,35 @@ public class AmplifyService implements Resettable, TagHandler {
     // Amplify Hosting User Guide, "Amplify Hosting service quotas".
     private static final int MAX_APPS = 25;
     private static final int MAX_BRANCHES_PER_APP = 50;
+    private static final int MAX_WEBHOOKS_PER_APP = 50;
 
     // The most the model lets one page hold, which is the page size of a request that names none.
     private static final int MAX_APPS_PER_PAGE = 100;
-    private static final int MAX_BRANCHES_PER_PAGE = 50;
+    private static final int MAX_PER_PAGE = 50;
     private static final int MAX_TAGS = 50;
 
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final int ID_LENGTH = 13;
+    private static final int WEBHOOK_TOKEN_BYTES = 32;
     private static final Pattern TAGGABLE = Pattern.compile("apps/([^/]+)(?:/branches/(.+))?");
+    /** A webhook by the ARN Amplify gives it, or by the one IAM's service reference names it with. */
+    private static final Pattern WEBHOOK = Pattern.compile("(?:apps/([^/]+)/)?webhooks/([^/]+)");
 
     /** Members an update leaves as they are when it sends them empty: AWS does not clear them. */
     private static final List<String> NOT_CLEARED = List.of("description", "iamServiceRoleArn", "basicAuthCredentials");
 
     /** The characters of a branch's name, which the model leaves open. */
     private static final Pattern BRANCH_NAME = Pattern.compile("[A-Za-z0-9/_.-]+");
+    /** The form of a backend environment's name, which the model leaves open. */
+    private static final Pattern ENVIRONMENT_NAME = Pattern.compile("[a-z]{2,10}");
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final ObjectMapper YAML = JacksonConfig.yamlMapper();
 
     private final AccountAwareStorageBackend<App> apps;
     private final AccountAwareStorageBackend<Branch> branches;
+    private final AccountAwareStorageBackend<Webhook> webhooks;
+    private final AccountAwareStorageBackend<BackendEnvironment> environments;
     private final RegionResolver regionResolver;
     private final StripedLocks locks = new StripedLocks(64);
     private final SecureRandom random = new SecureRandom();
@@ -82,13 +97,19 @@ public class AmplifyService implements Resettable, TagHandler {
     public AmplifyService(StorageFactory storageFactory, RegionResolver regionResolver) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
+                storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
+                storageFactory.create(SERVICE, "amplify-backend-environments.json",
+                        new TypeReference<Map<String, BackendEnvironment>>() {}),
                 regionResolver);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
-                   RegionResolver regionResolver) {
+                   AccountAwareStorageBackend<Webhook> webhooks,
+                   AccountAwareStorageBackend<BackendEnvironment> environments, RegionResolver regionResolver) {
         this.apps = apps;
         this.branches = branches;
+        this.webhooks = webhooks;
+        this.environments = environments;
         this.regionResolver = regionResolver;
     }
 
@@ -152,8 +173,14 @@ public class AmplifyService implements Resettable, TagHandler {
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
             Optional<String> productionBranch = productionBranch(app);
-            for (Branch branch : inRegion(branches, branchPrefix(region, appId))) {
-                branches.delete(branchKey(region, appId, branch.getBranchName()));
+            for (Branch branch : inRegion(branches, appPrefix(region, appId))) {
+                branches.delete(inAppKey(region, appId, branch.getBranchName()));
+            }
+            for (Webhook webhook : webhooksOf(appId, region)) {
+                webhooks.delete(webhookKey(region, webhook.getWebhookId()));
+            }
+            for (BackendEnvironment environment : inRegion(environments, appPrefix(region, appId))) {
+                environments.delete(inAppKey(region, appId, environment.getEnvironmentName()));
             }
             apps.delete(appKey(region, appId));
             return new DeletedApp(app, productionBranch);
@@ -163,7 +190,7 @@ public class AmplifyService implements Resettable, TagHandler {
     /** The name of the app's branch whose stage is {@code PRODUCTION}, which the app reports as its own. */
     public Optional<String> productionBranch(App app) {
         String region = AwsArnUtils.parse(app.getAppArn()).region();
-        return inRegion(branches, branchPrefix(region, app.getAppId())).stream()
+        return inRegion(branches, appPrefix(region, app.getAppId())).stream()
                 .filter(branch -> PRODUCTION.equals(branch.getStage()))
                 .map(Branch::getBranchName)
                 .sorted()
@@ -187,18 +214,18 @@ public class AmplifyService implements Resettable, TagHandler {
         branch.setTags(ReservedTags.stripReservedTags(branch.getTags()));
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
-            if (branches.get(branchKey(region, appId, name)).isPresent()) {
+            if (branches.get(inAppKey(region, appId, name)).isPresent()) {
                 throw badRequest("Failed to create branch. The branch " + name + " already exists for the app "
                         + appId);
             }
-            if (inRegion(branches, branchPrefix(region, appId)).size() >= MAX_BRANCHES_PER_APP) {
+            if (inRegion(branches, appPrefix(region, appId)).size() >= MAX_BRANCHES_PER_APP) {
                 throw limitExceeded("You have reached the maximum number of branches in this app: "
                         + MAX_BRANCHES_PER_APP + ".");
             }
             branch.setBranchArn(app.getAppArn() + "/branches/" + name);
             branch.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
             branch.setUpdateTime(branch.getCreateTime());
-            branches.put(branchKey(region, appId, name), branch);
+            branches.put(inAppKey(region, appId, name), branch);
             return branch;
         }
     }
@@ -212,8 +239,8 @@ public class AmplifyService implements Resettable, TagHandler {
         AmplifyRequestShapes.check("ListBranches",
                 page(MAPPER.createObjectNode().put("appId", appId), maxResults, nextToken));
         requireApp(appId, region);
-        return paginate(inRegion(branches, branchPrefix(region, appId)), Branch::getBranchName, maxResults,
-                MAX_BRANCHES_PER_PAGE, nextToken, "branches/" + region + "/" + appId);
+        return paginate(inRegion(branches, appPrefix(region, appId)), Branch::getBranchName, maxResults,
+                MAX_PER_PAGE, nextToken, "branches/" + region + "/" + appId);
     }
 
     public Branch updateBranch(String appId, String branchName, JsonNode body, String region) {
@@ -225,7 +252,7 @@ public class AmplifyService implements Resettable, TagHandler {
             Branch branch = read(changes, copy(requireBranch(appId, branchName, region), Branch.class));
             settle(branch);
             branch.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
-            branches.put(branchKey(region, appId, branchName), branch);
+            branches.put(inAppKey(region, appId, branchName), branch);
             return branch;
         }
     }
@@ -234,8 +261,129 @@ public class AmplifyService implements Resettable, TagHandler {
         AmplifyRequestShapes.check("DeleteBranch", branchRequest(appId, branchName));
         synchronized (lock(region)) {
             Branch branch = requireBranch(appId, branchName, region);
-            branches.delete(branchKey(region, appId, branchName));
+            branches.delete(inAppKey(region, appId, branchName));
             return branch;
+        }
+    }
+
+    // -------------------------------------------------------------- webhooks
+
+    /** A webhook is of its app: the branch it names need not exist, and deleting the branch leaves the webhook. */
+    public Webhook createWebhook(String appId, JsonNode body, String region) {
+        AmplifyRequestShapes.check("CreateWebhook", identified(body).put("appId", appId));
+        Webhook webhook = read(members("CreateWebhook", body), new Webhook());
+        webhook.setDescription(valued(webhook.getDescription()));
+        synchronized (lock(region)) {
+            requireApp(appId, region);
+            if (webhooksOf(appId, region).size() >= MAX_WEBHOOKS_PER_APP) {
+                throw limitExceeded("You have reached the maximum number of webhooks in this app: "
+                        + MAX_WEBHOOKS_PER_APP + ".");
+            }
+            String id = UUID.randomUUID().toString();
+            webhook.setAppId(appId);
+            webhook.setWebhookId(id);
+            webhook.setWebhookArn(regionResolver.buildArn(SERVICE, region, "apps/" + appId + "/webhooks/" + id));
+            webhook.setWebhookUrl(webhookUrl(region, id));
+            webhook.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
+            webhook.setUpdateTime(webhook.getCreateTime());
+            webhooks.put(webhookKey(region, id), webhook);
+            return webhook;
+        }
+    }
+
+    public Webhook getWebhook(String webhookId, String region) {
+        AmplifyRequestShapes.check("GetWebhook", MAPPER.createObjectNode().put("webhookId", webhookId));
+        return requireWebhook(webhookId, region);
+    }
+
+    public PaginatedResult<Webhook> listWebhooks(String appId, Integer maxResults, String nextToken, String region) {
+        AmplifyRequestShapes.check("ListWebhooks",
+                page(MAPPER.createObjectNode().put("appId", appId), maxResults, nextToken));
+        requireApp(appId, region);
+        return paginate(webhooksOf(appId, region), Webhook::getWebhookId, maxResults, MAX_PER_PAGE, nextToken,
+                "webhooks/" + region + "/" + appId);
+    }
+
+    public Webhook updateWebhook(String webhookId, JsonNode body, String region) {
+        AmplifyRequestShapes.check("UpdateWebhook", identified(body).put("webhookId", webhookId));
+        synchronized (lock(region)) {
+            ObjectNode changes = changes("UpdateWebhook", body);
+            changes.remove("webhookId");
+            Webhook webhook = read(changes, copy(requireWebhook(webhookId, region), Webhook.class));
+            webhook.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
+            webhooks.put(webhookKey(region, webhookId), webhook);
+            return webhook;
+        }
+    }
+
+    public Webhook deleteWebhook(String webhookId, String region) {
+        AmplifyRequestShapes.check("DeleteWebhook", MAPPER.createObjectNode().put("webhookId", webhookId));
+        synchronized (lock(region)) {
+            Webhook webhook = requireWebhook(webhookId, region);
+            webhooks.delete(webhookKey(region, webhookId));
+            return webhook;
+        }
+    }
+
+    // -------------------------------------------------- backend environments
+
+    public BackendEnvironment createBackendEnvironment(String appId, JsonNode body, String region) {
+        AmplifyRequestShapes.check("CreateBackendEnvironment", identified(body).put("appId", appId));
+        BackendEnvironment environment =
+                read(members("CreateBackendEnvironment", body), new BackendEnvironment());
+        String name = environment.getEnvironmentName();
+        if (!ENVIRONMENT_NAME.matcher(name).matches()) {
+            // AWS leaves out the space between the two sentences.
+            throw badRequest("Failed to create backend environment.The environment name " + name + " is invalid. "
+                    + "Environment name should be between 2 and 10 characters (only lowercase alphabets).");
+        }
+        if (environment.getStackName() == null) {
+            environment.setStackName("amplify-" + appId + "-" + name);
+        }
+        if (environment.getDeploymentArtifacts() == null) {
+            environment.setDeploymentArtifacts(environment.getStackName() + "-deployment");
+        }
+        synchronized (lock(region)) {
+            App app = requireApp(appId, region);
+            if (environments.get(inAppKey(region, appId, name)).isPresent()) {
+                throw badRequest("Failed to create backend environment. The backend environment " + name
+                        + " already exists for the app " + appId);
+            }
+            environment.setBackendEnvironmentArn(app.getAppArn() + "/backendenvironments/" + name);
+            environment.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
+            environment.setUpdateTime(environment.getCreateTime());
+            environments.put(inAppKey(region, appId, name), environment);
+            return environment;
+        }
+    }
+
+    public BackendEnvironment getBackendEnvironment(String appId, String name, String region) {
+        AmplifyRequestShapes.check("GetBackendEnvironment", environmentRequest(appId, name));
+        return requireEnvironment(appId, name, region);
+    }
+
+    /** The app's backend environments, or the one called {@code name} when it is not null. */
+    public PaginatedResult<BackendEnvironment> listBackendEnvironments(String appId, String name, Integer maxResults,
+                                                                       String nextToken, String region) {
+        ObjectNode request = page(MAPPER.createObjectNode().put("appId", appId), maxResults, nextToken);
+        if (name != null) {
+            request.put("environmentName", name);
+        }
+        AmplifyRequestShapes.check("ListBackendEnvironments", request);
+        requireApp(appId, region);
+        List<BackendEnvironment> found = inRegion(environments, appPrefix(region, appId)).stream()
+                .filter(environment -> name == null || name.equals(environment.getEnvironmentName()))
+                .toList();
+        return paginate(found, BackendEnvironment::getEnvironmentName, maxResults, MAX_PER_PAGE, nextToken,
+                "backendenvironments/" + region + "/" + appId);
+    }
+
+    public BackendEnvironment deleteBackendEnvironment(String appId, String name, String region) {
+        AmplifyRequestShapes.check("DeleteBackendEnvironment", environmentRequest(appId, name));
+        synchronized (lock(region)) {
+            BackendEnvironment environment = requireEnvironment(appId, name, region);
+            environments.delete(inAppKey(region, appId, name));
+            return environment;
         }
     }
 
@@ -271,9 +419,13 @@ public class AmplifyService implements Resettable, TagHandler {
         return tagsOf(served(region, arn)).orElseThrow(() -> resourceNotFound(arn));
     }
 
-    /** The tags of the app or branch {@code arn} names, empty when there is none. */
+    /** The tags of the app, branch or webhook {@code arn} names, empty when there is none. */
     Map<String, String> storedTags(String arn) {
-        return tagged(AwsArnUtils.parse(arn)).flatMap(this::tagsOf).orElse(Map.of());
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!regionResolver.partitionForRegion(parsed.region()).equals(parsed.partition())) {
+            return Map.of();
+        }
+        return tagged(parsed).flatMap(this::tagsOf).orElse(Map.of());
     }
 
     @Override
@@ -306,16 +458,25 @@ public class AmplifyService implements Resettable, TagHandler {
     public void clear() {
         apps.clear();
         branches.clear();
+        webhooks.clear();
+        environments.clear();
     }
 
-    /** The app an ARN names, or its branch when {@code branchName} is set. */
-    private record Tagged(String region, String appId, String branchName) {
+    /**
+     * What an ARN names: a webhook when {@code webhookId} is set, else a branch when {@code branchName} is, else an
+     * app. A webhook's {@code appId} is null in the form of its ARN that names no app.
+     */
+    private record Tagged(String region, String appId, String branchName, String webhookId) {
     }
 
     private static Optional<Tagged> tagged(AwsArnUtils.Arn arn) {
+        Matcher webhook = WEBHOOK.matcher(arn.resource());
+        if (webhook.matches()) {
+            return Optional.of(new Tagged(arn.region(), webhook.group(1), null, webhook.group(2)));
+        }
         Matcher resource = TAGGABLE.matcher(arn.resource());
         return resource.matches()
-                ? Optional.of(new Tagged(arn.region(), resource.group(1), resource.group(2)))
+                ? Optional.of(new Tagged(arn.region(), resource.group(1), resource.group(2), null))
                 : Optional.empty();
     }
 
@@ -330,23 +491,32 @@ public class AmplifyService implements Resettable, TagHandler {
     }
 
     private Optional<Map<String, String>> tagsOf(Tagged tagged) {
+        if (tagged.webhookId() != null) {
+            return webhooks.get(webhookKey(tagged.region(), tagged.webhookId()))
+                    .filter(webhook -> tagged.appId() == null || tagged.appId().equals(webhook.getAppId()))
+                    .map(Webhook::getTags);
+        }
         return tagged.branchName() == null
                 ? apps.get(appKey(tagged.region(), tagged.appId())).map(App::getTags)
-                : branches.get(branchKey(tagged.region(), tagged.appId(), tagged.branchName())).map(Branch::getTags);
+                : branches.get(inAppKey(tagged.region(), tagged.appId(), tagged.branchName())).map(Branch::getTags);
     }
 
     private void retag(String region, String arn, Function<Map<String, String>, Map<String, String>> change) {
         Tagged tagged = served(region, arn);
         synchronized (lock(region)) {
             Map<String, String> tags = change.apply(tagsOf(tagged).orElseThrow(() -> resourceNotFound(arn)));
-            if (tagged.branchName() == null) {
+            if (tagged.webhookId() != null) {
+                Webhook webhook = copy(requireWebhook(tagged.webhookId(), region), Webhook.class);
+                webhook.setTags(tags);
+                webhooks.put(webhookKey(region, tagged.webhookId()), webhook);
+            } else if (tagged.branchName() == null) {
                 App app = copy(requireApp(tagged.appId(), region), App.class);
                 app.setTags(tags);
                 apps.put(appKey(region, tagged.appId()), app);
             } else {
                 Branch branch = copy(requireBranch(tagged.appId(), tagged.branchName(), region), Branch.class);
                 branch.setTags(tags);
-                branches.put(branchKey(region, tagged.appId(), tagged.branchName()), branch);
+                branches.put(inAppKey(region, tagged.appId(), tagged.branchName()), branch);
             }
         }
     }
@@ -519,6 +689,10 @@ public class AmplifyService implements Resettable, TagHandler {
         return MAPPER.createObjectNode().put("appId", appId).put("branchName", branchName);
     }
 
+    private static ObjectNode environmentRequest(String appId, String name) {
+        return MAPPER.createObjectNode().put("appId", appId).put("environmentName", name);
+    }
+
     private static ObjectNode page(ObjectNode request, Integer maxResults, String nextToken) {
         if (maxResults != null) {
             request.put("maxResults", maxResults);
@@ -558,9 +732,42 @@ public class AmplifyService implements Resettable, TagHandler {
 
     private Branch requireBranch(String appId, String branchName, String region) {
         requireApp(appId, region);
-        return branches.get(branchKey(region, appId, branchName))
+        return branches.get(inAppKey(region, appId, branchName))
                 .orElseThrow(() -> new AwsException("NotFoundException",
                         "Branch " + branchName + " not found.", 404));
+    }
+
+    private Webhook requireWebhook(String webhookId, String region) {
+        return webhooks.get(webhookKey(region, webhookId))
+                .orElseThrow(() -> new AwsException("NotFoundException", "Webhook " + webhookId + " not found.", 404));
+    }
+
+    private BackendEnvironment requireEnvironment(String appId, String name, String region) {
+        requireApp(appId, region);
+        return environments.get(inAppKey(region, appId, name))
+                .orElseThrow(() -> new AwsException("NotFoundException",
+                        "BackendEnvironment " + name + " does not exist.", 404));
+    }
+
+    private List<Webhook> webhooksOf(String appId, String region) {
+        return inRegion(webhooks, region + "/").stream()
+                .filter(webhook -> appId.equals(webhook.getAppId()))
+                .toList();
+    }
+
+    /** The URL that starts a build of the webhook's branch. Its token is the only thing that authorizes a caller. */
+    private String webhookUrl(String region, String webhookId) {
+        byte[] token = new byte[WEBHOOK_TOKEN_BYTES];
+        random.nextBytes(token);
+        return "https://webhooks.amplify." + region + "." + dnsSuffix(region)
+                + "/prod/webhooks?id=" + webhookId + "&token=" + HexFormat.of().formatHex(token)
+                + "&operation=startbuild";
+    }
+
+    private String dnsSuffix(String region) {
+        return AwsPartitions.find(regionResolver.partitionForRegion(region))
+                .map(AwsPartition::dnsSuffix)
+                .orElseGet(() -> AwsRegions.dnsSuffixFor(region));
     }
 
     private Object lock(String region) {
@@ -571,12 +778,16 @@ public class AmplifyService implements Resettable, TagHandler {
         return region + "/" + appId;
     }
 
-    private static String branchPrefix(String region, String appId) {
+    private static String webhookKey(String region, String webhookId) {
+        return region + "/" + webhookId;
+    }
+
+    private static String appPrefix(String region, String appId) {
         return region + "/" + appId + "/";
     }
 
-    private static String branchKey(String region, String appId, String branchName) {
-        return branchPrefix(region, appId) + branchName;
+    private static String inAppKey(String region, String appId, String name) {
+        return appPrefix(region, appId) + name;
     }
 
     private static AwsException badRequest(String message) {

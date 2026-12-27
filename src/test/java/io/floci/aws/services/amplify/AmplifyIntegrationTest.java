@@ -122,6 +122,52 @@ class AmplifyIntegrationTest {
     }
 
     @Test
+    void webhookAndBackendEnvironmentLifecycle() {
+        String appId = amplify().body("{\"name\":\"site\"}").when().post("/apps")
+                .then().statusCode(200).extract().path("app.appId");
+        try {
+            amplify().body("{\"branchName\":\"main\"}").when().post("/apps/" + appId + "/branches")
+                    .then().statusCode(200);
+            String webhookId = amplify().body("{\"branchName\":\"main\"}")
+                    .when().post("/apps/" + appId + "/webhooks")
+                    .then().statusCode(200)
+                    .body("webhook.appId", equalTo(appId))
+                    .body("webhook.tags", nullValue())
+                    .extract().path("webhook.webhookId");
+            amplify().body("{\"description\":\"cms\"}").when().post("/webhooks/" + webhookId)
+                    .then().statusCode(200).body("webhook.description", equalTo("cms"));
+            amplify().when().get("/webhooks/" + webhookId)
+                    .then().statusCode(200).body("webhook.branchName", equalTo("main"));
+            amplify().when().get("/apps/" + appId + "/webhooks")
+                    .then().statusCode(200).body("webhooks.webhookId", hasItem(webhookId));
+            amplify().when().delete("/webhooks/" + webhookId).then().statusCode(200);
+            amplify().when().get("/webhooks/" + webhookId).then().statusCode(404);
+
+            String environments = "/apps/" + appId + "/backendenvironments";
+            amplify().body("{\"environmentName\":\"dev\"}").when().post(environments)
+                    .then().statusCode(200).body("backendEnvironment.environmentName", equalTo("dev"));
+            amplify().queryParam("environmentName", "dev").when().get(environments)
+                    .then().statusCode(200).body("backendEnvironments.environmentName", hasItem("dev"));
+            amplify().when().get(environments + "/dev").then().statusCode(200);
+            amplify().when().delete(environments + "/dev").then().statusCode(200);
+        } finally {
+            amplify().when().delete("/apps/" + appId).then().statusCode(200);
+        }
+    }
+
+    @Test
+    void bucketNamedWebhooksStaysWithS3() {
+        s3().when().put("/webhooks").then().statusCode(200);
+        try {
+            s3().body("hello").when().put("/webhooks/a.txt").then().statusCode(200);
+            s3().when().get("/webhooks/a.txt").then().statusCode(200).body(equalTo("hello"));
+        } finally {
+            s3().when().delete("/webhooks/a.txt").then().statusCode(204);
+            s3().when().delete("/webhooks").then().statusCode(204);
+        }
+    }
+
+    @Test
     void bucketNamedAppsStaysWithS3() {
         s3().when().put("/apps").then().statusCode(200);
         try {

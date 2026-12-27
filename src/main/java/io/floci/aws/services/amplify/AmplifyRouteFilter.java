@@ -10,7 +10,7 @@ import jakarta.ws.rs.ext.Provider;
 
 /**
  * Routes requests signed for Amplify under an internal prefix before JAX-RS matching, so a path-style request for an
- * S3 bucket named {@code apps} still reaches S3.
+ * S3 bucket named {@code apps} or {@code webhooks} still reaches S3.
  */
 @Provider
 @PreMatching
@@ -23,7 +23,7 @@ public class AmplifyRouteFilter implements ContainerRequestFilter {
     @Inject
     public AmplifyRouteFilter(ResolvedServiceCatalog catalog) {
         this.route = new SignedServiceRoute(catalog, AmplifyService.SERVICE, INTERNAL_PREFIX,
-                SignedServiceRoute.under("/apps"));
+                SignedServiceRoute.under("/apps").or(SignedServiceRoute.under("/webhooks")));
     }
 
     @Override
