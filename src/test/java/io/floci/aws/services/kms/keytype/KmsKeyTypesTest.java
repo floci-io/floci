@@ -51,6 +51,9 @@ class KmsKeyTypesTest {
         expected.put(KmsKeySpec.ML_DSA_44, MlDsaKeyType.class);
         expected.put(KmsKeySpec.ML_DSA_65, MlDsaKeyType.class);
         expected.put(KmsKeySpec.ML_DSA_87, MlDsaKeyType.class);
+        expected.put(KmsKeySpec.ML_KEM_512, MlKemKeyType.class);
+        expected.put(KmsKeySpec.ML_KEM_768, MlKemKeyType.class);
+        expected.put(KmsKeySpec.ML_KEM_1024, MlKemKeyType.class);
 
         assertEquals(KmsKeySpec.values().length, expected.size());
         for (Map.Entry<KmsKeySpec, Class<? extends KmsKeyType>> entry : expected.entrySet()) {
