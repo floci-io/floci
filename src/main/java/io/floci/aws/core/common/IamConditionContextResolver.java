@@ -102,7 +102,7 @@ public class IamConditionContextResolver {
     private static final Pattern MATCHING_STEP =
             Pattern.compile("([A-Za-z][A-Za-z0-9]*)\\[([A-Za-z][A-Za-z0-9]*)=(/[^]]*)]");
     /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
-    private static final String FILLING_STEP = "*(";
+    static final String FILLING_STEP = "*(";
     /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
     private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
     /**
@@ -2149,9 +2149,26 @@ public class IamConditionContextResolver {
         return List.of();
     }
 
-    /** Whether a request for {@code action} carries the condition key {@code key} in its own members. */
-    public static boolean requestCarries(String action, String key) {
-        return RequestConditionKeys.requestKeys(action).contains(key);
+    /**
+     * The pairs a request for {@code action} gives the member its condition keys hold the pairs of
+     * ({@link RequestConditionKeys#pairKeys}: an Encrypt's encryption context), as {@code context} holds them. A pair
+     * the keys give no value for, as they give none for a blank name, is kept with a null one: it is still in the
+     * request. Null when a request for the action carries no such member.
+     */
+    public static Map<String, String> requestPairs(String action, Map<String, List<String>> context) {
+        RequestConditionKeys.PairKeys keys = RequestConditionKeys.pairKeys(action);
+        if (keys == null) {
+            return null;
+        }
+        Map<String, String> pairs = new LinkedHashMap<>();
+        for (String name : conditionValues(context, keys.names())) {
+            if (name == null) {
+                continue;
+            }
+            List<String> values = name.isEmpty() ? List.of() : conditionValues(context, keys.prefix() + name);
+            pairs.put(name, values.isEmpty() ? null : values.getFirst());
+        }
+        return pairs;
     }
 
     /**

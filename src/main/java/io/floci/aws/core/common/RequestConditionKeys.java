@@ -101,6 +101,35 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys holding the pairs of a member of a request: {@code names} every pair's name, and {@code prefix} followed
+     * by a pair's name its value.
+     */
+    record PairKeys(String names, String prefix) {}
+
+    /**
+     * The keys that hold the pairs a request for {@code action} gives a member, one whose variable each pair's name
+     * fills and one taking every name ({@code kms:EncryptionContext:${EncryptionContextKey}} and
+     * {@code kms:EncryptionContextKeys}, of an Encrypt's {@code EncryptionContext}); null when it carries none.
+     */
+    static PairKeys pairKeys(String action) {
+        List<String> keys = requestKeys(action);
+        for (String filled : keys) {
+            int variable = filled.indexOf("${");
+            List<String> members = members(action, filled);
+            if (variable < 0 || members.stream()
+                    .noneMatch(member -> member.contains(IamConditionContextResolver.FILLING_STEP))) {
+                continue;
+            }
+            for (String names : keys) {
+                if (!names.contains("${") && memberNames(names).isEmpty() && members(action, names).equals(members)) {
+                    return new PairKeys(names, filled.substring(0, variable));
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * The keys a request for {@code action} carries in its own members, or in the lines of a raw message one holds
      * ({@link #memberHeaders}: SendRawEmail's {@code ses:FeedbackAddress}, its message's {@code Return-Path}); empty
      * when none.

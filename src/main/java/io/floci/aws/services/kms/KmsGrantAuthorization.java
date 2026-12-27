@@ -24,9 +24,6 @@ final class KmsGrantAuthorization {
     private static final String EQUALS = "EncryptionContextEquals";
     private static final String SUBSET = "EncryptionContextSubset";
     private static final String SOURCE_ARN = "SourceArn";
-    /** The Service Reference's keys holding a request's encryption context, its pairs' keys and each pair's value. */
-    private static final String CONTEXT_KEYS = "kms:EncryptionContextKeys";
-    private static final String CONTEXT_PAIR = "kms:EncryptionContext:";
 
     private KmsGrantAuthorization() {
     }
@@ -53,10 +50,9 @@ final class KmsGrantAuthorization {
         if (KmsRequestShapes.takes(operation, OPERATIONS)) {
             return delegates(grant, constraints, request);
         }
-        if (!IamConditionContextResolver.requestCarries(action, CONTEXT_KEYS)) {
-            return true;
-        }
-        return encryptionContextMet(constraints, encryptionContext(context));
+        // A pair without a value meets no constraint naming it, and an EncryptionContextEquals is not met with it there.
+        Map<String, String> encryptionContext = IamConditionContextResolver.requestPairs(action, context);
+        return encryptionContext == null || encryptionContextMet(constraints, encryptionContext);
     }
 
     /**
@@ -140,24 +136,6 @@ final class KmsGrantAuthorization {
         String key = IamGlobalConditionKeys.key(ValueSource.SOURCE_ARN);
         return !(sourceArn instanceof String arn) || !IamConditionContextResolver.forwardedCall(context)
                 || IamConditionContextResolver.conditionValues(context, key).contains(arn);
-    }
-
-    /**
-     * The request's encryption context, each pair of it as its condition keys give it. A pair they give no value for,
-     * as they give none for a blank name, is kept without one: it is still in the request, so it meets no constraint
-     * naming it, and an {@code EncryptionContextEquals} constraint is not met with it there.
-     */
-    private static Map<String, String> encryptionContext(Map<String, List<String>> context) {
-        Map<String, String> pairs = new LinkedHashMap<>();
-        for (String key : IamConditionContextResolver.conditionValues(context, CONTEXT_KEYS)) {
-            if (key == null) {
-                continue;
-            }
-            List<String> values = key.isEmpty() ? List.of()
-                    : IamConditionContextResolver.conditionValues(context, CONTEXT_PAIR + key);
-            pairs.put(key, values.isEmpty() ? null : values.getFirst());
-        }
-        return pairs;
     }
 
     /** An encryption context constraint's pairs, as a stored grant or a request holds them; null when there is none. */
