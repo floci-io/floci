@@ -182,9 +182,14 @@ whether the change gives its details as `DetailsDocument` or as the `Details` st
 once for each of its changes with `catalog:ChangeType` holding that change's `ChangeType`, as the Catalog API's
 access control page limits the action "to one or multiple change types", so every change's type must be allowed.
 
-Not checked yet: the entities a `BatchDescribeEntities` lists are not named, so it is checked on `*`, and nor are the
-entities a `StartChangeSet`'s changes act on, so it is checked on any entity of its catalog; and the tags a
-`StartChangeSet` carries are not checked for `aws-marketplace:TagResource`.
+A `BatchDescribeEntities`, which the API reference says "uses the same IAM permission action as DescribeEntity API",
+is checked as `aws-marketplace:DescribeEntity` on each entity it lists, by that entry's catalog and id, under the ARN
+the catalog minted it with, and Discovery's `BatchGetProduct` and `BatchGetOffer` as `aws-marketplace:GetProduct` and
+`aws-marketplace:GetOffer` on each product and offer they list. A `StartChangeSet` is checked on the entity each
+change's `Entity.Identifier` names in the request's catalog, under the ARN the catalog minted it with, as the Catalog
+API's access control page scopes it to a seller product; a change naming no entity, one creating it, is checked on any
+entity of its catalog, whether it is the only change or one beside others naming theirs. The tags it carries in
+`ChangeSetTags` are checked for `aws-marketplace:TagResource` on the change set it makes, `<Catalog>/ChangeSet/*`.
 
 ## Configuration
 
