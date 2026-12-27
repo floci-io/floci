@@ -945,10 +945,22 @@ def _sent_name(member: dict, name: str, protocol: str) -> str:
     return sent
 
 
+@functools.lru_cache(maxsize=1)
+def _parsed(path: Path, _modified: int, _size: int) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _request_resources() -> dict:
+    """The generated request-resources table (`REQUEST_RESOURCES`), parsed once for as long as the file is the same:
+    it is asked for once for each of its hundreds of namespaces. Callers only read it."""
+    stat = REQUEST_RESOURCES.stat()
+    return _parsed(REQUEST_RESOURCES, stat.st_mtime_ns, stat.st_size)
+
+
 @functools.cache
 def _request_resource_rows() -> dict[str, list[dict]]:
     """Each operation's rows in the generated request-resources table (`REQUEST_RESOURCES`)."""
-    operations = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["operations"]
+    operations = _request_resources()["operations"]
     return {operation: entry.get("resources", []) for operation, entry in operations.items()}
 
 
@@ -1044,7 +1056,7 @@ def attribute_keys(namespace: str, reference: dict, models: dict[str, dict]) -> 
 
 def named_namespaces() -> dict[str, list[str]]:
     """The namespaces read by name, with the SDK clients each is read from."""
-    return json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["namespaces"]
+    return _request_resources()["namespaces"]
 
 
 @functools.cache
@@ -1053,7 +1065,7 @@ def parts() -> dict[str, dict[str, list[str]]]:
     (`kms:ReEncryptFrom` and `kms:ReEncryptTo`, ReEncrypt's), with each such operation and the members of its request
     the part's resources are named in (ReEncryptFrom's `SourceKeyId`)."""
     found: dict[str, dict[str, list[str]]] = {}
-    for operation, entry in json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["operations"].items():
+    for operation, entry in _request_resources()["operations"].items():
         for action in entry.get("actions") or {}:
             found.setdefault(action, {})[operation] = [
                 member for resource in entry.get("resources", []) if resource.get("action") == action
@@ -2406,7 +2418,7 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
     whose ARN the request resources table gives otherwise or with more than one variable, fail the run rather than
     leaving its key no resource."""
-    table = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+    table = _request_resources()
     formats, operations = table["arnFormats"], table["operations"]
     arn_keys = {key for key, types in key_types.items() if {"ARN", "ArrayOfARN"} & set(types)}
     filled: dict[str, dict[str, set[str]]] = {}
@@ -2580,7 +2592,7 @@ def qualifier_members(action: str, given: dict, model: dict) -> dict:
     generator fills that type's last variable (`_filling`: `name`), the key holding its value as it is. The evidence's
     member holding the versions must be among the ARNs read. A page whose example fits no such type, or several, or an
     operation the table reads no ARN of the type for, fails the generation."""
-    table = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+    table = _request_resources()
     namespace, operation = action.split(":", 1)
     formats = table["arnFormats"].get(namespace, {})
     unqualified = given["example"][:-len(":" + given["qualifier"])]

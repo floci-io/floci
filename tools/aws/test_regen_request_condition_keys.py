@@ -2353,7 +2353,8 @@ def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypa
 
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
-    assert document["entryLists"] == {"aws-marketplace:StartChangeSet": "ChangeSet",
+    assert document["entryLists"] == {"acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
+                                      "aws-marketplace:StartChangeSet": "ChangeSet",
                                       "bedrock-agentcore:BatchCreateMemoryRecords": "records",
                                       "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
                                       "bedrock-agentcore:BatchUpdateMemoryRecords": "records",

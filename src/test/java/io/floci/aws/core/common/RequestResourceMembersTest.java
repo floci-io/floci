@@ -1182,7 +1182,7 @@ class RequestResourceMembersTest {
         // No types, a type with no format, no member, or beside members reading it otherwise.
         for (String bad : List.of("\"types\":[],\"through\":\"SessionId\"",
                 "\"types\":[\"pool\"],\"through\":\"SessionId\"", "\"types\":[\"group\"],\"through\":\"Ids[][]\"",
-                "\"types\":[\"group\"],\"through\":\"Session.Id.Part.Name\"",
+                "\"types\":[\"group\"],\"through\":\"Session..Name\"",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"unless\":{\"GroupId\":[null]}",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"when\":{\"Ids[]\":[\"a\"]}",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"arn\":\"GroupArn\"",
@@ -1202,7 +1202,7 @@ class RequestResourceMembersTest {
         String formats = "\"arnFormats\":{\"a\":{\"thing\":\"arn:${Partition}:a:${Region}:${Account}:thing/${ThingName}\"}}";
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"other\"],\"arn\":\"Arn\"}")));
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"type\":\"thing\",\"fill\":{\"Other\":\"Name\"}}")));
-        assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"a.b.c.d\"}")));
+        assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"a..d\"}")));
         assertThrows(IllegalStateException.class, () -> parse(
                 "{\"namespaces\":{\"a\":[]},\"arnFormats\":{\"a\":{\"thing\":\"*\"}},\"operations\":{\"a:Op\":{\"resources\":[]}}}"));
         // A type made under a parent whose format it does not extend by one id.
@@ -1213,28 +1213,33 @@ class RequestResourceMembersTest {
                     + "{\"resources\":[],\"creates\":[{\"type\":\"part\",\"parent\":\"thing\",\"arn\":\"ThingArn\"}]}}}"),
                     part);
         }
-        // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
-        // of a list's structure's list.
-        assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+        // An ARN member and a member filling a variable are read at any depth, past structures, lists and maps (IoT
+        // SiteWise's `computationModelDataBinding{}.list[].assetProperty.assetId`); a path of no member is refused.
+        Member deep = new Member("Bindings", false, new Member("List", true, new Member("Asset", false,
+                new Member("Id", false))), true);
+        assertEquals("Bindings{}.List[].Asset.Id", deep.path());
+        assertEquals(Map.of("ThingName", deep), parseUnchecked(document(formats,
+                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + deep.path() + "\"}}"))
+                .operations().get("a:Op").getFirst().fill());
+        assertEquals(deep, parseUnchecked(document(formats, "{\"types\":[\"thing\"],\"arn\":\"" + deep.path() + "\"}"))
+                .operations().get("a:Op").getFirst().arn());
+        for (String bad : List.of("A[][].Name", "A..Name", "A[]Name", "A.Name.")) {
+            assertThrows(IllegalStateException.class, () -> parse(document(formats,
+                    "{\"types\":[\"thing\"],\"arn\":\"" + bad + "\"}")), bad);
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
         // A list of strings in a top-level structure fills one for each of its values (ImportInstance's
         // `LaunchSpecification.GroupIds[]`), and so does one in a structure inside it (CreateFleet's
-        // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), past it none.
+        // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`).
         assertEquals(Map.of("ThingName", new Member("A", false, new Member("Names", true))),
                 parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
         assertEquals(Map.of("ThingName", new Member("A", false, new Member("B", false, new Member("Names", true)))),
                 parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.B.Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
-        for (String bad : List.of("A.B.C.Names[]", "A.B.Names[].Name")) {
-            assertThrows(IllegalStateException.class, () -> parse(document(formats,
-                    "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
-        }
         // A field of each of the structures of a list inside a top-level structure fills one (RequestSpotFleet's
-        // `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`); a list of strings there does not, as above.
+        // `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`).
         assertEquals(Map.of("ThingName", new Member("Fleet", false, new Member("Specs", true,
                         new Member("Groups", true, new Member("Name", false))))),
                 parseUnchecked(document(formats,
@@ -1403,7 +1408,7 @@ class RequestResourceMembersTest {
                         .operations().get("a:Op"));
         assertEquals("A{}.Name", each.path());
         assertThrows(IllegalStateException.class, () -> parse(document(formats,
-                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A{}.B{}.Name\"}}")));
+                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A{}{}.Name\"}}")));
     }
 
     /**
@@ -1633,9 +1638,9 @@ class RequestResourceMembersTest {
                 || !resource.find().isEmpty()) {
             return arns;
         }
-        List<String> named = new ArrayList<>();
+        // Each ARN as named first, then each of them in the caller's account, as the reader gives them.
+        List<String> named = new ArrayList<>(arns);
         for (String arn : arns) {
-            named.add(arn);
             if (AwsArnUtils.isArn(arn)) {
                 AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                 if (!parsed.accountId().isEmpty() && !"000000000000".equals(parsed.accountId())
