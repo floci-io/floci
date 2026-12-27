@@ -5,7 +5,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,7 +15,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -152,9 +151,8 @@ class StreamOnFailureBucketPermissionsIntegrationTest {
 
     /** How many records the bucket holds after a batch of a function with {@code role} is discarded. */
     private int recordsWrittenAs(String role) {
-        lambda.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
-                .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
-                        "exports.handler = async () => { throw new Error('failed'); };")))));
+        LambdaFunctionFixtures.createNodeJsFunction(lambda, name, role,
+                "exports.handler = async () => { throw new Error('failed'); };");
         cleanup.register(() -> {
             try (LambdaClient client = lambdaClient()) {
                 client.deleteFunction(r -> r.functionName(name));
