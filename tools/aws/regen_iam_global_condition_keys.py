@@ -28,8 +28,10 @@ pages say they serve a resource only in the Region it is in. This file takes, fo
 - `forwardedCallValue` and `directCallValue`, its value on a call a service makes with forward access sessions, and on
   one the principal makes directly;
 - `forwardedCallService`, when the forward access sessions page names it among the keys a call made with them holds the
-  service principal of the service that made it in. A key that page names which the global condition keys page has no
-  entry for, or whose entry gives it another value on such a call, is refused;
+  service principal of the service that made it in: which of the services in the chain that made requests on the
+  principal's behalf its entry says it holds, `chain` for each of them in order, `first` or `last`. A key that page
+  names which the global condition keys page has no entry for, whose entry gives it another value on such a call, or
+  whose entry says none of the chain, is refused;
 - `throughEndpoint`, `only` for a key in the context of a request made through a VPC endpoint only, `never` for one
   left out of it. A key taking its value from the endpoint that is not `only` is refused;
 - `supportedNamespaces` and `exceptActions`, the IAM service namespaces of the services its entry says support it, and
@@ -199,7 +201,10 @@ def global_keys(source: dict) -> dict[str, dict]:
             if "forwardedCallValue" in out:
                 raise ValueError(f"{key} holds the service principal of the service making a call with forward "
                                  f"access sessions, but its entry gives it {out['forwardedCallValue']} on one")
-            out["forwardedCallService"] = True
+            if "chainPosition" not in entry:
+                raise ValueError(f"{key} holds the service principal of the service making a call with forward "
+                                 "access sessions, but its entry does not say which of the services in the chain")
+            out["forwardedCallService"] = entry["chainPosition"]["position"]
         if "throughEndpoint" in entry:
             out["throughEndpoint"] = "only" if entry["throughEndpoint"]["included"] else "never"
         if out.get("valueFrom") in source["valueSources"]["endpoint"] and out.get("throughEndpoint") != "only":
@@ -376,7 +381,9 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
                     "the tag's key; `forwardedCallValue` and `directCallValue` are its value on "
                     "a call a service makes with forward access sessions and on one the principal makes directly; "
                     "`forwardedCallService` marks one the forward access sessions page says such a call holds the "
-                    "service principal of the service that made it in. "
+                    "service principal of the service that made it in, by which of the services in the chain that "
+                    "made requests on the principal's behalf it holds: `chain` each of them in order, `first` or "
+                    "`last`. "
                     "`principalTypes` is the aws:PrincipalType the principal key values table gives each principal, "
                     "named as its row names it. `calledInResourceRegion` names the services that serve a resource "
                     "only in its own Region. `throughEndpoint` says a key is in the context of a request made "

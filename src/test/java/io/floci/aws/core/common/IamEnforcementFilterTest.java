@@ -3791,7 +3791,7 @@ class IamEnforcementFilterTest {
         IamEnforcementFilter filter = newFilter();
 
         IamEnforcementFilter.ForwardedRequestCheck check = filter.forwardedRequestCheck();
-        Optional<String> refusal = check.refusal(DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
+        Optional<String> refusal = check.refusal(null, DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
 
         assertTrue(refusal.orElseThrow().startsWith("User: " + sessionArn + " is not authorized to perform: "
                 + "kms:Decrypt on resource: " + KEY_ARN), refusal.toString());
@@ -3818,13 +3818,88 @@ class IamEnforcementFilterTest {
 
         IamEnforcementFilter.ForwardedRequestCheck check = filter.forwardedRequestCheck();
         when(current.getCurrent()).thenReturn(null);
-        check.refusal(DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
+        check.refusal(null, DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
 
         ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
         verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"),
                 eq(KEY_ARN), context.capture());
         assertEquals(List.of("s3.us-east-1.amazonaws.com"), context.getValue().get("kms:ViaService"));
         assertFalse(context.getValue().containsKey("aws:SourceIp"), context.getValue().toString());
+    }
+
+    /**
+     * The IAM user guide: "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast
+     * condition keys are populated with the service principal of the service that initiated the FAS call", "Additional
+     * FAS requests can be made by services who have received a FAS request", and "The aws:CalledVia key contains an
+     * ordered list of each service in the chain": the request S3 makes to AWS KMS for one DynamoDB made as the caller
+     * is called via DynamoDB and then S3.
+     */
+    @Test
+    void aForwardedCheckOfARequestAnotherServiceMadeIsCalledViaBothInTheirOrder() {
+        callingAfterTheRequest();
+        heldKey(true);
+        when(conditionContextResolver.forwardedConditions(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new HashMap<>(Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
+        IamEnforcementFilter filter = newFilter();
+
+        filter.forwardedRequestCheck().refusal("dynamodb", DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null);
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"),
+                eq(KEY_ARN), context.capture());
+        assertEquals(List.of("dynamodb.amazonaws.com", "s3.amazonaws.com"), context.getValue().get("aws:CalledVia"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), context.getValue().get("aws:CalledViaFirst"));
+        assertEquals(List.of("s3.amazonaws.com"), context.getValue().get("aws:CalledViaLast"));
+        assertEquals(List.of("s3.us-east-1.amazonaws.com"), context.getValue().get("kms:ViaService"));
+    }
+
+    /**
+     * A request a service makes as its caller is called via that service alone, the one making it; one whose service
+     * is not named holds none of the keys.
+     */
+    @Test
+    void aCallerRequestCheckIsCalledViaTheServiceMakingIt() {
+        callingAfterTheRequest();
+        IamEnforcementFilter filter = newFilter();
+
+        filter.callerRequestCheck().refusal("dynamodb", "s3:GetObject", "arn:aws:s3:::data/t/f");
+        filter.serviceRequestCheck().apply("s3:PutObject", "arn:aws:s3:::data/t/f");
+
+        ArgumentCaptor<Map<String, List<String>>> made = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:GetObject"),
+                eq("arn:aws:s3:::data/t/f"), made.capture());
+        assertEquals(List.of("dynamodb.amazonaws.com"), made.getValue().get("aws:CalledVia"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), made.getValue().get("aws:CalledViaFirst"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), made.getValue().get("aws:CalledViaLast"));
+        ArgumentCaptor<Map<String, List<String>>> unnamed = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:PutObject"),
+                eq("arn:aws:s3:::data/t/f"), unnamed.capture());
+        assertFalse(unnamed.getValue().containsKey("aws:CalledVia"), unnamed.getValue().toString());
+    }
+
+    /**
+     * The service-linked role DynamoDB creates as the caller is asked of IAM with the keys of the request that creates
+     * it ({@link IamConditionContextResolver#createdRoleConditions}), the service it is called via among them.
+     */
+    @Test
+    void aCreatedRoleIsDecidedWithTheKeysOfTheRequestCreatingIt() {
+        callingAfterTheRequest();
+        IamAuthorizedActions.CreatedRole created = IamAuthorizedActions
+                .createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        String roleArn = "arn:aws:iam::111122223333:role/aws-service-role/" + created.principal() + "/"
+                + created.role();
+        when(conditionContextResolver.createdRoleConditions(created)).thenReturn(Map.of(
+                "aws:CalledVia", List.of("dynamodb.amazonaws.com"),
+                "aws:CalledViaLast", List.of("dynamodb.amazonaws.com")));
+        IamEnforcementFilter filter = newFilter();
+
+        filter.createdRoleRefusal(created, roleArn);
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                eq("iam:CreateServiceLinkedRole"), eq(roleArn), context.capture());
+        assertEquals(List.of("dynamodb.amazonaws.com"), context.getValue().get("aws:CalledVia"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), context.getValue().get("aws:CalledViaLast"));
     }
 
     /** A key KMS holds but no longer acts on is refused as {@code authorizeForwarded} refuses it, with S3's words. */
@@ -3835,7 +3910,7 @@ class IamEnforcementFilterTest {
         IamEnforcementFilter filter = newFilter();
 
         assertEquals(Optional.of("Access Denied"), filter.forwardedRequestCheck()
-                .refusal(DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null));
+                .refusal(null, DECRYPT_THROUGH_S3, "alias/data", null, "us-east-1", null));
         verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("kms:Decrypt"), any(), any());
     }
 
@@ -3847,7 +3922,7 @@ class IamEnforcementFilterTest {
         IamEnforcementFilter filter = newFilter();
 
         assertEquals(Optional.empty(), filter.forwardedRequestCheck()
-                .refusal(DECRYPT_THROUGH_S3, "alias/missing", null, "us-east-1", null));
+                .refusal(null, DECRYPT_THROUGH_S3, "alias/missing", null, "us-east-1", null));
     }
 
     /**

@@ -140,7 +140,9 @@ KEYS = ('<html><body><h2 id="condition-keys-principal-properties">Properties of 
                 "false.", availability="This key is always included in the request context.", data_type="Boolean")
         + entry("aws:CalledVia", "calledvia", "Use this key to compare the services in the policy with the services "
                 "that made requests on behalf of the IAM principal (user or role). When the request is made using "
-                "forward access sessions (FAS), this key is set with the value of the service principal.",
+                "forward access sessions (FAS), this key is set with the value of the service principal. The "
+                "aws:CalledVia key contains an ordered list of each service in the chain that made requests on the "
+                "principal's behalf.",
                 availability="This key is present in the request when a service that supports aws:CalledVia uses the "
                              "credentials of an IAM principal to make a request to another service.",
                 data_type="String (list)")
@@ -267,6 +269,26 @@ def test_a_reworded_forward_access_sessions_page_or_a_key_the_keys_page_lacks_is
     with pytest.raises(ValueError, match=r"\['aws:CalledViaLast'\], which .* does not describe"):
         f.build(fetcher(keys=KEYS.replace('<h3 id="condition-keys-calledvialast">aws:CalledViaLast</h3>',
                                           '<h3 id="condition-keys-calledvialast">aws:CalledViaFinal</h3>')))
+
+
+def test_the_sentence_saying_which_services_of_the_chain_a_key_holds_is_copied():
+    keys = f.build(fetcher())["keys"]
+    assert keys["aws:CalledVia"]["chainPosition"] == {
+        "position": "chain", "sentence": "The aws:CalledVia key contains an ordered list of each service in the chain "
+                                         "that made requests on the principal's behalf."}
+    assert keys["aws:CalledViaFirst"]["chainPosition"]["position"] == "first"
+    assert keys["aws:CalledViaLast"]["chainPosition"]["position"] == "last"
+    assert "chainPosition" not in keys["aws:ViaAWSService"]
+
+
+def test_a_keys_page_no_longer_saying_where_in_the_chain_a_key_holds_its_services_is_refused():
+    with pytest.raises(ValueError, match="says of no key .*with the last service"):
+        f.build(fetcher(keys=KEYS.replace("with the last service that made", "with the final service that made")))
+    with pytest.raises(ValueError, match="holds both the first and the last"):
+        f.build(fetcher(keys=KEYS.replace("with the last service that made a request on behalf of the IAM principal",
+                                          "with the first service that made a request on behalf of the IAM principal, "
+                                          "and with the last service that made a request on behalf of the IAM "
+                                          "principal")))
 
 
 def test_every_entry_is_copied_with_the_sentence_stating_each_fact():

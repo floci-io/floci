@@ -142,6 +142,28 @@ class IamViaServiceContextTest {
     }
 
     /**
+     * The global condition keys page: "The aws:CalledVia key contains an ordered list of each service in the chain that
+     * made requests on the principal's behalf", aws:CalledViaFirst "the first service" and aws:CalledViaLast "the last
+     * service" that made one. A call S3 makes for a request DynamoDB made holds both, in that order, and each of them
+     * alone under the key of its end.
+     */
+    @Test
+    void aCallAServiceMakesForAnotherServicesHoldsTheChainInItsOrderAndEachEndUnderItsKey() {
+        assertEquals(Map.of("aws:CalledVia", IamGlobalConditionKeys.ChainPosition.CHAIN,
+                        "aws:CalledViaFirst", IamGlobalConditionKeys.ChainPosition.FIRST,
+                        "aws:CalledViaLast", IamGlobalConditionKeys.ChainPosition.LAST),
+                IamGlobalConditionKeys.forwardedCallServices());
+        Map<String, List<String>> chained = new HashMap<>();
+        IamConditionContextResolver.putForwardingServices(chained, List.of("dynamodb", "s3"));
+        assertEquals(List.of("dynamodb.amazonaws.com", "s3.amazonaws.com"), chained.get("aws:CalledVia"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), chained.get("aws:CalledViaFirst"));
+        assertEquals(List.of("s3.amazonaws.com"), chained.get("aws:CalledViaLast"));
+        Map<String, List<String>> none = new HashMap<>();
+        IamConditionContextResolver.putForwardingServices(none, List.of());
+        assertTrue(none.isEmpty());
+    }
+
+    /**
      * Every call a service makes for its caller, whichever check asks it, holds the same keys: the forwarded call's
      * values, the principal of the service making it, and its endpoint in the request's Region and partition under the
      * action's {@code ViaService} key.

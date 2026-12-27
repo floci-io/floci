@@ -56,6 +56,17 @@ principal of that service in:
         with the service principal of the service that initiated the FAS call.
     https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html
 
+and the global condition keys page's entry of each says which of the services in the chain that made requests on the
+principal's behalf it holds:
+
+    The aws:CalledVia key contains an ordered list of each service in the chain that made requests on the principal's
+        behalf.
+    Use this key to compare the services in the policy with the first service that made a request on behalf of the
+        IAM principal (user or role).
+    Use this key to compare the services in the policy with the last service that made a request on behalf of the IAM
+        principal (user or role).
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
+
 The IAM user guide's policy simulator page lists the principal and organization context keys the simulator fills in
 itself, among them a key the global condition keys page has no entry for:
 
@@ -267,6 +278,14 @@ ROW_RE = re.compile(r"<tr>(.*?)</tr>", re.S)
 FORWARDED_CALL_SERVICE_RE = re.compile(r"\bWhen FAS requests are made, (.+?) condition keys are populated with the "
                                        r"service principal of the service that initiated the FAS call\.$")
 KEY_NAME_RE = re.compile(r"\baws:\w+")
+# The words a key's entry says which of the services in the chain that made requests on the principal's behalf it
+# holds in: all of them in order, the first or the last. Each must still be said of some key.
+CHAIN_POSITIONS = (
+    ("chain", re.compile(r"\bcontains an ordered list of each service in the chain that made requests on the "
+                         r"principal's behalf\b")),
+    ("first", re.compile(r"\bwith the first service that made a request on behalf of the IAM principal\b")),
+    ("last", re.compile(r"\bwith the last service that made a request on behalf of the IAM principal\b")),
+)
 CELL_RE = re.compile(r"<t[hd][^>]*>(.*?)</t[hd]>", re.S)
 SENTENCE_RE = re.compile(r"(?<=[.:])\s+(?=[A-Z])")
 LABEL_RE = re.compile(r"^(?:Availability|Data type|Value type) (?:–|-) ")
@@ -320,6 +339,13 @@ def read_entry(key: str, section: str, body: str) -> dict:
             entry["throughEndpoint"] = {"included": False, "sentence": sentence}
         if sentence == SUPPORTED_SERVICES:
             entry["supportedServices"] = {"sentence": sentence, "services": read_supported_services(key, body)}
+        for position, pattern in CHAIN_POSITIONS:
+            if pattern.search(sentence):
+                if entry.get("chainPosition", {}).get("position") not in (None, position):
+                    raise ValueError(f"{GLOBAL_KEYS_PAGE} says {key} holds both the "
+                                     f"{entry['chainPosition']['position']} and the {position} of the services in "
+                                     "the chain that made requests: it was reworded")
+                entry["chainPosition"] = {"position": position, "sentence": sentence}
     if "fromHeader" in entry:
         for sentence in said:
             named = HEADER_RE.match(sentence)
@@ -381,6 +407,9 @@ def read_keys(page: str) -> dict[str, dict]:
             raise ValueError(f"{GLOBAL_KEYS_PAGE} says of no key '{pattern.pattern}': it was reworded")
     if not any("supportedServices" in entry for entry in keys.values()):
         raise ValueError(f"{GLOBAL_KEYS_PAGE} says of no key '{SUPPORTED_SERVICES}': it was reworded")
+    for position, pattern in CHAIN_POSITIONS:
+        if not any(entry.get("chainPosition", {}).get("position") == position for entry in keys.values()):
+            raise ValueError(f"{GLOBAL_KEYS_PAGE} says of no key '{pattern.pattern}': it was reworded")
     return keys
 
 

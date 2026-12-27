@@ -64,13 +64,15 @@ table of that name, the one DynamoDB acts on.
   DynamoDB service principal, needs bucket access"). Each request needs what the page lists for it: `s3:ListBucket`
   on the input bucket and `s3:GetObject` on each input object, for `InputS3Configuration`, and `s3:PutObject` and
   `s3:AbortMultipartUpload` on each output object, for `OutputS3Configuration`. Each is decided when the request is
-  made, against the caller's policies and the bucket's own policy, with `aws:ViaAWSService` true. One the caller may
-  not make ends the operation `FAILED` with `S3AccessDenied`, as the page says, keeping the items already written.
+  made, against the caller's policies and the bucket's own policy, with `aws:ViaAWSService` true and
+  `aws:CalledVia` `dynamodb.amazonaws.com`. One the caller may not make ends the operation `FAILED` with
+  `S3AccessDenied`, as the page says, keeping the items already written.
   Each of those requests is S3's own, so the requests S3 makes to AWS KMS as its caller for it are checked too, as the
   page's `AllowKMSAccess` statement grants them "If you use AWS KMS encryption on the Amazon S3 objects": reading an
   input object under a KMS key needs `kms:Decrypt` on the key, and writing a report under one (the output's
-  `S3SseKmsKeyId`, or the bucket's default) `kms:GenerateDataKey`, each through S3 (`kms:ViaService`) with the
-  encryption context S3 sends: the object's ARN, or the bucket's under an S3 Bucket Key. A refusal fails the operation
+  `S3SseKmsKeyId`, or the bucket's default) `kms:GenerateDataKey`, each through S3 (`kms:ViaService`), called via
+  DynamoDB and then S3 (`aws:CalledVia`), with the encryption context S3 sends: the object's ARN, or the bucket's
+  under an S3 Bucket Key. A refusal fails the operation
   with `KmsAccessDeniedException`, the code the
   [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
   gives "an AWS KMS key for the table or the Amazon S3 objects", a report's with a message starting "Manifest is not
@@ -82,7 +84,8 @@ table of that name, the one DynamoDB acts on.
   policies of a caller give beside the operation: `s3:ListBucket` on the bucket and `s3:GetObject` on each object for
   an import, and `s3:AbortMultipartUpload`, `s3:PutObject` and `s3:PutObjectAcl` on each file for an export. Each is
   decided when the request is made, against the caller's policies and the bucket's own policy, with
-  `aws:ViaAWSService` true, and so are the requests S3 makes to AWS KMS as its caller for them: `kms:Decrypt` on the
+  `aws:ViaAWSService` true and `aws:CalledVia` `dynamodb.amazonaws.com`, and so are the requests S3 makes to AWS KMS
+  as its caller for them, called via DynamoDB and then S3: `kms:Decrypt` on the
   key an object read is under, which the import page asks of "the role or user initiating the import", and
   `kms:GenerateDataKey` on the key the bucket writes a file under, each through S3 (`kms:ViaService`). A refusal ends
   an import `FAILED` with `S3AccessDenied`, as the guide's troubleshooting says ("If there are issues calling any of
@@ -150,8 +153,9 @@ table of that name, the one DynamoDB acts on.
   `iam:CreateServiceLinkedRole` on that role, as the example policies of the
   [Contributor Insights IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)
   and the [Kinesis Data Streams IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html)
-  allow it beside the operation, with the role's service as `iam:AWSServiceName`. It is decided before the operation
-  runs: a caller IAM refuses it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
+  allow it beside the operation, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
+  `dynamodb.amazonaws.com`, the service creating it. It is decided before the operation runs: a caller IAM refuses
+  it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
   is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
   account has the role, needs nothing of IAM. A request an API Gateway integration or a Step Functions task makes as
   its role needs the same of that role, and one an integration makes for the caller it passes through the same of

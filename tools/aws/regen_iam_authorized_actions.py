@@ -2719,11 +2719,13 @@ def caller_run_requests(documents: list[dict], source: dict, models=None) -> dic
     s3:GetObject on the input prefix"), each an action of the service whose botocore model the sentence's second name
     is, among the services whose actions the page names. A statement of the page's example policies a step names by its
     Sid ("add the source bucket to AllowS3ReadInput") must give the list's actions. Each action carries, in the list's
-    order, the ARN formats of the resources the reference puts it on, which tell the bucket from an object. `models`
-    reads botocore's model of a service by its name, `_botocore_model` unless given. Nothing where the source gives no
-    such sentence, and no list of a service the reference does not hold, or whose actions' service it does not; one
-    whose names are no service's, a list naming no such member, several, or an action of another service, or a Sid whose
-    statement gives other actions, fails the generation: the sources no longer say one thing."""
+    order, the ARN formats of the resources the reference puts it on, which tell the bucket from an object, and the
+    endpoint of the service making it, botocore's `endpointPrefix` of its model, which the forward access sessions page
+    says it is called via. `models` reads botocore's model of a service by its name, `_botocore_model` unless given.
+    Nothing where the source gives no such sentence, and no list of a service the reference does not hold, or whose
+    actions' service it does not; one whose names are no service's, a list naming no such member, several, or an action
+    of another service, or a Sid whose statement gives other actions, fails the generation: the sources no longer say
+    one thing."""
     models = models or _botocore_model
     sections = source.get("sections") or []
     statements = {statement["sid"]: set(statement["actions"]) for section in sections
@@ -2782,7 +2784,8 @@ def caller_run_requests(documents: list[dict], source: dict, models=None) -> dic
             requests = found.setdefault(owner, {}).setdefault(operation, {})
             if member in requests:
                 raise ValueError(f"the bulk put items page lists the requests on {member} of {operation} twice")
-            requests[member] = [{"action": action, "arnFormats": formats[action]} for action in actions]
+            requests[member] = [{"action": action, "arnFormats": formats[action],
+                                 "endpoint": model["metadata"]["endpointPrefix"]} for action in actions]
     return found
 
 
@@ -6391,20 +6394,21 @@ def created_roles(documents: list[dict], pages: list[dict], model: dict | None =
     `dynamodb:EnableKinesisStreamingDestination`; both pages: "You must configure permissions to allow an IAM entity
     (such as a user, group, or role) to create, edit, or delete a service-linked role".
 
-    Each: the action, the one resource type the Service Reference gives it, the principal, the role's name, the
-    request the service makes, each member of botocore's request of the action a key of the condition is named for
-    holding the principal (`AWSServiceName` for `iam:AWSServiceName`), and what the operation's request holds when it
-    creates the role (`when`), from the deed the page's section on creating the role names: "When you enable
-    Contributor Insights ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you". An
-    operation named for the deed (EnableKinesisStreamingDestination) holds nothing more; another holds the deed, as
-    botocore spells it, in the one member of its request whose values give it (UpdateContributorInsights'
-    `ContributorInsightsAction` `ENABLE`). A page naming no deed or several, or an operation neither named for the
-    deed nor with one such member, fails. Nothing where the reference has no document of
+    Each: the action, the one resource type the Service Reference gives it, the principal, the role's name, the request
+    the service makes, each member of botocore's request of the action a key of the condition is named for holding the
+    principal (`AWSServiceName` for `iam:AWSServiceName`), and what the operation's request holds when it creates the
+    role (`when`), from the deed the page's section on creating the role names: "When you enable Contributor Insights
+    ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you". An operation named for
+    the deed (EnableKinesisStreamingDestination) holds nothing more; another holds the deed, as botocore spells it, in
+    the one member of its request whose values give it (UpdateContributorInsights' `ContributorInsightsAction`
+    `ENABLE`). A page naming no deed or several, or an operation neither named for the deed nor with one such member,
+    fails. Each role carries the endpoint of the service creating it, botocore's `endpointPrefix` of `model`, which the
+    forward access sessions page says the request is called via. Nothing where the reference has no document of
     `model`'s namespace or the action's. An action the reference does not give one resource type, the ARN's type, or
     botocore no operation for, an ARN of another namespace, a role or principal under a wildcard, a condition key the
-    reference does not give the action or no member of its request is named for, or holding anything but the
-    principal, a statement allowing a role besides other resources, or an example allowing no or more than one action
-    of an operation of `model` beside it, fails rather than dropping a check."""
+    reference does not give the action or no member of its request is named for, or holding anything but the principal,
+    a statement allowing a role besides other resources, or an example allowing no or more than one action of an
+    operation of `model` beside it, fails rather than dropping a check."""
     by_name = {document.get("Name"): document for document in documents}
     model = _botocore_model("dynamodb") if model is None else model
     namespace = model["metadata"]["endpointPrefix"]
@@ -6456,7 +6460,8 @@ def created_roles(documents: list[dict], pages: list[dict], model: dict | None =
                                              f"{principal} alone")
                         request[member] = principal
                 entry = {"action": action, "type": kind, "principal": principal, "role": role, "request": request,
-                         "when": _role_created_when(model, own[0], page)}
+                         "when": _role_created_when(model, own[0], page),
+                         "endpoint": model["metadata"]["endpointPrefix"]}
                 if entry not in found.setdefault(own[0], []):
                     found[own[0]].append(entry)
     return {namespace: dict(sorted(found.items()))} if found else {}
@@ -6494,15 +6499,16 @@ def caller_requests(documents: list[dict], pages: list[dict], model: dict | None
     botocore documentation names one of the other services the policy allows actions of, by a name botocore's model of
     that service gives it (`models`, `_botocore_model` unless given): ImportTable's "Imports table data from an S3
     bucket.", where DescribeImport's "Represents the properties of the import." and ListImports' "Lists completed
-    imports within the past 90 days." name none. Each action the policy allows of another service is a request of
-    that operation, the import's CloudWatch Logs actions included, which its page gives in the same policy: "must
-    include the relevant actions on the source Amazon S3 bucket, and required CloudWatch permissions for providing
-    debugging information"; each with the ARN formats of the resources the reference puts it on, none for an action it
-    puts on none (checked on every resource). Nothing where the reference has no document of `model`'s namespace, and
-    no request of a service it has none of. A policy allowing other services' actions beside operations botocore
-    documents none or several of as acting on them, an operation botocore's model lacks, an action the reference does
-    not give, a statement that is not an Allow, or an action two policies give one operation, fails rather than
-    dropping a check."""
+    imports within the past 90 days." name none. Each action the policy allows of another service is a request of that
+    operation, the import's CloudWatch Logs actions included, which its page gives in the same policy: "must include the
+    relevant actions on the source Amazon S3 bucket, and required CloudWatch permissions for providing debugging
+    information"; each with the ARN formats of the resources the reference puts it on, none for an action it puts on
+    none (checked on every resource). Nothing where the reference has no document of `model`'s namespace, and no request
+    of a service it has none of. Each request carries the endpoint of the service making it, botocore's `endpointPrefix`
+    of `model`, which the forward access sessions page says it is called via. A policy allowing other services' actions
+    beside operations botocore documents none or several of as acting on them, an operation botocore's model lacks, an
+    action the reference does not give, a statement that is not an Allow, or an action two policies give one operation,
+    fails rather than dropping a check."""
     by_name = {document.get("Name"): document for document in documents}
     model = _botocore_model("dynamodb") if model is None else model
     namespace = model["metadata"]["endpointPrefix"]
@@ -6543,7 +6549,8 @@ def caller_requests(documents: list[dict], pages: list[dict], model: dict | None
                 entries = found.setdefault(tied[0], {}).setdefault(space, [])
                 if any(entry["action"] == action for entry in entries):
                     raise ValueError(f"the developer guide's examples give {tied[0]} {action} twice")
-                entries.append({"action": action, "arnFormats": formats[action]})
+                entries.append({"action": action, "arnFormats": formats[action],
+                                "endpoint": model["metadata"]["endpointPrefix"]})
     return {namespace: found} if found else {}
 
 
@@ -8849,7 +8856,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         for operation, roles in (operations.items() if isinstance(operations, dict) else []):
             for role in (roles if isinstance(roles, list) else [None]):
                 if not isinstance(role, dict) \
-                        or set(role) != {"action", "type", "principal", "role", "request", "when"} \
+                        or set(role) != {"action", "type", "principal", "role", "request", "when", "endpoint"} \
+                        or not HEADER_NAME_RE.match(str(role.get("endpoint"))) \
                         or not ACTION_RE.match(str(role.get("action"))) \
                         or str(role.get("action")).startswith(namespace + ":") \
                         or not HEADER_NAME_RE.match(str(role.get("type"))) \
@@ -8865,8 +8873,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                for member, value in role["when"].items()):
                     problems.append(f"createdRoles {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, the service principal and the name of the role it "
-                                    f"creates, the members of its request holding the principal, and the values "
-                                    f"the operation's request holds when it creates it")
+                                    f"creates, the members of its request holding the principal, the values "
+                                    f"the operation's request holds when it creates it, and the endpoint of the "
+                                    f"service creating it")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -9151,11 +9160,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _caller_run_requests_hold(document.get("callerRunRequests")):
         problems.append("callerRunRequests is not a map from each namespace to its operations, each to the members of "
                         "its request, each to the actions of one other namespace the caller needs, each once with its "
-                        "ARN formats")
+                        "ARN formats and the endpoint of the service making it")
     if not _caller_requests_hold(document.get("callerRequests")):
         problems.append("callerRequests is not a map from each namespace to its operations, each to the other "
                         "namespaces its service makes requests of as the caller, each to their actions, each once with "
-                        "the ARN formats of the resources it is on")
+                        "the ARN formats of the resources it is on and the endpoint of the service making it")
     if not _caller_run_checks_hold(document.get("callerRunChecks")):
         problems.append("callerRunChecks is not a map from each namespace to its operations, each to what its caller "
                         "is checked for again while it runs, each an action of its own with its ARN formats or the "
@@ -9342,12 +9351,16 @@ def _destination_role_actions_hold(roles: object) -> bool:
 def _caller_run_requests_hold(requests: object) -> bool:
     """Whether the section gives each namespace's operations, each the members of its request, each the actions of one
     other namespace its service makes as the caller, each once with the ARN formats of the resources it is on, as
-    `_destination_role_actions_hold` reads them."""
+    `_destination_role_actions_hold` reads them, and the endpoint of the service making it."""
     def made_of_another(namespace: str, entries: object) -> bool:
         if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
             return False
+        if not all(isinstance(entry, dict) and isinstance(entry.get("endpoint"), str)
+                   and HEADER_NAME_RE.match(entry["endpoint"]) for entry in entries):
+            return False
         target = str(entries[0].get("action", "")).split(":", 1)[0]
-        return target != namespace and _destination_role_actions_hold({target: entries})
+        return target != namespace and _destination_role_actions_hold(
+            {target: [{key: value for key, value in entry.items() if key != "endpoint"} for entry in entries]})
 
     return isinstance(requests, dict) and all(
         isinstance(operations, dict) and operations and all(
@@ -9363,10 +9376,11 @@ def _caller_run_requests_hold(requests: object) -> bool:
 def _caller_requests_hold(requests: object) -> bool:
     """Whether the section gives each namespace's operations, each the other namespaces its service makes requests of
     as the caller, each their actions, each once with the ARN formats of the resources it is on, none for an action on
-    none."""
+    none, and the endpoint of the service making it."""
     def entries_hold(space: str, entries: object) -> bool:
         return isinstance(entries, list) and bool(entries) and all(
-            isinstance(entry, dict) and set(entry) == {"action", "arnFormats"} and isinstance(entry["action"], str)
+            isinstance(entry, dict) and set(entry) == {"action", "arnFormats", "endpoint"}
+            and HEADER_NAME_RE.match(str(entry["endpoint"])) and isinstance(entry["action"], str)
             and ACTION_RE.match(entry["action"]) and entry["action"].split(":", 1)[0] == space
             and isinstance(entry["arnFormats"], list)
             and all(isinstance(each, str) and each.startswith("arn:${Partition}:") for each in entry["arnFormats"])

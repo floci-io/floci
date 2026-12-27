@@ -258,9 +258,11 @@ public final class IamAuthorizedActions {
     /**
      * A request an operation's service makes to another with the operation's caller's credentials while the operation
      * runs, with the ARN formats of the resources the reference puts its action on: none for an action it puts on no
-     * resource, which is checked on every resource and describes no ARN.
+     * resource, which is checked on every resource and describes no ARN. {@code endpoint} is botocore's endpoint of
+     * the service making it, which the request is called via
+     * ({@code IamConditionContextResolver#putForwardingService}).
      */
-    public record RunRequest(String action, List<String> arnFormats) {
+    public record RunRequest(String action, List<String> arnFormats, String endpoint) {
 
         /** Whether {@code arn} is one of a resource this request is on ({@link RequestResources#describesOwn}). */
         public boolean describes(String arn) {
@@ -677,9 +679,10 @@ public final class IamAuthorizedActions {
      * role's service principal ({@code AWSServiceName}), for the role of {@code principal} named {@code role}, made
      * when the operation's request holds each value of {@code when} in its member ("When you enable Contributor
      * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty.
+     * {@code endpoint} is botocore's endpoint of the service creating it, which the request to IAM is called via.
      */
     public record CreatedRole(String action, String type, String principal, String role, Map<String, String> request,
-                              Map<String, String> when) {
+                              Map<String, String> when, String endpoint) {
     }
 
     /**
@@ -2716,15 +2719,17 @@ public final class IamAuthorizedActions {
         entries.forEach(entry -> {
             String action = JsonNodes.asText(entry.path("action"), "");
             List<String> formats = texts(entry.path("arnFormats"));
+            String endpoint = JsonNodes.asText(entry.path("endpoint"), null);
             int colon = action.indexOf(':');
             String of = colon > 0 ? action.substring(0, colon) : "";
-            if (colon <= 0 || colon == action.length() - 1 || of.equals(namespace)
+            if (colon <= 0 || colon == action.length() - 1 || of.equals(namespace) || endpoint == null
                     || (space == null ? formats.isEmpty() : !of.equals(space) || !entry.path("arnFormats").isArray())
                     || requests.stream().anyMatch(request -> request.action().equals(action))) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
-                        + ", which is no action of another namespace, once, with ARN formats");
+                        + ", which is no action of another namespace, once, with ARN formats and the endpoint of the "
+                        + "service making it");
             }
-            requests.add(new RunRequest(action, formats));
+            requests.add(new RunRequest(action, formats, endpoint));
         });
         if (!entries.isArray() || requests.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
@@ -3441,6 +3446,7 @@ public final class IamAuthorizedActions {
         String type = JsonNodes.asText(role.path("type"), null);
         String principal = JsonNodes.asText(role.path("principal"), null);
         String name = JsonNodes.asText(role.path("role"), null);
+        String endpoint = JsonNodes.asText(role.path("endpoint"), null);
         Map<String, String> request = new LinkedHashMap<>();
         role.path("request").properties()
                 .forEach(member -> request.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
@@ -3448,16 +3454,16 @@ public final class IamAuthorizedActions {
         role.path("when").properties()
                 .forEach(member -> when.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
         if (!role.isObject() || action.indexOf(':') <= 0 || action.startsWith(namespace + ":") || type == null
-                || principal == null || name == null || request.isEmpty()
+                || principal == null || name == null || endpoint == null || request.isEmpty()
                 || request.values().stream().anyMatch(value -> !value.equals(principal))
                 || !role.path("when").isObject() || when.containsValue("")) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
                     + " a created role " + role + " that is not another service's action on a type, the service "
-                    + "principal and name of the role, the members of its request holding the principal, and the "
-                    + "values the operation's request holds when it creates it");
+                    + "principal and name of the role, the members of its request holding the principal, the values "
+                    + "the operation's request holds when it creates it, and the endpoint of the service creating it");
         }
         return new CreatedRole(action, type, principal, name, Collections.unmodifiableMap(request),
-                Collections.unmodifiableMap(when));
+                Collections.unmodifiableMap(when), endpoint);
     }
 
     /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */

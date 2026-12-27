@@ -2813,7 +2813,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@link #serviceRequestRefusal(String, String, Map)} decides it, with the condition keys its members carry as IAM
      * reads them from a request it receives ({@code iam:AWSServiceName}). The DynamoDB developer guide: "You must
      * configure permissions to allow an IAM entity (such as a user, group, or role) to create, edit, or delete a
-     * service-linked role". Empty when allowed, and with IAM enforcement off; else the refusal's message.
+     * service-linked role". The request is called via the service creating the role
+     * ({@link IamConditionContextResolver#putForwardingService}). Empty when allowed, and with IAM enforcement off;
+     * else the refusal's message.
      */
     public Optional<String> createdRoleRefusal(IamAuthorizedActions.CreatedRole created, String roleArn) {
         return serviceRequestRefusal(created.action(), roleArn,
@@ -2831,13 +2833,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * did.
      */
     public BiFunction<String, String, Optional<String>> serviceRequestCheck() {
+        CallerRequestCheck check = callerRequestCheck();
+        return (action, resource) -> check.refusal(null, action, resource);
+    }
+
+    /**
+     * {@link #serviceRequestCheck}, for requests that name the service making them by its endpoint, which each is
+     * called via ({@link IamConditionContextResolver#putForwardingService}), none for a null endpoint.
+     */
+    public CallerRequestCheck callerRequestCheck() {
         if (!enforces()) {
-            return (action, resource) -> Optional.empty();
+            return CallerRequestCheck.UNCHECKED;
         }
         DeferredCaller caller = deferredCaller();
-        return (action, resource) -> caller.call(() -> serviceRequestRefusal(
-                List.of(new RequestResources.StatementRequest(action, resource)), caller.connection(), Map.of(),
-                caller.callerArn(), true));
+        return (endpoint, action, resource) -> caller.call(() -> {
+            Map<String, List<String>> calledVia = new HashMap<>();
+            IamConditionContextResolver.putForwardingService(calledVia, endpoint);
+            return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                    caller.connection(), calledVia, caller.callerArn(), true);
+        });
     }
 
     /**
@@ -2856,8 +2870,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return ForwardedRequestCheck.UNCHECKED;
         }
         DeferredCaller caller = deferredCaller();
-        return (use, name, account, region, request) -> caller.call(
-                () -> deferredForwardedRefusal(caller, use, name, account, region, request));
+        return (calledVia, use, name, account, region, request) -> caller.call(
+                () -> deferredForwardedRefusal(caller, calledVia, use, name, account, region, request));
     }
 
     /**
@@ -2949,11 +2963,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public interface ForwardedRequestCheck {
 
         /** Checks nothing, as with IAM enforcement off. */
-        ForwardedRequestCheck UNCHECKED = (use, name, account, region, request) -> Optional.empty();
+        ForwardedRequestCheck UNCHECKED = (calledVia, use, name, account, region, request) -> Optional.empty();
 
-        /** The refusal of {@code use} on what its service holds by {@code name}; empty where it is allowed. */
-        Optional<String> refusal(IamAuthorizedActions.Forwarded use, String name, String account, String region,
-                                 JsonNode request);
+        /**
+         * The refusal of {@code use} on what its service holds by {@code name}; empty where it is allowed.
+         * {@code calledVia} is the endpoint of the service whose request has {@code use}'s service make it for the
+         * caller, first of the services it is called via ({@link IamConditionContextResolver#putForwardingServices}),
+         * null for none.
+         */
+        Optional<String> refusal(String calledVia, IamAuthorizedActions.Forwarded use, String name, String account,
+                                 String region, JsonNode request);
+    }
+
+    /** A check of a request a service makes as a caller taken earlier ({@link #callerRequestCheck}). */
+    @FunctionalInterface
+    public interface CallerRequestCheck {
+
+        /** Checks nothing, as with IAM enforcement off. */
+        CallerRequestCheck UNCHECKED = (endpoint, action, resource) -> Optional.empty();
+
+        /**
+         * The refusal of {@code action} on {@code resource}, a request the service whose endpoint is {@code endpoint}
+         * makes, null for one not named; empty where it is allowed.
+         */
+        Optional<String> refusal(String endpoint, String action, String resource);
     }
 
     /**
@@ -2977,9 +3010,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId));
     }
 
-    private Optional<String> deferredForwardedRefusal(DeferredCaller caller, IamAuthorizedActions.Forwarded use,
-                                                      String name, String account, String region,
-                                                      JsonNode request) {
+    private Optional<String> deferredForwardedRefusal(DeferredCaller caller, String calledVia,
+                                                      IamAuthorizedActions.Forwarded use, String name, String account,
+                                                      String region, JsonNode request) {
         StoredResourceArns service = forwardedService(use);
         if (service == null || name == null || name.isBlank()) {
             return Optional.empty();
@@ -2994,9 +3027,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     use.action(), loggable(target.get()));
             return Optional.of("Access Denied");
         }
+        Map<String, List<String>> context = new HashMap<>(conditionContextResolver.forwardedConditions(use,
+                target.get(), region, caller.partition(), caller.accountId(), request));
+        if (calledVia != null) {
+            IamConditionContextResolver.putForwardingServices(context, List.of(calledVia, use.endpoint()));
+        }
         return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(use.action(), target.get())),
-                null, conditionContextResolver.forwardedConditions(use, target.get(), region,
-                        caller.partition(), caller.accountId(), request), caller.callerArn(), true);
+                null, context, caller.callerArn(), true);
     }
 
     private String requestRegion() {

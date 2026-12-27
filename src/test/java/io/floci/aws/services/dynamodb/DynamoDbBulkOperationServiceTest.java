@@ -164,8 +164,8 @@ class DynamoDbBulkOperationServiceTest {
 
     /** A caller allowed everything but the requests S3 makes to AWS KMS for {@code action}. */
     private static DynamoDbCallerAccess.Caller refusingKey(String action) {
-        return new DynamoDbCallerAccess.Caller((requested, resource) -> Optional.empty(),
-                (use, name, account, region, request) -> use.action().equals(action)
+        return new DynamoDbCallerAccess.Caller((via, requested, resource) -> Optional.empty(),
+                (via, use, name, account, region, request) -> use.action().equals(action)
                         ? Optional.of("no " + action) : Optional.empty(),
                 (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
     }
@@ -210,7 +210,7 @@ class DynamoDbBulkOperationServiceTest {
         private final DynamoDbBulkOperationService service;
 
         LoadingTable(IamEnforcementFilter.OperationRecheck recheck) {
-            this(new DynamoDbCallerAccess.Caller((action, resource) -> Optional.empty(),
+            this(new DynamoDbCallerAccess.Caller((via, action, resource) -> Optional.empty(),
                     IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null, recheck));
         }
 

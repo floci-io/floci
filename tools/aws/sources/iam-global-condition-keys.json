@@ -3728,19 +3728,31 @@
       "section": "Properties of the request",
       "availability": "This key is present in the request when a service that supports aws:CalledVia uses the credentials of an IAM principal to make a request to another service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
       "dataType": "String (list)",
-      "valueType": "Multivalued"
+      "valueType": "Multivalued",
+      "chainPosition": {
+        "position": "chain",
+        "sentence": "The aws:CalledVia key contains an ordered list of each service in the chain that made requests on the principal's behalf."
+      }
     },
     "aws:CalledViaFirst": {
       "section": "Properties of the request",
       "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "chainPosition": {
+        "position": "first",
+        "sentence": "Use this key to compare the services in the policy with the first service that made a request on behalf of the IAM principal (user or role)."
+      }
     },
     "aws:CalledViaLast": {
       "section": "Properties of the request",
       "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "chainPosition": {
+        "position": "last",
+        "sentence": "Use this key to compare the services in the policy with the last service that made a request on behalf of the IAM principal (user or role)."
+      }
     },
     "aws:ViaAWSService": {
       "section": "Properties of the request",

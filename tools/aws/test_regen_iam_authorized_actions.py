@@ -2338,7 +2338,8 @@ S3_CONFIGURATION = {"type": "structure", "members": {"S3Bucket": {"shape": "S3Bu
                                                      "S3BucketOwner": {"shape": "S3BucketOwner"}}}
 CALLER_MODELS = {
     "dynamodb": {
-        "metadata": {"serviceAbbreviation": "DynamoDB", "serviceFullName": "Amazon DynamoDB"},
+        "metadata": {"serviceAbbreviation": "DynamoDB", "serviceFullName": "Amazon DynamoDB",
+                     "endpointPrefix": "dynamodb"},
         "operations": {"StartBulkPutItems": {"input": {"shape": "StartBulkPutItemsInput"}},
                        "ExportTableToPointInTime": {"input": {"shape": "ExportTableToPointInTimeInput"}}},
         "shapes": {"StartBulkPutItemsInput": {"type": "structure", "members": {
@@ -2380,10 +2381,10 @@ READ_INPUT_STATEMENT = {"sid": "AllowS3ReadInput", "effect": "Allow", "actions":
                         "resources": ["arn:aws:s3:::amzn-s3-demo-bucket", "arn:aws:s3:::amzn-s3-demo-bucket/*"]}
 BULK_PUT_STATEMENT = {"sid": "AllowBulkPutItems", "effect": "Allow", "actions": ["dynamodb:BulkPutItems"],
                       "resources": ["arn:aws:dynamodb:us-east-1:111122223333:table/MyTable"]}
-CALLER_READS = [{"action": "s3:ListBucket", "arnFormats": [BUCKET_FORMAT]},
-                {"action": "s3:GetObject", "arnFormats": [OBJECT_FORMAT]}]
-CALLER_WRITES = [{"action": "s3:PutObject", "arnFormats": [OBJECT_FORMAT]},
-                 {"action": "s3:AbortMultipartUpload", "arnFormats": [OBJECT_FORMAT]}]
+CALLER_READS = [{"action": "s3:ListBucket", "arnFormats": [BUCKET_FORMAT], "endpoint": "dynamodb"},
+                {"action": "s3:GetObject", "arnFormats": [OBJECT_FORMAT], "endpoint": "dynamodb"}]
+CALLER_WRITES = [{"action": "s3:PutObject", "arnFormats": [OBJECT_FORMAT], "endpoint": "dynamodb"},
+                 {"action": "s3:AbortMultipartUpload", "arnFormats": [OBJECT_FORMAT], "endpoint": "dynamodb"}]
 
 
 def bulk_access(*lists: dict, credentials: str = CALLER_CREDENTIALS,
@@ -2466,9 +2467,14 @@ def test_the_vendored_bulk_page_gives_what_a_bulk_operation_reads_and_writes_as_
     {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS + CALLER_READS}}},
     {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
         {"action": "dynamodb:GetItem", "arnFormats": [OBJECT_FORMAT]}]}}},
-    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS + QUEUE_SEND}}},
-    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{"action": "s3:GetObject", "arnFormats": []}]}}},
-    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{"action": "s3:GetObject"}]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": CALLER_READS + [
+        {**each, "endpoint": "dynamodb"} for each in QUEUE_SEND]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{"action": "s3:GetObject", "arnFormats": [],
+                                                                  "endpoint": "dynamodb"}]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{"action": "s3:GetObject", "endpoint": "dynamodb"}]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+        {key: value for key, value in each.items() if key != "endpoint"} for each in CALLER_READS]}}},
+    {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [{**CALLER_READS[0], "endpoint": ""}]}}},
 ])
 def test_malformed_caller_run_requests_are_rejected(requests):
     document = anchored()
@@ -7987,7 +7993,7 @@ ROLE_REFERENCE = KEY_USE_REFERENCE + [{"Name": "iam", "Operations": [], "Actions
     {"Name": "PassRole", "Resources": [{"Name": "role"}], "ActionConditionKeys": ["iam:PassedToService"]}]}]
 CREATED_ROLE = {"action": "iam:CreateServiceLinkedRole", "type": "role", "principal": ROLE_PRINCIPAL,
                 "role": ROLE_NAME, "request": {"AWSServiceName": ROLE_PRINCIPAL},
-                "when": {"ContributorInsightsAction": "ENABLE"}}
+                "when": {"ContributorInsightsAction": "ENABLE"}, "endpoint": "dynamodb"}
 
 
 def created_roles(led=None, documents=ROLE_REFERENCE, model=ROLE_MODEL, iam_model=ROLE_IAM_MODEL):
@@ -8065,6 +8071,7 @@ def test_a_created_role_naming_no_principal_or_request_fails_validation():
     document = anchored()
     for role in ({**CREATED_ROLE, "request": {}}, {**CREATED_ROLE, "action": "dynamodb:CreateServiceLinkedRole"},
                  {key: value for key, value in CREATED_ROLE.items() if key != "when"},
+                 {key: value for key, value in CREATED_ROLE.items() if key != "endpoint"},
                  {**CREATED_ROLE, "when": {"ContributorInsightsAction": "enable"}}):
         document["createdRoles"] = {"dynamodb": {"UpdateContributorInsights": [role]}}
         assert any("createdRoles dynamodb:UpdateContributorInsights" in problem
@@ -8120,11 +8127,13 @@ IMPORTING = [_allowing("dynamodb:ImportTable", "dynamodb:DescribeImport"), _allo
 BUCKET_OWNERS = [{"principal": {"AWS": "arn:aws:iam::123456789012:user/Dave"}, **_allowing("s3:GetObject")}]
 EXPORTING = [_allowing("dynamodb:ExportTableToPointInTime"), _allowing("s3:PutObject")]
 ACCESS_REQUESTS = {"dynamodb": {
-    "ImportTable": {"s3": [{"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]},
-                           {"action": "s3:ListBucket", "arnFormats": [ACCESS_BUCKET]}],
-                    "logs": [{"action": "logs:CreateLogGroup", "arnFormats": [ACCESS_LOG_GROUP]},
-                             {"action": "logs:DescribeLogGroups", "arnFormats": []}]},
-    "ExportTableToPointInTime": {"s3": [{"action": "s3:PutObject", "arnFormats": [ACCESS_OBJECT]}]}}}
+    "ImportTable": {"s3": [{"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT], "endpoint": "dynamodb"},
+                           {"action": "s3:ListBucket", "arnFormats": [ACCESS_BUCKET], "endpoint": "dynamodb"}],
+                    "logs": [{"action": "logs:CreateLogGroup", "arnFormats": [ACCESS_LOG_GROUP],
+                              "endpoint": "dynamodb"},
+                             {"action": "logs:DescribeLogGroups", "arnFormats": [], "endpoint": "dynamodb"}]},
+    "ExportTableToPointInTime": {"s3": [{"action": "s3:PutObject", "arnFormats": [ACCESS_OBJECT],
+                                         "endpoint": "dynamodb"}]}}}
 
 
 def _access_pages(*examples):
@@ -8174,8 +8183,10 @@ def test_an_example_the_generator_cannot_tie_to_one_operation_fails_rather_than_
 
 def test_malformed_caller_requests_are_rejected():
     document = anchored()
-    read = {"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]}
-    for requests in ({"dynamodb": {"ImportTable": {"dynamodb": [{"action": "dynamodb:Scan", "arnFormats": []}]}}},
+    read = {"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT], "endpoint": "dynamodb"}
+    for requests in ({"dynamodb": {"ImportTable": {"s3": [{"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{**read, "endpoint": "dynamodb.amazonaws.com"}]}}},
+                     {"dynamodb": {"ImportTable": {"dynamodb": [{"action": "dynamodb:Scan", "arnFormats": []}]}}},
                      {"dynamodb": {"ImportTable": {"s3": [{"action": "logs:CreateLogGroup", "arnFormats": []}]}}},
                      {"dynamodb": {"ImportTable": {"s3": [{"action": "s3:GetObject"}]}}},
                      {"dynamodb": {"ImportTable": {"s3": [read, read]}}},
