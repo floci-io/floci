@@ -104,6 +104,13 @@ class SchedulerIntegrationTest {
                         equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
                 .body(equalTo("{\"Message\":\"Schedule no-such-schedule does not exist.\"}"));
 
+        for (String route : List.of("/schedules/no-such-schedule?groupName=no-such-group",
+                "/schedules?ScheduleGroup=no-such-group")) {
+            given().when().get(route)
+                    .then().statusCode(404)
+                    .body(equalTo("{\"Message\":\"Schedule group no-such-group does not exist.\"}"));
+        }
+
         given().contentType("application/json").body("""
                         {"ScheduleExpression":"rate(1 hour)",
                          "FlexibleTimeWindow":{"Mode":"OFF"},
