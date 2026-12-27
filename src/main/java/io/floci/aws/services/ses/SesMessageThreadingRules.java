@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.ses.SesErrors.badRequest;
+
 /**
  * What SES checks on a configuration set's {@code MessageThreading}, probed 2026-12-25. Floci has no
  * Mail Manager, so it cannot tell whether the rule set exists, which SES also requires.
@@ -92,9 +94,5 @@ final class SesMessageThreadingRules {
 
     private static String path(String member) {
         return "trackingOptions.messageThreading." + member;
-    }
-
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
     }
 }

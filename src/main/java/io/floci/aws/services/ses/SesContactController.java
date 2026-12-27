@@ -32,7 +32,9 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.ses.SesV2Json.coerceBoolean;
 import static io.floci.aws.services.ses.SesV2Json.coerceBooleanOrFalse;
@@ -83,7 +85,8 @@ public class SesContactController {
             List<Topic> topics = parseTopicsArray(request.path("Topics"));
             List<Tag> tags = parseTagsArray(request.path("Tags"));
             String description = JsonNodes.asText(request.path("Description"), null);
-            contactService.createContactList(name, description, topics, tags, region);
+            contactService.createContactList(name, description, topics, tags,
+                    parseAttributesSchema(request.path("AttributesSchema")), region);
             LOG.infov("SES V2 CreateContactList: {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -131,7 +134,8 @@ public class SesContactController {
             SesV2RequestShapes.check("UpdateContactList", request);
             List<Topic> topics = parseTopicsArray(request.path("Topics"));
             String description = JsonNodes.asText(request.path("Description"), null);
-            contactService.updateContactList(contactListName, description, topics, region);
+            contactService.updateContactList(contactListName, description, topics,
+                    parseAttributesSchema(request.path("AttributesSchema")), region);
             LOG.infov("SES V2 UpdateContactList: {0}", contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -166,6 +170,17 @@ public class SesContactController {
         return out;
     }
 
+    private static Map<String, String> parseAttributesSchema(JsonNode schemaNode) {
+        if (schemaNode.isMissingNode() || schemaNode.isNull()) {
+            return null;
+        }
+        Map<String, String> schema = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> attribute : schemaNode.properties()) {
+            schema.put(attribute.getKey(), JsonNodes.asText(attribute.getValue(), null));
+        }
+        return schema;
+    }
+
     private ObjectNode contactListJson(ContactList cl) {
         ObjectNode result = objectMapper.createObjectNode();
         result.put("ContactListName", cl.getContactListName());
@@ -192,8 +207,13 @@ public class SesContactController {
             tn.put("Key", tag.key());
             tn.put("Value", tag.value());
         }
-        // Floci stores no attributes schema; SES writes an empty map for a list without one.
-        result.putObject("AttributesSchemaDetails");
+        ObjectNode schemaDetails = result.putObject("AttributesSchemaDetails");
+        for (Map.Entry<String, String> attribute : cl.getAttributesSchema().entrySet()) {
+            ObjectNode detail = schemaDetails.putObject(attribute.getKey());
+            detail.put("Type", attribute.getValue());
+            // SES reports PENDING while it indexes the contacts; Floci has no index to build.
+            detail.put("Status", "ACTIVE");
+        }
         return result;
     }
 

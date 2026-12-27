@@ -40,7 +40,7 @@ class SesContactFilterServiceTest {
         service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 mock(SesConfigurationSetService.class), Clock.systemUTC());
         service.createContactList(LIST, "d", List.of(new Topic("tin", "In", IN, "d"),
-                new Topic("tout", "Out", OUT, "d")), List.of(), REGION);
+                new Topic("tout", "Out", OUT, "d")), List.of(), null, REGION);
         contact("c1", false, new TopicPreference("tin", OUT), new TopicPreference("tout", IN));
         contact("c2", false, new TopicPreference("tin", IN), new TopicPreference("tout", OUT));
         contact("c3", false);

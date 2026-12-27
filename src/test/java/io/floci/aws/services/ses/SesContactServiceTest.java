@@ -41,19 +41,19 @@ class SesContactServiceTest {
         service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 mock(SesConfigurationSetService.class), Clock.systemUTC());
         service.createContactList(LIST, "desc",
-                List.of(new Topic("Sports", "Sports", "OPT_OUT", "d")), List.of(), REGION);
+                List.of(new Topic("Sports", "Sports", "OPT_OUT", "d")), List.of(), null, REGION);
     }
 
     @Test
     void secondContactList_hitsOneListLimit() {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.createContactList("other", "d", List.of(), List.of(), REGION));
+                () -> service.createContactList("other", "d", List.of(), List.of(), null, REGION));
         assertEquals("BadRequestException", e.getErrorCode());
     }
 
     @Test
     void contactOnListWithoutTopics_hasNoDefaultsAndRefusesTopicPreferences() {
-        service.updateContactList(LIST, "desc", null, REGION);
+        service.updateContactList(LIST, "desc", null, null, REGION);
         ContactList list = service.getContactList(LIST, REGION);
         assertNull(list.getTopics());
 
@@ -70,7 +70,7 @@ class SesContactServiceTest {
         service.tag(LIST, REGION, List.of(new Tag("team", "news")));
         ContactList before = service.getContactList(LIST, REGION);
 
-        service.updateContactList(LIST, "after", null, REGION);
+        service.updateContactList(LIST, "after", null, null, REGION);
 
         assertEquals("desc", before.getDescription());
         assertEquals(1, before.getTopics().size());
@@ -84,7 +84,7 @@ class SesContactServiceTest {
     @Test
     void updateContactList_concurrentUpdatesNeverMixTheirMembers() throws Exception {
         List<Topic> topics = service.getContactList(LIST, REGION).getTopics();
-        service.updateContactList(LIST, "description only", null, REGION);
+        service.updateContactList(LIST, "description only", null, null, REGION);
         // The log line of each update makes the threads take turns, which hides the race.
         Logger logger = Logger.getLogger(SesContactService.class.getName());
         Level level = logger.getLevel();
@@ -93,9 +93,9 @@ class SesContactServiceTest {
             StartGate.Results<Boolean> results = StartGate.runConcurrently(4, index -> {
                 for (int i = 0; i < 50_000; i++) {
                     if (index % 2 == 0) {
-                        service.updateContactList(LIST, "description only", null, REGION);
+                        service.updateContactList(LIST, "description only", null, null, REGION);
                     } else {
-                        service.updateContactList(LIST, null, topics, REGION);
+                        service.updateContactList(LIST, null, topics, null, REGION);
                     }
                     if (!hasExactlyOneMember(service.getContactList(LIST, REGION))) {
                         return false;

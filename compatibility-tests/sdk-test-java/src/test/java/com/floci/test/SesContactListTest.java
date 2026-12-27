@@ -10,6 +10,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 import software.amazon.awssdk.services.sesv2.model.BadRequestException;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeType;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributesSchemaStatus;
 import software.amazon.awssdk.services.sesv2.model.ContactListOptions;
 import software.amazon.awssdk.services.sesv2.model.CreateContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.DeleteContactListRequest;
@@ -23,6 +25,7 @@ import software.amazon.awssdk.services.sesv2.model.UpdateContactListRequest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -245,6 +248,32 @@ class SesContactListTest {
                 GetContactListRequest.builder().contactListName(LIST).build());
         assertThat(withoutDescription.description()).isNull();
         assertThat(withoutDescription.topics()).extracting(Topic::topicName).containsExactly("weekly");
+    }
+
+    @Test
+    @Order(15)
+    void attributesSchema_roundTripsAndGuardsContactAttributes() {
+        deleteAllContactLists();
+        sesV2.createContactList(r -> r.contactListName(LIST)
+                .attributesSchema(Map.of("plan", ContactAttributeType.STRING, "address.zip", ContactAttributeType.NUMBER)));
+        assertThat(sesV2.getContactList(r -> r.contactListName(LIST)).attributesSchemaDetails())
+                .containsOnlyKeys("plan", "address.zip")
+                .hasEntrySatisfying("address.zip", detail -> {
+                    assertThat(detail.type()).isEqualTo(ContactAttributeType.NUMBER);
+                    assertThat(detail.status()).isEqualTo(ContactAttributesSchemaStatus.ACTIVE);
+                });
+
+        assertThatThrownBy(() -> sesV2.createContact(r -> r.contactListName(LIST).emailAddress("alice@example.com")
+                .attributesData("{\"plan\":1}")))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("not of the declared type [plan]");
+        sesV2.createContact(r -> r.contactListName(LIST).emailAddress("alice@example.com")
+                .attributesData("{\"plan\":\"pro\"}"));
+
+        sesV2.updateContactList(r -> r.contactListName(LIST).description("schema kept"));
+        assertThat(sesV2.getContactList(r -> r.contactListName(LIST)).attributesSchemaDetails()).hasSize(2);
+        sesV2.updateContactList(r -> r.contactListName(LIST).attributesSchema(Map.of()));
+        assertThat(sesV2.getContactList(r -> r.contactListName(LIST)).attributesSchemaDetails()).isEmpty();
     }
 
     @Test

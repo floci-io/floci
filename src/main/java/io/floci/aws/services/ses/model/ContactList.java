@@ -8,6 +8,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * A SES V2 contact list: a named container of subscription topics. AWS allows at
@@ -29,6 +31,9 @@ public class ContactList {
 
     @JsonProperty("Tags")
     private List<Tag> tags = new ArrayList<>();
+
+    @JsonProperty("AttributesSchema")
+    private Map<String, String> attributesSchema = new TreeMap<>();
 
     @JsonProperty("CreatedTimestamp")
     private Instant createdTimestamp;
@@ -55,6 +60,12 @@ public class ContactList {
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) {
         this.tags = tags == null ? new ArrayList<>() : tags;
+    }
+
+    /** The type of each contact attribute by name; empty when the list has no schema. */
+    public Map<String, String> getAttributesSchema() { return attributesSchema; }
+    public void setAttributesSchema(Map<String, String> attributesSchema) {
+        this.attributesSchema = attributesSchema == null ? new TreeMap<>() : new TreeMap<>(attributesSchema);
     }
 
     public Instant getCreatedTimestamp() { return createdTimestamp; }
