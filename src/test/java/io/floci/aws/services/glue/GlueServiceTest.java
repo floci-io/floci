@@ -297,9 +297,7 @@ class GlueServiceTest {
 
     @Test
     void tableCursorIgnoresInsertionsBeforeAndDeletionOfItsItem() {
-        for (String name : List.of("alpha", "charlie", "echo")) {
-            glueService.createTable("db1", paginationTable(name));
-        }
+        createTables("alpha", "charlie", "echo");
         GlueService.Page<Table> first = glueService.getTables("db1", 2, null);
         assertEquals(List.of("alpha", "charlie"), first.items().stream().map(Table::getName).toList());
         glueService.deleteTable("db1", "charlie");
@@ -370,9 +368,7 @@ class GlueServiceTest {
 
     @Test
     void getTablesWithExpressionFiltersBeforePaginating() {
-        for (String name : List.of("alpha", "beta", "bravo")) {
-            glueService.createTable("db1", paginationTable(name));
-        }
+        createTables("alpha", "beta", "bravo");
 
         GlueService.Page<Table> first = glueService.getTables("db1", "b.*", 1, null);
         assertEquals(List.of("beta"), first.items().stream().map(Table::getName).toList());
@@ -539,9 +535,7 @@ class GlueServiceTest {
 
     @Test
     void getTablesRejectsNextTokenWhenExpressionChanges() {
-        for (String name : List.of("alpha", "beta", "bravo")) {
-            glueService.createTable("db1", paginationTable(name));
-        }
+        createTables("alpha", "beta", "bravo");
         GlueService.Page<Table> filteredFirst = glueService.getTables("db1", "b.*", 1, null);
         assertNotNull(filteredFirst.nextToken());
 

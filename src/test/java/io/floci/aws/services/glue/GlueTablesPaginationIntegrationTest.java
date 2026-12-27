@@ -50,10 +50,7 @@ class GlueTablesPaginationIntegrationTest {
     @Test
     void sdkFiltersTablesByExpressionBeforePaginating() {
         GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_", (client, database) -> {
-            for (String name : List.of("alpha", "beta", "bravo")) {
-                client.createTable(request -> request.databaseName(database)
-                        .tableInput(input -> input.name(name)));
-            }
+            GlueCatalogPaginationTestSupport.createTables(client, database, "alpha", "beta", "bravo");
 
             GetTablesResponse first = client.getTables(request -> request
                     .databaseName(database).expression("b.*").maxResults(1));
@@ -83,10 +80,7 @@ class GlueTablesPaginationIntegrationTest {
     @Test
     void sdkReadsAStarInTheExpressionAsAnyCharacters() {
         GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_star_", (client, database) -> {
-            for (String name : List.of("orders", "sales", "sales_2020")) {
-                client.createTable(request -> request.databaseName(database)
-                        .tableInput(input -> input.name(name)));
-            }
+            GlueCatalogPaginationTestSupport.createTables(client, database, "orders", "sales", "sales_2020");
 
             assertEquals(List.of("orders", "sales", "sales_2020"), client.getTables(request -> request
                     .databaseName(database).expression("*")).tableList().stream().map(Table::name).toList());
@@ -110,10 +104,7 @@ class GlueTablesPaginationIntegrationTest {
 
     private static void withTables(BiConsumer<GlueClient, String> action) {
         GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_", (client, database) -> {
-            for (String name : List.of("first", "second", "third")) {
-                client.createTable(request -> request.databaseName(database)
-                        .tableInput(input -> input.name(name)));
-            }
+            GlueCatalogPaginationTestSupport.createTables(client, database, "first", "second", "third");
             action.accept(client, database);
         });
     }
