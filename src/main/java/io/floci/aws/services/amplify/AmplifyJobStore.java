@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplify.model.Job;
@@ -16,11 +17,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Predicate;
 
 /**
  * The jobs of every branch, and the files of each in a bucket Floci keeps for the account and Region: what was
- * uploaded for it, its log and artifact, and the site it deployed.
+ * uploaded for it, its log and artifact, and the site it deployed. The access logs of an app are there too.
  */
 @ApplicationScoped
 public class AmplifyJobStore {
@@ -29,16 +31,18 @@ public class AmplifyJobStore {
 
     private final AccountAwareStorageBackend<Job> jobs;
     private final S3Service s3Service;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public AmplifyJobStore(StorageFactory storageFactory, S3Service s3Service) {
+    public AmplifyJobStore(StorageFactory storageFactory, S3Service s3Service, RegionResolver regionResolver) {
         this(storageFactory.create(AmplifyService.SERVICE, "amplify-jobs.json",
-                new TypeReference<Map<String, Job>>() {}), s3Service);
+                new TypeReference<Map<String, Job>>() {}), s3Service, regionResolver);
     }
 
-    AmplifyJobStore(AccountAwareStorageBackend<Job> jobs, S3Service s3Service) {
+    AmplifyJobStore(AccountAwareStorageBackend<Job> jobs, S3Service s3Service, RegionResolver regionResolver) {
         this.jobs = jobs;
         this.s3Service = s3Service;
+        this.regionResolver = regionResolver;
     }
 
     /** The branch's jobs, newest first. */
@@ -71,8 +75,27 @@ public class AmplifyJobStore {
         ofBranch(region, appId, branchName).forEach(this::delete);
     }
 
+    /** A file in the account's bucket. */
+    record StoredFile(String bucket, String key) {
+    }
+
+    StoredFile storeAccessLogs(String region, String appId, byte[] csv) {
+        String bucket = ensureBucket(regionResolver.getAccountId(), region);
+        String key = accessLogs(appId) + UUID.randomUUID() + ".csv";
+        s3Service.putObject(bucket, key, csv, "text/csv", Map.of());
+        return new StoredFile(bucket, key);
+    }
+
+    private static String accessLogs(String appId) {
+        return "accesslogs/" + appId + "/";
+    }
+
     void deleteOfApp(String region, String appId) {
         ofApp(region, appId, job -> true).forEach(this::delete);
+        String bucket = bucket(regionResolver.getAccountId(), region);
+        if (s3Service.ownsBucket(bucket)) {
+            s3Service.deleteObjectsWithPrefix(bucket, accessLogs(appId), key -> { });
+        }
     }
 
     void clear() {

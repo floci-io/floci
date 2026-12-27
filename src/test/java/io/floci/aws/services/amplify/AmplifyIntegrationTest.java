@@ -268,6 +268,7 @@ class AmplifyIntegrationTest {
                      "customHeaders":"[{\\"pattern\\":\\"**/*\\",\
                      \\"headers\\":[{\\"key\\":\\"X-Probe\\",\\"value\\":\\"on\\"}]}]"}""")
                     .when().post("/apps/" + appId).then().statusCode(200);
+            assertLogged(appId, host);
             visitor(host).when().get("/legacy.css").then().statusCode(301).header("Location", "/styles/main.css");
             visitor(host).when().get("/assets/main.css").then().statusCode(200)
                     .contentType(startsWith("text/css")).header("X-Probe", "on").body(equalTo("body{}"));
@@ -365,6 +366,20 @@ class AmplifyIntegrationTest {
     private static RequestSpecification presigned(String url) {
         return given().urlEncodingEnabled(false).header("Host", URI.create(url).getRawAuthority())
                 .contentType("application/octet-stream");
+    }
+
+    private static void assertLogged(String appId, String host) {
+        visitor(host).header("User-Agent", "probe, \"1\"").when().get("/logged.css?a=1").then().statusCode(404);
+        String url = amplify().body("{\"domainName\":\"" + appId + ".amplifyapp.com\"}")
+                .when().post("/apps/" + appId + "/accesslogs").then().statusCode(200).extract().path("logUrl");
+        String csv = presigned(url).when().get(pathOf(url)).then().statusCode(200)
+                .contentType(startsWith("text/csv")).extract().asString();
+        assertTrue(csv.startsWith("date,time,x-edge-location,sc-bytes,"), csv);
+        assertTrue(csv.contains(",GET," + host + ",/logged.css,404,-,\"probe, \"\"1\"\"\",a=1,-,Error,"), csv);
+        assertTrue(csv.contains(",GET," + host + ",/,200,"), csv);
+        assertTrue(csv.contains(",HEAD,main." + appId + ".amplifyapp.localhost.floci.io,/index.html,200,"), csv);
+        amplify().body("{\"domainName\":\"example.com\"}").when().post("/apps/" + appId + "/accesslogs")
+                .then().statusCode(404);
     }
 
     private static RequestSpecification visitor(String host) {

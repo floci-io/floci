@@ -16,6 +16,7 @@ runs the deployments of manually deployed apps.
 | `GetApp` | Returns one app. |
 | `UpdateApp` | Changes the settings the request sends and keeps the others. |
 | `DeleteApp` | Deletes an app and its branches. |
+| `GenerateAccessLogs` | Writes the visits to an app's sites to a CSV file and returns its presigned URL. |
 | `CreateBranch` | Creates a branch of an app. |
 | `ListBranches` | Lists the branches of an app, in pages. |
 | `GetBranch` | Returns one branch. |
@@ -106,6 +107,11 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
   wins over them. `Cache-Control` is set only on a `200`.
 - Basic auth is enforced. A branch's own credentials win over the app's.
 - A missing path that ends in `.html` is answered with `404`. AWS redirects it, to a place that is not documented.
+- `GenerateAccessLogs` writes the visits to the site to a CSV file, and returns a presigned URL for it that lasts an
+  hour. Its columns are those of CloudFront's standard logs, the table AWS's guide has you load the file with, under a
+  row with their names. `sc-bytes` counts the body only, and fields Floci has no value for are `-`.
+- The latest 10,000 visits of an app are kept, in memory, so a restart empties its logs. A request can span two weeks at
+  most, and covers the last two when it names no times.
 - The two-label host names are not covered by Floci's own certificate, so use HTTP for them.
 
 ## Not Implemented
@@ -116,7 +122,8 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
-- Domain associations and access logs.
+- Domain associations.
+- A web ACL on an app.
 - CloudFormation's `AWS::Amplify` resource types.
 
 ## Configuration

@@ -23,7 +23,15 @@ final class AmplifyRequestShapes {
 
     /** Checks {@code request}, the members of {@code operation} its path, query string and body carry together. */
     static void check(String operation, JsonNode request) {
-        List<String> violations = CHECK.violations(operation, request);
+        refuse(CHECK.violations(operation, request));
+    }
+
+    /** Checks only {@code members} of a request that has others the check cannot word, such as a timestamp. */
+    static void check(String operation, List<String> members, JsonNode request) {
+        refuse(CHECK.violations(operation, members, request));
+    }
+
+    private static void refuse(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

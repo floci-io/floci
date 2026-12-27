@@ -1,12 +1,16 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.AmplifySite.Answer;
 import io.floci.aws.services.amplify.AmplifySiteFilter.Visit;
+import io.floci.aws.services.amplify.AmplifyVisits.Visited;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HEAD;
@@ -18,6 +22,9 @@ import jakarta.ws.rs.core.StreamingOutput;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
 
 /** Serves the sites of Amplify branches to the visitors {@link AmplifySiteFilter} routes here. */
 @Path(AmplifySiteFilter.SITE_PATH)
@@ -27,12 +34,15 @@ public class AmplifySiteController {
 
     private final AmplifySite site;
     private final AmplifySiteFiles files;
+    private final AmplifyVisits visits;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public AmplifySiteController(AmplifySite site, AmplifySiteFiles files, CurrentVertxRequest currentVertxRequest) {
+    public AmplifySiteController(AmplifySite site, AmplifySiteFiles files, AmplifyVisits visits,
+                                 CurrentVertxRequest currentVertxRequest) {
         this.site = site;
         this.files = files;
+        this.visits = visits;
         this.currentVertxRequest = currentVertxRequest;
     }
 
@@ -49,14 +59,40 @@ public class AmplifySiteController {
     private Response serve(HttpHeaders headers, boolean withBody) {
         // Absent when a client asked for the internal path itself.
         Visit visit = currentVertxRequest.getCurrent().get(AmplifySiteFilter.VISIT_KEY);
-        if (visit == null || visit.branch().isEmpty()) {
+        if (visit == null) {
             return Response.status(404).build();
         }
-        HostedBranch branch = visit.branch().get();
+        try {
+            Response response = visit.branch().map(branch -> answer(branch, visit, headers, withBody))
+                    .orElseGet(() -> Response.status(404).build());
+            record(visit, headers, response);
+            return response;
+        } catch (RuntimeException e) {
+            record(visit, headers, Response.status(e instanceof AwsException refused ? refused.getHttpStatus() : 500)
+                    .build());
+            throw e;
+        }
+    }
+
+    private Response answer(HostedBranch branch, Visit visit, HttpHeaders headers, boolean withBody) {
         return RequestScopes.callAs(branch.accountId(), branch.region(), () -> respond(
                 site.answer(branch, visit.host(), visit.rawPath(), visit.rawQuery(),
                         headers.getHeaderString(HttpHeaders.AUTHORIZATION)),
                 headers.getHeaderString(HttpHeaders.IF_NONE_MATCH), withBody));
+    }
+
+    private void record(Visit visit, HttpHeaders headers, Response response) {
+        HttpServerRequest request = currentVertxRequest.getCurrent().request();
+        String length = response.getHeaderString(HttpHeaders.CONTENT_LENGTH);
+        visits.add(visit.app().app(), new Visited(visit.at(), request.remoteAddress().hostAddress(),
+                request.remoteAddress().port(), request.method().name(), visit.app().label(), visit.host(),
+                visit.rawPath(), visit.rawQuery(),
+                response.getStatus(), headers.getHeaderString("Referer"),
+                headers.getHeaderString(HttpHeaders.USER_AGENT), headers.getHeaderString("X-Forwarded-For"),
+                request.scheme(), request.version() == HttpVersion.HTTP_2 ? "HTTP/2.0" : "HTTP/1.1",
+                response.getHeaderString(HttpHeaders.CONTENT_TYPE),
+                response.getEntity() == null || length == null ? 0 : Long.parseLong(length),
+                Duration.between(visit.at(), Instant.now()).toMillis() / 1000.0, UUID.randomUUID().toString()));
     }
 
     private Response respond(Answer answer, String ifNoneMatch, boolean withBody) {
