@@ -1083,6 +1083,19 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepOnAClusterWhoseHdfsEncryptsItsBlockTransfersTakesTheCipherItsNodesTake() {
+        SparkJobRunner.Job job = stepJob(Map.of()).onStorage(STORAGE.withHdfsSite(Map.of(
+                "dfs.encrypt.data.transfer", "true", "dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding")));
+
+        List<String> spark = EmrServerlessSparkRunner.sparkSubmitArguments(job, "http://floci:4566", List.of());
+        assertTrue(spark.contains("spark.hadoop.dfs.encrypt.data.transfer=true"));
+        assertTrue(spark.contains("spark.hadoop.dfs.encrypt.data.transfer.cipher.suites=AES/CTR/NoPadding"));
+        List<String> hive = EmrServerlessSparkRunner.hiveArguments(job, "http://floci:4566", List.of());
+        assertTrue(hive.contains("dfs.encrypt.data.transfer=true"));
+        assertTrue(hive.contains("dfs.encrypt.data.transfer.cipher.suites=AES/CTR/NoPadding"));
+    }
+
+    @Test
     void aStepOnAClusterWhoseHdfsIsOnItsPrimaryNodeLeavesTheCopiesOfABlockAlone() {
         SparkJobRunner.Job job = stepJob(Map.of()).onStorage(STORAGE);
 
@@ -1799,6 +1812,26 @@ class EmrServerlessSparkRunnerTest {
                 "  if [ -n \"${FLOCI_HDFS_SITE:-}\" ]; then",
                 "    site hdfs-site.xml \"$FLOCI_HDFS_SITE\"",
                 "  fi"))));
+    }
+
+    @Test
+    void aHadoopCommandOnAClusterWhoseHdfsEncryptsItsBlockTransfersWritesTheCipherInItsHdfsSite() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        Map<String, String> cipher = Map.of("dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding");
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "true"), Map.of(),
+                STORAGE.withReplication(2).withHdfsSite(cipher)), progress);
+        runner(builder).run(commandJob(List.of("bash", "-c", "true"), Map.of(), STORAGE.withHdfsSite(cipher)),
+                progress);
+
+        // After the copies, and on a cluster whose primary node holds its HDFS too.
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.replication</name><value>2</value></property>\n"
+                + "<property><name>dfs.encrypt.data.transfer.cipher.suites</name><value>AES/CTR/NoPadding</value>"
+                + "</property>");
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.encrypt.data.transfer.cipher.suites</name>"
+                + "<value>AES/CTR/NoPadding</value></property>");
     }
 
     @Test
