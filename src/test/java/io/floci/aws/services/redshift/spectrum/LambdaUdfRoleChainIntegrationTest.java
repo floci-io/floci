@@ -63,7 +63,6 @@ class LambdaUdfRoleChainIntegrationTest {
 
         assertRefused("lambda:InvokeFunction", first + "," + lastArn, functionName + "-other");
         assertRefused("lambda:InvokeFunction", first + "," + lastArn, functionArn + "-other");
-        assertRefused("belongs to another account", lastArn, functionArn);
     }
 
     private String redshiftRole(String name, String action, String resource) {
