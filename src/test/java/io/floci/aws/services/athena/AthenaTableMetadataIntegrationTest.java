@@ -4,15 +4,19 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.GlueCatalogFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
+import software.amazon.awssdk.services.athena.model.ListTableMetadataRequest;
+import software.amazon.awssdk.services.athena.model.ListTableMetadataResponse;
 import software.amazon.awssdk.services.athena.model.MetadataException;
 import software.amazon.awssdk.services.athena.model.TableMetadata;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.LONGEST_PATTERN;
@@ -26,6 +30,8 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRe
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -33,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class AthenaTableMetadataIntegrationTest {
 
     private static final String ACCOUNT = "741648700007";
+    private static final String OTHER_ACCOUNT = "741648700008";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -62,21 +69,69 @@ class AthenaTableMetadataIntegrationTest {
 
     @Test
     void theRestRouteReadsTheExpressionFromItsQueryString() {
-        withTables((client, database) -> given()
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20260101/us-east-1/athena/aws4_request")
-                .queryParam("Expression", VIEW_PATTERN)
-            .when()
-                .get("/data-catalogs/AwsDataCatalog/databases/" + database + "/tables")
-            .then()
-                .statusCode(200)
+        withTables((client, database) -> restListing(database, Map.of("Expression", VIEW_PATTERN))
                 .body("TableMetadataList.Name", contains(VIEW)));
     }
 
+    @Test
+    void sdkPagesTheListing() {
+        withTables((client, database) -> {
+            List<ListTableMetadataResponse> pages = client.listTableMetadataPaginator(request -> request
+                    .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(database).maxResults(2)).stream().toList();
+
+            assertEquals(List.of(NAMES.subList(0, 2), NAMES.subList(2, 3)),
+                    pages.stream().map(AthenaTableMetadataIntegrationTest::tableNames).toList());
+        });
+    }
+
+    @Test
+    void sdkReceivesTheRefusalOfATokenFromAnotherAccountOrRegion() {
+        withTables((client, database) -> {
+            ListTableMetadataRequest firstPage = ListTableMetadataRequest.builder()
+                    .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(database).maxResults(2).build();
+            ListTableMetadataRequest nextPage = firstPage.toBuilder()
+                    .nextToken(client.listTableMetadata(firstPage).nextToken()).build();
+            assertEquals(NAMES.subList(2, 3), tableNames(client.listTableMetadata(nextPage)));
+
+            try (AthenaClient account = AwsTestClients.create(AthenaClient.builder(), OTHER_ACCOUNT, Region.US_EAST_1);
+                 AthenaClient region = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.EU_WEST_1)) {
+                assertThrows(InvalidRequestException.class, () -> account.listTableMetadata(nextPage));
+                assertThrows(InvalidRequestException.class, () -> region.listTableMetadata(nextPage));
+            }
+        });
+    }
+
+    @Test
+    void theRestRouteReadsThePageFromItsQueryString() {
+        withTables((client, database) -> {
+            String token = restListing(database, Map.of("MaxResults", 2))
+                    .body("TableMetadataList.Name", contains(NAMES.get(0), NAMES.get(1)))
+                    .extract().path("NextToken");
+
+            restListing(database, Map.of("MaxResults", 2, "NextToken", token))
+                    .body("TableMetadataList.Name", contains(NAMES.get(2)))
+                    .body("$", not(hasKey("NextToken")));
+        });
+    }
+
+    private static ValidatableResponse restListing(String database, Map<String, ?> query) {
+        return given()
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
+                        + "/20260101/us-east-1/athena/aws4_request")
+                .queryParams(query)
+            .when()
+                .get("/data-catalogs/AwsDataCatalog/databases/" + database + "/tables")
+            .then()
+                .statusCode(200);
+    }
+
     private static List<String> tableNames(AthenaClient client, String database, String expression) {
-        return client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
-                .databaseName(database).expression(expression)).tableMetadataList().stream()
-                .map(TableMetadata::name).toList();
+        return tableNames(client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
+                .databaseName(database).expression(expression)));
+    }
+
+    private static List<String> tableNames(ListTableMetadataResponse page) {
+        return page.tableMetadataList().stream().map(TableMetadata::name).toList();
     }
 
     private static void withTables(BiConsumer<AthenaClient, String> action) {

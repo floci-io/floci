@@ -99,6 +99,14 @@ pattern covers the whole name in its case, that groups are not kept together at
 a `|`, and that a malformed pattern fails with `MetadataException` and Glue's
 message.
 
+It returns at most `MaxResults` of those tables, 1 to 50, in name order. Floci
+uses 50 when it is omitted, as for its other Athena lists; AWS's default is not
+documented and was not measured. Pass the opaque `NextToken` to continue; the
+final page omits it. Tokens are scoped to the action, account, region, catalog,
+database and `Expression`, and remain resumable after the table that ended a page
+is deleted, but not after Floci restarts. Invalid sizes or tokens return
+`InvalidRequestException`.
+
 `ListQueryExecutions` returns at most `MaxResults` IDs from the requested
 `WorkGroup`, defaulting to `primary`. Floci uses a bounded page of 50 when the
 page size is omitted, null, or zero; the API reference permits zero but does not
