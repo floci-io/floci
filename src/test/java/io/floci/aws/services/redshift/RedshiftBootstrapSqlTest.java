@@ -150,6 +150,12 @@ class RedshiftBootstrapSqlTest {
                 "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val timestamp without time zone\n)",
                 "pg_catalog.datediff(datepart text, start_val date, end_val date)",
                 "pg_catalog.datediff(datepart text, start_val text, end_val text)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp without time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val text\n)",
+                "pg_catalog.datediff(datepart text, start_val text, end_val date)",
+                "pg_catalog.datediff(datepart text, start_val date, end_val text)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)",
                 "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val timestamp with time zone\n)",
                 "pg_catalog.datediff(\n    datepart text,\n    start_val time without time zone,\n    end_val time without time zone\n)",
                 "pg_catalog.datediff(\n    datepart text,\n    start_val time with time zone,\n    end_val time with time zone\n)")) {
@@ -192,6 +198,17 @@ class RedshiftBootstrapSqlTest {
         assertTrue(datediffTzBody.contains("start_val::timestamp without time zone"));
         assertTrue(datediffTzBody.contains("end_val::timestamp without time zone"));
         assertFalse(datediffTzBody.contains("AT TIME ZONE"));
+
+        for (String signature : List.of(
+                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)")) {
+            String header = functionHeader(sql, signature);
+            assertTrue(header.contains("STABLE"), signature);
+            String body = functionBody(sql, signature);
+            assertTrue(body.contains("start_val::timestamp without time zone"), signature);
+            assertTrue(body.contains("end_val::timestamp without time zone"), signature);
+            assertFalse(body.contains("AT TIME ZONE"), signature);
+        }
     }
 
     @Test
@@ -199,7 +216,13 @@ class RedshiftBootstrapSqlTest {
         String sql = bootstrap();
         for (String signature : List.of(
                 "pg_catalog.dateadd(datepart text, amount bigint, value text)",
-                "pg_catalog.datediff(datepart text, start_val text, end_val text)")) {
+                "pg_catalog.datediff(datepart text, start_val text, end_val text)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp without time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val text\n)",
+                "pg_catalog.datediff(datepart text, start_val text, end_val date)",
+                "pg_catalog.datediff(datepart text, start_val date, end_val text)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
+                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)")) {
             String header = functionHeader(sql, signature);
             assertTrue(header.contains("STABLE"), signature);
             assertFalse(header.contains("IMMUTABLE"), signature);
