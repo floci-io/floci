@@ -2214,7 +2214,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     private boolean restrictsPublicPolicy(S3BlockPublicAccessSettings settings, Bucket bucket) {
         return settings.restrictPublicBuckets()
-                && S3PublicAccessEvaluator.policyIsPublic(objectMapper, bucket.getPolicy());
+                && S3PublicAccessEvaluator.policyIsPublic(objectMapper, shownPolicy(bucket));
     }
 
     /**
@@ -2302,7 +2302,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             return;
         }
 
-        String policy = bucket.getPolicy();
+        String policy = shownPolicy(bucket);
         if (policy != null && !policy.isBlank()) {
             ResourcePolicyDecision decision = policyEvaluator.evaluateResourcePolicyFor(
                     List.of(policy),
@@ -2543,7 +2543,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName)
                 .orElseThrow(() -> noSuchBucket());
-        String policy = ownedBucket.value().getPolicy();
+        String policy = shownPolicy(ownedBucket.value());
         if (policy == null || policy.isBlank()) {
             return new SignedPrincipalResourcePolicyEvaluation(ResourcePolicyDecision.NEUTRAL, ownedBucket.account());
         }
@@ -2644,7 +2644,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 ? IamConditionContextResolver.serviceCallContext(principal.servicePrincipal(), resourceArn,
                         ownedBucket.account(), sourceArn, null, action)
                 : bucketPolicyContext(null, ownedBucket.account(), action, null, null);
-        return S3PublicAccessEvaluator.policyDecision(policyEvaluator, bucket.getPolicy(), principal, action,
+        return S3PublicAccessEvaluator.policyDecision(policyEvaluator, shownPolicy(bucket), principal, action,
                 resourceArn, withExistingObjectTags(withBucketKeys(context, resourceArn, bucket), action,
                         S3ResourceArns.bucketOf(resourceArn), S3ResourceArns.keyOf(resourceArn), null));
     }
@@ -2681,7 +2681,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, resourceArn, bucketContext)) {
             return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
         }
-        return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, bucket.getPolicy(), action, resourceArn,
+        return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, shownPolicy(bucket), action, resourceArn,
                 bucketContext);
     }
 
@@ -2846,8 +2846,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public Optional<String> policyOfBucketOwnedBy(String bucketName, String accountId) {
         return resolveBucketEntry(bucketName)
                 .filter(owned -> accountId.equals(owned.account()))
-                .map(owned -> owned.value().getPolicy())
-                .filter(policy -> !policy.isBlank());
+                .map(owned -> shownPolicy(owned.value()))
+                .filter(policy -> policy != null && !policy.isBlank());
     }
 
     private static boolean isUnsignedRequest(RequestAuthorization authorization) {
@@ -7656,7 +7656,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public Optional<BucketPolicyInfo> findBucketPolicyInfo(String bucketName) {
         return resolveBucketEntry(bucketName)
-                .map(entry -> new BucketPolicyInfo(entry.value().getPolicy(), entry.account()));
+                .map(entry -> new BucketPolicyInfo(shownPolicy(entry.value()), entry.account()));
     }
 
     /**
@@ -7668,7 +7668,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public Optional<BucketPolicyInfo> findBucketPolicyInfoForAccount(String accountId, String bucketName) {
         return resolveBucketEntryForAccount(accountId, bucketName)
-                .map(entry -> new BucketPolicyInfo(entry.value().getPolicy(), entry.account()));
+                .map(entry -> new BucketPolicyInfo(shownPolicy(entry.value()), entry.account()));
     }
 
     /** The bucket {@link #findBucketPolicyInfoForAccount} reads the policy of. */
@@ -7695,7 +7695,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (bucket.getPolicy() == null) {
             throw new AwsException("NoSuchBucketPolicy", "The bucket policy does not exist", 404);
         }
-        return bucket.getPolicy();
+        return shownPolicy(bucket);
     }
 
     /** Returns whether the bucket policy grants public access according to S3 policy-status rules. */
@@ -7723,9 +7723,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (resolveBucketEntry(bucketName).isEmpty()) {
             throw noSuchBucket();
         }
+        // The ids are read before the check, so a principal the check finds is one whose id is kept.
+        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = bucketPartition(bucketName);
         S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
-                S3ResourceArns.bucket(partition, bucketName)), arn -> holdsPrincipal(partition, arn));
+                S3ResourceArns.bucket(partition, bucketName)),
+                arn -> principalIds.containsKey(arn) || holdsPrincipal(partition, arn));
         if (S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {
             Optional<BlockPublicAccessSetting> refusing = S3BlockPublicAccessRefusals.refusing("PutBucketPolicy",
                     resourceBlockPublicAccess(bucketName), accessPointBlockPublicAccess(bucketName),
@@ -7736,7 +7739,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         callerAccessKeyId);
             }
         }
-        mutateBucket(bucketName, bucket -> bucket.setPolicy(policy));
+        mutateBucket(bucketName, bucket -> {
+            bucket.setPolicy(policy);
+            bucket.setPolicyPrincipalIds(principalIds.isEmpty() ? null : principalIds);
+        });
     }
 
     /**
@@ -7753,7 +7759,35 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public void deleteBucketPolicy(String bucketName) {
-        mutateBucket(bucketName, bucket -> bucket.setPolicy(null));
+        mutateBucket(bucketName, bucket -> {
+            bucket.setPolicy(null);
+            bucket.setPolicyPrincipalIds(null);
+        });
+    }
+
+    /**
+     * The unique id of the role or user IAM holds under exactly {@code arn}, which a bucket policy naming it keeps it
+     * by ({@link S3PolicyPrincipalIds}); empty without IAM.
+     */
+    private Optional<String> heldPrincipalId(String arn) {
+        return iamService == null ? Optional.empty() : iamService.heldPrincipalId(arn);
+    }
+
+    /**
+     * The policy of {@code bucket} as it is shown and evaluated: a role or user it names written as the ARN IAM holds
+     * the unique id it was kept by under now, a user renamed under its new name and path, and as that id when IAM holds
+     * it no more, the principal deleted, or another created under its name ({@link S3PolicyPrincipalIds#shown}).
+     */
+    private String shownPolicy(Bucket bucket) {
+        return S3PolicyPrincipalIds.shown(bucket.getPolicy(), bucket.getPolicyPrincipalIds(), this::heldPrincipalArn);
+    }
+
+    /**
+     * The ARN IAM holds the role or user of unique id {@code id} under, in the account of {@code keptArn}, the ARN a
+     * bucket policy named it by when it kept the id; empty without IAM.
+     */
+    private Optional<String> heldPrincipalArn(String keptArn, String id) {
+        return iamService == null ? Optional.empty() : iamService.heldPrincipalArnById(keptArn, id);
     }
 
     public String getBucketCors(String bucketName) {

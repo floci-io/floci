@@ -22,8 +22,26 @@ guide's page on the Principal element says for each, beside the form it gives th
 
     https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html
 
-Each such sentence is copied with the entity it names and the form the page last gives before it. A page giving none,
-an entity twice or a sentence with no form before it is refused.
+Each such sentence is copied with the entity it names and the form the page last gives before it, and with the
+sentence the page says next of what a policy shows once the principal is deleted (`shown`):
+
+    When this happens, the principal ID appears in resource-based policies because AWS can no longer map it back to a
+    valid ARN.
+
+A page giving none, an entity twice, a sentence with no form before it or none saying what a policy shows after it is
+refused. S3 keeps a role or user a bucket policy names by its unique id, which GetBucketPolicy shows once the
+principal is deleted (AWS's evaluation suite's check deleted-user-principal-rewrites-to-unique-id-in-bucket-policy).
+
+It also copies the entity the guide's page on renaming a user says a policy naming it as a principal follows to its new
+name or path (`renamed`):
+
+    Any resource or role policies that refer to the user as a principal (the user is being granted access) are
+    automatically updated to use the new name or path.
+
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html
+
+with the sentence saying so. A page saying so other than once, or of an entity a policy does not keep by its unique id,
+is refused. A bucket policy shows such a user under its new name and path, and goes on granting it.
 
 It also copies each entity the same page says a policy cannot name as a principal (`neverPrincipals`):
 
@@ -69,10 +87,11 @@ PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_gram
 PRINCIPAL_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
 ORIGIN_PAGE = ("https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/"
                "private-content-restricting-access-to-s3.html")
-PAGES = (PAGE, PRINCIPAL_PAGE, ORIGIN_PAGE)
+RENAME_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html"
+PAGES = (PAGE, PRINCIPAL_PAGE, ORIGIN_PAGE, RENAME_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-principal-types.json"
-FIELDS = ("principalTypes", "resolvedOnSave", "neverPrincipals", "originAccessIdentity")
+FIELDS = ("principalTypes", "resolvedOnSave", "neverPrincipals", "originAccessIdentity", "renamed")
 
 RULE_RE = re.compile(r'<principal_map_entry> = \((?P<types>"\w+"(?: \| "\w+")*)\) :')
 TYPE_RE = re.compile(r'"(\w+)"')
@@ -81,6 +100,9 @@ TYPE_RE = re.compile(r'"(\w+)"')
 RESOLVED_RE = re.compile(r"If your Principal element in a role trust policy contains an ARN that points to a "
                          r"specific IAM (?P<entity>\w+), then (?:that ARN|IAM) transforms (?:the ARN )?to the "
                          r"(?P=entity)'s unique principal ID when you save the policy\.")
+# The user guide's note that a policy shows a principal it can no longer map back to an ARN by its unique id.
+SHOWN_RE = re.compile(r"When this happens, the principal ID appears in resource-based policies because AWS can no "
+                      r"longer map it back to a valid ARN\.")
 # The user guide's note that a policy cannot name an IAM entity as a principal, for the entity it names.
 NEVER_RE = re.compile(r"You cannot identify a user (?P<entity>\w+) as a principal in a policy \([^)]*\) because "
                       r"[^.]*\.")
@@ -89,6 +111,10 @@ NEVER_RE = re.compile(r"You cannot identify a user (?P<entity>\w+) as a principa
 ORIGIN_RE = re.compile(r"(?P<sentence>To specify an OAI as the Principal in an Amazon S3 bucket policy, use the OAI's "
                        r"Amazon Resource Name \(ARN\), which includes the OAI's ID\.) For example: ?\"Principal\": \{ "
                        r"\"AWS\": \"(?P<principal>arn:[^\"]+)\" \}")
+# The user guide's note that a policy naming a principal follows it to its new name or path, for the entity it names.
+RENAMED_RE = re.compile(r"Any resource or role policies that refer to the (?P<entity>\w+) as a principal \(the "
+                        r"(?P=entity) is being granted access\) are automatically updated to use the new name or "
+                        r"path\.")
 # A principal the page gives as one ARN of the AWS principal type.
 PRINCIPAL_FORM_RE = re.compile(r'"Principal": \{ "AWS": "(?P<arn>arn:[^"\s]+)" \}')
 
@@ -100,16 +126,23 @@ def text(page: str) -> str:
 
 def resolved_on_save(page: str) -> list[dict]:
     """Each entity the page says IAM resolves the ARN of when the policy is saved, with the form it last gives a
-    principal in before saying so and the sentence it says so in."""
+    principal in before saying so, the sentence it says so in and the one it says next of what a policy shows once the
+    principal is deleted."""
     read = text(page)
     resolved = []
-    for sentence in RESOLVED_RE.finditer(read):
+    sentences = list(RESOLVED_RE.finditer(read))
+    for index, sentence in enumerate(sentences):
         forms = list(PRINCIPAL_FORM_RE.finditer(read, 0, sentence.start()))
         if not forms:
             raise ValueError(f"{PRINCIPAL_PAGE} says IAM resolves an {sentence.group('entity')}'s ARN when a policy "
                              f"is saved with no principal given before it: its layout changed")
+        end = sentences[index + 1].start() if index + 1 < len(sentences) else len(read)
+        shown = SHOWN_RE.search(read, sentence.end(), end)
+        if shown is None:
+            raise ValueError(f"{PRINCIPAL_PAGE} says IAM resolves an {sentence.group('entity')}'s ARN when a policy "
+                             "is saved without saying next what a policy shows once it is deleted: its wording changed")
         resolved.append({"entity": sentence.group("entity"), "principal": forms[-1].group("arn"),
-                         "sentence": sentence.group(0)})
+                         "sentence": sentence.group(0), "shown": shown.group(0)})
     if not resolved:
         raise ValueError(f"{PRINCIPAL_PAGE} says of no principal that IAM resolves its ARN when a policy is saved: "
                          "its wording changed")
@@ -141,6 +174,20 @@ def origin_access_identity(page: str) -> dict:
     return {"principal": found[0].group("principal"), "sentence": found[0].group("sentence")}
 
 
+def renamed(page: str, resolved: list[dict]) -> dict:
+    """The entity the page says a policy naming it as a principal follows to its new name or path, with the sentence
+    saying so: one the policy keeps by its unique id."""
+    found = list(RENAMED_RE.finditer(text(page)))
+    if len(found) != 1:
+        raise ValueError(f"{RENAME_PAGE} says {len(found)} times, not once, that a policy follows a renamed principal: "
+                         "its wording changed")
+    entity = found[0].group("entity")
+    if entity not in {entry["entity"] for entry in resolved}:
+        raise ValueError(f"{RENAME_PAGE} says a policy follows a renamed {entity}, which it does not keep by its "
+                         "unique id")
+    return {"entity": entity, "sentence": found[0].group(0)}
+
+
 def build(fetch) -> dict:
     found = list(RULE_RE.finditer(text(fetch(PAGE))))
     if len(found) != 1:
@@ -159,12 +206,14 @@ def build(fetch) -> dict:
                     "principal whose ARN its page on the Principal element says IAM resolves when the policy is "
                     "saved, with the form it gives the principal in; and each entity that page says a policy cannot "
                     "name as a principal; and the principal the CloudFront Developer Guide gives an origin access "
-                    "identity in, naming it in a bucket policy.",
+                    "identity in, naming it in a bucket policy; and the entity its page on renaming a user says a "
+                    "policy naming it follows to its new name or path.",
         },
         "principalTypes": {"types": TYPE_RE.findall(rule.group("types")), "rule": rule.group(0)},
         "resolvedOnSave": resolved,
         "neverPrincipals": never_principals(principal_page),
         "originAccessIdentity": origin_access_identity(fetch(ORIGIN_PAGE)),
+        "renamed": renamed(fetch(RENAME_PAGE), resolved),
     }
 
 
@@ -186,13 +235,14 @@ def stale(vendored: dict, pages: dict) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the IAM User Guide's policy grammar, its page on the Principal element and the "
-                                "CloudFront Developer Guide's page on an S3 origin",
+                                "the IAM User Guide's policy grammar, its pages on the Principal element and on "
+                                "renaming a user, and the CloudFront Developer Guide's page on an S3 origin",
                                 "iam-principal-types-sync",
                                 lambda built: f"{len(built['principalTypes']['types'])} principal types, "
                                               f"{len(built['resolvedOnSave'])} resolved when a policy is saved, "
                                               f"{len(built['neverPrincipals'])} never a principal, the principal of "
-                                              f"an origin access identity")
+                                              f"an origin access identity, a renamed {built['renamed']['entity']} "
+                                              f"followed")
 
 
 if __name__ == "__main__":
