@@ -239,6 +239,60 @@ class RedshiftBootstrapSqlTest {
         }
     }
 
+    @Test
+    void definesStringHashAndJsonTextFunctionsOnceEach() throws IOException {
+        String sql = bootstrap();
+
+        for (String signature : List.of(
+                "pg_catalog.len(value text)",
+                "pg_catalog.charindex(sub text, str text)",
+                "pg_catalog.strtol(numbs text, base integer)",
+                "floci_internal.sha1_bytes(data bytea)",
+                "floci_internal.fnv_hash_bytes(data bytea, seed bigint DEFAULT -3750763034362895579)",
+                "floci_internal.int_to_le_bytes(value bigint, byte_count integer)",
+                "floci_internal.crc32c_bytes(data bytea)",
+                "pg_catalog.sha2(value pg_catalog.varbyte, bits integer)",
+                "pg_catalog.sha2(value text, bits integer)",
+                "pg_catalog.func_sha1(value pg_catalog.varbyte)",
+                "pg_catalog.func_sha1(value text)",
+                "pg_catalog.fnv_hash(value text)",
+                "pg_catalog.fnv_hash(value text, seed bigint)",
+                "pg_catalog.fnv_hash(value pg_catalog.varbyte)",
+                "pg_catalog.fnv_hash(value pg_catalog.varbyte, seed bigint)",
+                "pg_catalog.fnv_hash(value smallint)",
+                "pg_catalog.fnv_hash(value smallint, seed bigint)",
+                "pg_catalog.fnv_hash(value integer)",
+                "pg_catalog.fnv_hash(value integer, seed bigint)",
+                "pg_catalog.fnv_hash(value bigint)",
+                "pg_catalog.fnv_hash(value bigint, seed bigint)",
+                "pg_catalog.fnv_hash(value boolean)",
+                "pg_catalog.fnv_hash(value boolean, seed bigint)",
+                "pg_catalog.crc32(value pg_catalog.varbyte)",
+                "pg_catalog.crc32(value text)",
+                "pg_catalog.is_valid_json(json_string text)",
+                "pg_catalog.is_valid_json_array(json_string text)",
+                "pg_catalog.json_extract_array_element_text(\n    json_string text,\n    pos integer,\n    null_if_invalid boolean\n)",
+                "pg_catalog.json_extract_array_element_text(json_string text, pos integer)")) {
+            assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature), signature);
+        }
+    }
+
+    @Test
+    void putsStringHashAndJsonSectionAfterGrantsAndGrantsItsHelpersToPublic() throws IOException {
+        String sql = bootstrap();
+        int section = sql.indexOf("-- 22. String, hash, and JSON text functions");
+
+        assertTrue(section > sql.lastIndexOf("REVOKE EXECUTE ON FUNCTION"));
+        assertTrue(section > sql.lastIndexOf("GRANT SELECT ON ALL TABLES IN SCHEMA pg_catalog TO PUBLIC;"));
+        for (String grant : List.of(
+                "GRANT EXECUTE ON FUNCTION floci_internal.sha1_bytes(bytea) TO PUBLIC;",
+                "GRANT EXECUTE ON FUNCTION floci_internal.fnv_hash_bytes(bytea, bigint) TO PUBLIC;",
+                "GRANT EXECUTE ON FUNCTION floci_internal.int_to_le_bytes(bigint, integer) TO PUBLIC;",
+                "GRANT EXECUTE ON FUNCTION floci_internal.crc32c_bytes(bytea) TO PUBLIC;")) {
+            assertEquals(1, count(sql, grant), grant);
+        }
+    }
+
     private static String functionHeader(String sql, String signature) {
         int start = sql.indexOf("CREATE OR REPLACE FUNCTION " + signature);
         assertTrue(start >= 0, signature);
