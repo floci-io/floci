@@ -131,7 +131,7 @@ class DynamoDbAttributeOrderTest {
         when(config.services().dynamodb().randomizeAttributeOrder()).thenReturn(randomize);
         NativeDynamoDbJsonHandler handler = new NativeDynamoDbJsonHandler(service,
                 new NativeDynamoDbTableService(service, null, null, null), MAPPER, config,
-                mock(DynamoDbBulkOperationService.class), mock(DynamoDbReplicaAutoScalingService.class));
+                mock(DynamoDbBulkOperationService.class), mock(DynamoDbReplicaAutoScalingService.class), null);
         JsonNode put = json("{\"TableName\":\"" + TABLE + "\",\"Item\":" + ITEM
                 + ",\"ReturnValues\":\"ALL_OLD\"}");
         JsonNode transactGet = json("{\"TransactItems\":[{\"Get\":{\"TableName\":\"" + TABLE

@@ -36,6 +36,7 @@ import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.InMemoryStorage;
@@ -5788,7 +5789,8 @@ public class DynamoDbService {
 
     /** As on AWS, an ExportTime after LatestRestorableDateTime is accepted up to now. */
     public ExportDescription exportTable(Map<String, Object> request, Instant exportTime,
-                                         IncrementalExportRequest incremental, String region) {
+                                         IncrementalExportRequest incremental, String region,
+                                         DynamoDbCallerAccess.Caller caller) {
         String tableArn = (String) request.get("TableArn");
         String s3Bucket = (String) request.get("S3Bucket");
         String s3Prefix = request.containsKey("S3Prefix") ? (String) request.get("S3Prefix") : null;
@@ -5922,15 +5924,27 @@ public class DynamoDbService {
         // changes underneath the handler, and the request account so its writes land there.
         String accountId = regionResolver.getAccountId();
         ExportDescription worker = objectMapper.convertValue(desc, ExportDescription.class);
-        exportExecutor.execute(() -> RequestScopes.runAs(accountId, () -> runExport(worker, snapshot, exportArn)));
+        ExportTarget target = new ExportTarget(s3Bucket, regionResolver.partitionForRegion(tableRegion), caller);
+        exportExecutor.execute(() -> RequestScopes.runAs(accountId,
+                () -> runExport(worker, snapshot, exportArn, target)));
 
         return desc;
     }
 
-    /** AWS puts an incremental export's data files in a data folder that all its exports share. */
-    private void runExport(ExportDescription desc, List<JsonNode> snapshot, String exportArn) {
+    /**
+     * Where an export writes: its bucket, the partition of the bucket's ARN, and the caller each write is decided as.
+     */
+    private record ExportTarget(String bucket, String partition, DynamoDbCallerAccess.Caller caller) {
+    }
+
+    /**
+     * AWS puts an incremental export's data files in a data folder that all its exports share. A bucket another account
+     * owns, or one whose owner is not the request's {@code S3BucketOwner}, is refused before anything is written, as a
+     * bulk put items operation's output is ({@link DynamoDbS3InputReader#ownedByCaller}).
+     */
+    private void runExport(ExportDescription desc, List<JsonNode> snapshot, String exportArn, ExportTarget target) {
         try {
-            String s3Bucket = desc.getS3Bucket();
+            String s3Bucket = target.bucket();
             String exportId = exportArn.substring(exportArn.lastIndexOf('/') + 1);
             String prefix = desc.getS3Prefix();
             // AWS adds no slash after a prefix that ends with one.
@@ -5939,7 +5953,11 @@ public class DynamoDbService {
             boolean incremental = desc.getIncrementalExportSpecification() != null;
 
             try {
-                writeExportFile(s3Bucket, exportDir + "_started", new byte[0]);
+                if (!new DynamoDbS3InputReader(s3Service).ownedByCaller(s3Bucket, desc.getS3BucketOwner(),
+                        regionResolver.getAccountId())) {
+                    throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
+                }
+                writeExportFile(target, exportDir + "_started", new byte[0]);
             } catch (AwsException e) {
                 if ("NoSuchBucket".equals(e.getErrorCode())) {
                     desc.setExportStatus("FAILED");
@@ -5961,17 +5979,17 @@ public class DynamoDbService {
             ObjectNode dataFile = objectMapper.createObjectNode();
             dataFile.put("itemCount", snapshot.size());
             dataFile.put("md5Checksum", Base64.getEncoder().encodeToString(Digests.md5(gzipData)));
-            dataFile.put("etag", writeExportFile(s3Bucket, dataKey, gzipData));
+            dataFile.put("etag", writeExportFile(target, dataKey, gzipData));
             dataFile.put("dataFileS3Key", dataKey);
             String manifestFilesKey = exportDir + "manifest-files.json";
-            writeExportManifest(s3Bucket, manifestFilesKey, objectMapper.writeValueAsString(dataFile) + "\n");
+            writeExportManifest(target, manifestFilesKey, objectMapper.writeValueAsString(dataFile) + "\n");
 
             desc.setEndTime(epochSeconds(clock.instant()));
             desc.setItemCount((long) snapshot.size());
             // AWS bills an incremental export for at least 10 MB.
             desc.setBilledSizeBytes(incremental ? Math.max(10_000_000L, gzipData.length) : gzipData.length);
             String manifestSummaryKey = exportDir + "manifest-summary.json";
-            writeExportManifest(s3Bucket, manifestSummaryKey, manifestSummary(desc, manifestFilesKey));
+            writeExportManifest(target, manifestSummaryKey, manifestSummary(desc, manifestFilesKey));
 
             desc.setExportStatus("COMPLETED");
             desc.setExportManifest(manifestSummaryKey);
@@ -6026,8 +6044,18 @@ public class DynamoDbService {
         return Totp.base32Encode(bytes).toLowerCase(Locale.ROOT);
     }
 
-    /** AWS uploads every export file in one part, so each ETag ends in "-1". */
-    private String writeExportFile(String bucket, String key, byte[] data) {
+    /**
+     * AWS uploads every export file in one part, so each ETag ends in "-1". The write is the caller's: the requests the
+     * generated table gives the export on the file, and S3's to AWS KMS for the key the bucket writes it under, are
+     * decided first, and a refusal fails the export with the files written before it, as the export page says:
+     * "Revoking these permissions while an export is in progress will result in partial files."
+     */
+    private String writeExportFile(ExportTarget target, String key, byte[] data) {
+        String bucket = target.bucket();
+        String arn = S3ResourceArns.object(target.partition(), bucket, key);
+        target.caller().requireRequestAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, arn);
+        target.caller().requireRequestKeyAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, arn,
+                () -> s3Service.creationKmsKey(bucket, key, null, null, false, null, Map.of()));
         String uploadId = s3Service.initiateMultipartUpload(bucket, key, "application/octet-stream").getUploadId();
         try {
             s3Service.uploadPart(bucket, key, uploadId, 1, data);
@@ -6044,10 +6072,10 @@ public class DynamoDbService {
     }
 
     /** AWS writes the base64 MD5 of each manifest next to it. */
-    private void writeExportManifest(String bucket, String key, String content) {
+    private void writeExportManifest(ExportTarget target, String key, String content) {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        writeExportFile(bucket, key, bytes);
-        writeExportFile(bucket, key.substring(0, key.length() - ".json".length()) + ".md5",
+        writeExportFile(target, key, bytes);
+        writeExportFile(target, key.substring(0, key.length() - ".json".length()) + ".md5",
                 Base64.getEncoder().encodeToString(Digests.md5(bytes)).getBytes(StandardCharsets.UTF_8));
     }
 
@@ -6535,7 +6563,8 @@ public class DynamoDbService {
                 && Objects.equals(existing.getTableCreationParameters(), request.get("TableCreationParameters"));
     }
 
-    public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region) {
+    public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region,
+                                              DynamoDbCallerAccess.Caller caller) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
         Instant startTime = clock.instant();
@@ -6565,25 +6594,41 @@ public class DynamoDbService {
         // The worker gets its own copy so the object serialized into this response never
         // changes underneath the handler, and the request account so its writes land there.
         ImportTableDescription worker = objectMapper.convertValue(desc, ImportTableDescription.class);
-        Thread.ofVirtual().start(() -> RequestScopes.runAs(accountId, () -> runImport(worker, tableName, region)));
+        Thread.ofVirtual().start(() -> RequestScopes.runAs(accountId,
+                () -> runImport(worker, tableName, region, caller)));
         return desc;
     }
 
-    void runImport(ImportTableDescription desc, String tableName, String region) {
+    /**
+     * Reads the import's objects as its caller: the requests the generated table gives the import on the bucket and on
+     * each object, and S3's to AWS KMS for the key the snapshot read is under, are decided before each is made. A
+     * refusal fails the import as a bucket's error does, not only the object, as the guide's import troubleshooting
+     * says: "If there are issues calling any of the required dependencies like Amazon S3 or CloudWatch the process
+     * marks the import status as FAILED."
+     */
+    void runImport(ImportTableDescription desc, String tableName, String region, DynamoDbCallerAccess.Caller caller) {
         JsonNode source = desc.getS3BucketSource();
         String bucket = JsonNodes.asText(source.path("S3Bucket"));
         String prefix = JsonNodes.asText(source.path("S3KeyPrefix"), "");
         String bucketOwner = JsonNodes.asText(source.path("S3BucketOwner"), null);
+        String partition = regionResolver.partitionForRegion(region);
         DynamoDbS3InputReader s3Input = new DynamoDbS3InputReader(s3Service);
         try {
+            caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION,
+                    S3ResourceArns.bucket(partition, bucket));
             List<S3Object> objects = s3Input.list(bucket, prefix, bucketOwner, regionResolver.getAccountId());
             if (objects.isEmpty()) {
                 failImport(desc, "S3NoSuchKey", "No objects found under s3://" + bucket + "/" + prefix);
             } else {
                 for (S3Object object : objects) {
                     try {
-                        importObject(desc, tableName, region, s3Input, bucket, object.getKey());
+                        importObject(desc, tableName, region, s3Input, bucket, object.getKey(),
+                                new ImportReader(caller, S3ResourceArns.object(partition, bucket, object.getKey())));
                     } catch (IOException | RuntimeException e) {
+                        if (e instanceof AwsException failure
+                                && DynamoDbS3InputReader.bucketFailure(failure, bucket).isPresent()) {
+                            throw failure;
+                        }
                         desc.setErrorCount(desc.getErrorCount() + 1);
                         LOG.warnv("Import {0} skipped object {1}: {2}", desc.getImportArn(), object.getKey(), e.getMessage());
                     }
@@ -6612,10 +6657,21 @@ public class DynamoDbService {
                 desc.getImportStatus(), desc.getImportedItemCount(), desc.getErrorCount());
     }
 
+    /** An import's caller, and the ARN of the object it reads as the caller. */
+    private record ImportReader(DynamoDbCallerAccess.Caller caller, String arn) {
+    }
+
+    /**
+     * Opens the object once the caller may read it, and use the KMS key the snapshot read is encrypted under, in the
+     * order S3's GetObject decides them.
+     */
     private void importObject(ImportTableDescription desc, String tableName, String region,
-                              DynamoDbS3InputReader s3Input, String bucket, String key) throws IOException {
+                              DynamoDbS3InputReader s3Input, String bucket, String key, ImportReader reader)
+            throws IOException {
+        reader.caller().requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, reader.arn());
         try (DynamoDbS3InputReader.ObjectLines lines = s3Input.open(bucket, key,
-                "GZIP".equals(desc.getInputCompressionType()))) {
+                "GZIP".equals(desc.getInputCompressionType()), object -> reader.caller().requireRequestKeyAllowed(
+                        DynamoDbCallerAccess.IMPORT_OPERATION, reader.arn(), () -> s3Service.objectKmsKey(object)))) {
             desc.setProcessedSizeBytes(desc.getProcessedSizeBytes() + lines.object().getSize());
             while (true) {
                 String line;

@@ -15,14 +15,19 @@ import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 /**
- * Decides the requests a bulk put items operation has DynamoDB make to Amazon S3 while it runs. The DynamoDB developer
- * guide: "DynamoDB uses the caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service
- * principal, needs bucket access", the actions it lists for the input and the output, which the generated table gives
- * StartBulkPutItems by the member naming each ({@link IamAuthorizedActions#callerRunRequests}), and "the operation
- * fails with S3AccessDenied". Each such request is S3's own, so the requests S3 makes to AWS KMS as its caller for it
- * are the caller's to make too ({@link IamAuthorizedActions#forwarded}): a read of an object under a KMS key needs
- * {@code kms:Decrypt} on the key, a write under one {@code kms:GenerateDataKey}, as the page's {@code AllowKMSAccess}
- * statement grants "If you use AWS KMS encryption on the Amazon S3 objects". The page also says "DynamoDB checks the
+ * Decides the requests a bulk put items operation, an import and an export have DynamoDB make to Amazon S3 as their
+ * caller while they run. The DynamoDB developer guide's import and export pages give the policy of a caller starting
+ * one, its Amazon S3 actions beside the operation ("You can import data from any Amazon S3 bucket you have permission
+ * to read from"), which the generated table gives ImportTable and ExportTableToPointInTime
+ * ({@link IamAuthorizedActions#callerRequests}). For a bulk put items operation the guide says: "DynamoDB uses the
+ * caller's credentials to access Amazon S3, so the caller's principal, not a DynamoDB service principal, needs bucket
+ * access", the actions it lists for the input and the output, which the generated table gives StartBulkPutItems by the
+ * member naming each ({@link IamAuthorizedActions#callerRunRequests}), and "the operation fails with S3AccessDenied".
+ * Each such request is S3's own, so the requests S3 makes to AWS KMS as its caller for it are the caller's to make too
+ * ({@link IamAuthorizedActions#forwarded}): a read of an object under a KMS key needs {@code kms:Decrypt} on the key, a
+ * write under one {@code kms:GenerateDataKey}, as the bulk page's {@code AllowKMSAccess} statement grants "If you use
+ * AWS KMS encryption on the Amazon S3 objects", and the import page asks "make sure that the role or user initiating
+ * the import has access to decrypt using the AWS KMS key". The bulk page also says "DynamoDB checks the
  * caller's permissions again while the operation runs", which the generated table gives StartBulkPutItems
  * ({@link IamAuthorizedActions#callerRunChecks}) with the code a lost one fails the operation with; the guide's table
  * of failure codes gives the code of a lost key "an AWS KMS key for the table or the Amazon S3 objects", so the
@@ -30,9 +35,11 @@ import java.util.function.Supplier;
  * ({@link IamAuthorizedActions.RunCheck#failsThrough}).
  */
 @ApplicationScoped
-public class DynamoDbBulkCallerAccess {
+public class DynamoDbCallerAccess {
 
     static final String OPERATION = "StartBulkPutItems";
+    static final String IMPORT_OPERATION = "ImportTable";
+    static final String EXPORT_OPERATION = "ExportTableToPointInTime";
     static final String INPUT = "InputS3Configuration";
     static final String OUTPUT = "OutputS3Configuration";
     private static final String NAMESPACE = "dynamodb";
@@ -41,7 +48,7 @@ public class DynamoDbBulkCallerAccess {
     private final S3Service s3Service;
 
     @Inject
-    public DynamoDbBulkCallerAccess(IamEnforcementFilter iamEnforcement, S3Service s3Service) {
+    public DynamoDbCallerAccess(IamEnforcementFilter iamEnforcement, S3Service s3Service) {
         this.iamEnforcement = iamEnforcement;
         this.s3Service = s3Service;
     }
@@ -105,7 +112,21 @@ public class DynamoDbBulkCallerAccess {
          * table gives the member whose ARN formats describe {@code arn}, in its order.
          */
         void requireAllowed(String member, String arn) {
-            for (IamAuthorizedActions.RunRequest request : describing(member, arn)) {
+            requireEach(describing(member, arn), arn);
+        }
+
+        /**
+         * Throws S3's {@code AccessDenied}, the refusal its message, for the first request {@code operation} makes on
+         * {@code arn} that the caller may not make: each the table gives the operation
+         * ({@link IamAuthorizedActions#callerRequests}) whose ARN formats describe {@code arn}, in its order.
+         */
+        void requireRequestAllowed(String operation, String arn) {
+            requireEach(requested(operation, arn), arn);
+        }
+
+        /** Throws S3's {@code AccessDenied}, the refusal its message, for the first of {@code requests} refused. */
+        private void requireEach(List<IamAuthorizedActions.RunRequest> requests, String arn) {
+            for (IamAuthorizedActions.RunRequest request : requests) {
                 refuse(check.apply(request.action(), arn));
             }
         }
@@ -119,10 +140,23 @@ public class DynamoDbBulkCallerAccess {
          * none does. The key is looked up only where a request is decided on it, so never with IAM enforcement off.
          */
         void requireKeyAllowed(String member, String arn, Supplier<S3Service.NamedKmsKey> key) {
+            requireKeys(OPERATION, describing(member, arn), arn, key);
+        }
+
+        /**
+         * As {@link #requireKeyAllowed}, for the requests {@link #requireRequestAllowed} decides for
+         * {@code operation}: a refusal is S3's {@code AccessDenied} unless the table has the operation checked again
+         * through the request.
+         */
+        void requireRequestKeyAllowed(String operation, String arn, Supplier<S3Service.NamedKmsKey> key) {
+            requireKeys(operation, requested(operation, arn), arn, key);
+        }
+
+        private void requireKeys(String operation, List<IamAuthorizedActions.RunRequest> requests, String arn,
+                                 Supplier<S3Service.NamedKmsKey> key) {
             if (forwarded == IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED) {
                 return;
             }
-            List<IamAuthorizedActions.RunRequest> requests = describing(member, arn);
             if (requests.stream().allMatch(request -> forwardedFor(request.action()).isEmpty())) {
                 return;
             }
@@ -135,7 +169,7 @@ public class DynamoDbBulkCallerAccess {
                     Optional<String> refusal = forwarded.refusal(use, named.name(), named.account(), named.region(),
                             keyRequest.apply(use.context(), named));
                     if (refusal.isPresent()) {
-                        throw keyRefused(request.action(), use, refusal.get());
+                        throw keyRefused(operation, request.action(), use, refusal.get());
                     }
                 }
             }
@@ -143,14 +177,22 @@ public class DynamoDbBulkCallerAccess {
 
         /**
          * What a refusal of {@code use}, a request S3 makes to AWS KMS for {@code action}'s, throws: the failure with
-         * the code of the first check the table fails it through, S3's {@code AccessDenied} where none does.
+         * the code of the first check the table gives {@code operation} that it fails through, S3's
+         * {@code AccessDenied} where none does.
          */
-        private static AwsException keyRefused(String action, IamAuthorizedActions.Forwarded use, String refusal) {
-            return IamAuthorizedActions.callerRunChecks(NAMESPACE, OPERATION).stream()
+        private static AwsException keyRefused(String operation, String action, IamAuthorizedActions.Forwarded use,
+                                               String refusal) {
+            return IamAuthorizedActions.callerRunChecks(NAMESPACE, operation).stream()
                     .filter(check -> check.failsThrough(action, use))
                     .<AwsException>map(check -> new OperationFailure(check.failureCode(), refusal))
                     .findFirst()
                     .orElseGet(() -> accessDenied(refusal));
+        }
+
+        /** The requests the table gives {@code operation} whose ARN formats describe {@code arn}. */
+        private static List<IamAuthorizedActions.RunRequest> requested(String operation, String arn) {
+            return IamAuthorizedActions.callerRequests(NAMESPACE, operation).stream()
+                    .filter(request -> request.describes(arn)).toList();
         }
 
         /** The requests the table gives the member {@code member} whose ARN formats describe {@code arn}. */

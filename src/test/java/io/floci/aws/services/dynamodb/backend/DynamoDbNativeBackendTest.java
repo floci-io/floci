@@ -86,7 +86,7 @@ class DynamoDbNativeBackendTest {
                 mock(KinesisService.class), null);
         backend = new NativeDynamoDbBackend(new NativeDynamoDbJsonHandler(service, tables, mapper,
                         mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(DynamoDbBulkOperationService.class),
-                        mock(DynamoDbReplicaAutoScalingService.class)),
+                        mock(DynamoDbReplicaAutoScalingService.class), null),
                 new NativeDynamoDbStreamsJsonHandler(streams, service, new RegionResolver(REGION, ACCOUNT), mapper),
                 tables, service, streams, ttl, mapper);
     }

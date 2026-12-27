@@ -78,6 +78,24 @@ and each page says when its service creates the role, in its section on creating
     When you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, CloudWatch
     Contributor Insights for DynamoDB creates the service-linked role for you.
 
+The import and export pages give the example policy of a caller starting one, with the actions it needs of Amazon S3
+(and, for an import, of CloudWatch Logs) beside the operation, and the bucket policy of a bucket in another account:
+
+    You can import data from any Amazon S3 bucket you have permission to read from. ... Your AWS Identity and Access
+    Management (IAM) must include the relevant actions on the source Amazon S3 bucket, and required CloudWatch
+    permissions for providing debugging information. An example policy is shown below.
+      (AllowDynamoDBImportAction: dynamodb:ImportTable and DescribeImport; AllowS3Access: s3:GetObject and
+       s3:ListBucket on the bucket and its objects; AllowCloudwatchAccess: the log group actions on
+       log-group:/aws-dynamodb/*; AllowDescribeLogGroups; AllowDynamoDBListImports)
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html
+
+    Your AWS Identity and Access Management (IAM) policy needs to allow you to be able to perform S3 actions
+    (s3:AbortMultipartUpload, s3:PutObject, and s3:PutObjectAcl) and the DynamoDB export action
+    (dynamodb:ExportTableToPointInTime).
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html
+
 The PartiQL and transactions pages also give example policies, some of them conditioned on the keys a statement or
 an item carries:
 
@@ -92,9 +110,10 @@ permissions of each kind of item, sentence by sentence, each with the names the 
 page's table of IAM actions, each example policy of the backup page with an important note under it, its lead and
 the note sentence by sentence, and each example policy of the PartiQL and transactions pages, its heading and each
 statement's effect, actions, resources and condition, each example policy of the Contributor Insights and Kinesis Data
-Streams pages with the heading of its section and the sentence leading it, its statements read alike, and each row
-of the running page's table of failure codes, its codes, its cause and what to do, with the names they set as code, as
-they stand.
+Streams pages with the heading of its section and the sentence leading it, its statements read alike, each example
+policy of the import and export pages' sections on permissions read alike, a bucket policy's principal included, and
+each row of the running page's table of failure codes, its codes, its cause and what to do, with the names they set as
+code, as they stand.
 Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
@@ -120,8 +139,14 @@ CONTRIBUTOR_INSIGHTS_PAGE = ("https://docs.aws.amazon.com/amazondynamodb/latest/
                              "Contributor_Insights_IAM.html")
 REQUESTING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html"
 KINESIS_STREAMING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html"
+IMPORT_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html"
+EXPORT_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html"
 PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE, REQUESTING_PAGE,
-         KINESIS_STREAMING_PAGE)
+         KINESIS_STREAMING_PAGE, IMPORT_PAGE, EXPORT_PAGE)
+# The import and export pages' sections on the permissions a request needs, by their ids: the only sections of either
+# page that give example policies, the others giving commands and SDK calls.
+PERMISSION_SECTIONS = {IMPORT_PAGE: "DataImport.Requesting.Permissions",
+                       EXPORT_PAGE: "S3DataExport_Requesting_Permissions"}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 
@@ -339,7 +364,7 @@ def read_policy_notes(page: str) -> dict:
 
 def statements_of(policy: str, url: str, where: str) -> list[dict]:
     """The statements of an example policy as the page prints it: each one's effect, actions, resources and condition,
-    each condition's values as a list."""
+    each condition's values as a list, and the principal a resource policy's statement names."""
     try:
         document = json.loads(html.unescape(re.sub(r"<[^>]+>", "", policy)))
     except json.JSONDecodeError as error:
@@ -348,11 +373,13 @@ def statements_of(policy: str, url: str, where: str) -> list[dict]:
     for statement in document.get("Statement") or []:
         actions, resources = statement.get("Action"), statement.get("Resource")
         condition = statement.get("Condition") or {}
-        if set(statement) - {"Sid", "Effect", "Action", "Resource", "Condition"} or not actions or not resources \
+        if set(statement) - {"Sid", "Effect", "Principal", "Action", "Resource", "Condition"} \
+                or not actions or not resources \
                 or not isinstance(condition, dict) or not all(isinstance(keys, dict) for keys in condition.values()):
             raise ValueError(f"{url} gives a statement {statement} {where} that is not an effect of actions on "
                              f"resources under a condition")
-        statements.append({"effect": statement.get("Effect"),
+        statements.append({**({"principal": statement["Principal"]} if "Principal" in statement else {}),
+                           "effect": statement.get("Effect"),
                            "actions": [actions] if isinstance(actions, str) else list(actions),
                            "resources": [resources] if isinstance(resources, str) else list(resources),
                            "condition": {operator: {key: [values] if isinstance(values, str) else list(values)
@@ -363,25 +390,29 @@ def statements_of(policy: str, url: str, where: str) -> list[dict]:
     return statements
 
 
-def example_sections(page: str, url: str) -> list[tuple[str, list[tuple[str, str]]]]:
-    """Each section of a page that gives example policies under a heading: its heading, and each of its policies with
-    the section's markup before it."""
+def example_sections(page: str, url: str, section: str | None = None) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Each section of a page that gives example policies under a heading, or only the one whose id is `section`: its
+    heading, and each of its policies with the section's markup before it."""
     sections = []
-    for section in re.split(r'(?=<h2 id=")', page):
-        heading = re.match(r'<h2 id="[^"]*">(.*?)</h2>', section, re.S)
-        policies = [(section[:policy.start()], policy.group(1)) for policy in POLICY_RE.finditer(section)]
-        if heading is not None and policies:
-            sections.append((text(heading.group(1)), policies))
+    for part in re.split(r'(?=<h2 id=")', page):
+        heading = re.match(r'<h2 id="([^"]*)">(.*?)</h2>', part, re.S)
+        if heading is None or section is not None and heading.group(1) != section:
+            continue
+        policies = [(part[:policy.start()], policy.group(1)) for policy in POLICY_RE.finditer(part)]
+        if policies:
+            sections.append((text(heading.group(2)), policies))
     if not sections:
-        raise ValueError(f"{url} gives no example policy under a heading: its layout changed")
+        where = f" in its section {section}" if section is not None else ""
+        raise ValueError(f"{url} gives no example policy under a heading{where}: its layout changed")
     return sections
 
 
-def read_led_examples(page: str, url: str) -> dict:
-    """Each example policy of a page, however many a section gives: the heading of its section, the sentences of the
-    paragraph nearest before it, its lead, with the names they set as code, and its statements."""
+def read_led_examples(page: str, url: str, section: str | None = None) -> dict:
+    """Each example policy of a page, or of its section whose id is `section`, however many a section gives: the
+    heading of its section, the sentences of the paragraph nearest before it, its lead, with the names they set as
+    code, and its statements."""
     examples = []
-    for heading, policies in example_sections(page, url):
+    for heading, policies in example_sections(page, url, section):
         for before, policy in policies:
             leads = re.findall(r"<p>(.*?)</p>", before, re.S)
             if not leads:
@@ -427,7 +458,8 @@ def read_examples(page: str, url: str) -> dict:
 
 
 def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str,
-          contributor_insights_page: str, requesting_page: str, kinesis_streaming_page: str) -> dict:
+          contributor_insights_page: str, requesting_page: str, kinesis_streaming_page: str, import_page: str,
+          export_page: str) -> dict:
     return {
         "_source": {
             "pages": list(PAGES),
@@ -440,7 +472,9 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
                     "important note under them, the PartiQL and transactions pages' example policies with each "
                     "statement's condition, the Contributor Insights and Kinesis Data Streams pages' example "
                     "policies with the sentence leading each and their sections on creating a service-linked role, "
-                    "and the bulk put items running page's table of failure codes, copied as they stand.",
+                    "the import and export pages' example policies in their sections on permissions, read alike "
+                    "with a bucket policy's principal, and the bulk put items running page's table of failure codes, "
+                    "copied as they stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
@@ -452,6 +486,8 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
         "ledPolicies": [{**read_led_examples(page, url), **read_role_creation(page, url)}
                         for page, url in ((contributor_insights_page, CONTRIBUTOR_INSIGHTS_PAGE),
                                           (kinesis_streaming_page, KINESIS_STREAMING_PAGE))],
+        "callerPolicies": [read_led_examples(page, url, PERMISSION_SECTIONS[url])
+                           for page, url in ((import_page, IMPORT_PAGE), (export_page, EXPORT_PAGE))],
         "bulkFailureCodes": read_failure_codes(requesting_page),
     }
 
@@ -464,7 +500,7 @@ def fetch_url(url: str) -> str:
 
 def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
     """The PartiQL page, the transactions page, the bulk put items page, the backup page, the Contributor Insights page,
-    the bulk put items running page and the Kinesis Data Streams page."""
+    the bulk put items running page, the Kinesis Data Streams page, the import page and the export page."""
     return tuple(fetch(page) for page in PAGES)
 
 
@@ -500,6 +536,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
           f"{sum(len(page['examples']) for page in built['examplePolicies'])} PartiQL and transaction example "
           f"policies, {sum(len(page['examples']) for page in built['ledPolicies'])} Contributor Insights and Kinesis "
           f"Data Streams example policies, "
+          f"{sum(len(page['examples']) for page in built['callerPolicies'])} import and export example policies, "
           f"{len(built['bulkFailureCodes']['rows'])} bulk put items failure codes)")
     return 0
 

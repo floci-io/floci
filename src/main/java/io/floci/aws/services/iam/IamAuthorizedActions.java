@@ -172,7 +172,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<GuideRole>> guideRoleGrants,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
-                 Map<String, Map<String, List<RunCheck>>> callerRunChecks) {
+                 Map<String, Map<String, List<RunCheck>>> callerRunChecks,
+                 Map<String, Map<String, List<RunRequest>>> callerRequests) {
     }
 
     /**
@@ -246,7 +247,8 @@ public final class IamAuthorizedActions {
 
     /**
      * A request an operation's service makes to another with the operation's caller's credentials while the operation
-     * runs, with the ARN formats of the resources the reference puts its action on.
+     * runs, with the ARN formats of the resources the reference puts its action on: none for an action it puts on no
+     * resource, which is checked on every resource and describes no ARN.
      */
     public record RunRequest(String action, List<String> arnFormats) {
 
@@ -1318,6 +1320,9 @@ public final class IamAuthorizedActions {
         if (table.callerRunChecks().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no callerRunChecks");
         }
+        if (table.callerRequests().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no callerRequests");
+        }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
         }
@@ -2165,6 +2170,16 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation} of {@code namespace} has its service make to other services with its caller's
+     * credentials, in the order its guide's example policy allows them: for ImportTable, the DynamoDB developer guide's
+     * policy of a caller starting an import, its Amazon S3 reads and its CloudWatch Logs actions; for
+     * ExportTableToPointInTime, the export's Amazon S3 writes. None where the file gives none.
+     */
+    public static List<RunRequest> callerRequests(String namespace, String operation) {
+        return Holder.TABLE.callerRequests().getOrDefault(namespace, Map.of()).getOrDefault(operation, List.of());
+    }
+
+    /**
      * What {@code operation} of {@code namespace} has its service check again of its caller while it runs, in the
      * order its guide gives the codes the operation fails with: for StartBulkPutItems, the DynamoDB developer guide's
      * "DynamoDB checks the caller's permissions again while the operation runs", {@code dynamodb:BulkPutItems} on the
@@ -2498,7 +2513,8 @@ public final class IamAuthorizedActions {
                 guideRoleGrants(document.path("guideRoleGrants")),
                 serviceKeyUses(document.path("serviceKeyUses")),
                 callerRunRequests(document.path("callerRunRequests")),
-                callerRunChecks(document.path("callerRunChecks")));
+                callerRunChecks(document.path("callerRunChecks")),
+                callerRequests(document.path("callerRequests")));
     }
 
     /**
@@ -2580,26 +2596,10 @@ public final class IamAuthorizedActions {
             Map<String, Map<String, List<RunRequest>>> operations = new LinkedHashMap<>();
             namespace.getValue().properties().forEach(operation -> {
                 Map<String, List<RunRequest>> members = new LinkedHashMap<>();
-                operation.getValue().properties().forEach(member -> {
-                    String where = name + "." + namespace.getKey() + "." + operation.getKey() + "." + member.getKey();
-                    List<RunRequest> requests = new ArrayList<>();
-                    member.getValue().forEach(entry -> {
-                        String action = JsonNodes.asText(entry.path("action"), "");
-                        List<String> formats = texts(entry.path("arnFormats"));
-                        int colon = action.indexOf(':');
-                        if (colon <= 0 || colon == action.length() - 1
-                                || action.substring(0, colon).equals(namespace.getKey()) || formats.isEmpty()
-                                || requests.stream().anyMatch(request -> request.action().equals(action))) {
-                            throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
-                                    + ", which is no action of another namespace, once, with ARN formats");
-                        }
-                        requests.add(new RunRequest(action, formats));
-                    });
-                    if (!member.getValue().isArray() || requests.isEmpty()) {
-                        throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
-                    }
-                    members.put(member.getKey(), List.copyOf(requests));
-                });
+                operation.getValue().properties().forEach(member -> members.put(member.getKey(),
+                        runRequests(member.getValue(),
+                                name + "." + namespace.getKey() + "." + operation.getKey() + "." + member.getKey(),
+                                namespace.getKey(), null)));
                 if (!operation.getValue().isObject() || members.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey() + "."
                             + operation.getKey() + " no members");
@@ -2609,6 +2609,68 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey(), Map.copyOf(operations));
         });
         return Map.copyOf(found);
+    }
+
+    /**
+     * The requests each operation has its service make to other services with its caller's credentials, by its
+     * namespace and the operation, in the order the file gives the other namespaces and their actions: each an action
+     * of the namespace it is listed under, once, with the ARN formats of what it is on, none for an action on none.
+     */
+    private static Map<String, Map<String, List<RunRequest>>> callerRequests(JsonNode section) {
+        String name = "callerRequests";
+        if (section.isMissingNode()) {
+            return Map.of();
+        }
+        if (!section.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + name + " as something other than a map");
+        }
+        Map<String, Map<String, List<RunRequest>>> found = new LinkedHashMap<>();
+        section.properties().forEach(namespace -> {
+            if (!namespace.getValue().isObject() || namespace.getValue().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + name + "." + namespace.getKey()
+                        + " no operations");
+            }
+            Map<String, List<RunRequest>> operations = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(operation -> {
+                String where = name + "." + namespace.getKey() + "." + operation.getKey();
+                List<RunRequest> requests = new ArrayList<>();
+                operation.getValue().properties().forEach(space -> requests.addAll(
+                        runRequests(space.getValue(), where + "." + space.getKey(), namespace.getKey(),
+                                space.getKey())));
+                if (!operation.getValue().isObject() || requests.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
+                }
+                operations.put(operation.getKey(), List.copyOf(requests));
+            });
+            found.put(namespace.getKey(), Map.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The requests {@code entries} gives at {@code where}: each an action of another namespace than {@code namespace},
+     * once, with the ARN formats of what it is on. Listed under the namespace {@code space}, each is an action of it,
+     * and one on no resource has none; with no {@code space}, every one has some.
+     */
+    private static List<RunRequest> runRequests(JsonNode entries, String where, String namespace, String space) {
+        List<RunRequest> requests = new ArrayList<>();
+        entries.forEach(entry -> {
+            String action = JsonNodes.asText(entry.path("action"), "");
+            List<String> formats = texts(entry.path("arnFormats"));
+            int colon = action.indexOf(':');
+            String of = colon > 0 ? action.substring(0, colon) : "";
+            if (colon <= 0 || colon == action.length() - 1 || of.equals(namespace)
+                    || (space == null ? formats.isEmpty() : !of.equals(space) || !entry.path("arnFormats").isArray())
+                    || requests.stream().anyMatch(request -> request.action().equals(action))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
+                        + ", which is no action of another namespace, once, with ARN formats");
+            }
+            requests.add(new RunRequest(action, formats));
+        });
+        if (!entries.isArray() || requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no requests");
+        }
+        return List.copyOf(requests);
     }
 
     /**

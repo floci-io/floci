@@ -174,6 +174,42 @@ KINESIS_STREAMING = (
                  '"arn:aws:dynamodb:us-west-2:111122223333:table/Music" }')
     + '</body></html>')
 
+IMPORT_S3 = ('{ "Sid": "AllowS3Access", "Effect": "Allow", "Action": [ "s3:GetObject", "s3:ListBucket" ], '
+             '"Resource": [ "arn:aws:s3:::your-bucket/*", "arn:aws:s3:::your-bucket" ] }')
+IMPORT_BUCKET_POLICY = ('{ "Sid": "ExampleStatement", "Effect": "Allow", "Principal": { "AWS": '
+                        '"arn:aws:iam::123456789012:user/Dave" }, "Action": [ "s3:GetObject", "s3:ListBucket" ], '
+                        '"Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*" }')
+IMPORT = (
+    '<html><body><h1>Requesting a table import in DynamoDB</h1><p>DynamoDB import allows you to import data.</p>'
+    '<h2 id="DataImport.Requesting.Permissions">Setting up IAM permissions</h2> <p>You can import data from any '
+    'Amazon S3 bucket you have permission to read from. An example policy is shown below.</p> '
+    + led_policy('{ "Sid": "AllowDynamoDBImportAction", "Effect": "Allow", "Action": [ "dynamodb:ImportTable", '
+                 '"dynamodb:DescribeImport" ], "Resource": '
+                 '"arn:aws:dynamodb:us-east-1:111122223333:table/my-table*" }, ' + IMPORT_S3)
+    + '<h3 id="DataImport.Requesting.Permissions.s3">Amazon S3 permissions</h3> <p>When starting an import on an '
+    'Amazon S3 bucket source that is owned by another account, make sure that the role or user has access to the '
+    'Amazon S3 objects. The following code is an example Amazon S3 bucket policy in the source account.</p> '
+    + led_policy(IMPORT_BUCKET_POLICY)
+    + '<h2 id="S3DataImport.Requesting.CLI">Requesting an import using the AWS CLI</h2> <p>The following command '
+    'imports a table.</p> <pre class="programlisting"><code class="nohighlight">aws dynamodb import-table '
+    '--s3-bucket-source S3Bucket=bucket,S3KeyPrefix=prefix</code></pre></body></html>')
+EXPORT = (
+    '<html><body><h1>Requesting a table export in DynamoDB</h1><p>Table exports allow you to retain your table '
+    'data.</p>'
+    '<h2 id="S3DataExport_Requesting_Permissions">Prerequisites</h2> <p>Set up S3 permissions</p> <p>Your AWS Identity '
+    'and Access Management (IAM) policy needs to allow you to be able to perform S3 actions '
+    '(<code class="code">s3:AbortMultipartUpload</code>, <code class="code">s3:PutObject</code>, and '
+    '<code class="code">s3:PutObjectAcl</code>) and the DynamoDB export action '
+    '(<code class="code">dynamodb:ExportTableToPointInTime</code>).</p> '
+    + led_policy('{ "Sid": "AllowDynamoDBExportAction", "Effect": "Allow", "Action": '
+                 '"dynamodb:ExportTableToPointInTime", "Resource": '
+                 '"arn:aws:dynamodb:us-east-1:111122223333:table/my-table" }, { "Sid": "AllowS3BucketWrites", '
+                 '"Effect": "Allow", "Action": [ "s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl" ], '
+                 '"Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*" }')
+    + '<h2 id="S3DataExport_Requesting_CLI">Requesting an export using the AWS CLI</h2> <p>The following command '
+    'exports a table.</p> <pre class="programlisting"><code class="nohighlight">aws dynamodb '
+    'export-table-to-point-in-time --s3-bucket bucket</code></pre></body></html>')
+
 
 def test_the_partiql_page_gives_each_required_permission_with_its_action():
     read = f.read_partiql(PARTIQL)
@@ -464,6 +500,51 @@ def test_a_running_page_whose_table_changed_is_refused(page, refusal):
         f.read_failure_codes(page)
 
 
+def test_the_import_and_export_pages_give_each_example_of_their_sections_on_permissions_and_its_principal():
+    read = f.read_led_examples(IMPORT, f.IMPORT_PAGE, f.PERMISSION_SECTIONS[f.IMPORT_PAGE])
+    assert read["page"] == f.IMPORT_PAGE
+    assert [example["heading"] for example in read["examples"]] == ["Setting up IAM permissions"] * 2
+    assert [each["text"] for each in read["examples"][0]["lead"]] == [
+        "You can import data from any Amazon S3 bucket you have permission to read from.",
+        "An example policy is shown below."]
+    assert read["examples"][0]["statements"] == [
+        {"effect": "Allow", "actions": ["dynamodb:ImportTable", "dynamodb:DescribeImport"],
+         "resources": ["arn:aws:dynamodb:us-east-1:111122223333:table/my-table*"], "condition": {}},
+        {"effect": "Allow", "actions": ["s3:GetObject", "s3:ListBucket"],
+         "resources": ["arn:aws:s3:::your-bucket/*", "arn:aws:s3:::your-bucket"], "condition": {}}]
+    assert read["examples"][1]["statements"] == [
+        {"principal": {"AWS": "arn:aws:iam::123456789012:user/Dave"}, "effect": "Allow",
+         "actions": ["s3:GetObject", "s3:ListBucket"], "resources": ["arn:aws:s3:::amzn-s3-demo-bucket/*"],
+         "condition": {}}]
+    exported = f.read_led_examples(EXPORT, f.EXPORT_PAGE, f.PERMISSION_SECTIONS[f.EXPORT_PAGE])
+    assert [example["heading"] for example in exported["examples"]] == ["Prerequisites"]
+    assert exported["examples"][0]["lead"][0]["code"] == [
+        "s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl", "dynamodb:ExportTableToPointInTime"]
+    assert [statement["actions"] for statement in exported["examples"][0]["statements"]] == [
+        ["dynamodb:ExportTableToPointInTime"], ["s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"]]
+
+
+def test_a_page_whose_section_on_permissions_changed_is_refused():
+    with pytest.raises(ValueError, match="in its section DataImport.Requesting.Permissions"):
+        f.read_led_examples(IMPORT.replace('id="DataImport.Requesting.Permissions"', 'id="Permissions"'),
+                            f.IMPORT_PAGE, f.PERMISSION_SECTIONS[f.IMPORT_PAGE])
+    with pytest.raises(ValueError, match="not JSON"):
+        f.read_led_examples(EXPORT.replace('id="S3DataExport_Requesting_CLI"', 'id="CLI"').replace(
+            '<h2 id="CLI">', ''), f.EXPORT_PAGE, f.PERMISSION_SECTIONS[f.EXPORT_PAGE])
+
+
+def test_the_vendored_file_gives_what_starting_an_import_or_an_export_needs_of_amazon_s3():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert [page["page"] for page in vendored["callerPolicies"]] == [f.IMPORT_PAGE, f.EXPORT_PAGE]
+    needs = [{action for statement in example["statements"] if "principal" not in statement
+              for action in statement["actions"]}
+             for page in vendored["callerPolicies"] for example in page["examples"]
+             if not any("principal" in statement for statement in example["statements"])]
+    assert {"dynamodb:ImportTable", "s3:GetObject", "s3:ListBucket"} <= needs[0]
+    assert {"dynamodb:ExportTableToPointInTime", "s3:AbortMultipartUpload", "s3:PutObject",
+            "s3:PutObjectAcl"} <= needs[1]
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -474,26 +555,27 @@ def test_a_page_whose_layout_changed_is_refused():
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING)
+    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     vendored = f.build(*pages)
     assert not f.stale(vendored, *pages)
+    assert f.stale(vendored, *pages[:-1], EXPORT.replace('"s3:PutObjectAcl" ]', '"s3:GetObjectAcl" ]'))
     assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS,
                    BULK.replace("s3:GetObject</code> on", "s3:GetObjectVersion</code> on"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP,
                    CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"), REQUESTING,
-                   KINESIS_STREAMING)
+                   KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS,
                    REQUESTING.replace("dynamodb:BulkPutItems</code> on", "dynamodb:PutItem</code> on"),
-                   KINESIS_STREAMING)
+                   KINESIS_STREAMING, IMPORT, EXPORT)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING,
                    KINESIS_STREAMING.replace("kinesisreplication.dynamodb.amazonaws.com\" } }",
-                                             "dynamodb.amazonaws.com\" } }"))
+                                             "dynamodb.amazonaws.com\" } }"), IMPORT, EXPORT)
