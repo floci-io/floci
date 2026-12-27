@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResourceMissingStackMessage;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stackResourcesMissingStackMessage;
 import static io.floci.aws.testing.CfnStackWaits.awaitStackDeleted;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -2359,7 +2360,7 @@ class CloudFormationIntegrationTest {
         for (String action : resourceActions) {
             String expected = "DescribeStackResource".equals(action)
                     ? describeStackResourceMissingStackMessage(stackArn)
-                    : "Stack with id " + stackArn + " does not exist";
+                    : stackResourcesMissingStackMessage(stackArn);
             readStackResources(action, stackArn).statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo(expected));

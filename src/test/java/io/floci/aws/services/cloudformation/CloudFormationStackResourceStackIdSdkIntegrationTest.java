@@ -19,6 +19,7 @@ import java.util.UUID;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResourceMissingStackMessage;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stackResourcesMissingStackMessage;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -113,9 +114,9 @@ class CloudFormationStackResourceStackIdSdkIntegrationTest {
 
         assertEquals(describeStackResourceMissingStackMessage(absent), refusal(() -> cfn.describeStackResource(
                 request -> request.stackName(absent).logicalResourceId("Q"))));
-        assertEquals("Stack with id " + absent + " does not exist", refusal(() -> cfn.describeStackResources(
+        assertEquals(stackResourcesMissingStackMessage(absent), refusal(() -> cfn.describeStackResources(
                 request -> request.stackName(absent))));
-        assertEquals("Stack with id " + absent + " does not exist", refusal(() -> cfn.listStackResources(
+        assertEquals(stackResourcesMissingStackMessage(absent), refusal(() -> cfn.listStackResources(
                 request -> request.stackName(absent))));
     }
 

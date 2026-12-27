@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResourceMissingStackMessage;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stackResourcesMissingStackMessage;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static org.mockito.Mockito.mock;
 
@@ -60,7 +61,7 @@ class CloudFormationStackResourceRefusalServiceTest {
     @Test
     void thePluralReadsNameAMissingStackById() {
         for (String action : new String[] {"DescribeStackResources", "ListStackResources"}) {
-            assertRefused(action, Map.of("StackName", MISSING), "Stack with id " + MISSING + " does not exist");
+            assertRefused(action, Map.of("StackName", MISSING), stackResourcesMissingStackMessage(MISSING));
         }
     }
 

@@ -81,6 +81,11 @@ public final class CloudFormationServiceFixture {
         return "Resource " + logicalId + " does not exist for stack " + stack;
     }
 
+    /** How DescribeStackResources and ListStackResources refuse a stack that does not exist. */
+    static String stackResourcesMissingStackMessage(String stack) {
+        return "Stack with id " + stack + " does not exist";
+    }
+
     /** DescribeStackResource's refusal of a stack that does not exist; its sibling calls word it differently. */
     static String describeStackResourceMissingStackMessage(String stack) {
         return "Stack '" + stack + "' does not exist";
