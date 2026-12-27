@@ -3,16 +3,12 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
-import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
-import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.GlueServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.vertx.core.Vertx;
 import jakarta.ws.rs.core.Response;
@@ -39,26 +35,23 @@ import static org.mockito.Mockito.mock;
 /** ListTableMetadata over a real Glue catalog. */
 class AthenaTableMetadataServiceTest {
 
-    private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private AthenaJsonHandler handler;
 
     @BeforeEach
     void setUp() {
-        StorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
-        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-        GlueService glue = new GlueService(storage, new GlueSchemaRegistryService(storage, regions), regions,
-                new ResourceGroupsTaggingService(null), new KmsService(storage, regions));
+        GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
+        GlueService glue = wiring.glue();
         glue.createDatabase(new Database("sales"));
         for (String name : NAMES) {
             Table table = new Table();
             table.setName(name);
             glue.createTable("sales", table);
         }
-        AthenaService athena = new AthenaService(storage, mock(FlociDuckClient.class), glue, mock(S3Service.class),
-                AthenaTestConfigs.realQueries(), mock(Vertx.class), mock(GlueViewDdlBuilder.class), regions,
+        AthenaService athena = new AthenaService(new InMemoryStorageFactory(GlueServiceFixtures.ACCOUNT),
+                mock(FlociDuckClient.class), glue, mock(S3Service.class), AthenaTestConfigs.realQueries(),
+                mock(Vertx.class), mock(GlueViewDdlBuilder.class), wiring.regions(),
                 mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class));
         handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class), MAPPER);
     }
@@ -100,7 +93,7 @@ class AthenaTableMetadataServiceTest {
         if (expression != null) {
             request.put("Expression", expression);
         }
-        try (Response response = handler.handle("ListTableMetadata", request, REGION)) {
+        try (Response response = handler.handle("ListTableMetadata", request, GlueServiceFixtures.REGION)) {
             return MAPPER.valueToTree(response.getEntity()).path("TableMetadataList").valueStream()
                     .map(table -> table.path("Name").stringValue()).toList();
         }
