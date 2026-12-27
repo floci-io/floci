@@ -34,6 +34,7 @@ public final class IamGlobalConditionKeys {
     private record Table(Set<String> always, Map<String, String> anonymousValues, Set<String> redactedOnServiceCalls,
                          Map<String, String> headers, Map<String, Set<String>> valueSources,
                          Map<String, String> forwardedCallValues, Map<String, ChainPosition> forwardedCallServices,
+                         Map<String, ForwardedConnection> forwardedCallConnections,
                          Map<String, String> directCallValues, Map<String, String> principalTypes,
                          Set<String> calledInResourceRegion,
                          Set<String> onlyThroughEndpoint, Set<String> neverThroughEndpoint,
@@ -162,6 +163,7 @@ public final class IamGlobalConditionKeys {
                 Map<String, Set<String>> valueSources = new LinkedHashMap<>();
                 Map<String, String> forwardedCallValues = new LinkedHashMap<>();
                 Map<String, ChainPosition> forwardedCallServices = new LinkedHashMap<>();
+                Map<String, ForwardedConnection> forwardedCallConnections = new LinkedHashMap<>();
                 Map<String, String> directCallValues = new LinkedHashMap<>();
                 Set<String> onlyThroughEndpoint = new LinkedHashSet<>();
                 Set<String> neverThroughEndpoint = new LinkedHashSet<>();
@@ -202,6 +204,10 @@ public final class IamGlobalConditionKeys {
                     if (entry.hasNonNull("forwardedCallService")) {
                         forwardedCallServices.put(key.getKey(),
                                 ChainPosition.of(entry.get("forwardedCallService").asString()));
+                    }
+                    if (entry.hasNonNull("forwardedCallConnection")) {
+                        forwardedCallConnections.put(key.getKey(),
+                                ForwardedConnection.of(entry.get("forwardedCallConnection").asString()));
                     }
                     if (entry.hasNonNull("directCallValue")) {
                         directCallValues.put(key.getKey(), entry.get("directCallValue").asString());
@@ -264,7 +270,8 @@ public final class IamGlobalConditionKeys {
                 valueSources.forEach((source, sourced) -> sources.put(source, Set.copyOf(sourced)));
                 return new Table(Set.copyOf(always), Map.copyOf(anonymousValues), Set.copyOf(redacted),
                         Map.copyOf(headers), Map.copyOf(sources), Map.copyOf(forwardedCallValues),
-                        Map.copyOf(forwardedCallServices), Map.copyOf(directCallValues),
+                        Map.copyOf(forwardedCallServices), Map.copyOf(forwardedCallConnections),
+                        Map.copyOf(directCallValues),
                         Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion),
                         Set.copyOf(onlyThroughEndpoint), Set.copyOf(neverThroughEndpoint),
                         Map.copyOf(supportedNamespaces), Map.copyOf(exceptActions),
@@ -359,6 +366,37 @@ public final class IamGlobalConditionKeys {
                 case "last" -> LAST;
                 default -> throw new IllegalStateException("the generated global condition keys name no chain "
                         + "position " + name);
+            };
+        }
+    }
+
+    /**
+     * What the forward access sessions page says a call a service makes with them carries of the connection of the
+     * request it follows under each key it names, read whatever the case of its names, as the Condition element page
+     * says a key's name matches ("Context key names are not case-sensitive"): {@link ForwardedConnection#SAME} for
+     * aws:SourceIp, "A FAS request can occur after an initial request reaches a public AWS service endpoint. In this
+     * case, subsequent FAS requests use the same aws:SourceIP condition key value", and
+     * {@link ForwardedConnection#NOT_USED} for the keys a VPC endpoint gives, "When a FAS request is made after an
+     * initial request is made through a VPC endpoint, the condition key values for aws:SourceVpce, aws:SourceVpc, and
+     * aws:VpcSourceIp from the initial request are not used in FAS requests".
+     */
+    public static Map<String, ForwardedConnection> forwardedCallConnections() {
+        return TABLE.forwardedCallConnections();
+    }
+
+    /** What a call a service makes with forward access sessions carries of the initial request's value of a key. */
+    public enum ForwardedConnection {
+        /** The value the initial request carried, none where it carried none. */
+        SAME,
+        /** None. */
+        NOT_USED;
+
+        static ForwardedConnection of(String name) {
+            return switch (name) {
+                case "same" -> SAME;
+                case "notUsed" -> NOT_USED;
+                default -> throw new IllegalStateException("the generated global condition keys say a forwarded call "
+                        + "carries the initial request's value as " + name);
             };
         }
     }

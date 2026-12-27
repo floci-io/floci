@@ -5590,9 +5590,19 @@ floci populates:
   requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
   whether the request was sent using TLS". It is on every request
   the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
-  itself. A check whose `aws:ViaAWSService` is true has none, since the guide says of the key that on
-  a call a service makes on a caller's behalf "certain network-specific authorization context is
-  redacted"; the generated `iam-global-condition-keys.json` marks each key whose entry says so. Nor
+  itself. A check whose `aws:ViaAWSService` is true, a call a service makes with forward access sessions,
+  takes none from its own connection. It carries the address the caller's request was decided on, as the IAM User
+  Guide's forward access sessions page says: "A FAS request can occur after an initial request reaches a public AWS
+  service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". One after a
+  request made through a VPC endpoint carries none, and is decided through no endpoint, as the page says the values
+  of `aws:SourceVpce`, `aws:SourceVpc` and `aws:VpcSourceIp` "from the initial request are not used in FAS requests":
+  neither the endpoint's keys nor its policy apply to it. The generated `iam-global-condition-keys.json` marks each
+  key the page names `forwardedCallConnection` (`same` or `notUsed`), reading its `aws:SourceIP` as `aws:SourceIp`
+  as the Condition element page says "Context key names are not case-sensitive". A request decided on its address for
+  some of its own resources and not others gives its forwarded calls none, and the checks of what else it needs (a
+  routed resource in another Region, a companion action, the tagging action) leave what its own resources gave. Any
+  other key the guide says a call a service makes on a caller's behalf has "redacted" (`redactedOnServiceCalls`) is
+  left out of such a call. Nor
   does a request Floci makes for a service, such as a Redshift `COPY` or a CloudFront origin read,
   or a check made off a request. A local client usually connects from a loopback or private address,
   which AWS never offers, since "aws:SourceIp works only for public IP address ranges", so a public
