@@ -33,6 +33,8 @@
 | `GenerateMac` | Generate a MAC with an HMAC key |
 | `VerifyMac` | Verify a MAC with an HMAC key |
 | `DeriveSharedSecret` | Derive a raw shared secret by ECDH from a key agreement key and a peer's public key |
+| `Encapsulate` | Generate a shared secret and its ciphertext with an ML-KEM key |
+| `Decapsulate` | Recover a shared secret from its ciphertext with an ML-KEM key |
 | `CreateAlias` | Create a friendly name for a key |
 | `UpdateAlias` | Repoint an alias at a different key |
 | `DeleteAlias` | Remove an alias |
@@ -69,6 +71,14 @@
 `Encrypt`, `Decrypt`, and `ReEncrypt` apply real RSAES-OAEP for RSA keys (`RSA_2048`, `RSA_3072`, `RSA_4096`) when `EncryptionAlgorithm` is `RSAES_OAEP_SHA_1` or `RSAES_OAEP_SHA_256`. The ciphertext is raw RSA output of the modulus length, for example exactly 256 bytes for `RSA_2048`. A ciphertext produced locally with the public key from `GetPublicKey` decrypts the same way it does on real AWS, which makes the usual envelope pattern work. Only the encrypting side needs the public key. As on real AWS, asymmetric `Decrypt` requires `KeyId`, an `EncryptionContext` is rejected for asymmetric keys, and plaintext larger than the OAEP capacity of the key fails validation.
 
 Symmetric keys keep the emulator's internal ciphertext format, described below, which is not compatible with ciphertexts from real AWS KMS.
+
+## Key Encapsulation
+
+`CreateKey` takes the ML-KEM key specs `ML_KEM_512`, `ML_KEM_768` and `ML_KEM_1024` with the key usage `ENCAPSULATE_DECAPSULATE`, and `Encapsulate` and `Decapsulate` run ML-KEM as FIPS 203 defines it. `Encapsulate` returns a new 32-byte shared secret with its ciphertext, of 768, 1088 or 1568 bytes by key spec. A secret encapsulated outside Floci with the public key `GetPublicKey` returns is recovered by `Decapsulate` too.
+
+As on AWS, `Decapsulate` refuses a ciphertext whose length does not fit the key spec with `InvalidCiphertextException`. Any other ciphertext, altered or made for another key, gives a pseudo-random secret and no error, so the two parties have to confirm they hold the same one.
+
+`GenerateDataKeyPair` and `GenerateDataKeyPairWithoutPlaintext` take the three specs as `KeyPairSpec`, and give the private key in seed format, which has the same length for each. ML-KEM key material cannot be imported, and the China Regions refuse the specs with `UnsupportedOperationException`.
 
 ## Symmetric Ciphertext Envelope
 
@@ -335,7 +345,7 @@ tag key returned, even if that tag has since been removed.
 
 ## DryRun
 
-`CreateGrant`, `RetireGrant`, `RevokeGrant`, `Encrypt`, `Decrypt`, `ReEncrypt`, the four `GenerateDataKey` actions, `Sign`, `Verify`, `GenerateMac`, `VerifyMac` and `DeriveSharedSecret` take `DryRun`, each operation whose request botocore gives the member (`kms-request-shapes.json`). A dry run is checked as the call is, so a request the call would refuse keeps its error. A request the call would accept is answered with `DryRunOperationException` (HTTP 400) and changes nothing: no grant is created or removed, and no result is returned. `DryRun` is read as AWS reads it: a boolean, or a string naming one in any case (`true`, `yes`, `y`, `t`, `1`, `false`, `no`, `n`, `f`, `0`), with any other value refused with `SerializationException`. `DryRunModifiers` is not read, so a `Decrypt` or `ReEncrypt` dry run always checks its ciphertext.
+`CreateGrant`, `RetireGrant`, `RevokeGrant`, `Encrypt`, `Decrypt`, `ReEncrypt`, the four `GenerateDataKey` actions, `Sign`, `Verify`, `GenerateMac`, `VerifyMac`, `DeriveSharedSecret`, `Encapsulate` and `Decapsulate` take `DryRun`, each operation whose request botocore gives the member (`kms-request-shapes.json`). A dry run is checked as the call is, so a request the call would refuse keeps its error. A request the call would accept is answered with `DryRunOperationException` (HTTP 400) and changes nothing: no grant is created or removed, and no result is returned. `DryRun` is read as AWS reads it: a boolean, or a string naming one in any case (`true`, `yes`, `y`, `t`, `1`, `false`, `no`, `n`, `f`, `0`), with any other value refused with `SerializationException`. `DryRunModifiers` is not read, so a `Decrypt` or `ReEncrypt` dry run always checks its ciphertext.
 
 Every member botocore's model gives an operation as a boolean (`DryRun`, `MultiRegion`, `BypassPolicyLockoutSafetyCheck`) is read that way before the operation runs, so a number is refused with `SerializationException` (`NUMBER_VALUE can not be converted to a Boolean`). Floci runs no policy lockout safety check, so `BypassPolicyLockoutSafetyCheck` on `CreateKey`, `PutKeyPolicy` and `ReplicateKey` is read for its type alone; IAM gives a number no `kms:BypassPolicyLockoutSafetyCheck`, and such a request never goes on.
 
