@@ -242,6 +242,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final boolean hueEnabled;
     private final String hueImage;
     private final int hueMemoryMb;
+    // Whether a cluster whose Applications name JupyterHub runs it beside its primary node
+    // (floci.services.emr.jupyterhub.enabled), the image it runs from, %s the release's JupyterHub version, and its
+    // container's memory.
+    private final boolean jupyterHubEnabled;
+    private final String jupyterHubImage;
+    private final int jupyterHubMemoryMb;
     // Whether a cluster whose Applications name Flink gets EMR's Flink (floci.services.emr.flink.enabled), and the
     // image it comes from, %s the cluster's release label.
     private final boolean flinkEnabled;
@@ -493,6 +499,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.hueEnabled = config.services().emr().hue().enabled();
         this.hueImage = config.services().emr().hue().image();
         this.hueMemoryMb = config.services().emr().hue().memoryMb();
+        this.jupyterHubEnabled = config.services().emr().jupyterhub().enabled();
+        this.jupyterHubImage = config.services().emr().jupyterhub().image();
+        this.jupyterHubMemoryMb = config.services().emr().jupyterhub().memoryMb();
         this.flinkEnabled = config.services().emr().flink().enabled();
         this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
         this.serverProbes = livyEnabled || zeppelinEnabled || oozieEnabled
@@ -1393,22 +1402,53 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * ({@link EmrHue#UI_REFUSED}); empty where there is none, or it runs no Hue of Floci's.
      */
     Optional<EmrClusterHostRoutes.HostedCluster> hueCluster(String clusterId) {
-        return locatedCluster(clusterId)
-                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
-                        && withHue(located.cluster()))
-                .map(located -> {
-                    EmrCluster cluster = located.cluster();
-                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
-                            cluster.getId(), cluster.getState(),
-                            EmrHue.port(EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
-                            iamEnforced ? String.format(EmrHue.UI_REFUSED, cluster.getId()) : null);
-                });
+        return sidecarCluster(clusterId, this::withHue,
+                cluster -> EmrHue.port(EmrSparkSteps.hueIni(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                EmrHue.UI_REFUSED);
     }
 
     /** Where Floci reaches the Hue of the cluster of that id on {@code port}, while its container runs. */
     public Optional<ContainerLifecycleManager.EndpointInfo> hueInterface(String clusterId, int port) {
-        return clusterStorage == null ? Optional.empty()
-                : clusterStorage.sidecarInterface(clusterId, EmrHue.SIDECAR, port);
+        return sidecarInterface(clusterId, EmrHue.SIDECAR, port);
+    }
+
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its JupyterHub names it ({@link
+     * EmrJupyterHubRoutes}), at JupyterHub's port, refused with IAM enforcement on ({@link
+     * EmrJupyterHub#UI_REFUSED}); empty where there is none, or it runs no JupyterHub of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> jupyterHubCluster(String clusterId) {
+        return sidecarCluster(clusterId, this::withJupyterHub, cluster -> EmrJupyterHub.PORT,
+                EmrJupyterHub.UI_REFUSED);
+    }
+
+    /** Where Floci reaches the JupyterHub of the cluster of that id on {@code port}, while its container runs. */
+    public Optional<ContainerLifecycleManager.EndpointInfo> jupyterHubInterface(String clusterId, int port) {
+        return sidecarInterface(clusterId, EmrJupyterHub.SIDECAR, port);
+    }
+
+    // The cluster of that id, whichever account and Region holds it, as the host of a server beside its primary node
+    // names it, where it has that server, with, at the port port gives it, refused with IAM enforcement on, for the
+    // reason refusal gives with the cluster's id.
+    private Optional<EmrClusterHostRoutes.HostedCluster> sidecarCluster(String clusterId, Predicate<EmrCluster> with,
+                                                                        ToIntFunction<EmrCluster> port,
+                                                                        String refusal) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && with.test(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(), port.applyAsInt(cluster),
+                            iamEnforced ? String.format(refusal, cluster.getId()) : null);
+                });
+    }
+
+    // Where Floci reaches the server kind beside the primary node of the cluster of that id, on port, while its
+    // container runs.
+    private Optional<ContainerLifecycleManager.EndpointInfo> sidecarInterface(String clusterId, EmrSidecar kind,
+                                                                             int port) {
+        return clusterStorage == null ? Optional.empty() : clusterStorage.sidecarInterface(clusterId, kind, port);
     }
 
     /**
@@ -4268,9 +4308,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         }
 
-        // A cluster with a query engine, HBase or Hue starts its primary node, and what runs on it, as it becomes
-        // ready, steps or none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, one with Oozie
-        // its Oozie server, and one with Hive its HiveServer2.
+        // A cluster with a query engine, HBase, Hue or JupyterHub starts its primary node, and what runs on it, as it
+        // becomes ready, steps or none; one with Livy its Livy server, one with Zeppelin its Zeppelin server, one with
+        // Oozie its Oozie server, and one with Hive its HiveServer2.
         @Override
         public void ready(EmrCluster cluster, String region) {
             if (tornDown) {
@@ -4297,21 +4337,27 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         () -> startHiveServer2(clusterId));
             }
             EmrQueryEngine engine = runsQueryEngine(cluster) ? runningEngineOf(cluster) : null;
-            boolean hue = runsHue(cluster);
-            if (engine == null && !withHbase(cluster) && !hue) {
+            List<EmrSidecar> sidecars = new ArrayList<>();
+            if (runsHue(cluster)) {
+                sidecars.add(EmrHue.SIDECAR);
+            }
+            if (runsJupyterHub(cluster)) {
+                sidecars.add(EmrJupyterHub.SIDECAR);
+            }
+            if (engine == null && !withHbase(cluster) && sidecars.isEmpty()) {
                 return;
             }
             String application = engine != null ? engine.application()
-                    : withHbase(cluster) ? EmrHbase.APPLICATION : EmrHue.APPLICATION;
+                    : withHbase(cluster) ? EmrHbase.APPLICATION : sidecars.getFirst().application();
             if (engine != null) {
                 LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
                         application, engine.address(baseUrl, clusterId));
             } else if (withHbase(cluster)) {
                 LOG.infov("EMR cluster {0} starts its {1}", clusterId, application);
             }
-            if (hue) {
+            for (EmrSidecar sidecar : sidecars) {
                 LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
-                        EmrHue.APPLICATION, EmrClusterHostRoutes.address(EmrHue.HOST_LABEL, baseUrl, clusterId));
+                        sidecar.application(), EmrClusterHostRoutes.address(sidecar.hostLabel(), baseUrl, clusterId));
             }
             try {
                 // On a thread of its own, which reads the cluster under the service's lock, so once this is stored.
@@ -4677,6 +4723,48 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 instanceProfileRole(cluster, regionResolver.getAccountId()));
     }
 
+    // Whether a cluster has Floci's JupyterHub: it installs JupyterHub, floci.services.emr.jupyterhub.enabled adds it,
+    // the Release Guide gives its release's JupyterHub version, which names its image, and the cluster runs YARN, on
+    // whose primary node JupyterHub runs, and whose Livy its Sparkmagic kernels run Spark through.
+    private boolean withJupyterHub(EmrCluster cluster) {
+        return jupyterHubEnabled && EmrSparkSteps.installsJupyterHub(cluster.getReleaseLabel(),
+                cluster.getApplications(), SNAPSHOT_MAPPER) && EmrReleaseCatalog.applicationVersion(
+                cluster.getReleaseLabel(), EmrJupyterHub.APPLICATION).isPresent() && runsYarn(cluster);
+    }
+
+    // Whether a cluster's JupyterHub runs: it has Floci's, and IAM enforcement, which its host refuses, is off.
+    private boolean runsJupyterHub(EmrCluster cluster) {
+        return withJupyterHub(cluster) && !iamEnforced;
+    }
+
+    // The primary node's JupyterHub: the release's image, its container's memory, Sparkmagic's config.json, pointing
+    // its kernels at the cluster's Livy on that node, at the port its livy-conf gives, then the cluster's
+    // jupyter-sparkmagic-conf, the instance profile's role, and Floci's install of Sparkmagic, where the image is
+    // Floci's default, which lacks it; an image of the user's own is run as it is.
+    private ClusterStorage.JupyterHub jupyterHubOf(EmrCluster cluster) {
+        String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrJupyterHub.APPLICATION)
+                .orElseThrow();
+        String configurations = cluster.getConfigurations();
+        return new ClusterStorage.JupyterHub(EmrJupyterHub.image(jupyterHubImage, version), jupyterHubMemoryMb,
+                EmrJupyterHub.sparkmagicConfig(masterPrivateDnsName(cluster),
+                        EmrLivy.port(EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER)),
+                        EmrSparkSteps.sparkmagicConf(configurations, SNAPSHOT_MAPPER), SNAPSHOT_MAPPER),
+                instanceProfileRole(cluster, regionResolver.getAccountId()),
+                EmrJupyterHub.DEFAULT_IMAGE.equals(jupyterHubImage) ? EmrJupyterHub.INSTALL : null);
+    }
+
+    // The servers a cluster's primary node runs beside it, its Hue and its JupyterHub, each where it runs one.
+    private List<ClusterStorage.Sidecar> sidecarsOf(EmrCluster cluster) {
+        List<ClusterStorage.Sidecar> sidecars = new ArrayList<>();
+        if (runsHue(cluster)) {
+            sidecars.add(hueOf(cluster));
+        }
+        if (runsJupyterHub(cluster)) {
+            sidecars.add(jupyterHubOf(cluster));
+        }
+        return sidecars;
+    }
+
     // Starts the servers of a cluster's applications, Livy's, Zeppelin's, Oozie's and HiveServer2, that it runs and
     // that neither run, are starting nor have ended, in the cluster's account and Region, each on a thread of its own.
     private void startServers(String clusterId, String accountId, String region) {
@@ -4835,12 +4923,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .onNodes(nodes, (int) Math.max(1, Math.min(replication(cluster), coreNodes)),
                         EmrSparkSteps.nodeLogFolder(cluster))
                 .withPrimaryWorking(primaryWorks(cluster, coreNodes))
-                .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
+                .withSparkHistory(EmrSparkSteps.hasSpark(cluster.getApplications(), SNAPSHOT_MAPPER))
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
                 .withHbase(hbaseOf(cluster))
                 .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null)
-                .withHue(runsHue(cluster) ? hueOf(cluster) : null)
+                .withSidecars(sidecarsOf(cluster))
                 .withCoreSite(proxyUsers(cluster))
                 .withServerPorts(serverPorts(cluster));
     }

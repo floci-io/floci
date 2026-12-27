@@ -2708,6 +2708,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         EmrHueConfig hue();
 
+        /**
+         * JupyterHub on a {@code docker} cluster, from the Jupyter project's image with Floci's Sparkmagic, as no AWS
+         * image carries it; off unless enabled.
+         */
+        EmrJupyterHubConfig jupyterhub();
+
         /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
         EmrFlinkConfig flink();
 
@@ -2861,6 +2867,38 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * Env var: FLOCI_SERVICES_EMR_HUE_MEMORY_MB
          */
         @WithDefault("1024")
+        int memoryMb();
+    }
+
+    interface EmrJupyterHubConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name JupyterHub runs it beside its primary
+         * node, with Sparkmagic's kernels on the cluster's Livy, which {@code floci.services.emr.livy.enabled} runs.
+         * Off by default, as the image is a pull of about 900 MB, to which Floci adds Sparkmagic from conda-forge once.
+         *
+         * Env var: FLOCI_SERVICES_EMR_JUPYTERHUB_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image JupyterHub runs from, {@code %s} the JupyterHub version of the cluster's release as the Release
+         * Guide gives it. One with no {@code %s} serves every release. Floci adds Sparkmagic to its default image, the
+         * Jupyter project's with JupyterHub and the scientific Python libraries, and keeps that image; another image
+         * runs as it is, so it needs JupyterHub, Sparkmagic, PAM, {@code openssl} and a {@code jovyan} user. Floci
+         * starts it as root.
+         *
+         * Env var: FLOCI_SERVICES_EMR_JUPYTERHUB_IMAGE
+         */
+        @WithDefault("jupyter/scipy-notebook:hub-%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container JupyterHub, its users' notebook servers and their kernels run in.
+         *
+         * Env var: FLOCI_SERVICES_EMR_JUPYTERHUB_MEMORY_MB
+         */
+        @WithDefault("2048")
         int memoryMb();
     }
 

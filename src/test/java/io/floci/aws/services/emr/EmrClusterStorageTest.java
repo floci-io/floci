@@ -9,6 +9,7 @@ import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
@@ -30,6 +31,7 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
@@ -99,6 +101,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -108,6 +111,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
@@ -132,9 +136,16 @@ class EmrClusterStorageTest {
     // ports, and the role of its instance profile.
     private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
             "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000, "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole");
+    private static final ClusterStorage.JupyterHub JUPYTERHUB = new ClusterStorage.JupyterHub(
+            "jupyter/scipy-notebook:hub-1.5.0", 2048, "{\"kernel_python_credentials\":{}}", null,
+            EmrJupyterHub.INSTALL);
+    // The tag of the image Floci makes of the Jupyter project's, sha256:scipy, for JupyterHub.
+    private static final String JUPYTERHUB_TAG = Digests.sha256Hex("sha256:scipy\n" + EmrJupyterHub.INSTALL)
+            .substring(0, 12);
     // The account's credentials, which a Hue whose role IAM does not hold signs with.
     private static final SessionCreds ACCOUNT_CREDENTIALS = new SessionCreds("123456789012", "test", "test");
-    private static final Supplier<ClusterStorage.Yarn> WITH_HUE = () -> new ClusterStorage.Yarn(4096, 4).withHue(HUE);
+    private static final Supplier<ClusterStorage.Yarn> WITH_HUE = () -> new ClusterStorage.Yarn(4096, 4)
+            .withSidecars(List.of(HUE));
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
     // Where a node's daemons listen, as its script reads it once written.
     private static final String BIND = "$(cat /tmp/floci-hdfs-bind)";
@@ -177,6 +188,8 @@ class EmrClusterStorageTest {
             roleCredentials, currentContainer, config, s3, Duration.ofSeconds(120),
             () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)));
     private final String hdfsName = ContainerStorageHelper.dockerName(config, "emr-j-1-hdfs");
+    // The repository of the images Floci makes for JupyterHub.
+    private final String jupyterHubRepository = ContainerStorageHelper.dockerName(config, "emr-jupyterhub");
     private final String historyName = ContainerStorageHelper.dockerName(config, "emr-j-1-history");
     private final String coreName = ContainerStorageHelper.dockerName(config, "emr-j-1-node-1-1");
     private final String taskName = ContainerStorageHelper.dockerName(config, "emr-j-1-node-2-1");
@@ -3455,7 +3468,7 @@ class EmrClusterStorageTest {
         doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeVolume(anyString());
 
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
-                () -> new ClusterStorage.Yarn(4096, 4).withSparkHistory(true).withHue(HUE), NOT_STOPPED);
+                () -> new ClusterStorage.Yarn(4096, 4).withSparkHistory(true).withSidecars(List.of(HUE)), NOT_STOPPED);
 
         verify(hueSpec).withName(hueName);
         // On the primary node's network, as a daemon of it, with its memory, writing its files before Hue starts.
@@ -3486,6 +3499,105 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClusterWithFlocisJupyterHubMakesItsImageThenRunsItBesideItsPrimaryNode() {
+        String name = ContainerStorageHelper.dockerName(config, "emr-j-1-jupyterhub");
+        String homes = ContainerStorageHelper.dockerName(config, "emr-j-1-jupyterhub-data");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("jh-1", Map.of()));
+        ContainerBuilder.Builder hubSpec = jupyterHubBesidePrimary();
+        CreateContainerCmd install = jupyterHubImageMissing();
+        List<String> removed = new ArrayList<>();
+        doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeIfExistsStrict(anyString());
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(JUPYTERHUB)), NOT_STOPPED);
+
+        // Sparkmagic installed as root in a container of the Jupyter project's image, which becomes Floci's image, as
+        // that image's own user.
+        verify(install).withUser("0");
+        verify(install).withEntrypoint("/bin/sh", "-c");
+        verify(install).withCmd(EmrJupyterHub.INSTALL);
+        verify(lifecycle).commit(eq("install-1"), eq(jupyterHubRepository), eq(JUPYTERHUB_TAG), eq("1000"),
+                argThat(labels -> EmrJupyterHub.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
+        // The primary node publishes its port, and it runs on the node's network from Floci's image, as root, its
+        // users' homes on a volume of the cluster's, with Floci's configuration and Sparkmagic's.
+        verify(spec).withLoopbackPortBinding(EmrJupyterHub.PORT, 0);
+        verify(containerBuilder).newContainer("sha256:jupyterhub");
+        verify(hubSpec).withName(name);
+        verify(hubSpec).withNetworkMode("container:c6c6c6");
+        verify(hubSpec).withMemoryMb(2048);
+        verify(hubSpec).withUser("root");
+        verify(hubSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrJupyterHub.ENTRYPOINT));
+        verify(hubSpec).withNamedVolume(homes, EmrJupyterHub.HOMES);
+        verify(hubSpec).withEnv(EmrJupyterHub.HUB_CONFIG_VARIABLE, EmrJupyterHub.HUB_CONFIG);
+        verify(hubSpec).withEnv(EmrJupyterHub.SPARKMAGIC_CONFIG_VARIABLE, JUPYTERHUB.sparkmagicConfig());
+        verify(hubSpec).withLabels(argThat(labels ->
+                EmrJupyterHub.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
+
+        storage.remove("j-1");
+
+        int hubGone = removed.lastIndexOf(name);
+        assertTrue(hubGone >= 0 && hubGone < removed.lastIndexOf(hdfsName), removed::toString);
+        verify(lifecycle).removeVolume(homes);
+    }
+
+    @Test
+    void anImageFlociMadeForJupyterHubIsUsedAsItIs() {
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("jh-1", Map.of()));
+        jupyterHubBesidePrimary();
+        InspectImageCmd made = mock(InspectImageCmd.class, RETURNS_DEEP_STUBS);
+        when(made.exec().getId()).thenReturn("sha256:jupyterhub");
+        when(docker.inspectImageCmd(jupyterHubRepository + ":" + JUPYTERHUB_TAG)).thenReturn(made);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(JUPYTERHUB)), NOT_STOPPED);
+
+        verify(lifecycle, never()).runHelper(any(), anyString(), any(), any(), any());
+        verify(containerBuilder).newContainer("sha256:jupyterhub");
+    }
+
+    @Test
+    void aJupyterHubOfAnImageOfTheUsersOwnRunsFromItAsItIs() {
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("jh-1", Map.of()));
+        ContainerBuilder.Builder hubSpec = besidePrimary("my/jupyterhub:1", "sha256:mine");
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(new ClusterStorage.JupyterHub(
+                        "my/jupyterhub:1", 2048, "{}", null, null))), NOT_STOPPED);
+
+        verify(lifecycle, never()).runHelper(any(), anyString(), any(), any(), any());
+        verify(hubSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrJupyterHub.ENTRYPOINT));
+    }
+
+    @Test
+    void aJupyterHubWhoseImageCannotBeMadeLeavesTheClusterRunningWithoutIt() {
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
+        jupyterHubBesidePrimary();
+        jupyterHubImageMissing();
+        doThrow(new IllegalStateException("Making the JupyterHub image of EMR clusters exited with status 1"))
+                .when(lifecycle).runHelper(any(), anyString(), any(), any(), any());
+
+        SparkJobRunner.Storage onNodes = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(JUPYTERHUB)),
+                NOT_STOPPED);
+
+        assertNotNull(onNodes);
+        verify(containerBuilder, never()).newContainer("sha256:jupyterhub");
+        verify(lifecycle, times(1)).createAndStart(any());
+        // Its next step does not wait on another make, which may take minutes.
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(JUPYTERHUB)), NOT_STOPPED);
+        verify(lifecycle, times(1)).runHelper(any(), anyString(), any(), any(), any());
+        // A cluster after it tries again.
+        storage.remove("j-1");
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(JUPYTERHUB)), NOT_STOPPED);
+        verify(lifecycle, times(2)).runHelper(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
     void aHueAnEarlierFlociLeftGoesWithItsClusterBeforeItsPrimaryNode() {
         String hueName = ContainerStorageHelper.dockerName(config, "emr-j-1-hue");
         List<String> removed = new ArrayList<>();
@@ -3513,7 +3625,7 @@ class EmrClusterStorageTest {
                 });
 
         assertThrows(ClusterStorage.Stopped.class, () -> ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
-                "floci-network", null, () -> new ClusterStorage.Yarn(4096, 4).withHue(HUE), NOT_STOPPED));
+                "floci-network", null, () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(HUE)), NOT_STOPPED));
 
         // Once made, it goes, before the HDFS it shares a network with.
         List<String> afterMade = removed.subList(removed.indexOf("made") + 1, removed.size());
@@ -3675,7 +3787,7 @@ class EmrClusterStorageTest {
         // Not started yet.
         assertTrue(ticking.sidecarInterface("j-1", EmrHue.SIDECAR, 8888).isEmpty());
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
-                () -> new ClusterStorage.Yarn(4096, 4).withHue(HUE), NOT_STOPPED);
+                () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(HUE)), NOT_STOPPED);
 
         // Its port, on the node's container, whose network Hue's shares, as the node's web interfaces' are.
         verify(spec).withLoopbackPortBinding(8888, 0);
@@ -4819,6 +4931,38 @@ class EmrClusterStorageTest {
         when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
         when(awsEnv.fallbackCredentials("123456789012")).thenReturn(ACCOUNT_CREDENTIALS);
         return besidePrimary("gethue/hue:4.11.0", "sha256:hue");
+    }
+
+    // What a JupyterHub beside a primary node that starts as c-6 meets (besidePrimary), its image the Jupyter
+    // project's, from which Floci's is sha256:jupyterhub. The spec of its container.
+    private ContainerBuilder.Builder jupyterHubBesidePrimary() {
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
+        when(awsEnv.fallbackCredentials("123456789012")).thenReturn(ACCOUNT_CREDENTIALS);
+        ContainerBuilder.Builder beside = besidePrimary("jupyter/scipy-notebook:hub-1.5.0", "sha256:scipy");
+        when(containerBuilder.newContainer("sha256:jupyterhub")).thenReturn(beside);
+        InspectImageCmd scipy = mock(InspectImageCmd.class, RETURNS_DEEP_STUBS);
+        when(scipy.exec().getConfig().getUser()).thenReturn("1000");
+        when(docker.inspectImageCmd("sha256:scipy")).thenReturn(scipy);
+        return beside;
+    }
+
+    // Floci's JupyterHub image not made yet: the container its install runs in, install-1, ends well, and its commit is
+    // sha256:jupyterhub. The command that container is made from.
+    @SuppressWarnings("unchecked")
+    private CreateContainerCmd jupyterHubImageMissing() {
+        InspectImageCmd missing = mock(InspectImageCmd.class);
+        when(missing.exec()).thenThrow(new NotFoundException("No such image"));
+        when(docker.inspectImageCmd(jupyterHubRepository + ":" + JUPYTERHUB_TAG)).thenReturn(missing);
+        CreateContainerCmd install = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(docker.createContainerCmd("sha256:scipy")).thenReturn(install);
+        doAnswer(running -> {
+            running.<Consumer<String>>getArgument(3).accept("install-1");
+            running.<Consumer<String>>getArgument(4).accept("install-1");
+            return null;
+        }).when(lifecycle).runHelper(same(install), anyString(), any(), any(), any());
+        when(lifecycle.commit(eq("install-1"), anyString(), anyString(), anyString(), any()))
+                .thenReturn("sha256:jupyterhub");
+        return install;
     }
 
     // What a container beside a primary node that starts as c-6 meets: the node, its network the namespace of the

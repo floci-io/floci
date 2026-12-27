@@ -11,6 +11,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.net.ClientSSLOptions;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Router;
@@ -61,6 +62,11 @@ public class AppUiProxy {
     // How long the interface may send nothing, its answer or the rest of it, before the request is given up, where
     // its route gives no bound of its own.
     private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(1);
+    // How a route's interface that serves HTTPS is reached: its certificate taken as it is, one of its own making that
+    // nothing could check, as the interfaces are in containers Floci started, at addresses Floci gives
+    // (AppUiRoute#tls).
+    private static final ClientSSLOptions INTERFACE_TLS = new ClientSSLOptions().setTrustAll(true)
+            .setHostnameVerificationAlgorithm("");
 
     private final List<AppUiRoutes> services;
     private final ServiceConfigAccess serviceConfigAccess;
@@ -144,6 +150,9 @@ public class AppUiProxy {
                 .setHost(authority.getHost())
                 .setPort(authority.getPort() > 0 ? authority.getPort() : "https".equals(request.scheme()) ? 443 : 80)
                 .setURI(request.uri());
+        if (route.tls()) {
+            options.setSsl(true).setSslOptions(INTERFACE_TLS);
+        }
         // A WebSocket may rightly send nothing for longer than any answer would, so its handshake has a deadline of its
         // own (upgrade).
         if (!handshake) {

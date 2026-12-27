@@ -250,6 +250,27 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterWithJupyterHubInstallsLivyAndHasSparkAsEmrInstallsThemWithIt() {
+        // "Spark and Apache Livy are installed automatically when you create a cluster with JupyterHub."
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"JupyterHub\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.hasSpark("[{\"Name\": \"JupyterHub\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.hasSpark("[{\"Name\": \"Spark\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.hasSpark("[{\"Name\": \"Hive\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.installsJupyterHub(RELEASE, "[{\"Name\": \"jupyterhub\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.installsJupyterHub(RELEASE, "[{\"Name\": \"Spark\"}]", objectMapper));
+        // The AWS runtime for Apache Spark, whose applications do not include it.
+        assertFalse(EmrSparkSteps.installsJupyterHub("emr-spark-8.2.0", "[{\"Name\": \"JupyterHub\"}]",
+                objectMapper));
+    }
+
+    @Test
+    void sparkmagicsConfIsTheClustersJupyterSparkmagicConf() {
+        assertEquals(Map.of("livy_session_startup_timeout_seconds", "120"), EmrSparkSteps.sparkmagicConf("""
+                [{"Classification": "jupyter-sparkmagic-conf",
+                  "Properties": {"livy_session_startup_timeout_seconds": "120"}}]""", objectMapper));
+    }
+
+    @Test
     void livysConfEnvAndLog4jAreTheClustersLivyClassifications() {
         String configurations = """
                 [{"Classification": "livy-conf", "Properties": {"livy.server.session.timeout": "2h"}},

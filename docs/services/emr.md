@@ -792,7 +792,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   reach, and the cluster's Spark, MapReduce (see **Hadoop streaming and MapReduce**) and Hive's Tez (see **Hive steps**)
   run on them. Beside them runs the MapReduce JobHistory server EMR's primary node runs too (a release's `mapred-site`
   classification "Restarts Hadoop MapReduce-HistoryServer"), on Hadoop's own ports, 10020 and 19888 for its web
-  pages, from the jobs' history in the cluster's HDFS, and, on a cluster with Spark, a Spark History Server on 18080,
+  pages, from the jobs' history in the cluster's HDFS, and, on a cluster with Spark, or with JupyterHub, which installs
+  Spark (see **JupyterHub**), a Spark History Server on 18080,
   from the Spark applications' event logs in `/var/log/spark/apps` of the cluster's HDFS, on one with Hadoop the YARN
   timeline server on 8188, and on one with Tez the Tez UI's page on 8080 (see [Application UIs](#application-uis)); the
   node is ready once each answers. A
@@ -1239,7 +1240,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
 * **Livy**: "Livy enables interaction over a REST interface with an EMR cluster running Spark", and "is included in
   Amazon EMR release version 5.9.0 and later". No AWS image carries Livy's server, so Floci runs it only with
   `livy.enabled` on (`FLOCI_SERVICES_EMR_LIVY_ENABLED=true`), off by default, on a cluster whose `Applications` name
-  Livy and that runs YARN (see **YARN**): its image then takes Apache's Livy, downloaded as it is made, checked by the
+  Livy, or JupyterHub, as "Spark and Apache Livy are installed automatically when you create a cluster with JupyterHub",
+  and that runs YARN (see **YARN**): its image then takes Apache's Livy, downloaded as it is made, checked by the
   SHA-512 Apache publishes, from `livy.urls`, Apache's archive by default, which keeps Livy 0.8.0-incubating, in its
   build for Scala 2.12, the version `emr-7.14.0` ships; it is about 60 MB to download, and goes into
   `/usr/lib/livy-server`, as the image's `/usr/lib/livy` holds other Livy jars of its own. The server runs as a step's
@@ -1394,6 +1396,42 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Hue's Spark notebook on the cluster's Livy, and runs a query in Hue's Hive editor, which the cluster's HiveServer2
   runs with Tez on its YARN. It then stops Hue's container, and once the cluster's next step has started another, it
   checks that the earlier session and token still work and that Hue refuses anyone else's sign-in.
+* **JupyterHub**: "When you create a cluster with JupyterHub, Amazon EMR creates a Docker container on the cluster's
+  master node. JupyterHub, all the components required for Jupyter, and Sparkmagic run within the container." No AWS
+  image carries it, so Floci runs it only with `jupyterhub.enabled` on (`FLOCI_SERVICES_EMR_JUPYTERHUB_ENABLED=true`),
+  off by default, on a cluster whose `Applications` name JupyterHub and that runs YARN (see **YARN**): in a container of
+  its own that shares the primary node's network, as Hue's does, started with the primary node as the cluster becomes
+  ready. Its image is Floci's, made once from the Jupyter project's image of the JupyterHub version the Release Guide
+  gives the release, `jupyter/scipy-notebook:hub-1.5.0` for `emr-6.14.0` and later, `hub-1.4.1` for `emr-5.36.2` (an
+  amd64 image only), a pull of about 890 MB, by installing Sparkmagic 0.20.5 from conda-forge, which checks each
+  package against the checksum its channel publishes, as the image's own packages come; the install takes about a
+  minute, once, before the first cluster's JupyterHub starts, and a cluster whose install fails runs without it, its
+  later steps not trying again, as each would wait on the install. As on
+  EMR, "Spark and Apache Livy are installed automatically when you create a cluster with JupyterHub": with Floci's
+  Livy on (see **Livy**), the cluster runs Livy's server and its Spark History Server whether its `Applications` name
+  Spark and Livy or not. JupyterHub serves HTTPS on 9443, as "By default, JupyterHub on Amazon EMR is available through
+  port 9443 on the master node" and "uses a self-signed certificate", made in the container as it starts, in
+  `/etc/jupyter/conf`, with `jupyterhub_config.py` there. It signs users in with PAM, its administrator `jovyan` with
+  the password `jupyter`, as on EMR, and a browser reaches it at
+  `http://<cluster-id>.emr-jupyterhub.<floci-host>:<port>/`, which Floci's certificate covers with
+  `*.emr-jupyterhub.localhost` and `*.emr-jupyterhub.localhost.floci.io`, as for HBase, Floci reaching JupyterHub's
+  HTTPS behind it, its certificate trusted as the container's own. Until its
+  container runs, the host answers with a `503`, and starts the primary node where none runs. Its administrator's
+  password is every cluster's, and on AWS only those who reach the primary node's network reach it, so with
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`. Its notebook
+  servers have Jupyter's Python 3 kernel and Sparkmagic's PySpark, Spark and SparkR kernels, which run their code in
+  sessions on the cluster's Livy, at the primary node's name and the port its `livy-conf` gives, through Sparkmagic's
+  `config.json` in `/etc/jupyter/conf`, then the cluster's `jupyter-sparkmagic-conf`, which "updates values in the
+  `config.json` file for Sparkmagic": each property is a key of the file, its value the JSON it reads as, an object
+  for a kernel's settings as in the Release Guide's example, or a string where it reads as none. Its users' homes,
+  under `/home` in the container, are on a volume of the cluster's that goes when the cluster ends, as on EMR they are
+  "ephemeral storage that does not persist through cluster termination". JupyterHub's own database, which holds its
+  users' tokens, and the secret its cookies are signed with are on that volume too, readable by root alone, so a new
+  container on a cluster still up, after Floci restarts or after JupyterHub's stops, keeps its users signed in and
+  their tokens working. A nightly check signs in to an `emr-7.5.0` cluster's JupyterHub through the cluster's host,
+  gets a token, starts the administrator's notebook server, lists its kernels, and runs a PySpark statement in a
+  session on the cluster's Livy, waiting for it as long as the cluster's `jupyter-sparkmagic-conf` says. It then stops
+  JupyterHub's container, and once the cluster's next step has started another, it checks that the token still works.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1959,7 +1997,7 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PHOENIX_SHA512` | `c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed`, `phoenix-hbase-2.6-5.3.0-bin.tar.gz`'s | The SHA-512 the Phoenix download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz` | Where Floci downloads the Phoenix Query Server's binary distribution from, the first that answers |
 | `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512` | `6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59`, `phoenix-queryserver-6.0.0-bin.tar.gz`'s | The SHA-512 the Query Server download must have |
-| `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own that shares the cluster's primary node's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy or JupyterHub, in a container of its own that shares the cluster's primary node's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED` | `false` | Run Apache Zeppelin's server on a `docker` cluster whose `Applications` name Zeppelin, in a container of its own that shares the cluster's primary node's network, its Spark interpreter on the cluster's YARN (see [Running steps](#running-steps)) |
@@ -1973,6 +2011,9 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_HUE_ENABLED` | `false` | Run Hue, from the Hue project's image, beside the primary node of a `docker` cluster whose `Applications` name Hue, its file and job browsers on the cluster's HDFS and YARN and its S3 browser on Floci's S3 (see [Running steps](#running-steps)); the image is about 600 MB |
 | `FLOCI_SERVICES_EMR_HUE_IMAGE` | `gethue/hue:%s` | The image Hue runs from, `%s` the Hue version of the cluster's release; one with no `%s` serves every release. Floci starts it as root and runs its `startup.sh` as its `hue` user with `runuser`, as the Hue project's images have both |
 | `FLOCI_SERVICES_EMR_HUE_MEMORY_MB` | `1024` | The memory of Hue's container, in MiB |
+| `FLOCI_SERVICES_EMR_JUPYTERHUB_ENABLED` | `false` | Run JupyterHub, from the Jupyter project's image with Sparkmagic added, beside the primary node of a `docker` cluster whose `Applications` name JupyterHub, its Sparkmagic kernels on the cluster's Livy (see [Running steps](#running-steps)); the image is about 890 MB, and Floci's install adds about a minute to its first cluster's start |
+| `FLOCI_SERVICES_EMR_JUPYTERHUB_IMAGE` | `jupyter/scipy-notebook:hub-%s` | The image JupyterHub runs from, `%s` the JupyterHub version of the cluster's release; one with no `%s` serves every release. Floci adds Sparkmagic to its default only; another image runs as it is, and needs JupyterHub, Sparkmagic, PAM, `openssl` and a `jovyan` user. Floci starts it as root |
+| `FLOCI_SERVICES_EMR_JUPYTERHUB_MEMORY_MB` | `2048` | The memory of JupyterHub's container, in MiB, its users' notebook servers and kernels included |
 | `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |

@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -61,6 +62,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -283,6 +285,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // How long a query engine's coordinator has to answer once its container starts: Trino's took 18 s on a laptop, its
     // image's catalogs loaded.
     private static final Duration ENGINE_START_TIMEOUT = Duration.ofMinutes(3);
+    // How long installing what a server beside a primary node adds to its image may take, a download among it
+    // (Sidecar#install).
+    private static final Duration SIDECAR_INSTALL_TIMEOUT = Duration.ofMinutes(10);
     // How long a query engine keeps saying it has started before it counts as ready. A query that reads a catalog needs
     // a node that serves it, which Trino's node manager learns from the nodes' announcements as it refreshes, every
     // five seconds (DiscoveryNodeManager), and Trino says it has started, and runs a query with no catalog, before
@@ -723,6 +728,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Object sharedNamespaceStarts = new Object();
     // One start at a time for each cluster's HDFS; a step coming while it starts waits, then finds it running.
     private final Map<String, Object> starting = new ConcurrentHashMap<>();
+    // A lock for each image Floci makes for a server beside a primary node, so two clusters starting at once make it
+    // once.
+    private final Map<String, Object> installing = new ConcurrentHashMap<>();
+    // The servers beside primary nodes whose image Floci could not make, by container name: their clusters run without
+    // them, rather than have each step wait on another make, until they end.
+    private final Set<String> unmade = ConcurrentHashMap.newKeySet();
     // The containers this process started that reach Floci's S3, metastore services, query engines, HBase's daemons on
     // S3 and Hues, by container name: the session each reaches S3 with, if any, and the address of Floci's it was
     // given.
@@ -2320,16 +2331,62 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         readyEngines.remove(name);
     }
 
-    // The image of sidecar, pulled where the host does not have it, or null where Docker cannot give it: the cluster
-    // runs without that server then, and its next step, or its host, tries again.
+    // The image of sidecar, pulled where the host does not have it, then the one Floci makes of it where sidecar
+    // installs something in it (installed), or null where Docker cannot give it: the cluster runs without that server
+    // then. Its next step, or its host, pulls again, but a make that failed is not tried again while the cluster lasts,
+    // as one may take minutes, which each of its steps would wait.
     private String sidecarImage(String clusterId, Sidecar sidecar) {
+        String name = sidecarName(clusterId, sidecar.kind());
+        if (unmade.contains(name)) {
+            return null;
+        }
+        String imageId;
         try {
-            return lifecycleManager.resolveImageForLaunch(containerBuilder.resolveImage(sidecar.image()),
+            imageId = lifecycleManager.resolveImageForLaunch(containerBuilder.resolveImage(sidecar.image()),
                     ImagePullPolicy.PREFER_CACHED, null).imageId();
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not pull {0}, the {1} image of EMR cluster {2}: {3}", sidecar.image(),
                     sidecar.kind().application(), clusterId, e.getMessage());
             return null;
+        }
+        if (sidecar.install() == null) {
+            return imageId;
+        }
+        try {
+            return installed(imageId, sidecar);
+        } catch (RuntimeException e) {
+            unmade.add(name);
+            LOG.warnv(e, "Could not make the {0} image of EMR cluster {1} from {2}, so the cluster runs without {0}:"
+                    + " {3}", sidecar.kind().application(), clusterId, sidecar.image(), e.getMessage());
+            return null;
+        }
+    }
+
+    // The image Floci makes of imageId for sidecar: what sidecar installs, run as root in a container of imageId, which
+    // is committed as the image, as the image's own user, named by both, so one an earlier cluster, or an earlier
+    // process, made is used as it is. Its entrypoint is that container's, as nothing but a container of the sidecar's,
+    // with an entrypoint of its own, runs it.
+    private String installed(String imageId, Sidecar sidecar) {
+        EmrSidecar kind = sidecar.kind();
+        String repository = ContainerStorageHelper.dockerName(config, SERVICE + "-" + kind.suffix());
+        String tag = Digests.sha256Hex(imageId + "\n" + sidecar.install()).substring(0, 12);
+        DockerClient docker = lifecycleManager.getDockerClient();
+        synchronized (installing.computeIfAbsent(repository + ":" + tag, image -> new Object())) {
+            String existing = EmrMadeImages.existing(docker, repository + ":" + tag);
+            if (existing != null) {
+                return existing;
+            }
+            LOG.infov("Making {0}:{1}, the {2} image of EMR clusters, from {3}", repository, tag, kind.application(),
+                    sidecar.image());
+            String user = EmrMadeImages.user(docker, imageId);
+            Map<String, String> labels = EmrMadeImages.labels(config, kind.component());
+            AtomicReference<String> made = new AtomicReference<>();
+            lifecycleManager.runHelper(docker.createContainerCmd(imageId).withLabels(labels).withUser("0")
+                            .withEntrypoint("/bin/sh", "-c").withCmd(sidecar.install()),
+                    "Making the " + kind.application() + " image of EMR clusters", SIDECAR_INSTALL_TIMEOUT,
+                    helper -> { },
+                    helper -> made.set(lifecycleManager.commit(helper, repository, tag, user, labels)));
+            return made.get();
         }
     }
 
@@ -3369,6 +3426,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             nodesGone = false;
         }
         // The servers beside it and its query engine before its primary node, whose network they share.
+        unmade.removeAll(sidecars(clusterId).keySet());
         boolean sidecarsGone = removeSidecarsKnown(sidecars(clusterId));
         boolean engineGone = removeEnginesKnown(clusterId, run);
         boolean containerGone = engineGone && sidecarsGone && removeKnown(hdfsName(clusterId));
@@ -3410,6 +3468,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         draining.clear();
         departed.clear();
         engineClusters.clear();
+        unmade.clear();
         // Each node with its query engine's worker, which shares its network.
         for (String name : List.copyOf(runningNodes)) {
             removeNode(name, false);
