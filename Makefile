@@ -1423,7 +1423,8 @@ DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/reg
 	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
 	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
-	$(SERVED_NAMESPACES_PATHS) \
+	tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
+	src/main/resources/aws/iam-service-namespaces.json src/main/resources/aws/rest-routes.json \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
 	tools/aws/fetch_athena_glue_ddl_permissions.py tools/aws/test_fetch_athena_glue_ddl_permissions.py \
@@ -2011,7 +2012,7 @@ iam-tag-on-create-verify: ## CI gate (online): every vendored operation must sti
 iam-tag-on-create-test: ## Run the IAM tag-on-create generator's unit tests and those of each source it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_regen_iam_tag_on_create.py tools/aws/test_fetch_%.py,$(IAM_TAG_ON_CREATE_PATHS)) -q
 
-iam-request-resources-sync: ## Regenerate src/main/resources/aws/iam-request-resources.json from AWS and botocore (commit the result)
+iam-request-resources-sync: iam-namespaces-sync ## Regenerate src/main/resources/aws/iam-request-resources.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_request_resources.py
 
 iam-request-resources-check: ## CI gate (offline): every vendored operation's resources must be what the pinned botocore gives
