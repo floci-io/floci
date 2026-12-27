@@ -1439,6 +1439,8 @@ floci:
       default-build-image: "node:22"           # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
     amplifyuibuilder:
       enabled: true
+    imagebuilder:
+      enabled: true
     rolesanywhere:
       enabled: true
     xray:

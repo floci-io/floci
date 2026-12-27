@@ -896,6 +896,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         AmplifyServiceConfig amplify();
 
         AmplifyUiBuilderServiceConfig amplifyuibuilder();
+        ImageBuilderServiceConfig imagebuilder();
         CognitoIdentityServiceConfig cognitoidentity();
         GlobalAcceleratorServiceConfig globalaccelerator();
         DataSyncServiceConfig datasync();
@@ -1001,6 +1002,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface AmplifyUiBuilderServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface ImageBuilderServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
