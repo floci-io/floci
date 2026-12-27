@@ -9,12 +9,10 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -27,6 +25,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbSavedServiceFixture.opened;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -110,16 +109,6 @@ class DynamoDbNativeEngineTest {
                 new RegionResolver(REGION, "000000000000"), null);
         createTable(service);
         return service;
-    }
-
-    private static DynamoDbService opened(DynamoDbNativeEngine engine, Path directory) {
-        PersistentStorage<String, TableDefinition> tables = new PersistentStorage<>(directory.resolve("tables.json"),
-                new TypeReference<Map<String, TableDefinition>>() { });
-        PersistentStorage<String, Map<String, JsonNode>> items = new PersistentStorage<>(
-                directory.resolve("items.json"), new TypeReference<Map<String, Map<String, JsonNode>>>() { });
-        tables.load();
-        items.load();
-        return new DynamoDbService(engine, tables, items, new RegionResolver(REGION, "000000000000"), null);
     }
 
     private static void createTable(DynamoDbService service) {

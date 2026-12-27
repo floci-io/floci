@@ -8,14 +8,12 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.Parameter;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.EnumSource;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -34,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.services.dynamodb.DynamoDbSavedServiceFixture.opened;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -240,14 +239,14 @@ class DynamoDbGsiRowsTest {
 
     @Test
     void anIndexReadsTheItemsLoadedAfterARestart(@TempDir Path directory) {
-        service = restarted(directory);
+        service = opened(engine, directory);
         createTable();
         for (int i = 0; i < 5; i++) {
             service.putItem(TABLE, item("p" + i, "s", "g" + i % 2, i), REGION);
         }
         List<String> scanned = scanPages(2);
 
-        service = restarted(directory);
+        service = opened(engine, directory);
 
         assertEquals(List.of("p0/s", "p2/s", "p4/s"), pages("g0", "g = :g", true, 2));
         assertEquals(scanned, scanPages(2));
@@ -361,16 +360,6 @@ class DynamoDbGsiRowsTest {
                 assertEquals(expectedScan(), read, segments + " segments");
             }
         }
-    }
-
-    private DynamoDbService restarted(Path directory) {
-        PersistentStorage<String, TableDefinition> tables = new PersistentStorage<>(directory.resolve("tables.json"),
-                new TypeReference<Map<String, TableDefinition>>() { });
-        PersistentStorage<String, Map<String, JsonNode>> items = new PersistentStorage<>(
-                directory.resolve("items.json"), new TypeReference<Map<String, Map<String, JsonNode>>>() { });
-        tables.load();
-        items.load();
-        return new DynamoDbService(engine, tables, items, new RegionResolver(REGION, "000000000000"), null);
     }
 
     private void randomWrite(Random random) {
