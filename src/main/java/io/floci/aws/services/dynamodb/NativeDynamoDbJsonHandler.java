@@ -766,7 +766,10 @@ public class NativeDynamoDbJsonHandler {
                 + "Member must satisfy enum value set: [SIZE, NONE]";
     }
 
-    // DynamoDB names neither the member nor the value outside the enum, and spells UPDATED_NEW as UPDATE_NEW.
+    // DynamoDB names neither the member nor the value outside the enum.
+    private static final String UNKNOWN_RETURN_VALUES = "Failed to satisfy constraint: Member must satisfy enum "
+            + "value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
+
     private static String itemWriteReturnValuesError(JsonNode request) {
         JsonNode value = request.get("ReturnValues");
         if (value == null || value.isNull() || VALID_RETURN_VALUES_ITEM_WRITE.contains(JsonNodes.asText(value))) {
@@ -775,8 +778,7 @@ public class NativeDynamoDbJsonHandler {
         if (VALID_RETURN_VALUES_UPDATE.contains(JsonNodes.asText(value))) {
             return "ReturnValues can only be ALL_OLD or NONE";
         }
-        return "Failed to satisfy constraint: Member must satisfy enum value set: "
-                + "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+        return UNKNOWN_RETURN_VALUES;
     }
 
     // PutItem and DeleteItem list a bad table name or table ARN together with their bad enums.
@@ -1070,6 +1072,7 @@ public class NativeDynamoDbJsonHandler {
                 requireAbsentWithoutExpression(exprAttrNames, "ExpressionAttributeNames");
                 requireAbsentWithoutExpression(exprAttrValues, "ExpressionAttributeValues");
             }
+            requireValidConditionalOperator(request, "Expected");
             requireNonEmptyExpression(conditionExpression, "ConditionExpression");
             DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(request.get("Expected")), false);
             DynamoDbExpressionSize.checkWrite(conditionExpression, "ConditionExpression");
@@ -1225,12 +1228,14 @@ public class NativeDynamoDbJsonHandler {
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
 
         // UpdateItem stops at the first invalid enum and reports one error, unlike PutItem
-        // and DeleteItem which aggregate.
-        if (!VALID_RETURN_VALUES_UPDATE.contains(returnValues)) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + returnValues + "' at 'returnValues' "
-                    + "failed to satisfy constraint: "
-                    + "Member must satisfy enum value set: [NONE, ALL_OLD, ALL_NEW, UPDATED_OLD, UPDATED_NEW]");
+        // and DeleteItem which aggregate. Two of the errors come without the envelope.
+        throwIfPresent(VALID_RETURN_VALUES_UPDATE.contains(returnValues) ? null : UNKNOWN_RETURN_VALUES);
+        List<String> onFailureErrors = new ArrayList<>();
+        addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", onFailureErrors);
+        if (onFailureErrors.isEmpty()) {
+            throwIfPresent(returnItemCollectionMetricsError(request));
+        } else {
+            throw new AwsException("ValidationException", onFailureErrors.getFirst(), 400);
         }
         requireValidReturnConsumedCapacity(request);
         requireReadableValues(key, VALIDATION_ENVELOPE);
@@ -1258,6 +1263,7 @@ public class NativeDynamoDbJsonHandler {
         requireReadableValues(attributeUpdateValues, VALIDATION_ENVELOPE);
 
         try {
+            requireValidConditionalOperator(request, "Expected");
             ExpressionEvaluator.validateSyntax(conditionExpression, "ConditionExpression");
 
             // DynamoDB checks the condition in full before it parses the update.
@@ -3787,9 +3793,10 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static void requireValidReturnConsumedCapacity(JsonNode request) {
-        List<String> validationErrors = new ArrayList<>();
-        addReturnConsumedCapacityError(request, validationErrors);
-        throwValidationErrors(validationErrors);
+        String error = returnConsumedCapacityError(request);
+        if (error != null) {
+            throw new AwsException("ValidationException", error, 400);
+        }
     }
 
     private void requireValidTableArnAndCapacity(JsonNode request, String tableName, String region) {
