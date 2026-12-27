@@ -6,9 +6,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.xray.XRayClient;
 import software.amazon.awssdk.services.xray.model.BatchGetTracesResponse;
+import software.amazon.awssdk.services.xray.model.GetGroupsResponse;
 import software.amazon.awssdk.services.xray.model.GetSamplingTargetsResponse;
 import software.amazon.awssdk.services.xray.model.GetServiceGraphResponse;
 import software.amazon.awssdk.services.xray.model.GetTraceSummariesResponse;
+import software.amazon.awssdk.services.xray.model.GroupSummary;
 import software.amazon.awssdk.services.xray.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.xray.model.SamplingRuleRecord;
 import software.amazon.awssdk.services.xray.model.SamplingStatisticsDocument;
@@ -127,6 +129,21 @@ class XrayTest {
         assertThat(summary.http().httpStatus()).isNull();
         assertThat(summary.http().httpMethod()).isNull();
         assertThat(summary.http().httpURL()).isNull();
+    }
+
+    @Test
+    @DisplayName("GetGroups answers the Default group AWS serves in every Region")
+    void getGroups() {
+        GetGroupsResponse response = xray.getGroups(r -> { });
+
+        assertThat(response.groups()).hasSize(1);
+        GroupSummary group = response.groups().get(0);
+        assertThat(group.groupName()).isEqualTo("Default");
+        assertThat(group.groupARN())
+                .startsWith("arn:" + TestFixtures.partition() + ":xray:" + TestFixtures.region().id() + ":")
+                .contains(":group/Default/");
+        assertThat(group.insightsConfiguration().insightsEnabled()).isFalse();
+        assertThat(group.insightsConfiguration().notificationsEnabled()).isFalse();
     }
 
     @Test
