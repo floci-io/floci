@@ -8,7 +8,10 @@ import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PartiQLType;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Seg;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Stmt;
+import io.floci.aws.testing.LocaleTestSupport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -2423,5 +2426,19 @@ class DynamoDbPartiQLParserTest {
 
     private static String inValues(int count) {
         return IntStream.range(0, count).mapToObj(i -> "'v" + i + "'").collect(Collectors.joining(","));
+    }
+
+    @Test
+    @ResourceLock(Resources.GLOBAL)
+    void parsesLowercasePartiQLKeywordsUnderTurkishLocale() {
+        LocaleTestSupport.withTurkishLocale(() -> {
+            Stmt insert = DynamoDbPartiQLParser.parse("insert into \"music\" value {'pk': 'a'}", List.of());
+            Stmt.Insert insertStmt = assertInstanceOf(Stmt.Insert.class, insert);
+            assertEquals("music", insertStmt.table());
+
+            Stmt select = DynamoDbPartiQLParser.parse(
+                    "select * from \"music\" where pk is not missing and pk in ['a']", List.of());
+            assertInstanceOf(Stmt.Select.class, select);
+        });
     }
 }
