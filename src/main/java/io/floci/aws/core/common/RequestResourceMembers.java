@@ -2388,7 +2388,12 @@ final class RequestResourceMembers {
                     + resource.path("find") + ", no members of one value each or one list, or beside members reading "
                     + "it otherwise");
         }
-        if (fill.values().stream().filter(member -> member.list() || member.map()).count() > 1) {
+        // Fields of each of one list's structures fill several variables, one resource for each structure, which
+        // RequestResources reads alone (BatchDescribeEntities' EntityRequestList[].Catalog and [].EntityId).
+        List<Member> lists = fill.values().stream().filter(member -> member.list() || member.map()).toList();
+        boolean entries = lists.stream().allMatch(Member::eachElement)
+                && lists.stream().map(Member::name).distinct().count() == 1;
+        if (lists.size() > 1 && !entries) {
             throw new IllegalStateException(RESOURCE_NAME + " fills " + type + " for " + operation
                     + " from more than one list");
         }

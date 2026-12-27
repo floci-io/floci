@@ -2397,11 +2397,27 @@ public final class RequestResources {
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
      * account: an ECS service a request names with no cluster is on the default cluster. A resource whose
      * {@code region} member gives its Region is the one the others name, in that Region ({@link #inItsRegion}).
+     * A resource of two or more variables, one or more filled from fields of each of a JSON list's structures, names
+     * one resource for each structure, each from its own fields (a BatchDescribeEntities entry's {@code Catalog} and
+     * {@code EntityId}) beside what the request names outside the list, so each is read from the request with that
+     * structure alone in its list, as a request of one entry is: a StartChangeSet change naming no entity, as one
+     * creating it does, is checked on the catalog's open entity beside those the other changes name.
      */
     private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
                              StoredResourceArns stored) {
+        String entries = sharedList(resource);
+        if (entries != null && body != null && body.isObject() && body.path(entries).isArray()
+                && body.path(entries).size() > 1) {
+            for (JsonNode entry : body.path(entries)) {
+                ObjectNode alone = JsonNodeFactory.instance.objectNode();
+                alone.setAll((ObjectNode) body);
+                alone.putArray(entries).add(entry);
+                fill(arns, resource, formats, form, alone, partition, region, accountId, stored);
+            }
+            return;
+        }
         if (resource.region() != null) {
             inItsRegion(arns, resource, formats, form, body, partition, region, accountId, stored);
             return;
@@ -2521,6 +2537,20 @@ public final class RequestResources {
                         region, accountId, stored);
             }
         }
+    }
+
+    /**
+     * The list of a body's own a variable of a resource of two or more is filled from a field of each structure of,
+     * any deep; null for none.
+     */
+    private static String sharedList(RequestResourceMembers.Resource resource) {
+        if (resource.fill().size() < 2) {
+            return null;
+        }
+        return resource.fill().values().stream()
+                .filter(member -> member.list() && member.field() != null && !member.field().list()
+                        && !member.field().map())
+                .map(RequestResourceMembers.Member::name).sorted().findFirst().orElse(null);
     }
 
     /**

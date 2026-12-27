@@ -2855,6 +2855,45 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A Marketplace BatchDescribeEntities, which "uses the same IAM permission action as DescribeEntity API", is
+     * checked as {@code aws-marketplace:DescribeEntity} on each entity it lists, under the ARN the catalog minted it
+     * with, and a StartChangeSet on the entity each change names, as the Catalog API's access control page scopes it to
+     * a seller product and the account's change sets: a grant on one product describes it alone and refuses a batch
+     * listing another beside it, and a grant to change one product changes it and refuses a change to another, and a
+     * change creating a product beside one to it, as it refuses a create alone.
+     */
+    @Test
+    void aMarketplaceBatchOrChangeSetIsCheckedOnEachEntityItNames() {
+        String user = user("route-marketplace-entities");
+        String products = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/SaaSProduct/";
+        String mine = marketplaceEntity(marketplaceChangeSet("entities-mine"));
+        String other = marketplaceEntity(marketplaceChangeSet("entities-other"));
+        String entry = "{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"%s\"}";
+        policy(user, allow("aws-marketplace:DescribeEntity", products + mine));
+        as(user, "aws-marketplace").body("{\"EntityRequestList\":[" + entry.formatted(mine) + "]}")
+                .post("/BatchDescribeEntities").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body("{\"EntityRequestList\":[" + entry.formatted(mine) + ","
+                + entry.formatted(other) + "]}").post("/BatchDescribeEntities").then(),
+                "aws-marketplace:DescribeEntity");
+
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":[\""
+                + products + mine + "\",\"arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":AWSMarketplace/ChangeSet/*\"]}");
+        as(user, "aws-marketplace").body(changes(update.formatted(mine))).post("/StartChangeSet").then()
+                .statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update.formatted(other))).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+                + "\"DetailsDocument\":{}}";
+        refused(as(user, "aws-marketplace").body(changes(create)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(update.formatted(mine), create)).post("/StartChangeSet")
+                .then(), "aws-marketplace:StartChangeSet");
+    }
+
+    /**
      * A Marketplace change adding an AMI product's delivery options passes the role each AMI source's
      * {@code AccessRoleArn} names to AWS Marketplace, read from the change's details whether they come as a JSON value
      * or as a string, so it needs {@code iam:PassRole} on that role.
