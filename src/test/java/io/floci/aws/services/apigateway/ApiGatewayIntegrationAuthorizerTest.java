@@ -11,6 +11,7 @@ import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer.ServiceCallRefusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -24,10 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -228,6 +231,50 @@ class ApiGatewayIntegrationAuthorizerTest {
         assertEquals(Optional.of(new ServiceCallRefusal(false, "no resource policy allows sns:Publish")),
                 refusal(null, CALLER));
         verifyNoInteractions(serviceRoles, iamEnforcement);
+    }
+
+    /** What the policy of the function, version or alias named by its own ARN gives API Gateway decides. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:lambda:us-east-1:000000000000:function:orders",
+            "arn:aws:lambda:us-east-1:000000000000:function:orders:live",
+            "arn:aws:lambda:us-east-1:000000000000:function:orders:7",
+            "arn:aws:lambda:us-east-1:000000000002:function:orders"})
+    void aFunctionInvokedWithNoCallerIdentityIsDecidedByItsPolicy(String function) {
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
+        when(serviceCalls.authorize(eq("apigateway"), eq("lambda:InvokeFunction"), eq(function), eq(SOURCE),
+                eq("000000000000"), anyMap())).thenReturn(Decision.ALLOW, Decision.DENY);
+
+        assertTrue(tables().mayInvokeFunction(PASSTHROUGH, function, "us-east-1", SOURCE, "000000000000", null));
+        assertFalse(tables().mayInvokeFunction(null, function, "us-east-1", SOURCE, "000000000000", null));
+        verifyNoInteractions(serviceRoles, iamEnforcement);
+    }
+
+    @Test
+    void aFunctionInvokedAsAVerifiedCallerIsAskedOfThatCaller() {
+        String function = "arn:aws:lambda:us-east-1:000000000002:function:orders";
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
+
+        assertTrue(tables().mayInvokeFunction(PASSTHROUGH, function, "us-east-1", SOURCE, "000000000000", CALLER));
+
+        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("lambda:InvokeFunction"), eq(function),
+                eq("us-east-1"), anyMap());
+        verifyNoInteractions(serviceRoles, serviceCalls);
+    }
+
+    @Test
+    void aFunctionIsInvokedAsTheIntegrationsRole() {
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:orders:live";
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
+        when(serviceRoles.refusal(ROLE, "000000000000", "apigateway.amazonaws.com", SOURCE, List.of()))
+                .thenReturn(Optional.empty());
+        when(roleAccess.requestRefusal(ROLE, "lambda:Invoke", SentRequest.json(JacksonConfig.jsonMapper()
+                .createObjectNode().put("FunctionName", function)), "aws", "us-east-1", "000000000000"))
+                .thenReturn(Optional.empty(), Optional.of("no identity-based policy allows it"));
+
+        assertTrue(authorizer.mayInvokeFunction(ROLE, function, "us-east-1", SOURCE, "000000000000", null));
+        assertFalse(authorizer.mayInvokeFunction(ROLE, function, "us-east-1", SOURCE, "000000000000", null));
+        verifyNoInteractions(serviceCalls, iamEnforcement);
     }
 
     /** A Query request of {@code operation} on {@code topic}, from an identified caller passed through. */

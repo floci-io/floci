@@ -1731,14 +1731,8 @@ public class ApiGatewayExecuteController {
         // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
         // is. The WebSocket plane, which has no caller at all, decides the same way.
         String caller = IntegrationCaller.of(credentials, verifiedCredential).authorization();
-        if (caller == null) {
-            return integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
-                    functionArn, source.region(), sourceArn, source.accountId());
-        }
-        // Lambda runs the call in the function's account, which may be another than the API's.
-        SentRequest invoke = SentRequest.json(objectMapper.createObjectNode().put("FunctionName", functionArn));
-        return integrationAuthorizer.serviceCallRefusal(credentials, "lambda", "Invoke", invoke, source.region(),
-                sourceArn, AwsArnUtils.parse(functionArn).accountId(), caller).isEmpty();
+        return integrationAuthorizer.mayInvokeFunction(credentials, functionArn, source.region(), sourceArn,
+                source.accountId(), caller);
     }
 
     /**
