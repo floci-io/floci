@@ -6,8 +6,11 @@ import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,6 +25,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -194,18 +198,43 @@ class AmplifySiteFiles {
     }
 
     private void downloadPrefix(Download download, S3Location source, Path site) throws IOException {
+        for (String name : namesUnder(source.bucket(), source.key())) {
+            download(download, source.bucket(), source.key() + name, inside(site, name));
+        }
+    }
+
+    /** Writes the files under {@code prefix} to {@code out} as a tar, each named {@code folder} and its path. */
+    void tar(String bucket, String prefix, String folder, OutputStream out) throws IOException {
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+            for (String name : namesUnder(bucket, prefix)) {
+                try (S3Service.ObjectRead read = open(bucket, prefix + name)) {
+                    TarArchiveEntry entry = new TarArchiveEntry(folder + name);
+                    entry.setSize(read.object().getSize());
+                    // S3 keeps no modes, and a server may run programs it brings.
+                    entry.setMode(0755);
+                    tar.putArchiveEntry(entry);
+                    read.body().transferTo(tar);
+                    tar.closeArchiveEntry();
+                }
+            }
+        }
+    }
+
+    private List<String> namesUnder(String bucket, String prefix) {
+        List<String> names = new ArrayList<>();
         String token = null;
         do {
             S3Service.ListObjectsResult page =
-                    s3Service.listObjectsWithPrefixes(source.bucket(), source.key(), null, PAGE_SIZE, token, null);
+                    s3Service.listObjectsWithPrefixes(bucket, prefix, null, PAGE_SIZE, token, null);
             for (S3Object object : page.objects()) {
-                String name = object.getKey().substring(source.key().length());
+                String name = object.getKey().substring(prefix.length());
                 if (!name.isEmpty() && !name.endsWith("/")) {
-                    download(download, source.bucket(), object.getKey(), inside(site, name));
+                    names.add(name);
                 }
             }
             token = page.isTruncated() ? page.nextContinuationToken() : null;
         } while (token != null);
+        return names;
     }
 
     private void download(Download download, String bucket, String key, Path target) throws IOException {

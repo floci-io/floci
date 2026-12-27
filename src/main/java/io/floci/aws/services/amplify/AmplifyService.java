@@ -264,6 +264,13 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
                                 activeJob(app.getAppId(), branch, region))));
     }
 
+    /** Whether {@code job} is still the branch's active one. Called as the branch's account. */
+    boolean isDeployed(HostedBranch hosted, Job job) {
+        return branches.get(inAppKey(hosted.region(), job.appId(), job.branchName()))
+                .flatMap(branch -> activeJob(job.appId(), branch, hosted.region()))
+                .filter(current -> current.filesId().equals(job.filesId())).isPresent();
+    }
+
     private Optional<AccountAwareStorageBackend.AccountEntry<App>> inAnyAccount(String appId) {
         return apps.scanAllAccountEntries(key -> key.endsWith("/" + appId)).stream().findFirst();
     }

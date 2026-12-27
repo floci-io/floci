@@ -338,12 +338,16 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
         script.append("""
                 (
                   cd "$floci_root"
-                  if [ ! -d %1$s ]; then
+                  floci_output=%1$s
+                  if [ ! -d "$floci_output" ]; then
+                    floci_output=./.amplify-hosting
+                  fi
+                  if [ ! -d "$floci_output" ]; then
                     echo %2$s
                     exit 1
                   fi
                   mkdir -p %3$s
-                  cp -RL %1$s/. %3$s/
+                  cp -RL "$floci_output/." %3$s/
                 )
                 """.formatted(quoted("./" + spec.baseDirectory()),
                 quoted("The baseDirectory " + spec.baseDirectory() + " does not exist."), quoted(output)));

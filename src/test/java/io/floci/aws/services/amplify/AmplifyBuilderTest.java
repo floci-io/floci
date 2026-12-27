@@ -78,6 +78,17 @@ class AmplifyBuilderTest {
     }
 
     @Test
+    void outputInTheDeploymentFolderIsFoundWithoutItsName() throws Exception {
+        run(0, """
+                frontend:
+                  phases: {build: {commands: ["mkdir .amplify-hosting", "touch .amplify-hosting/deploy-manifest.json"]}}
+                  artifacts: {baseDirectory: dist}
+                """);
+
+        assertTrue(Files.exists(folder.resolve("out/deploy-manifest.json")));
+    }
+
+    @Test
     void onlyTheFilesThePatternsNameAreTaken() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
         AmplifyBuilder.extract(tar("output/index.html", "output/css/a.css", "output/notes.txt"), site,
@@ -107,7 +118,7 @@ class AmplifyBuilderTest {
         AmplifyBuilder builder = new AmplifyBuilder(mock(DockerClient.class), mock(DockerClient.class),
                 mock(ContainerBuilder.class), containers, mock(EmulatorConfig.class));
         Job job = new Job("000000000000", "us-east-1", "d1", "main", 1, "arn", Job.PENDING, 0, true, null, null, null,
-                null, null, "files", List.of(), new Job.Build("RELEASE", null, null, null));
+                null, null, "files", List.of(), new Job.Build("RELEASE", null, null, null, true));
         Request request = new Request(job, "https://git.example.com/site.git", null, Optional.empty(), Map.of(),
                 Duration.ofMinutes(5));
 

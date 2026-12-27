@@ -45,7 +45,8 @@ class AmplifyServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class),
-                        new RegionResolver(REGION, ACCOUNT), mock(AmplifyBuilder.class)),
+                        new RegionResolver(REGION, ACCOUNT), mock(AmplifyBuilder.class),
+                        mock(AmplifyCompute.class)),
                 new AmplifyVisits(),
                 new RegionResolver(REGION, ACCOUNT));
     }

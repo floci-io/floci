@@ -33,20 +33,22 @@ public class AmplifyJobStore {
     private final S3Service s3Service;
     private final RegionResolver regionResolver;
     private final AmplifyBuilder builder;
+    private final AmplifyCompute compute;
 
     @Inject
     public AmplifyJobStore(StorageFactory storageFactory, S3Service s3Service, RegionResolver regionResolver,
-                           AmplifyBuilder builder) {
+                           AmplifyBuilder builder, AmplifyCompute compute) {
         this(storageFactory.create(AmplifyService.SERVICE, "amplify-jobs.json",
-                new TypeReference<Map<String, Job>>() {}), s3Service, regionResolver, builder);
+                new TypeReference<Map<String, Job>>() {}), s3Service, regionResolver, builder, compute);
     }
 
     AmplifyJobStore(AccountAwareStorageBackend<Job> jobs, S3Service s3Service, RegionResolver regionResolver,
-                    AmplifyBuilder builder) {
+                    AmplifyBuilder builder, AmplifyCompute compute) {
         this.jobs = jobs;
         this.s3Service = s3Service;
         this.regionResolver = regionResolver;
         this.builder = builder;
+        this.compute = compute;
     }
 
     /** The branch's jobs, newest first. */
@@ -66,7 +68,13 @@ public class AmplifyJobStore {
     void delete(Job job) {
         jobs.delete(key(job));
         builder.stop(job.filesId());
+        compute.stop(job.filesId());
         deleteFiles(job);
+    }
+
+    /** Stops the server of the job that {@code job} has replaced as its branch's active one. */
+    void stopReplacedServer(Job job) {
+        compute.stopReplacedBy(job);
     }
 
     void deleteFiles(Job job) {
@@ -105,6 +113,7 @@ public class AmplifyJobStore {
 
     void clear() {
         builder.stopAll();
+        compute.stopAll();
         jobs.clear();
     }
 

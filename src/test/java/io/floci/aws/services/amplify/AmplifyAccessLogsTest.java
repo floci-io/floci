@@ -53,7 +53,7 @@ class AmplifyAccessLogsTest {
     void setUp() {
         RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         AmplifyJobStore store = new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), s3, regions,
-                mock(AmplifyBuilder.class));
+                mock(AmplifyBuilder.class), mock(AmplifyCompute.class));
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), store, visits, regions);

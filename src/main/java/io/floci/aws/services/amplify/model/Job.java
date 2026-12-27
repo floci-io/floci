@@ -37,10 +37,13 @@ public record Job(String accountId, String region, String appId, String branchNa
     /**
      * The build of a job that builds the app's repository, which a manual deployment has none of. The commit's members
      * are null until the repository is cloned, unless the caller gave them.
+     *
+     * @param serverSide whether the app was a server-side rendered one when the job was made
      */
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Build(String type, String commitId, String commitMessage, Double commitTime) {
+    public record Build(String type, String commitId, String commitMessage, Double commitTime,
+                        boolean serverSide) {
     }
 
     /**
