@@ -954,7 +954,7 @@ public final class RequestResources {
     /**
      * As {@link #ofBody}, for a JSON request or a Query request's form ({@link SentRequest}), the form read as
      * {@link #of} reads the same request's: an API Gateway integration's call to SNS names its topic in
-     * {@code TopicArn}.
+     * {@code TopicArn}. A request that names its endpoint is read as one sent there.
      */
     public static List<String> ofRequest(String operation, SentRequest request, String partition, String region,
                                          String accountId, StoredResourceArns stored) {

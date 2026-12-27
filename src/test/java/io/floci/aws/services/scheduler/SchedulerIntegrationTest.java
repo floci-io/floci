@@ -1639,7 +1639,11 @@ class SchedulerIntegrationTest {
                     + "be null",
             "',\"EventBridgePutEventsV2Parameters\":{\"Source\":\"s\"}' | 1 validation error detected: Value null at "
                     + "'target.eventBridgePutEventsV2Parameters.detailType' failed to satisfy constraint: Member must "
-                    + "not be null"})
+                    + "not be null",
+            "',\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"\"}}' | 1 validation "
+                    + "error detected: Value '{app=}' at 'target.eventBridgePutRawEventsParameters.metadata' failed to "
+                    + "satisfy constraint: Map value must satisfy constraint: [Member must have length greater than or "
+                    + "equal to 1, Member must not be null]"})
     void createScheduleForAnEventBridgeV2BusWithoutWhatItNeedsReturns400(String parameters, String message) {
         given().contentType("application/json").body("""
                 {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},

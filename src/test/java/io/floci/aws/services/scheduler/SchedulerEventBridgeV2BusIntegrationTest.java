@@ -5,7 +5,6 @@ import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
 import io.floci.aws.services.scheduler.model.EventBridgePutRawEventsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.model.Message;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -14,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import tools.jackson.databind.JsonNode;
@@ -23,6 +21,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.createBus;
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.rootClient;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.createRole;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
@@ -41,7 +41,7 @@ class SchedulerEventBridgeV2BusIntegrationTest extends SchedulerExecutionRoleTes
     @BeforeEach
     void openClient() {
         if (events == null) {
-            events = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.US_EAST_1);
+            events = rootClient();
         }
     }
 
@@ -109,8 +109,7 @@ class SchedulerEventBridgeV2BusIntegrationTest extends SchedulerExecutionRoleTes
 
     private String busWithSubscriber(String queueUrl) {
         String name = uniqueName("sched-v2");
-        String busArn = events.createEventBus(r -> r.name(name)).eventBusArn();
-        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(busArn)));
+        String busArn = createBus(cleanup, events, name);
         String roleArn = createRole(iam, cleanup, uniqueName("sched-v2-sub"), trust("events.amazonaws.com", null),
                 SEND_MESSAGE);
         String queueArn = queueArn(queueUrl.substring(queueUrl.lastIndexOf('/') + 1));

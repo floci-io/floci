@@ -78,6 +78,12 @@ class CloudFormationSchedulerScheduleIntegrationTest {
               }
             }
             """;
+    private static final String V2_BUS_TEMPLATE = """
+            {"Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
+              "Name":"%s","ScheduleExpression":"rate(1 hour)","State":"DISABLED","FlexibleTimeWindow":{"Mode":"OFF"},
+              "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                "RoleArn":"arn:aws:iam::000000000000:role/scheduler",%s}}}}}
+            """;
     private static final String NAME = "\"Name\":{\"Ref\":\"Name\"},";
     private static final String FAILURE = """
             ,"BadSecret":{"Type":"AWS::SecretsManager::Secret","DependsOn":"Schedule",
@@ -778,24 +784,33 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     @Test
     void aScheduleForAnEventBridgeV2BusKeepsItsParameters() throws Exception {
         String name = "v2-bus-" + Long.toString(System.nanoTime(), 36);
-        String template = """
-                {"Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
-                  "Name":"%s","ScheduleExpression":"rate(1 hour)","State":"DISABLED","FlexibleTimeWindow":{"Mode":"OFF"},
-                  "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
-                    "RoleArn":"arn:aws:iam::000000000000:role/scheduler",%s}}}}}
-                """;
         try {
-            cloudFormation(name, "CreateStack", template.formatted(name,
+            cloudFormation(name, "CreateStack", V2_BUS_TEMPLATE.formatted(name,
                     "\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"my.app\"}"), Map.of());
             outputs(name, "CREATE_COMPLETE");
             getSchedule(name, "default").then().statusCode(200)
                     .body("Target.EventBridgePutEventsV2Parameters", equalTo(Map.of("DetailType", "run", "Source", "my.app")));
 
-            cloudFormation(name, "UpdateStack", template.formatted(name,
+            cloudFormation(name, "UpdateStack", V2_BUS_TEMPLATE.formatted(name,
                     "\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"shop\"}}"), Map.of());
             outputs(name, "UPDATE_COMPLETE");
             getSchedule(name, "default").then().statusCode(200)
                     .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of("app", "shop")));
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
+    void aScheduleWithAReservedSourceForAnEventBridgeV2BusFails() throws Exception {
+        String name = "v2-bus-reserved-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cloudFormation(name, "CreateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"aws.ec2\"}"), Map.of());
+            outputs(name, "ROLLBACK_COMPLETE");
+            String failure = CfnStackWaits.failedResourceReason(name);
+            assertTrue(failure.contains("target.eventBridgePutEventsV2Parameters.source"), failure);
+            getSchedule(name, "default").then().statusCode(404);
         } finally {
             deleteStack(name);
         }
