@@ -188,7 +188,9 @@ class SesContactTest {
 
         assertThatThrownBy(() -> sesV2.updateContact(r -> r.contactListName(LIST).emailAddress(email)
                 .defaultSubscriptionStatus("OPT_IN")))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("[OPT_OUT, INHERIT]");
+                .isInstanceOfSatisfying(BadRequestException.class,
+                        e -> assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("1 validation error detected: "
+                                + "Value at 'defaultSubscriptionStatus' failed to satisfy constraint: "
+                                + "Member must satisfy enum value set: [OPT_OUT, INHERIT]"));
     }
 }
