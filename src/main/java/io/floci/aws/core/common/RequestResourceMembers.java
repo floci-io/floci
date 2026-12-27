@@ -45,31 +45,22 @@ final class RequestResourceMembers {
     /** The most ways {@link #splits} gives one ARN, past which it gives none. */
     private static final int MOST_SPLITS = 16;
     private static final Pattern MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|\\{\\})?");
-    /** An ARN may be nested in structures, array elements or map values. */
-    private static final Pattern ARN_MEMBER = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?"
-                    + "|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){2}"
-                    + "|[A-Za-z][A-Za-z0-9_]*\\{\\}(\\.[A-Za-z][A-Za-z0-9_]*){1,2}");
     /**
      * A list of structures read below may be a field of a top-level structure, one step before it: RequestSpotFleet's
      * {@code SpotFleetRequestConfig.LaunchSpecifications[].ImageId}; a list of strings there is still none.
      */
     private static final String IN_STRUCTURE = "([A-Za-z][A-Za-z0-9_]*\\.(?=[A-Za-z][A-Za-z0-9_]*\\[]\\.))?";
-    /**
-     * A member filling a variable may also be a field of a structure or of a structure inside one, or a list in either,
-     * one value for each of its values (ImportInstance's {@code LaunchSpecification.GroupIds[]}, CreateFleet's
-     * {@code ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]}), or a field of each of a
-     * list's structures, or of a field of each of them, or each of a list each of them holds, or a field of each
-     * structure of a list each of them holds or of a structure inside it
-     * ({@code LaunchTemplateConfigs[].Overrides[].Placement.GroupName}), or of a map's structure values, one value for
-     * each, or a map's keys ({@code Name{}}).
-     */
-    private static final Pattern FILL_MEMBER = Pattern.compile(IN_STRUCTURE
-            + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
-            + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
-            + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|\\.[A-Za-z][A-Za-z0-9_]*(\\[]|\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?)?");
+    /** The name of a member of a structure. */
+    private static final String MEMBER_NAME = "[A-Za-z][A-Za-z0-9_]*";
     /** A path of members, at any depth, each a structure or a list of them, a list's element after {@code []}. */
-    private static final String MEMBER_PATH = "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*";
+    private static final String MEMBER_PATH = memberPath("(\\[])?");
+    /**
+     * A member filling a variable, or holding an ARN, at any depth: past structures, each element of a list
+     * ({@code []}) and each value of a map ({@code {}}), one value for each
+     * ({@code LaunchTemplateConfigs[].Overrides[].Placement.GroupName}), or a map's keys where the path ends in it
+     * ({@code Name{}}).
+     */
+    private static final Pattern VALUE_MEMBER = Pattern.compile(memberPath("(\\[]|\\{})?"));
     /** A name qualified by its namespace: {@code <namespace>:<Name>}. */
     private static final String QUALIFIED_NAME = "[a-z0-9-]+:[A-Za-z0-9]+";
     /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
@@ -112,14 +103,13 @@ final class RequestResourceMembers {
     /** A condition key, as a policy names it: {@code bedrock:InferenceProfileArn}. */
     private static final Pattern CONDITION_KEY = Pattern.compile(QUALIFIED_NAME);
     /** An action, as a policy names it: {@code bedrock:InvokeModel}. */
-    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Z][A-Za-z0-9]*");
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Z][A-Za-z0-9]*(-[A-Za-z0-9]+)*");
     /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
     private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+");
     // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
     private static final Pattern CLIENT = Pattern.compile("[a-z0-9][a-z0-9-]*(?:@[0-9]{4}-[0-9]{2}-[0-9]{2})?");
     // A member of a request's body at any depth: Delete.Objects[].Key.
-    private static final Pattern BODY_PATH = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*");
+    private static final Pattern BODY_PATH = Pattern.compile(MEMBER_PATH);
     /** The one id a child type's format appends to its parent's. */
     private static final Pattern APPENDED_ID = Pattern.compile("[/:]\\$\\{\\w+}");
     /** A word of a child type's own and one id, which its format appends to its parent's whole resource. */
@@ -2880,17 +2870,14 @@ final class RequestResourceMembers {
         return dot < 0 ? step : new Member(step.name(), step.list(), queryMember(operation, path.substring(dot + 1)));
     }
 
-    /**
-     * A member filling a variable: {@code Name}, {@code Name[]}, or a field of a structure, {@code Name.Field}, or a
-     * list there, one value for each, {@code Name.Items[]} (ImportInstance's {@code LaunchSpecification.GroupIds[]}),
-     * or a field of each of a list's structures, {@code Name[].Field}, or of a field of each of them,
-     * {@code Name[].Item.Field}, or each of a list each of them holds, {@code Name[].Items[]}, or a field of each
-     * structure of that list, or of a structure inside it, {@code Name[].Items[].Field} and
-     * {@code Name[].Items[].Item.Field}, or of each of a map's structure values, {@code Name{}.Field}, or a map's keys,
-     * {@code Name{}}.
-     */
+    /** A pattern of a path of members at any depth, each step a name followed by what {@code marks} matches. */
+    private static String memberPath(String marks) {
+        return MEMBER_NAME + marks + "(\\." + MEMBER_NAME + marks + ")*";
+    }
+
+    /** A member filling a variable, at any depth of structures, lists and maps ({@link #VALUE_MEMBER}). */
     private static Member fillMember(String operation, String path) {
-        if (!FILL_MEMBER.matcher(path).matches()) {
+        if (!VALUE_MEMBER.matcher(path).matches()) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path + ", which is no member");
         }
         return fillSteps(operation, path);
@@ -2914,7 +2901,7 @@ final class RequestResourceMembers {
      * field of each of a list's or a map's structures that fills a variable, one value for each structure.
      */
     private static boolean readAsOne(String operation, String path, Set<String> filled) {
-        if (FILL_MEMBER.matcher(path).matches() && (path.contains("[].") || path.contains("{}."))) {
+        if (VALUE_MEMBER.matcher(path).matches() && (path.contains("[].") || path.contains("{}."))) {
             return filled.contains(path);
         }
         for (Member step = path.contains(".") ? fillMember(operation, path) : member(operation, path); step != null;
@@ -2928,7 +2915,7 @@ final class RequestResourceMembers {
 
     /** A possibly nested ARN selector; {@code []} reads array elements and {@code {}} reads map values. */
     private static Member arnMember(String operation, String path) {
-        if (!ARN_MEMBER.matcher(path).matches()) {
+        if (!VALUE_MEMBER.matcher(path).matches()) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path + ", which is no member");
         }
         int dot = path.indexOf('.');

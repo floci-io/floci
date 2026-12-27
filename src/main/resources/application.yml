@@ -116,6 +116,7 @@ quarkus:
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
+        - text/snowball/*
         - floci/version.properties
         - org/apache/velocity/runtime/defaults/*.properties
         # DriverManager finds the JDBC drivers through ServiceLoader, and the MySQL

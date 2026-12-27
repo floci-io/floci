@@ -3,6 +3,8 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
@@ -30,17 +32,41 @@ class SqsQueueNameIntegrationTest {
     }
 
     @Test
+    void aFifoNameWithoutFifoQueueTrueIsRefusedAndMakesNoQueue() {
+        String fifoName = UUID.randomUUID() + ".fifo";
+        assertRefused(fifoName, Map.of(), SqsQueueNameRefusals.STANDARD);
+        assertRefused(fifoName, Map.of(QueueAttributeName.FIFO_QUEUE, "false"), SqsQueueNameRefusals.STANDARD);
+    }
+
+    @Test
+    void anExistingFifoQueueIsReturnedOnlyWithFifoQueueTrue() {
+        String fifoName = UUID.randomUUID() + ".fifo";
+        Map<QueueAttributeName, String> fifoQueue = Map.of(QueueAttributeName.FIFO_QUEUE, "true");
+        try (SqsClient sqs = sqsClient()) {
+            String queueUrl = sqs.createQueue(r -> r.queueName(fifoName).attributes(fifoQueue)).queueUrl();
+            try {
+                assertCreateRefused(fifoName, Map.of(), SqsQueueNameRefusals.STANDARD);
+                assertEquals(queueUrl,
+                        sqs.createQueue(r -> r.queueName(fifoName).attributes(fifoQueue)).queueUrl());
+            } finally {
+                sqs.deleteQueue(r -> r.queueUrl(queueUrl));
+            }
+        }
+    }
+
+    @Test
     void aMissingAndAnEmptyNameAreRefused() {
         assertCreateRefused(null, Map.of(), SqsQueueNameRefusals.MISSING);
         assertCreateRefused("", Map.of(), SqsQueueNameRefusals.EMPTY);
     }
 
-    @Test
-    void theQueryProtocolRefusesAnIllegalCharacter() {
+    @ParameterizedTest
+    @ValueSource(strings = {"!bad", ".fifo"})
+    void theQueryProtocolRefusesAnIllegalCharacterAndAFifoNameWithoutFifoQueue(String ending) {
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "CreateQueue")
-            .formParam("QueueName", UUID.randomUUID() + "!bad")
+            .formParam("QueueName", UUID.randomUUID() + ending)
         .when().post("/")
         .then()
             .statusCode(400)

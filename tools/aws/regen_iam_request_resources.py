@@ -127,9 +127,9 @@ of its own name with that action's resource types when the reference has that ac
 the reference lists one client's operations per namespace, and
 OpenSearch Service's are the `es` client's alone, while the `opensearch` client's are named after `es` actions.
 
-Every operation in `NAMESPACES` is read, whether Floci serves it or not, and `NOT_COVERED` are the namespaces Floci
-serves that are not read yet, each with its reason; `RequestResourceNamespacesIntegrationTest` fails for a served
-namespace in neither.
+Every operation of every namespace the Service Reference has (`NAMESPACES`) is read, whether Floci serves it or not, so
+a service Floci adds finds its data here, and `NOT_COVERED` are the namespaces that are not read yet, each with its
+reason; `RequestResourceNamespacesIntegrationTest` fails for a served namespace in neither.
 `ID_TARGETS` is Floci's coverage of id-list namespaces, the types of each it reads by id (EC2's instances and
 network resources): a resource ARN's variable names its list member, with the request's list of whatever resources
 it acts on (`Resources`) as a fallback. A list a type's variable names is the request's targets only when the
@@ -532,9 +532,9 @@ from regen_rest_routes import routed_located
 from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
+from served_namespaces import reference_namespaces
 from request_shapes import load_model as load_service_model
 from request_shapes import reached, referred
-from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
@@ -1099,7 +1099,7 @@ GUIDE_VARIABLES = {"partition": "Partition", "region": "Region", "account-id": "
 _REST = ("REST: its requests name their resources in the path, which RequestResources reads from the route a request "
          "matched in the vendored REST routes (regen_rest_routes.MODELS), which do not have its model yet")
 
-# Namespaces Floci serves whose resources are not read yet, and why.
+# Namespaces whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
     "autoscaling": "not read yet: a group's ARN, `autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}`, "
                    "carries an id Auto Scaling mints before its name, and no rule fills `GroupFriendlyName` from the "
@@ -1125,9 +1125,9 @@ NOT_COVERED: dict[str, str] = {
            "it; reading it needs that format corrected",
 }
 
-# The namespaces read: every one Floci serves (`served_namespaces`, from its service catalog), but those
-# `NOT_COVERED` names, each with why, so a service Floci adds is read once the file is regenerated.
-NAMESPACES = tuple(namespace for namespace in served_namespaces() if namespace not in NOT_COVERED)
+# The namespaces read: every one the Service Reference has (`reference_namespaces`), served by Floci or not, so what a
+# service's requests name is there when Floci adds the service, but those `NOT_COVERED` names, each with why.
+NAMESPACES = tuple(namespace for namespace in reference_namespaces() if namespace not in NOT_COVERED)
 
 
 # The variables of an ARN format the account, partition and Region fill.
@@ -1227,6 +1227,19 @@ def stem(name: str) -> str:
     for _ in range(2):
         value = STEM_SUFFIX_RE.sub("", value)
     return value
+
+
+def without_named_by_own_arn(resources: list[dict]) -> list[dict]:
+    """`resources` without a type filled from the ARN of a resource of another type where a member named as the type
+    gives its own ARN: Cloud Directory's UpgradePublishedSchema names the published schema by its `PublishedSchemaArn`,
+    not by the name of the schema its `DevelopmentSchemaArn` gives. A member that takes a name as well as an ARN (ECS's
+    StopTask, its `task`) is not named as one, so the type is still filled from it."""
+    own = {(stem(resource["arn"]), kind) for resource in resources if resource.get("arn", "").endswith(("Arn", "ARN"))
+           for kind in resource["types"] if stem(resource["arn"]) == stem(kind)}
+    return [resource for resource in resources
+            if not (resource.get("arnOf") and not resource.get("made")
+                    and resource["type"] not in resource["arnOf"].values()
+                    and (stem(resource["type"]), resource["type"]) in own)]
 
 
 def related(a: str, b: str) -> bool:
@@ -2086,10 +2099,17 @@ def policy_actions(documents: list[dict], namespaces: set[str]) -> dict[str, dic
     """For each namespace the file reads, each action the Service Reference lists, with the resource types it acts on:
     what a resource policy of the namespace may name as an action and what each acts on. S3 refuses a bucket policy
     naming an action it does not define ("Policy has invalid action") and one whose action acts on no resource of its
-    statement ("Action does not apply to any resource(s) in statement"), as PutBucketPolicy answered on AWS."""
-    return {document["Name"]: {action["Name"]: sorted({resource["Name"] for resource in action.get("Resources") or []})
-                               for action in sorted(document.get("Actions", []), key=lambda action: action["Name"])}
-            for document in sorted(documents, key=lambda document: document["Name"]) if document["Name"] in namespaces}
+    statement ("Action does not apply to any resource(s) in statement"), as PutBucketPolicy answered on AWS. A type the
+    reference gives no ARN format (`ivs`'s Stage-Logging-Configuration) is one no policy can name a resource of, so it
+    is not listed."""
+    found = {}
+    for document in sorted(documents, key=lambda document: document["Name"]):
+        if document["Name"] in namespaces:
+            named = {resource["Name"] for resource in document.get("Resources", []) if resource.get("ARNFormats")}
+            found[document["Name"]] = {
+                action["Name"]: sorted({resource["Name"] for resource in action.get("Resources") or []} & named)
+                for action in sorted(document.get("Actions", []), key=lambda action: action["Name"])}
+    return found
 
 
 def policy_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, list]]:
@@ -5924,6 +5944,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     if uses is not None and not (uses and all("action" in use for use in uses)):
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
+    resources = without_named_by_own_arn(resources)
     resources = with_required_made(resources, operation, required_types(upstream["action"], types))
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
@@ -7576,7 +7597,7 @@ def verify_group_actions(vendored: dict, documents: list[dict]) -> list[str]:
     return untrue
 
 
-ACTION_NAME_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
+ACTION_NAME_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+(-[A-Za-z0-9]+)*$")
 
 
 def _actions_in(value: object) -> set[str]:
@@ -11281,22 +11302,22 @@ WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
 # A top-level list of values a resource is named `unless` the request gives none of (`Name[]`, only `[None]`, only
 # for `unless`).
 LISTED_WHEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\[]$")
+
+
+def _member_path(marks: str) -> str:
+    """A pattern of a path of members at any depth, each step a name followed by what `marks` matches."""
+    step = r"[A-Za-z][A-Za-z0-9_]*" + marks
+    return rf"^{step}(\.{step})*$"
+
+
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
-BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
-# A member filling a variable may also be a field of a structure, or of a structure inside one, or a list in either,
-# one value for each (`LaunchSpecification.GroupIds[]`,
-# `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), or of each element of
-# a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
-# field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
-# `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
-FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
-                          + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
-                          r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
-                          r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
-# ARN paths can traverse structures, array elements ([]) and map values ({}).
-ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
-                         r"|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){2}"
-                         r"|[A-Za-z][A-Za-z0-9_]*\{\}(\.[A-Za-z][A-Za-z0-9_]*){1,2})$")
+BODY_PATH_RE = re.compile(_member_path(r"(\[])?"))
+# A member filling a variable, or holding an ARN, is one at any depth, as the reader walks it: past structures, each
+# element of a list (`[]`) and each value of a map (`{}`), one value for each
+# (`LaunchTemplateConfigs[].Overrides[].Placement.GroupName`,
+# `computationModelDataBinding{}.list[].assetProperty.assetId`); a map's keys where the path ends in it (`Name{}`).
+FILL_PATH_RE = re.compile(_member_path(r"(\[]|\{})?"))
+ARN_PATH_RE = FILL_PATH_RE
 # A format's resource that is a literal and one variable, at its end.
 ONE_VARIABLE_RE = re.compile(r"^[^$]*\$\{\w+}$")
 # The keys a resource found by members does not take: it is read no other way.
@@ -11320,7 +11341,7 @@ def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) 
             problems.append(f"policyActions of {namespace} is not a sorted map of actions")
             continue
         for action, types in listed.items():
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", action) or not isinstance(types, list) \
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*", action) or not isinstance(types, list) \
                     or types != sorted(set(types)) or set(types) - set(formats.get(namespace, {})):
                 problems.append(f"policyActions gives {namespace}:{action} acting on {types!r}, not sorted types "
                                 f"{namespace} has an ARN format for")
@@ -12282,8 +12303,10 @@ def verify_against(vendored: dict, upstream: dict[str, dict], formats: dict[str,
         changed = sorted(kind for kind, arn in types.items() if formats.get(namespace, {}).get(kind) != arn)
         if changed:
             untrue.append(f"AWS no longer gives {namespace}'s {', '.join(changed)} the ARN format the file does")
+    # A namespace AWS has added is not in the file at all, so only those it says it leaves out are passed over.
+    left_out = vendored.get("notCovered", {})
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) not in left_out and operation not in vendored["operations"])
     return untrue, added
 
 

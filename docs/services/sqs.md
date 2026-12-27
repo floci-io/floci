@@ -103,7 +103,9 @@ aws sqs set-queue-attributes \
 
 A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue.
 
-`CreateQueue` refuses a queue name AWS does not allow with `InvalidParameterValue`, before it checks the attribute values: a name holds 1 to 80 letters, digits, hyphens and underscores, and a FIFO queue's name also ends in `.fifo`, which counts toward the 80. One difference from AWS remains: a name ending in `.fifo` without `FifoQueue=true` creates a FIFO queue, where AWS refuses the name.
+`CreateQueue` refuses a queue name AWS does not allow with `InvalidParameterValue`, before it checks the attribute values: a name holds 1 to 80 letters, digits, hyphens and underscores, and a FIFO queue's name also ends in `.fifo`, which counts toward the 80.
+
+A name ending in `.fifo` needs `FifoQueue=true`. Without it, or with `FifoQueue=false`, `CreateQueue` answers `InvalidParameterValue` (`Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length`), as AWS does, also when a FIFO queue of that name exists. An `AWS::SQS::Queue` with such a `QueueName` and no `FifoQueue: true` fails its stack the same way. Earlier Floci versions created a FIFO queue from the name alone; those queues keep working.
 
 `MaximumMessageSize` defaults to `1048576` bytes, the AWS default and maximum since August 2025, when AWS raised both from `262144`. `CreateQueue` and `SetQueueAttributes` reject values outside 1024 to 1048576 with `InvalidAttributeValue`; raising `FLOCI_SERVICES_SQS_MAX_MESSAGE_SIZE` above the AWS maximum raises that accepted ceiling with it. Lowering the variable below 1048576 only changes the default a new queue receives: the accepted ceiling stays at the AWS maximum, so a queue can still be set to `1048576` explicitly.
 

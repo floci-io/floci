@@ -76,6 +76,7 @@ import regen_securityhub_shapes
 import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
+import regen_tagging_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
 import request_shapes as r
@@ -544,6 +545,7 @@ def test_build_constraints_output_is_stable():
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
     (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
+    (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
@@ -681,6 +683,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_appintegrations_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,
+    regen_tagging_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
