@@ -479,22 +479,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return; // no policy decides it, an explicit deny included
         }
 
-        if ("sts:GetFederationToken".equals(action) && IamService.isTemporaryAccessKey(akid)) {
-            String sessionCaller = callerArn(iamService.resolveCallerArns(akid).orElse(null), accountId, akid);
-            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2}, which a session credential cannot call",
-                    loggable(akid), loggable(sessionCaller), loggable(action));
-            abortIamAware(ctx, queryXmlAccessDenied(IamService.FEDERATION_TOKEN_SESSION_MESSAGE), akid, action,
-                    credentialScope, region);
-            return;
-        }
-
         // What a GetSessionToken session may reach is narrower than its policies, and the refusal
-        // is the credential's rather than any statement's. Only IAM and STS actions can earn it,
-        // and both services answer in the Query envelope.
+        // is the credential's rather than any statement's, as is that of an operation
+        // no temporary credential may call. Only IAM and STS actions can earn it, and both services
+        // answer in the Query envelope.
         Optional<String> sessionTokenRefusal = iamService.sessionTokenRefusal(akid, action);
         if (sessionTokenRefusal.isPresent()) {
             String sessionCaller = callerArn(iamService.resolveCallerArns(akid).orElse(null), accountId, akid);
-            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2}, which its GetSessionToken session cannot"
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2}, which its session credential cannot"
                     + " call", loggable(akid), loggable(sessionCaller), loggable(action));
             abortIamAware(ctx, queryXmlAccessDenied(sessionTokenRefusal.get()), akid, action, credentialScope,
                     region);

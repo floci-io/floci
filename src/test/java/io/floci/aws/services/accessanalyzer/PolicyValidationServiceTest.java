@@ -137,6 +137,27 @@ class PolicyValidationServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRole", "STS:assumerolewithsaml", "sts:AssumeRoleWithWebIdentity",
+            "sts:TagSession", "sts:SetSourceIdentity", "sts:SetContext"})
+    void aPolicyOfAnActionOnARoleIsATrustPolicyWhichNamesNoResource(String action) {
+        assertTrue(trustFindings(action).path("findings").isEmpty(), () -> trustFindings(action).toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRoot", "sts:GetFederationToken", "sts:NoSuchAction", "s3:GetObject"})
+    void aPolicyOfNoActionOnARoleIsNoTrustPolicy(String action) {
+        assertTrue(StreamSupport.stream(trustFindings(action).path("findings").spliterator(), false)
+                .anyMatch(finding -> "MISSING_RESOURCE".equals(finding.path("issueCode").asString())),
+                () -> trustFindings(action).toString());
+    }
+
+    private JsonNode trustFindings(String action) {
+        return service.validate(mapper.createObjectNode().put("policyType", "RESOURCE_POLICY").put("policyDocument", """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"AWS":"123456789012"},"Action":"%s"}}
+                """.formatted(action)), null, null);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"sts:TagSession", "sts:SetSourceIdentity"})
     void trustPolicyContextAppliesToAllOfItsStatements(String additionalAction) {
         String policy = """

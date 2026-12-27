@@ -18,7 +18,6 @@ import java.util.Map;
  */
 @ApplicationScoped
 public class SAMLTrustPolicyEvaluator {
-    private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
     private static final String SAML_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML");
     /** The prefix of the keys the Service Authorization Reference gives a SAML assertion's claims, {@code saml:aud}. */
     private static final String SAML_KEY_PREFIX = "saml:";
@@ -106,10 +105,7 @@ public class SAMLTrustPolicyEvaluator {
                                                      Map<String, List<String>> roleTags) {
         Map<String, List<String>> context = new HashMap<>(roleTags);
         claims.forEach((name, values) -> context.put(SAML_KEY_PREFIX + name, values));
-        if (roleSessionName != null) {
-            context.put(ROLE_SESSION_NAME_KEY, List.of(roleSessionName));
-        }
-        return context;
+        return TrustPolicyStatements.withRoleSessionName(context, roleSessionName);
     }
 
     private boolean actionApplies(JsonNode statement, String action) {
