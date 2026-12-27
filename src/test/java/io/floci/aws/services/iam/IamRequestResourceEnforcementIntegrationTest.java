@@ -5824,6 +5824,156 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * An Elastic Beanstalk environment a request names by its id alone, its name left out, is checked on the ARN of
+     * the environment of that id, which Elastic Beanstalk finds; a name given beside the id names the environment
+     * instead, and the handler refuses an id that is not that environment's.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsIdIsCheckedOnTheOneOfThatId() {
+        String application = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(application, "web");
+
+        User user = user("res-eb-id");
+        user.policy(allowOn("elasticbeanstalk:UpdateEnvironment", "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT
+                + ":environment/" + application + "/" + mine));
+        updateEnvironmentById(user, beanstalkEnvironmentId(mine)).statusCode(200);
+        refused(updateEnvironmentById(user, beanstalkEnvironmentId(other)), "elasticbeanstalk:UpdateEnvironment");
+        beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", mine)
+                .formParam("EnvironmentId", beanstalkEnvironmentId(other)).formParam("Description", "checked")
+                .post("/").then().statusCode(400).body(containsString("InvalidParameterValue"));
+    }
+
+    /**
+     * {@code elasticbeanstalk:InApplication} holds the ARN of the application an environment lies in, whether the
+     * request names the environment by its name or by its id, so a policy allowing only the environments of one
+     * application refuses one of another.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentIsCheckedOnTheApplicationItLiesIn() {
+        String application = beanstalkApplication();
+        String elsewhere = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(elsewhere, "data");
+
+        User user = user("res-eb-in-app");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:InApplication\":\"arn:aws:elasticbeanstalk:"
+                + REGION + ":" + ACCOUNT + ":application/" + application + "\"}}}");
+        updateEnvironment(user, mine).statusCode(200);
+        updateEnvironmentById(user, beanstalkEnvironmentId(mine)).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+        refused(updateEnvironmentById(user, beanstalkEnvironmentId(other)), "elasticbeanstalk:UpdateEnvironment");
+    }
+
+    /**
+     * Names holding a {@code /} are read as the resource Elastic Beanstalk holds: version {@code v/1} of an application
+     * whose name holds a {@code /} lies in that application, not the one its name begins with, and is the version an
+     * UpdateEnvironment naming its environment alone deploys, so a policy on the right application allows its delete,
+     * one on the other refuses it, and a Deny on the version refuses the deploy.
+     */
+    @Test
+    void anElasticBeanstalkNameHoldingASlashIsReadAsTheResourceElasticBeanstalkHolds() {
+        String outer = beanstalkApplication();
+        String application = outer + "/team";
+        admin("elasticbeanstalk").formParam("Action", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application)
+                .formParam("TerminateEnvByForce", "true").post("/"));
+        admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("VersionLabel", "v/1").post("/").then()
+                .statusCode(200);
+        String environment = beanstalkEnvironment(application, "data");
+        String prefix = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-eb-slash");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromApplicationVersion\":\"" + prefix
+                + "applicationversion/" + application + "/v/1\"}}}");
+        refused(beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", environment)
+                .formParam("VersionLabel", "v/1").post("/").then(), "elasticbeanstalk:UpdateEnvironment");
+        for (String lying : List.of(outer, application)) {
+            user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:DeleteApplicationVersion\","
+                    + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:InApplication\":\""
+                    + prefix + "application/" + lying + "\"}}}");
+            ValidatableResponse delete = beanstalk(user, "DeleteApplicationVersion")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", "v/1").post("/").then();
+            if (lying.equals(outer)) {
+                refused(delete, "elasticbeanstalk:DeleteApplicationVersion");
+            } else {
+                delete.statusCode(200);
+            }
+        }
+    }
+
+    /**
+     * A name of spaces beside an environment's id names no environment, so the request is refused rather than acting
+     * on the environment the id names, which a policy denies.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedBySpacesIsNotTheOneItsIdNames() {
+        String application = beanstalkApplication();
+        String environment = beanstalkEnvironment(application, "data");
+        User user = user("res-eb-blank");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\""
+                + "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":environment/" + application + "/"
+                + environment + "\"}");
+        String id = beanstalkEnvironmentId(environment);
+        beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", "    ").formParam("EnvironmentId", id)
+                .formParam("Description", "spaces").post("/").then().statusCode(not(200));
+        refused(updateEnvironmentById(user, id), "elasticbeanstalk:UpdateEnvironment");
+        admin("elasticbeanstalk").formParam("Action", "DescribeEnvironments").formParam("Version", "2010-12-01")
+                .formParam("EnvironmentNames.member.1", environment).post("/").then().statusCode(200)
+                .body(not(containsString("spaces")));
+    }
+
+    /**
+     * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} holds the ARN of the version its
+     * {@code VersionLabel} names in the environment's application, whether the request names that application or the
+     * environment alone, and CreateConfigurationTemplate's {@code elasticbeanstalk:FromSolutionStack} the ARN of the
+     * solution stack its {@code SolutionStackName} names: a policy denying one version refuses a deploy of it and lets
+     * another through, and one allowing templates on one stack refuses another (Floci serves no template creation, so
+     * the one let through is answered {@code UnsupportedOperation}).
+     */
+    @Test
+    void anElasticBeanstalkDeployOrTemplateIsCheckedOnTheVersionOrStackItNames() {
+        String application = beanstalkApplication();
+        String environment = beanstalkEnvironment(application, "data");
+        for (String label : List.of("v1", "v2")) {
+            admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", label).post("/").then()
+                    .statusCode(200);
+        }
+        String prefix = "arn:aws:elasticbeanstalk:" + REGION + ":";
+        User user = user("res-eb-from");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromApplicationVersion\":\"" + prefix + ACCOUNT
+                + ":applicationversion/" + application + "/v2\"}}}");
+        beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", environment).formParam("VersionLabel", "v1")
+                .post("/").then().statusCode(200);
+        refused(beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", environment)
+                .formParam("VersionLabel", "v2").post("/").then(), "elasticbeanstalk:UpdateEnvironment");
+        refused(beanstalk(user, "UpdateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", environment).formParam("VersionLabel", "v2").post("/").then(),
+                "elasticbeanstalk:UpdateEnvironment");
+
+        String stack = "64bit Amazon Linux 2023 v4.3.0 running Python 3.11";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateConfigurationTemplate\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
+                + prefix + ":solutionstack/" + stack + "\"}}}");
+        beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
+                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then().statusCode(400)
+                .body(containsString("UnsupportedOperation"));
+        refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
+                .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
+                .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");
+    }
+
+    /**
      * RDS stores a subnet group's name in lower case, so a Deny on {@code subgrp:prod} refuses a delete naming it
      * {@code PROD}, which the group's handler would otherwise find as {@code prod}.
      */
@@ -5901,6 +6051,19 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team)
                 .post("/").then().statusCode(200);
         return name;
+    }
+
+    /** The id Elastic Beanstalk gave the environment of that name, as the admin describes it. */
+    private static String beanstalkEnvironmentId(String name) {
+        return admin("elasticbeanstalk").formParam("Action", "DescribeEnvironments").formParam("Version", "2010-12-01")
+                .formParam("EnvironmentNames.member.1", name).post("/").then().statusCode(200).extract().xmlPath()
+                .getString("DescribeEnvironmentsResponse.DescribeEnvironmentsResult.Environments.member.EnvironmentId");
+    }
+
+    /** An UpdateEnvironment naming the environment by its id alone, as {@code user}. */
+    private static ValidatableResponse updateEnvironmentById(User user, String id) {
+        return beanstalk(user, "UpdateEnvironment")
+                .formParam("EnvironmentId", id).formParam("Description", "checked").post("/").then();
     }
 
     /** An UpdateEnvironment naming the environment by its name alone, as {@code user}. */

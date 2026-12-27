@@ -644,6 +644,99 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * The keys holding the ARN of the resource a type's resources lie in ({@code containerKeys}) are given with the
+     * type an ARN is of and its format; none for an ARN of no such type. A key of another namespace, a container of no
+     * type or the type itself, or a format other than the container's is refused.
+     */
+    @Test
+    void aContainerKeyIsTheArnOfTheResourceTheTypesLieIn() throws Exception {
+        String application = "arn:${Partition}:example:${Region}:${Account}:application/${ApplicationName}";
+        String environment = "arn:${Partition}:example:${Region}:${Account}:environment/${ApplicationName}/"
+                + "${EnvironmentName}";
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"application": "%s", "environment": "%s"}},
+                  "containerKeys": {"example": {"environment": {"example:InApplication": {"type": "application",
+                    "arn": "%s"}}}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """.formatted(application, environment, application));
+        RequestResourceMembers.Table table = parse(document.toString());
+        String prefix = "arn:aws:example:us-east-1:111122223333:";
+        assertEquals(Optional.of(new RequestResourceMembers.Contained("environment", environment, Map.of(
+                "example:InApplication", new RequestResourceMembers.TagParent("application", application)))),
+                table.containerKeysOf(prefix + "environment/team/shop/prod"));
+        assertEquals(Optional.empty(), table.containerKeysOf(prefix + "application/shop"));
+        assertEquals(Optional.empty(), table.containerKeysOf("not-an-arn"));
+        String container = "\"arn\":\"" + application + "\"";
+        for (String invalid : List.of(
+                "{\"example\":{\"environment\":{\"other:InApplication\":{\"type\":\"application\"," + container
+                        + "}}}}",
+                "{\"example\":{\"environment\":{\"example:InApplication\":{\"type\":\"unknown\"," + container
+                        + "}}}}",
+                "{\"example\":{\"environment\":{\"example:InApplication\":{\"type\":\"environment\","
+                        + container + "}}}}",
+                "{\"example\":{\"environment\":{\"example:InApplication\":{\"type\":\"application\","
+                        + "\"arn\":\"arn:${Partition}:example:${Region}:${Account}:application/${Name}\"}}}}",
+                "{\"example\":{\"missing\":{\"example:InApplication\":{\"type\":\"application\"," + container
+                        + "}}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("containerKeys", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("container key"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void generatedContainerKeysGiveAnElasticBeanstalkResourceItsApplication() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:111122223333:";
+        String application = "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:application/${ApplicationName}";
+        for (String resource : List.of("environment/shop/prod", "applicationversion/shop/v1",
+                "configurationtemplate/shop/base")) {
+            RequestResourceMembers.Contained contained = RequestResourceMembers.table()
+                    .containerKeysOf(prefix + resource).orElseThrow();
+            assertEquals(resource.substring(0, resource.indexOf('/')), contained.type());
+            assertEquals(Map.of("elasticbeanstalk:InApplication",
+                    new RequestResourceMembers.TagParent("application", application)), contained.keys(), resource);
+        }
+        assertEquals(Optional.empty(), RequestResourceMembers.table().containerKeysOf(prefix + "application/shop"));
+    }
+
+    /**
+     * An ARN fills a format every way its variables allow: a {@code /} in a name that may hold one splits it each way
+     * it can, while the partition, Region and account hold no {@code :}; an ARN fitting no way gives none.
+     */
+    @Test
+    void anArnSplitsIntoAFormatsVariablesEveryWayItCan() {
+        String version = "arn:${Partition}:example:${Region}:${Account}:applicationversion/${ApplicationName}/"
+                + "${VersionLabel}";
+        String prefix = "arn:aws:example:us-east-1:111122223333:applicationversion/";
+        Map<String, String> place = Map.of("Partition", "aws", "Region", "us-east-1", "Account", "111122223333");
+        assertEquals(List.of(with(place, "ApplicationName", "shop", "VersionLabel", "v1")),
+                RequestResourceMembers.splits(version, prefix + "shop/v1"));
+        assertEquals(List.of(with(place, "ApplicationName", "a", "VersionLabel", "b/c"),
+                        with(place, "ApplicationName", "a/b", "VersionLabel", "c")),
+                RequestResourceMembers.splits(version, prefix + "a/b/c"));
+        assertEquals(List.of(), RequestResourceMembers.splits(version, prefix + "shop"));
+        assertEquals(List.of(), RequestResourceMembers.splits(version,
+                "arn:aws:other:us-east-1:1:applicationversion/a/b"));
+        assertEquals(List.of(Map.of("Partition", "aws", "Region", "", "Account", "", "Name", "a:b")),
+                RequestResourceMembers.splits("arn:${Partition}:example:${Region}:${Account}:thing/${Name}",
+                        "arn:aws:example:::thing/a:b"));
+        // Past the most ways an ARN splits, it is left unsplit.
+        assertEquals(List.of(), RequestResourceMembers.splits(version, prefix + "a/".repeat(20) + "b"));
+    }
+
+    private static Map<String, String> with(Map<String, String> place, String name, String value, String other,
+                                            String otherValue) {
+        Map<String, String> values = new LinkedHashMap<>(place);
+        values.put(name, value);
+        values.put(other, otherValue);
+        return values;
+    }
+
     @Test
     void generatedContainerTagKeysReadTheBucketsOfS3S3TablesAndS3Vectors() {
         assertEquals(Map.of("s3:BucketTag/", "arn:aws:s3:::reports"),

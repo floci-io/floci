@@ -52,6 +52,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -314,9 +315,12 @@ public class IamConditionContextResolver {
      * condition key table's for the action ({@link StoredResourceArns#recorded}) and the request-resource table's for
      * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), and the request condition
      * key table's keys holding the time since a date of the record, of the resource's namespace
-     * ({@link ElapsedConditionKeys}). Null when the action takes none, the ARN is of no type a table gives such a key,
-     * or the record holds nothing there, which is every resource a request names before the value is set on it. Read
-     * for each ARN on its own, as the stored tags are, and {@link #withResourceTags} puts them in that ARN's context.
+     * ({@link ElapsedConditionKeys}), and each key the request-resource table gives the resource's type as the ARN of
+     * the resource of another type it lies in, read from its ARN ({@link #containerKeys}: an Elastic Beanstalk
+     * environment's {@code elasticbeanstalk:InApplication}). Null when the action takes none, the ARN is of no type a
+     * table gives such a key, or the record holds nothing there, which is every resource a request names before the
+     * value is set on it. Read for each ARN on its own, as the stored tags are, and {@link #withResourceTags} puts them
+     * in that ARN's context.
      */
     public Map<String, List<String>> resourceKeys(String action, String resource) {
         if (!AwsArnUtils.isArn(resource)) {
@@ -327,12 +331,17 @@ public class IamConditionContextResolver {
         Map<String, RequestResourceMembers.ResourceKey> recordKeys = recordKeys(namespace, resource);
         List<ElapsedConditionKeys.Elapsed> elapsed = ElapsedConditionKeys.of(action).stream()
                 .filter(key -> key.key().startsWith(namespace + ":")).toList();
+        Map<String, String> containers = containerKeys(resource);
         StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
                 ? null : storedResourceArns(namespace);
-        if (stored == null) {
+        if (stored == null && containers.isEmpty()) {
             return null;
         }
         Map<String, List<String>> conditions = new LinkedHashMap<>();
+        containers.forEach((key, container) -> conditions.put(key, List.of(container)));
+        if (stored == null) {
+            return conditions;
+        }
         keys.forEach((key, held) -> {
             if (held.arn().matcher(resource).matches()) {
                 stored.recorded(resource, held.member()).ifPresent(value -> conditions.put(key, List.of(value)));
@@ -484,13 +493,139 @@ public class IamConditionContextResolver {
      * {@code action}, as each resource a request names is checked: its stored tags
      * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), a key the table reads from
      * the request first ({@link RequestResourceMembers.ResourceKey#requestFirst}) keeping the value the request gives,
-     * and without the keys AWS does not offer in its partition.
+     * and without the keys AWS does not offer in its partition; a key holding the ARN of a resource the request names
+     * by members with one of its variables left open filled from {@code resource}'s ({@link #withVariablesOf}).
      */
     public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
                                                          String resource) {
-        Map<String, List<String>> tagged = withResourceTags(withoutKeysOfOtherPartitions(context, resource),
-                resourceTags(action, resource));
+        Map<String, List<String>> tagged = withResourceTags(withoutKeysOfOtherPartitions(
+                withVariablesOf(context, action, resource), resource), resourceTags(action, resource));
         return withResourceTags(tagged, withoutKeysTheRequestGives(resourceKeys(action, resource), tagged, resource));
+    }
+
+    /**
+     * The value of each key the request resources table gives the type of the resource {@code resource} names as the
+     * ARN of the resource of another type it lies in ({@link RequestResourceMembers.Table#containerKeysOf}), by key:
+     * that type's format filled with the values the ARN gives its variables, settled where a variable that may hold a
+     * {@code /} lets the ARN give them several ways ({@link #settled}: an Elastic Beanstalk application version's
+     * {@code applicationversion/a/b/c} lies in application {@code a} or {@code a/b}, whichever Elastic Beanstalk holds
+     * it in or, for one not made yet, holds). None for a key whose values the ARN leaves open ({@code *}) or the
+     * service does not settle.
+     */
+    private Map<String, String> containerKeys(String resource) {
+        RequestResourceMembers.Contained contained = RequestResourceMembers.table().containerKeysOf(resource)
+                .orElse(null);
+        if (contained == null) {
+            return Map.of();
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        contained.keys().forEach((key, container) -> settled(contained.type(), contained.format(), resource,
+                RequestResourceMembers.variableNames(container.arn()), container.type())
+                .filter(values -> !values.containsValue("*"))
+                .ifPresent(values -> found.put(key, RequestResourceMembers.filled(container.arn(), values))));
+        return found;
+    }
+
+    /**
+     * The values {@code arn}, an ARN of {@code type} and its {@code format}, gives the variables {@code wanted}: those
+     * every way it fills the format's variables gives alike ({@link RequestResourceMembers#splits}) or, where a
+     * variable that may hold a {@code /} lets those ways differ, those of the ways naming a resource the service holds
+     * ({@link StoredResourceArns#holds}), else, with {@code outer} given, of the ways whose values of {@code wanted}
+     * name a resource of {@code outer} it holds (an application version not made yet, in the application it is made
+     * in). Empty where no one set of values remains.
+     */
+    private Optional<Map<String, String>> settled(String type, String format, String arn, Set<String> wanted,
+                                                  String outer) {
+        List<Map<String, String>> splits = RequestResourceMembers.splits(format, arn);
+        Optional<Map<String, String>> alike = alike(splits, wanted);
+        if (alike.isPresent() || splits.size() < 2) {
+            return alike;
+        }
+        StoredResourceArns stored = storedResourceArns(AwsArnUtils.parse(arn).service());
+        if (stored == null) {
+            return Optional.empty();
+        }
+        Optional<Map<String, String>> held = alike(splits.stream().filter(split -> stored.holds(type, split))
+                .toList(), wanted);
+        if (held.isPresent() || outer == null) {
+            return held;
+        }
+        return alike(splits.stream().filter(split -> stored.holds(outer, only(split, wanted))).toList(), wanted);
+    }
+
+    /** The values of {@code wanted} every one of {@code splits} gives alike; empty for none, or where they differ. */
+    private static Optional<Map<String, String>> alike(List<Map<String, String>> splits, Set<String> wanted) {
+        Set<Map<String, String>> given = splits.stream().map(split -> only(split, wanted)).collect(Collectors.toSet());
+        return given.size() == 1 ? Optional.of(given.iterator().next()) : Optional.empty();
+    }
+
+    private static Map<String, String> only(Map<String, String> split, Set<String> wanted) {
+        Map<String, String> kept = new LinkedHashMap<>(split);
+        kept.keySet().retainAll(wanted);
+        return kept;
+    }
+
+    /**
+     * {@code context} with each value of a key the request condition key table gives the ARN of a resource the request
+     * names by members ({@link RequestConditionKeys#arnResource}) that leaves a variable open ({@code *}, the request
+     * leaving its member out) holding there the value the ARN of {@code resource}, the resource checked, gives that
+     * variable, where each type of its namespace whose format that ARN fits gives it one value ({@link #settled}):
+     * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} is a version of the application of the
+     * environment it updates, which a request naming the environment by its name alone does not name. The context as
+     * it is for a key of no such resource or a value leaving no variable open.
+     */
+    private Map<String, List<String>> withVariablesOf(Map<String, List<String>> context, String action,
+                                                      String resource) {
+        if (context == null || context.isEmpty() || !AwsArnUtils.isArn(resource)) {
+            return context;
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
+                .getOrDefault(AwsArnUtils.parse(resource).service(), Map.of());
+        Map<String, List<String>> result = null;
+        for (Map.Entry<String, List<String>> key : context.entrySet()) {
+            RequestResourceMembers.Resource named = RequestConditionKeys.arnResource(action, key.getKey());
+            RequestResourceMembers.ArnFormat format = named == null ? null : formats.get(named.types().getFirst());
+            if (format == null) {
+                continue;
+            }
+            List<String> filled = key.getValue().stream()
+                    .map(value -> filledFrom(format.format(), value, formats, resource)).toList();
+            if (!filled.equals(key.getValue())) {
+                if (result == null) {
+                    result = new LinkedHashMap<>(context);
+                }
+                result.put(key.getKey(), filled);
+            }
+        }
+        return result == null ? context : result;
+    }
+
+    /**
+     * {@code value}, an ARN of {@code format} that fills it one way leaving a variable open, with each variable it
+     * leaves open holding the one value the ARN {@code resource} gives a variable of that name in each type of
+     * {@code formats} it fits ({@link #settled}); {@code value} as it is where it leaves none open or
+     * {@code resource} gives no one such value.
+     */
+    private String filledFrom(String format, String value, Map<String, RequestResourceMembers.ArnFormat> formats,
+                              String resource) {
+        List<Map<String, String>> open = RequestResourceMembers.splits(format, value).stream()
+                .filter(split -> split.containsValue("*")).toList();
+        if (open.size() != 1) {
+            return value;
+        }
+        Map<String, String> filled = new LinkedHashMap<>(open.getFirst());
+        open.getFirst().forEach((variable, given) -> {
+            if (!"*".equals(given)) {
+                return;
+            }
+            Set<String> held = new HashSet<>();
+            formats.forEach((type, other) -> settled(type, other.format(), resource, Set.of(variable), null)
+                    .map(values -> values.get(variable)).ifPresent(held::add));
+            if (held.size() == 1 && !held.contains("*")) {
+                filled.put(variable, held.iterator().next());
+            }
+        });
+        return RequestResourceMembers.filled(format, filled);
     }
 
     /** A resource record's keys, without those the table reads from the request first that {@code given} holds. */

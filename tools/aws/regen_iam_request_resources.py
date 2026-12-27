@@ -153,6 +153,10 @@ against), which the condition resolver fills with the tags the type's service ho
 by its tags (`TYPED_TAG_KEY_SOURCES`) that the reference lists on another type whose resource path its own continues,
 with that type's format in its variables, filled with the tags of the resource it lies in (an S3 object's
 `s3:BucketTag/` holds its bucket's tags, the guide saying the key grants "permissions to specific data in buckets");
+`containerKeys` gives a type each key a vendored page says holds the resource containing the one an action operates
+on (`CONTAINER_KEY_SOURCES`: Elastic Beanstalk's `elasticbeanstalk:InApplication`, "Specifies the application that
+contains the resource that the action operates on"), with the type of that resource, whose format's variables the
+type's has, which the condition resolver fills from the ARN the action acts on;
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
@@ -178,6 +182,9 @@ Beyond the members' names, botocore's shapes and documentation say what a member
 - a member whose documentation names the type, word for word ("The name of the pipeline to start"), fills its
   variable when it is the kind the variable is (a name, an id), and is found by the type's service otherwise
   (`find`: "The name of the stream processor" for its `${StreamprocessorId}`), the id open when it finds none;
+  a type whose format holds no id, filled from a member holding its name, is found by its service too by the optional
+  member named as that one but as an id, whose documentation calls it an ID, when the request leaves the name out
+  (`with_id_beside_name`: Elastic Beanstalk's `EnvironmentId`, "The ID of the environment to terminate");
   one whose documentation's head noun is an ARN ("The Amazon Resource Name (ARN) to which you want to add the tag")
   holds an ARN, as does a member documented with "This value is an Amazon Resource Name (ARN).",
   and so does one whose name ends in `ArnList`;
@@ -468,6 +475,7 @@ import fetch_dms_arn_formats
 import fetch_dms_tag_keys
 import fetch_dynamodb_permissions
 import fetch_eks_access_entry_principals
+import fetch_elasticbeanstalk_conditions
 import fetch_eks_conditions
 import fetch_ec2_conditions
 import fetch_ec2_id_examples
@@ -1470,23 +1478,98 @@ def container_tag_keys(documents: list[dict],
     on the tags applied to the table bucket that contains that table", while `aws:ResourceTag` is the table's own; an S3
     object's `s3:BucketTag/` is its bucket's. A key naming a type the type's resource does not lie in, as an S3 access
     point's object does not lie in a bucket's path, is not read."""
-    result: dict[str, dict[str, dict[str, dict[str, str]]]] = {}
-    for document in documents:
-        namespace = document["Name"]
-        kinds = formats.get(namespace, {})
-        types: dict[str, dict[str, dict[str, str]]] = {}
-        held = held_tag_keys(document) if kinds else {}
-        for resource in document.get("Resources", []):
-            kind = resource["Name"]
-            if kind not in kinds:
-                continue
-            for prefix, named in typed_tag_keys(held, resource.get("ConditionKeys", [])).items():
+    def keyed(document: dict, kinds: dict[str, str]):
+        held = held_tag_keys(document)
+
+        def keys(kind: str, listed: list[str]) -> dict[str, dict[str, str]]:
+            found = {}
+            for prefix, named in typed_tag_keys(held, listed).items():
                 arn = None if named == kind or named not in kinds else parent_format(kinds[named], kinds[kind])
                 if arn is not None:
-                    types.setdefault(kind, {})[prefix] = {"type": named, "arn": arn}
+                    found[prefix] = {"type": named, "arn": arn}
+            return found
+        return keys
+    return keyed_types(documents, formats, keyed)
+
+
+def keyed_types(documents: list[dict], formats: dict[str, dict[str, str]], keyed) -> dict[str, dict[str, dict]]:
+    """Each type of each namespace with an ARN format, with what `keyed(document, kinds)`, given the namespace's
+    document and its formats, reads from the condition keys the Service Reference lists for it, by key: the loop
+    `container_tag_keys` and `container_keys` share. A type or namespace given none is left out."""
+    result: dict[str, dict[str, dict]] = {}
+    for document in documents:
+        kinds = formats.get(document["Name"], {})
+        keys_of = keyed(document, kinds) if kinds else None
+        types: dict[str, dict] = {}
+        for resource in document.get("Resources", []) if keys_of else []:
+            if resource["Name"] in kinds:
+                found = keys_of(resource["Name"], resource.get("ConditionKeys", []))
+                if found:
+                    types.setdefault(resource["Name"], {}).update(found)
         if types:
-            result[namespace] = {kind: dict(sorted(keys.items())) for kind, keys in sorted(types.items())}
+            result[document["Name"]] = {kind: dict(sorted(keys.items())) for kind, keys in sorted(types.items())}
     return dict(sorted(result.items()))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# CONTAINER_KEY_SOURCES: namespaces whose vendored source gives a condition key holding the resource that contains the
+# one an action operates on, with the kind of that resource in words (`container_keys`). Granted for Elastic Beanstalk,
+# whose developer guide says `InApplication` "Specifies the application that contains the resource that the action
+# operates on" (tools/aws/fetch_elasticbeanstalk_conditions.py). Its file is written by its own script from that page,
+# unchanged, and the generator only reads it.
+# ---------------------------------------------------------------------------------------------------------------------
+CONTAINER_KEY_SOURCES = {"elasticbeanstalk": fetch_elasticbeanstalk_conditions.OUTPUT}
+CONTAINER_KEY_FETCHERS = {"elasticbeanstalk": fetch_elasticbeanstalk_conditions}
+
+
+def held_container_keys(namespace: str) -> dict[str, dict]:
+    """The keys the namespace's `CONTAINER_KEY_SOURCES` source gives, by name, each with the kind of resource it holds;
+    none for a namespace with no such source. A description its fetcher no longer reads as such is refused."""
+    source = CONTAINER_KEY_SOURCES.get(namespace)
+    if source is None:
+        return {}
+    held = {entry["key"]: entry for entry in json.loads(source.read_text(encoding="utf-8"))["containers"]}
+    for key, entry in held.items():
+        if not CONTAINER_KEY_FETCHERS[namespace].CONTAINER_RE.match(entry["description"]):
+            raise ValueError(f"{source.name} describes {key} as {entry['description']!r}, which names no resource "
+                             f"containing another")
+    return held
+
+
+def container_key(namespace: str, kind: str, key: str, formats: dict[str, str]) -> dict[str, str] | None:
+    """What a key `held_container_keys` gives holds for a resource of the type: the type of the namespace the kind's
+    words name (`named_by_word`), other than its own, and that type's format, every variable of which the type's own
+    format has; None where no one type is named or the type's format lacks a variable of its."""
+    entry = held_container_keys(namespace).get(key)
+    container = named_by_word(entry["kind"], formats) if entry and kind in formats else None
+    if container is None or container == kind \
+            or not set(VARIABLE_RE.findall(formats[container])) <= set(VARIABLE_RE.findall(formats[kind])):
+        return None
+    return {"type": container, "arn": formats[container]}
+
+
+def container_keys(documents: list[dict], formats: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, dict]]]:
+    """Each type the Service Reference gives a key a `CONTAINER_KEY_SOURCES` source says holds the resource of a kind
+    containing the one the action operates on, the key with the type of that kind and its format (`container_key`):
+    the key's value is the ARN of the resource the type's lies in, that format filled with the values the resource's
+    ARN gives its variables. Elastic Beanstalk's environment, `environment/${ApplicationName}/${EnvironmentName}`, has
+    `elasticbeanstalk:InApplication`, its application's `application/${ApplicationName}`. A type listing such a key that
+    no type contains so is refused."""
+    def keyed(document: dict, kinds: dict[str, str]):
+        namespace = document["Name"]
+        held = held_container_keys(namespace)
+
+        def keys(kind: str, listed: list[str]) -> dict[str, dict]:
+            found = {}
+            for key in [key for key in listed if key in held]:
+                found[key] = container_key(namespace, kind, key, kinds)
+                if found[key] is None:
+                    raise ValueError(f"the Service Reference gives {namespace}'s {kind} {key}, the "
+                                     f"{held[key]['kind']} containing it, which no other type whose variables its "
+                                     f"format has is")
+            return found
+        return keys
+    return keyed_types(documents, formats, keyed)
 
 
 SCALAR_SHAPES = ("string", "boolean", "integer", "long")
@@ -8906,6 +8989,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_typed_targets(resources, formats, typed_target_fields(models, name))
     resources = with_integer_members(resources, formats, models, name)
     resources = with_minted_names(operation, resources, formats, models)
+    resources = with_id_beside_name(resources, formats, models, name)
     optional = optional_members(models, name)
     resources = with_absent_arn(resources, formats, optional)
     resources = with_absent_account(resources, formats, account_members(models, name), optional)
@@ -9100,6 +9184,57 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
             resource = dict(resource, fill={variables[0]: named[0]})
         found.append(resource)
     return found
+
+
+
+def ids_beside(models: dict[str, dict], operation: str, member: str) -> list[str]:
+    """The optional top-level string members of the operation's request named as `member`, an optional top-level
+    string member holding a name, is but as an id, whose documentation calls them an ID: Elastic Beanstalk's
+    `EnvironmentId` beside `EnvironmentName`, "The ID of the environment to terminate"; none documented as anything
+    else, Kinesis's `StreamId` beside `StreamName`, "Not Implemented. Reserved for future use"."""
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        shapes = model["shapes"]
+        root = shapes[spec["input"]["shape"]]
+        members = root.get("members", {})
+        required = set(root.get("required", []))
+        if member not in members or member in required or shapes[members[member]["shape"]].get("type") != "string":
+            continue
+        found |= {other for other, ref in members.items()
+                  if other != member and other not in required and shapes[ref["shape"]].get("type") == "string"
+                  and kind_of(other) == "id" and stem(other) == stem(member)
+                  and re.search(r"\b(?:id|identifier)\b", _lead_text(ref.get("documentation")))}
+    return sorted(found)
+
+
+def with_id_beside_name(resources: list[dict], formats: dict[str, str], models: dict[str, dict],
+                        operation: str) -> list[dict]:
+    """The resources, a type whose format holds no id, named by a top-level member holding its name, found too by its
+    service by the one member beside it that names it by its id (`ids_beside`) when the request leaves the name out:
+    Elastic Beanstalk's `TerminateEnvironment` names its `environment/${ApplicationName}/${EnvironmentName}` by
+    `EnvironmentName`, or by `EnvironmentId`, "The ID of the environment to terminate. Condition: You must specify
+    either this or an EnvironmentName, or both". Not on a create, nor for a row read only when its member is given."""
+    added = []
+    for resource in resources:
+        kind = resource.get("type")
+        if kind is None or not resource.get("fill") or {"find", "when", "unless", "made"} & set(resource):
+            continue
+        variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+        if any(kind_of(variable) == "id" for variable in variables):
+            continue
+        word = RESOURCE_PART_RE.match(formats[kind])
+        stems = {stem(kind)} | ({stem(word.group(1))} if word else set())
+        for variable, path in sorted(resource["fill"].items()):
+            if kind_of(variable) != "name" or not re.fullmatch(r"\w+", path):
+                continue
+            ids = [given for given in ids_beside(models, operation, path)
+                   if any(related(stem(given), known) for known in stems)]
+            if len(ids) == 1:
+                added.append({"type": kind, "fill": {}, "find": ids, "when": {path: [None]}})
+    return resources + [resource for resource in added if resource not in resources]
 
 
 def with_enum_named(operation: str, resources: list[dict], formats: dict[str, str],
@@ -10348,6 +10483,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
         "containerTagKeys": container_tag_keys(documents, formats),
+        "containerKeys": container_keys(documents, formats),
         "resourceKeys": keys,
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "inheritedKeys": inherited_keys(documents, operations),
@@ -11099,7 +11235,7 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "policyActions", "policyConditionKeys",
-                "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
+                "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys", "containerKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "accessPoints",
                 "multiRegionAccessPoints", "recordForwarded",
                 "unqualified",
@@ -11358,6 +11494,17 @@ def validate(document: dict) -> list[str]:
                 for kind, keys in kinds.items()) for namespace, kinds in container_keys.items()):
         problems.append("containerTagKeys is not the prefixes of vendored tagging keys of a type a supported type lies "
                         "in, each among that type's resourceTagKeys")
+    held_containers = document.get("containerKeys", {})
+    if not isinstance(held_containers, dict) or any(
+            not isinstance(kinds, dict) or any(
+                kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
+                or list(keys) != sorted(keys) or any(
+                    key not in document.get("policyConditionKeys", {}).get(namespace, {}).get("keys", [])
+                    or spec != container_key(namespace, kind, key, formats[namespace])
+                    for key, spec in keys.items())
+                for kind, keys in kinds.items()) for namespace, kinds in held_containers.items()):
+        problems.append("containerKeys is not the keys a vendored source says hold the resource containing a type's, "
+                        "each with the type of that resource its format has the variables of")
     resource_keys_document = document.get("resourceKeys", {})
     if not isinstance(resource_keys_document, dict) or any(
             not isinstance(kinds, dict) or any(
@@ -12193,6 +12340,11 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("resourceTagKeys differ from AWS Service Reference")
         if document.get("containerTagKeys", {}) != container_tag_keys(documents, formats):
             untrue.append("containerTagKeys differ from AWS Service Reference")
+        try:
+            if document.get("containerKeys", {}) != container_keys(documents, formats):
+                untrue.append("containerKeys differ from AWS Service Reference and the vendored key sources")
+        except ValueError as e:
+            untrue.append(str(e))
         botocore_data = resolve_botocore_data(args.botocore_data)[0]
         if document.get("responseActions", {}) != response_actions(documents, document["namespaces"], botocore_data):
             untrue.append("responseActions differ from AWS Service Reference and botocore")
@@ -12254,6 +12406,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(VALUE_SOURCES, VALUE_FETCHERS)
+            untrue += verify_sources(CONTAINER_KEY_SOURCES, CONTAINER_KEY_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
             untrue += verify_sources(DIMENSION_SOURCES, DIMENSION_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.

@@ -237,6 +237,7 @@ import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
+import fetch_elasticbeanstalk_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_emr_containers_conditions
@@ -386,7 +387,13 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # version's API reference gives the member of an API's request that is the address a row names, and the guide's page
 # on transactional email and AWS's data perimeter examples name the member of v2's SendEmail `ses:FromAddress` and
 # `ses:Recipients` restrict; tools/aws/fetch_ses_address_conditions.py vendors them, each read in the model of the
-# client whose API it is read on (`client`).
+# client whose API it is read on (`client`). And granted for Elastic Beanstalk: its developer guide's list of condition
+# keys gives `elasticbeanstalk:FromApplicationVersion` and `elasticbeanstalk:FromConfigurationTemplate` as "a
+# dependency or a constraint on an input parameter", their examples saying each "constrains the VersionLabel parameter"
+# and "the TemplateName parameter" of the UpdateEnvironment they allow, and AWS's evaluation suite grants
+# CreateConfigurationTemplate under `elasticbeanstalk:FromSolutionStack` the ARN of the solution stack its
+# `SolutionStackName` names; tools/aws/fetch_elasticbeanstalk_conditions.py vendors them with each key's resource type
+# and its ARN from the Service Reference, and `vendored_service` reads them (`resources`).
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -417,6 +424,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_kms_attestation}],
     "ecs": [{"model": "ecs", "source": REPO_ROOT / "tools/aws/sources/ecs-condition-keys.json",
              "fetcher": fetch_ecs_conditions}],
+    "elasticbeanstalk": [{"model": "elasticbeanstalk", "source": fetch_elasticbeanstalk_conditions.OUTPUT,
+                          "fetcher": fetch_elasticbeanstalk_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
             "fetcher": fetch_s3_conditions}],
     "s3express": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3express-condition-keys.json",
@@ -2384,7 +2393,10 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     own resources give none takes the variable every resource of its namespace filling one from a member of that name
     fills, for a type of that one variable (`ecs:cluster`, RunTask's `cluster`, which its resources fill nothing
     from), unless a vendored page gives the key its resource type (`resources`), whose one variable the member then
-    fills (`emr-containers:JobTemplateArn`, StartJobRun's `jobTemplateId`). A page giving the key a resource type of
+    fills (`emr-containers:JobTemplateArn`, StartJobRun's `jobTemplateId`), or, for a type of several variables, the
+    one the action's own resources do not fill, the others filled as they fill them (`_paged_beside`:
+    `elasticbeanstalk:FromApplicationVersion`, UpdateEnvironment's `VersionLabel` in its `ApplicationName`). A page
+    giving the key a resource type of
     another service (`namespace`) gives the key that type, which that service finds by what the member gives, with
     nothing filled (`ecs:namespace`, CreateService's `serviceConnectConfiguration.namespace`, a Cloud Map namespace's
     name or ARN). A page giving the type of a key whose member is a format of members gives it the format's first
@@ -2470,10 +2482,11 @@ def _key_resource(action: str, key: str, member: str, formats: dict[str, str], r
     paged = None
     if page is not None:
         own = _own_variables(formats.get(page["type"], ""))
-        if formats.get(page["type"]) != page["arn"] or len(own) != 1:
+        if formats.get(page["type"]) != page["arn"] or not own:
             raise ValueError(f"a vendored page gives {key} the ARN of {page['type']}, {page['arn']}, which the request "
-                             f"resources table gives as {formats.get(page['type'])}, not that ARN of one variable")
-        paged = {"type": page["type"], "fill": {own[0]: member}}
+                             f"resources table gives as {formats.get(page['type'])}, not that ARN")
+        paged = {"type": page["type"], "fill": {own[0]: member}} if len(own) == 1 \
+            else _paged_beside(action, key, member, page["type"], own, resources)
     joined, referenced = set(), []
     for resource in resources:
         fill = resource.get("fill") or {}
@@ -2517,6 +2530,37 @@ def _key_resource(action: str, key: str, member: str, formats: dict[str, str], r
     named = _ending_in(formats, variable)
     return {"type": named, "fill": {variable: member}} \
         if named is not None and _own_variables(formats[named]) == [variable] else None
+
+
+def _paged_beside(action: str, key: str, member: str, type_: str, own: list[str], resources: list[dict]) -> dict:
+    """The resource of a vendored page's type of several variables (`_key_resource`) `key`'s `member` names for
+    `action`: the variables the action's own resources fill, each from one member, filled from those members, with their
+    `arnOf` and `defaults`, and the one other variable from `member` (`elasticbeanstalk:FromApplicationVersion`,
+    UpdateEnvironment's `VersionLabel`, a version of the application its `ApplicationName` names, which the condition
+    resolver fills from the environment the request is checked on where the request leaves it out). A type of more than
+    one variable the action's resources do not fill, a variable they fill from two members or from `member`, fail the
+    run."""
+    fill: dict[str, str] = {}
+    kept: dict[str, dict[str, str]] = {}
+    for variable in own:
+        fillings = {resource["fill"][variable] for resource in resources
+                    if resource.get("action", action) == action and variable in (resource.get("fill") or {})}
+        if len(fillings) > 1 or member in fillings:
+            raise ValueError(f"{action}'s resources fill {variable} of {type_}, whose ARN a vendored page gives {key}, "
+                             f"from {sorted(fillings)}, not from one member other than {member}")
+        if fillings:
+            fill[variable] = fillings.pop()
+            for resource in resources:
+                for part in ("arnOf", "defaults"):
+                    if fill[variable] in (resource.get(part) or {}):
+                        kept.setdefault(part, {})[fill[variable]] = resource[part][fill[variable]]
+    rest = [variable for variable in own if variable not in fill]
+    if len(rest) != 1:
+        raise ValueError(f"{action}'s resources leave {rest} of {type_}, whose ARN a vendored page gives {key}, "
+                         f"unfilled, not the one variable {member} fills")
+    fill[rest[0]] = member
+    return {"type": type_, "fill": {variable: fill[variable] for variable in own},
+            **{part: dict(sorted(given.items())) for part, given in sorted(kept.items())}}
 
 
 def _fits(arn_format: str, arn: str) -> bool:
