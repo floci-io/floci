@@ -1,7 +1,6 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -60,11 +59,6 @@ class TemplatedTargetArnTest {
             "arn:aws:lambda:eu-west-1:000000000000:layer:l", "arn:aws:sqs::000000000000:q"})
     void anotherRegionIsRefusedBeforeTheResource(String targetArn) {
         assertRefused("The target ARN provided does not match the current region us-east-1.", targetArn);
-    }
-
-    @Test
-    void aFifoTopicIsRefused() {
-        assertRefused("SNS FIFO is not a supported service for a target.", arn("sns:t.fifo"));
     }
 
     private static String arn(String target) {

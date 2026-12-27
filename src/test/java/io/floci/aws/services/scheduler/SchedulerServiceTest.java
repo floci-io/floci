@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
+import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
@@ -452,6 +453,33 @@ class SchedulerServiceTest {
         request.setScheduleExpressionTimezone("x");
         assertEquals("Invalid timezone x.", assertThrows(AwsException.class,
                 () -> service.createSchedule(request, REGION)).getMessage());
+    }
+
+    @Test
+    void targetParametersAreCheckedAfterTheInputsJsonAndBeforeItsConversionAndTheWindow() {
+        Target target = new Target("arn:aws:ecs:us-east-1:000000000000:cluster/c", "arn:aws:iam::000000000000:role/r",
+                "x", null);
+        ScheduleRequest request = newRequest("parameters", "no-such-group", "invalid",
+                new FlexibleTimeWindow("FLEXIBLE", null), target);
+        EcsParameters parameters = new EcsParameters();
+        parameters.setTaskDefinitionArn("family:1");
+        target.setEcsParameters(parameters);
+
+        assertTrue(refusal(request).startsWith("JSON syntax error in input for the target: "));
+        target.setInput("[]");
+        assertEquals("Parameters TaskDefinitionArn not valid for the target.", refusal(request));
+        parameters.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/family:1");
+        assertTrue(refusal(request).startsWith("Unable to convert target input to TaskOverride, "));
+        target.setInput(null);
+        assertEquals("MaximumWindowInMinutes must be provided when FlexibleTimeWindowMode is set to FLEXIBLE.",
+                refusal(request));
+    }
+
+    private String refusal(ScheduleRequest request) {
+        String created = assertThrows(AwsException.class, () -> service.createSchedule(request, REGION)).getMessage();
+        assertEquals(created,
+                assertThrows(AwsException.class, () -> service.updateSchedule(request, REGION)).getMessage());
+        return created;
     }
 
     private static ScheduleRequest kinesisRequest(String partitionKey) {

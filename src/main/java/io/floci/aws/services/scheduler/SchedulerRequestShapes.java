@@ -5,8 +5,10 @@ import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
 import io.floci.aws.services.scheduler.model.EventBridgePutRawEventsParameters;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -22,7 +24,7 @@ final class SchedulerRequestShapes {
     private SchedulerRequestShapes() {
     }
 
-    static void checkEventBridgeV2Parameters(Target target) {
+    static void checkParameters(Target target) {
         ObjectNode request = MAPPER.createObjectNode()
                 .put("Arn", target.getArn())
                 .put("RoleArn", target.getRoleArn());
@@ -36,6 +38,17 @@ final class SchedulerRequestShapes {
         if (rawEvents != null) {
             ObjectNode metadata = request.putObject("EventBridgePutRawEventsParameters").putObject("Metadata");
             rawEvents.metadata().forEach(metadata::put);
+        }
+        if (target.getEcsParameters() != null) {
+            request.putObject("EcsParameters")
+                    .put("TaskDefinitionArn", target.getEcsParameters().getTaskDefinitionArn());
+        }
+        SageMakerPipelineParameters pipeline = target.getSageMakerPipelineParameters();
+        if (pipeline != null && pipeline.pipelineParameterList() != null) {
+            ArrayNode parameters = request.putObject("SageMakerPipelineParameters").putArray("PipelineParameterList");
+            pipeline.pipelineParameterList().forEach(parameter -> parameters.addObject()
+                    .put("Name", parameter.name())
+                    .put("Value", parameter.value()));
         }
         List<String> violations = CHECK.violations("CreateSchedule", "Target", request);
         if (!violations.isEmpty()) {

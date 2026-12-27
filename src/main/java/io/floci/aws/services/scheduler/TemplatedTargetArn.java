@@ -44,8 +44,5 @@ final class TemplatedTargetArn {
                 || !ACCOUNT.matcher(arn.accountId()).matches() || !PARTITION.matcher(arn.partition()).matches()) {
             throw TargetErrors.wrongArnFormat(targetArn);
         }
-        if ("sns".equals(arn.service()) && arn.resource().endsWith(".fifo")) {
-            throw TargetErrors.unsupportedService("SNS FIFO");
-        }
     }
 }

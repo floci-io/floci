@@ -59,7 +59,7 @@ class TemplatedTargetInputTest {
     @ValueSource(strings = {" ", "\n", "{}", "[1]", "1", "\"s\"", "1e999", "{} {}", "{} 1", "1 2", " null ", "null {}",
             "{\"a\":1,\"a\":2}", "{\"a\":null}"})
     void anyNumberOfJsonValuesIsAccepted(String input) {
-        assertDoesNotThrow(() -> TemplatedTargetInput.requireValid(LAMBDA, input));
+        assertDoesNotThrow(() -> TemplatedTargetInput.requireJson(LAMBDA, input));
     }
 
     static Stream<Arguments> notATaskOverride() {
@@ -98,7 +98,7 @@ class TemplatedTargetInputTest {
             "{\"containerOverrides\":[{\"environment\":[{\"name\":\"a\",\"value\":1}]}]}",
             "{\"containerOverrides\":[{\"resourceRequirements\":[{\"type\":\"other\"}]}]}"})
     void anEcsInputTakesWhatConvertsToATaskOverride(String input) {
-        assertDoesNotThrow(() -> TemplatedTargetInput.requireValid(ECS, input));
+        assertDoesNotThrow(() -> requireValid(ECS, input));
     }
 
     @Test
@@ -112,7 +112,7 @@ class TemplatedTargetInputTest {
     @ParameterizedTest
     @ValueSource(strings = {" null", "null ", "null {}"})
     void anEcsInputWhoseFirstValueIsNullIsAnInternalError(String input) {
-        AwsException refused = assertThrows(AwsException.class, () -> TemplatedTargetInput.requireValid(ECS, input));
+        AwsException refused = assertThrows(AwsException.class, () -> requireValid(ECS, input));
         assertEquals("InternalServerException", refused.getErrorCode());
         assertEquals(500, refused.getHttpStatus());
         assertEquals("Unexpected error occurred while processing the request. Please try again.", refused.getMessage());
@@ -121,16 +121,21 @@ class TemplatedTargetInputTest {
     @Test
     void onlyTheTargetsThatTakeJsonAreChecked() {
         for (String arn : JSON_TARGETS) {
-            assertThrows(AwsException.class, () -> TemplatedTargetInput.requireValid(arn, "x"), arn);
-            assertDoesNotThrow(() -> TemplatedTargetInput.requireValid(arn, null), arn);
+            assertThrows(AwsException.class, () -> TemplatedTargetInput.requireJson(arn, "x"), arn);
+            assertDoesNotThrow(() -> TemplatedTargetInput.requireJson(arn, null), arn);
         }
         for (String arn : TEXT_TARGETS) {
-            assertDoesNotThrow(() -> TemplatedTargetInput.requireValid(arn, "x"), arn);
+            assertDoesNotThrow(() -> TemplatedTargetInput.requireJson(arn, "x"), arn);
         }
     }
 
+    private static void requireValid(String arn, String input) {
+        TemplatedTargetInput.requireJson(arn, input);
+        TemplatedTargetInput.requireTaskOverride(arn, input);
+    }
+
     private static void assertRefused(String message, String arn, String input) {
-        AwsException refused = assertThrows(AwsException.class, () -> TemplatedTargetInput.requireValid(arn, input));
+        AwsException refused = assertThrows(AwsException.class, () -> requireValid(arn, input));
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
         assertEquals(message, refused.getMessage());

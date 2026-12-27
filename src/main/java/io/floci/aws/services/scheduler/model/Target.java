@@ -16,6 +16,7 @@ public class Target {
     private EventBridgePutEventsV2Parameters eventBridgePutEventsV2Parameters;
     private EventBridgePutRawEventsParameters eventBridgePutRawEventsParameters;
     private KinesisParameters kinesisParameters;
+    private SageMakerPipelineParameters sageMakerPipelineParameters;
 
     public Target() {}
 
@@ -68,4 +69,10 @@ public class Target {
 
     public KinesisParameters getKinesisParameters() { return kinesisParameters; }
     public void setKinesisParameters(KinesisParameters kinesisParameters) { this.kinesisParameters = kinesisParameters; }
+
+    public SageMakerPipelineParameters getSageMakerPipelineParameters() { return sageMakerPipelineParameters; }
+
+    public void setSageMakerPipelineParameters(SageMakerPipelineParameters parameters) {
+        this.sageMakerPipelineParameters = parameters;
+    }
 }
