@@ -91,8 +91,18 @@ final class DynamoDbAttributeValueValidator {
         return null;
     }
 
-    static void requireStorableInReadOrder(JsonNode value) {
-        requireStorableInReadOrder(value, MAX_NESTING_LEVELS);
+    static void requireAttributesInReadOrder(JsonNode attributes) {
+        requireAttributesInReadOrder(attributes, MAX_NESTING_LEVELS);
+    }
+
+    // DynamoDB checks each attribute in full before the next one.
+    private static void requireAttributesInReadOrder(JsonNode attributes, int levels) {
+        NativeDynamoDbJsonHandler.inReadOrder(attributes).forEach((name, value) -> {
+            if (name.isEmpty()) {
+                throw validationEx(EMPTY_ATTRIBUTE_NAME);
+            }
+            requireStorableInReadOrder(value, levels);
+        });
     }
 
     // DynamoDB lets an expression or condition value nest one level deeper than an item attribute.
@@ -103,7 +113,7 @@ final class DynamoDbAttributeValueValidator {
     // DynamoDB reads a value from start to end and refuses the first fault it meets.
     private static void requireStorableInReadOrder(JsonNode value, int levels) {
         if (levels < 1) {
-            throw validationEx(NESTING_EXCEEDED + ": Attributes in the item have nested levels beyond supported limit");
+            throw validationEx(NESTED_BEYOND_LIMIT);
         }
         String problem = ownProblem(value);
         if (problem != null) {
@@ -111,17 +121,8 @@ final class DynamoDbAttributeValueValidator {
         }
         switch (typeOf(value)) {
             case "L" -> value.get("L").forEach(element -> requireStorableInReadOrder(element, levels - 1));
-            case "M" -> NativeDynamoDbJsonHandler.inReadOrder(value.get("M")).forEach((name, member) -> {
-                requireName(name);
-                requireStorableInReadOrder(member, levels - 1);
-            });
+            case "M" -> requireAttributesInReadOrder(value.get("M"), levels - 1);
             default -> { }
-        }
-    }
-
-    static void requireName(String name) {
-        if (name.isEmpty()) {
-            throw validationEx(EMPTY_ATTRIBUTE_NAME);
         }
     }
 
@@ -236,17 +237,18 @@ final class DynamoDbAttributeValueValidator {
 
     private static void requireNestingWithin(JsonNode attributes, int maxLevels, boolean inValidationEnvelope) {
         if (!nestingWithin(attributes, maxLevels)) {
-            throw validationEx((inValidationEnvelope ? "1 validation error detected: " : "")
-                    + "Nesting Levels have exceeded supported limits: "
-                    + "Attributes in the item have nested levels beyond supported limit");
+            throw validationEx((inValidationEnvelope ? "1 validation error detected: " : "") + NESTED_BEYOND_LIMIT);
         }
     }
 
     static final String NESTING_EXCEEDED = "Nesting Levels have exceeded supported limits";
 
+    private static final String NESTED_BEYOND_LIMIT = NESTING_EXCEEDED
+            + ": Attributes in the item have nested levels beyond supported limit";
+
     static void requireParameterLevelWithinLimit(int level) {
         if (MAX_NESTING_LEVELS + 1 < level) {
-            throw validationEx(NESTING_EXCEEDED + ": Attributes in the item have nested levels beyond supported limit");
+            throw validationEx(NESTED_BEYOND_LIMIT);
         }
     }
 

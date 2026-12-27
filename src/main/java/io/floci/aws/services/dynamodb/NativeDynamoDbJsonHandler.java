@@ -952,7 +952,7 @@ public class NativeDynamoDbJsonHandler {
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"),
                 request.has("ConditionExpression"), "ConditionExpression is null");
-        requireStorableInReadOrder(request.get(target));
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get(target));
         requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
         DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
@@ -997,11 +997,11 @@ public class NativeDynamoDbJsonHandler {
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), usesExpressions,
                 "UpdateExpression and ConditionExpression are null");
-        requireStorableInReadOrder(request.get("Key"));
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get("Key"));
         ObjectNode updateValues = objectMapper.createObjectNode();
         request.path("AttributeUpdates").properties().stream().filter(update -> update.getValue().has("Value"))
                 .forEach(update -> updateValues.set(update.getKey(), update.getValue().get("Value")));
-        requireStorableInReadOrder(updateValues);
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(updateValues);
         requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
         DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
@@ -1016,17 +1016,9 @@ public class NativeDynamoDbJsonHandler {
 
     private void requireStorableInEnvelope(JsonNode attributes) {
         try {
-            requireStorableInReadOrder(attributes);
+            DynamoDbAttributeValueValidator.requireAttributesInReadOrder(attributes);
         } catch (AwsException e) {
             throw SmithyValidationErrors.inEnvelope(e);
-        }
-    }
-
-    // DynamoDB checks each attribute in full before the next one.
-    private void requireStorableInReadOrder(JsonNode attributes) {
-        for (Map.Entry<String, JsonNode> attribute : inReadOrder(attributes).entrySet()) {
-            DynamoDbAttributeValueValidator.requireName(attribute.getKey());
-            DynamoDbAttributeValueValidator.requireStorableInReadOrder(attribute.getValue());
         }
     }
 
@@ -1134,7 +1126,7 @@ public class NativeDynamoDbJsonHandler {
 
         DynamoDbAccessPathValidator.validateAttributesToGet(attributesToGet);
         requireValidTableArnAndCapacity(request, tableName, region);
-        requireStorableInReadOrder(key);
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
         if (attributesToGet != null && projectionExpression != null) {
             throw new AwsException("ValidationException",
                     "Can not use both expression and non-expression parameters in the same request: "
@@ -3668,7 +3660,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private void requireTransactItemOrKey(TransactAction action) {
-        requireStorableInReadOrder(action.op().get("Put".equals(action.type()) ? "Item" : "Key"));
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(action.op().get("Put".equals(action.type()) ? "Item" : "Key"));
     }
 
     private void requireValidTransactExpressions(JsonNode op, boolean older) {
