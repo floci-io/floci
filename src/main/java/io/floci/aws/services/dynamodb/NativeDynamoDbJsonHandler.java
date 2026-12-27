@@ -822,8 +822,8 @@ public class NativeDynamoDbJsonHandler {
         }
         // The request holds these members.
         return deepest + 1 >= OLDER_VALIDATOR_DEPTH
-                || hasNullPlaceholder(request.get("ExpressionAttributeNames"), request.get("ExpressionAttributeValues"))
-                || values.stream().anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+                || needsOlderValidator(request.get("ExpressionAttributeNames"), request.get("ExpressionAttributeValues"),
+                        values.stream());
     }
 
     // The older validator ignores the members it does not know.
@@ -3571,12 +3571,10 @@ public class NativeDynamoDbJsonHandler {
                 addPartiQLReturnValuesError(action.op(), action.path("ReturnValuesOnConditionCheckFailure"), required);
             }
         }
-        // An attribute value that is not one type the newer validator knows also sends the request to the older one.
-        // So does a null placeholder.
         boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
-                || actions.stream().map(TransactAction::op).anyMatch(op -> hasNullPlaceholder(
-                        op.get("ExpressionAttributeNames"), op.get("ExpressionAttributeValues")))
-                || transactValues(transactItems, ops).anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+                || transactItems.valueStream().anyMatch(txItem -> ops.stream().anyMatch(op -> needsOlderValidator(
+                        txItem.path(op).get("ExpressionAttributeNames"), txItem.path(op).get("ExpressionAttributeValues"),
+                        attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of()))));
         transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         if (missing || older) {
             for (TransactAction action : actions) {
@@ -3715,15 +3713,15 @@ public class NativeDynamoDbJsonHandler {
         checkUnusedEav(exprAttrValues, extractColonTokens(conditionExpression, updateExpression));
     }
 
-    private static boolean hasNullPlaceholder(JsonNode names, JsonNode values) {
-        return Stream.of(names, values).filter(Objects::nonNull)
-                .flatMap(JsonNode::valueStream).anyMatch(JsonNode::isNull);
+    // DynamoDB's newer validator gives up on a null placeholder and on a value that is not one type it knows.
+    private static boolean needsOlderValidator(JsonNode names, JsonNode exprValues, Stream<JsonNode> values) {
+        return Stream.of(names, exprValues).filter(Objects::nonNull).flatMap(JsonNode::valueStream).anyMatch(JsonNode::isNull)
+                || values.anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
     }
 
-    // DynamoDB reads each value in full before it checks the keys. Its newer validator gives up on a null.
+    // DynamoDB reads each value in full before it checks the keys.
     private void requireValidPlaceholderMaps(JsonNode names, JsonNode values) {
-        if (hasNullPlaceholder(names, values)
-                || values != null && values.valueStream().anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator)) {
+        if (needsOlderValidator(names, values, Stream.ofNullable(values).flatMap(JsonNode::valueStream))) {
             requireValidOlderPlaceholders(names, values);
             return;
         }
