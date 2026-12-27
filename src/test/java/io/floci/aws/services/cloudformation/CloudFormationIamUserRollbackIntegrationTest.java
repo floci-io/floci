@@ -32,6 +32,7 @@ import static io.floci.aws.services.cloudformation.IamRollbackTemplates.boundary
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.inline;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.managed;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.policy;
+import static io.floci.aws.testing.CfnTemplates.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -188,12 +189,6 @@ class CloudFormationIamUserRollbackIntegrationTest {
     private static String groups(String... names) {
         return Stream.of(names).map(name -> "{\"Fn::Sub\": \"${AWS::StackName}-" + name + "\"}")
                 .collect(Collectors.joining(", ", "\"Groups\": [", "]"));
-    }
-
-    private static String tags(String firstKey, String firstValue, String secondKey, String secondValue) {
-        return """
-                "Tags": [{"Key": "%s", "Value": "%s"}, {"Key": "%s", "Value": "%s"}]"""
-                .formatted(firstKey, firstValue, secondKey, secondValue);
     }
 
     private static String template(String userProperties, String laterResource) {

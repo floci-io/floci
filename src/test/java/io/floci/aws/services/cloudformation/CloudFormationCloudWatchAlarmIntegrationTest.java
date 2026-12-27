@@ -11,7 +11,12 @@ import software.amazon.awssdk.services.cloudformation.model.ResourceStatus;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
+import software.amazon.awssdk.services.cloudwatch.model.Tag;
 
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.CfnTemplates.tags;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -150,5 +155,50 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
                     .historyItemType("ConfigurationUpdate")).alarmHistoryItems().size(),
                     "Only the alarm creation should appear in configuration history");
         }
+    }
+
+    @Test
+    void tagsFollowTheTemplateAndKeepTheOnesAddedOutsideTheStack() {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, tagged("team", "core", "stage", "dev"), "CREATE_COMPLETE");
+            assertEquals(Map.of("team", "core", "stage", "dev"), alarmTags(cloudWatch));
+            cloudWatch.tagResource(request -> request.resourceARN(alarmArn(cloudWatch))
+                    .tags(tag -> tag.key("owner").value("ops")));
+
+            CfnStackWaits.updateStack(cfn, stackName, tagged("team", "data", "tier", "1"), "UPDATE_COMPLETE");
+            assertEquals(Map.of("team", "data", "tier", "1", "owner", "ops"), alarmTags(cloudWatch));
+
+            CfnStackWaits.updateStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(stackName, 10, "", ""),
+                    "UPDATE_COMPLETE");
+            assertEquals(Map.of("owner", "ops"), alarmTags(cloudWatch));
+        }
+    }
+
+    @Test
+    void failedUpdateRestoresTheTags() {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, tagged("team", "core", "stage", "dev"), "CREATE_COMPLETE");
+            String update = ROLLBACK_TEMPLATE.formatted(stackName, 10, ", " + tags("team", "data", "added", "yes"),
+                    CfnStackWaits.failingResourceAfter("Alarm"));
+
+            CfnStackWaits.updateStack(cfn, stackName, update, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(Map.of("team", "core", "stage", "dev"), alarmTags(cloudWatch));
+        }
+    }
+
+    private String tagged(String key, String value, String otherKey, String otherValue) {
+        return ROLLBACK_TEMPLATE.formatted(stackName, 10, ", " + tags(key, value, otherKey, otherValue), "");
+    }
+
+    private String alarmArn(CloudWatchClient cloudWatch) {
+        return cloudWatch.describeAlarms(request -> request.alarmNames(stackName)).metricAlarms().getFirst().alarmArn();
+    }
+
+    private Map<String, String> alarmTags(CloudWatchClient cloudWatch) {
+        return cloudWatch.listTagsForResource(request -> request.resourceARN(alarmArn(cloudWatch))).tags().stream()
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 }
