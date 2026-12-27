@@ -184,6 +184,15 @@ curl -H "Host: www.example.org" http://localhost:4566/
 - With TLS enabled, the hosts of a domain are added to Floci's server certificate when it is created or updated, and
   that of an automatic subdomain with its branch. This is only for names under a local suffix or one in
   `FLOCI_DNS_EXTRA_SUFFIXES`; see [TLS](../configuration/tls.md).
+- A domain with a certificate Amplify manages can end as `FAILED`, with the reason in its `statusReason`. Delete it and
+  create it again to start over.
+    - The CAA records closest to the domain, in a public zone of Floci's Route 53, have to allow Amazon a certificate for
+      the domain and its wildcard.
+    - The certificate's record has to be found within 48 hours, as Amplify's team
+      [gives the time](https://github.com/aws-amplify/amplify-hosting/issues/3593). Floci looks for it when the domain
+      is read or visited, so a later record still counts if neither happened between the 48 hours and the record.
+    - `example.com` and the names in it need a review by ACM first. AWS holds back other well-known names too, which
+      Floci does not.
 - With `enableAutoSubDomain`, a new branch that matches a pattern gets a subdomain.
 - Deleting a branch removes its subdomains.
 - A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain. ACM lists
@@ -216,8 +225,7 @@ ARN of each.
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
-- For a custom domain: the `autoSubDomainIAMRole`, and the `FAILED` status, such as
-  AWS answers for `example.com`. Its `cloudfront.net` name leads nowhere.
+- For a custom domain: the `autoSubDomainIAMRole`. Its `cloudfront.net` name leads nowhere.
 - A web ACL on an app.
 - CloudFormation does not add its `aws:cloudformation:` tags to an app or a branch.
 
