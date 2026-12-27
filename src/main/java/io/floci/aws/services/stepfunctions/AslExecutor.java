@@ -1968,7 +1968,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);

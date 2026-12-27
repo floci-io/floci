@@ -107,7 +107,8 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   partition.
 - **DescribeRegions**: the request's partition's regions, with the partition's endpoints.
   As on AWS, a commercial deployment lists the 17 regions that need no opt-in by default and
-  all 34 with `AllRegions=true`, where opt-in regions report `not-opted-in`.
+  all 34 with `AllRegions=true`, where opt-in regions report `not-opted-in`
+  until Account Management `EnableRegion` enables them.
 - **Hostnames**: AWS-shaped hosts in responses (an HTTP API's `ApiEndpoint`, a bucket's
   `RegionalDomainName` and `WebsiteURL`, Cognito and EKS OIDC issuers, EC2 public DNS names)
   use the DNS suffix of their region's partition, so a `cn-north-1` API answers

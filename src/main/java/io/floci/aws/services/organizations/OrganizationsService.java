@@ -1,6 +1,7 @@
 package io.floci.aws.services.organizations;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountEmails;
 import io.floci.aws.core.common.AccountPurge;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -161,7 +162,6 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private static final Pattern ROOT_ID_PATTERN = Pattern.compile("r-[0-9a-z]{4,32}");
     private static final Pattern OU_ID_PATTERN = Pattern.compile("ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
     private static final Pattern POLICY_ID_PATTERN = Pattern.compile("p-[0-9a-zA-Z_]{8,128}");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Pattern SERVICE_PRINCIPAL_PATTERN = Pattern.compile("[\\w+=,.@-]{1,128}");
 
     private static final int MAX_ACCOUNT_NAME_LENGTH = 50;
@@ -747,6 +747,31 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     account.setName(name);
                     accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
                 }));
+    }
+
+    /**
+     * Gives an account in an organization another email, as Account Management's primary email update does. Answers
+     * whether it did: false for an account in no organization.
+     */
+    public boolean changeAccountEmail(String accountId, String email) {
+        return findOrganizationForAccount(accountId).flatMap(organization -> accountIn(organization, accountId)
+                .map(account -> {
+                    account.setEmail(email);
+                    accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
+                    return true;
+                })).orElse(false);
+    }
+
+    public boolean isAccountEmailInUse(String email) {
+        return accounts.scanAllAccounts().stream().anyMatch(account -> email.equalsIgnoreCase(account.getEmail()));
+    }
+
+    /** The GovCloud account created with a standard account; empty for one {@code CreateGovCloudAccount} did not make. */
+    public Optional<String> findGovCloudAccountId(String accountId) {
+        return createAccountStatuses.scanAllAccounts().stream()
+                .filter(status -> accountId.equals(status.getAccountId()) && status.getGovCloudAccountId() != null)
+                .map(CreateAccountStatus::getGovCloudAccountId)
+                .findFirst();
     }
 
     /** The record of an account in the organization that holds it, empty for an account in no organization. */
@@ -2480,13 +2505,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (email == null || email.isEmpty()) {
             throw invalidInput("Email is required.");
         }
-        if (!isValidEmail(email)) {
+        if (!AccountEmails.isValid(email)) {
             throw invalidInput("Email must be a valid address between 6 and 64 characters.");
         }
-    }
-
-    private static boolean isValidEmail(String email) {
-        return email.length() >= 6 && email.length() <= 64 && EMAIL_PATTERN.matcher(email).matches();
     }
 
     /**
@@ -2495,7 +2516,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * API caller as {@code InvalidInputException}.
      */
     private static String requireValidConfiguredEmail(String email) {
-        if (!isValidEmail(email)) {
+        if (!AccountEmails.isValid(email)) {
             throw new IllegalArgumentException(
                     "floci.services.organizations.management-account-email"
                             + " (FLOCI_SERVICES_ORGANIZATIONS_MANAGEMENT_ACCOUNT_EMAIL) must be a valid"
