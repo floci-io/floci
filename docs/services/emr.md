@@ -292,6 +292,14 @@ on S3 or in the cluster's HDFS, its `hbase.rootdir` and its `hbase.wal.dir`. A w
 the primary node's settings give it, whatever port its own group gives the worker. HBase on S3, and Presto, which does
 not run where it is asked to authenticate, run or not as the primary node's settings say, and a query engine that a
 reconfiguration of the master group refuses is removed, with its workers.
+On a cluster of instance fleets, the `Configurations` of an instance type config reach the fleet's nodes of that type,
+as "Reconfigurations are declared at the InstanceTypeConfig level" (Management Guide, "Reconfiguring instance fleets"):
+Floci provisions every node of a fleet as its first instance type, so they take that type's config's over the cluster's,
+as a group's nodes take the group's. The master fleet's reach the primary node, and a core or task fleet's its nodes, as
+a master, core or task group's do. `ModifyInstanceFleet` with new configs reaches them as `ModifyInstanceGroups` does, a
+master fleet's bringing the primary node to them at once, and its configs take the place of the fleet's: "If you want to
+add a configuration to an instance type, you must include all previously specified configurations for that instance type
+in your new `ModifyInstanceFleet` request. Otherwise, the previously specified configurations are removed."
 A managed scaling policy, from `PutManagedScalingPolicy` or `RunJobFlow`, takes a `UtilizationPerformanceIndex` of 1,
 25, 50, 75 or 100 only, as the Management Guide's "Advanced Scaling for Amazon EMR" says: "If you set the index to
 values other than these, it results in a validation error." One outside the model's 1 to 100 is refused with the
