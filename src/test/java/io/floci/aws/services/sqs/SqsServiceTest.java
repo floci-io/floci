@@ -47,7 +47,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_AN_ARN;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_QUEUE;
 import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
@@ -2399,6 +2401,79 @@ class SqsServiceTest {
 
         assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue", redrivePolicyRefusal(policy,
                 "Dead-letter target must be in same region as the source."));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:sns:us-east-1:000000000000:orders-topic",
+            "arn:aws:sns:eu-west-1:000000000000:orders-topic",
+            "arn:aws:lambda:us-east-1:000000000000:function:orders",
+            "arn:aws-cn:sns:cn-north-1:000000000000:orders-topic"})
+    void redrivePolicyNamingAResourceOfAnotherServiceIsRefused(String targetArn) {
+        String policy = redrivePolicy(targetArn);
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, NOT_A_QUEUE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"not-an-arn\"",
+            "\"http://localhost:4566/000000000000/kept-dlq\"",
+            "[\"arn:aws:sqs:us-east-1:000000000000:kept-dlq\"]"})
+    void redrivePolicyWithATargetThatIsNotAnArnIsRefused(String target) {
+        String policy = "{\"deadLetterTargetArn\":" + target + ",\"maxReceiveCount\":3}";
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, NOT_AN_ARN));
+    }
+
+    @Test
+    void redrivePolicyWithACountOutOfRangeIsRefusedForItsCountBeforeItsTarget() {
+        String policy = redrivePolicy("not-an-arn", 0);
+
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, countOutOfRange("0")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aws-cn, cn-north-1", "aws-us-gov, us-gov-west-1"})
+    void redrivePolicyNamingAQueueInAnotherPartitionsRegionIsStored(String partition, String region) {
+        sqsService.createQueue("orders-dlq", null, region);
+        String policy = redrivePolicy("arn:" + partition + ":sqs:" + region + ":000000000000:orders-dlq");
+        Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), region);
+        Queue updated = sqsService.createQueue("orders-updated", null, region);
+        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), region);
+
+        for (Queue queue : List.of(created, updated)) {
+            assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("RedrivePolicy"),
+                    region).get("RedrivePolicy"));
+        }
+    }
+
+    @Test
+    void aQueueStoredWithATargetThatIsNotAQueueKeepsWorking() {
+        String region = "us-east-1";
+        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
+        String queueUrl = new SqsService(store, 30, 1048576, BASE_URL, clock)
+                .createQueue("orders", null, region).getQueueUrl();
+        String storageKey = store.keys().iterator().next();
+        Queue stored = store.get(storageKey).orElseThrow();
+        String policy = redrivePolicy("arn:aws:sns:us-east-1:000000000000:orders-topic");
+        stored.getAttributes().put("RedrivePolicy", policy);
+        store.put(storageKey, stored);
+        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
+
+        assertEquals(queueUrl, service.createQueue("orders", Map.of("RedrivePolicy", policy), region).getQueueUrl());
+        service.sendMessage(queueUrl, "body", 0, region);
+        for (int receive = 0; receive < 2; receive++) {
+            assertEquals("body", service.receiveMessage(queueUrl, 1, 0, 0, region).getFirst().getBody());
+        }
+        service.setQueueAttributes(queueUrl, Map.of("VisibilityTimeout", "7"), region);
+        assertEquals(policy, service.getQueueAttributes(queueUrl, List.of("RedrivePolicy"), region)
+                .get("RedrivePolicy"));
+        service.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", ""), region);
+        assertFalse(service.getQueueAttributes(queueUrl, List.of("All"), region).containsKey("RedrivePolicy"));
     }
 
     @Test

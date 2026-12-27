@@ -222,6 +222,8 @@ class SqsCfnProvisionerTest {
     @ValueSource(strings = {
             "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": 5}",
             "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": {\"Fn::Sub\": \"5\"}}",
+            "{\"deadLetterTargetArn\": {\"Fn::Join\": [\":\", [\"arn\", {\"Ref\": \"AWS::Partition\"}, \"sqs\", {\"Ref\": \"AWS::Region\"}, "
+                    + "{\"Ref\": \"AWS::AccountId\"}, \"Dlq\"]]}, \"maxReceiveCount\": 5}",
             "{\"Fn::Join\": [\"\", [\"{\\\"deadLetterTargetArn\\\":\\\"\", \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"\\\",\\\"maxReceiveCount\\\":5}\"]]}"})
     void queueDeploysWithEachFormOfRedrivePolicyATemplateSends(String redrivePolicy) {
         SqsService realSqs = SqsServiceFactory.createInMemory("http://localhost:4566",

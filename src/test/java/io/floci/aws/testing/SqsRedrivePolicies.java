@@ -9,6 +9,9 @@ public final class SqsRedrivePolicies {
     public static final String MISSING_TARGET = "Dead letter target does not exist.";
     public static final String OTHER_QUEUE_TYPE = "Dead-letter queue must be same type of queue as the source..";
 
+    public static final String NOT_AN_ARN = "Invalid value for deadLetterTargetArn.";
+    public static final String NOT_A_QUEUE = "Only SQS queues are valid resources for deadLetterTargetArn.";
+
     private SqsRedrivePolicies() {
     }
 
