@@ -68,7 +68,7 @@ class AmplifySiteControllerTest {
         App app = new App();
         app.setAppArn("arn:aws:amplify:us-east-1:000000000000:apps/d1");
         HostedBranch branch = new HostedBranch("000000000000", "us-east-1", app, new Branch(), Optional.empty());
-        Visit visit = new Visit(new HostedApp("000000000000", "us-east-1", app, "main"), Optional.of(branch),
+        Visit visit = new Visit(new HostedApp("000000000000", "us-east-1", app, "main", null), Optional.of(branch),
                 Instant.now(), "main.d1.amplifyapp.com", "/a", null);
         AmplifySite site = mock(AmplifySite.class);
         when(site.answer(any(), any(), any(), any(), any(), any())).thenThrow(failure);
@@ -230,8 +230,8 @@ class AmplifySiteControllerTest {
             when(request.getHeader(anyString())).thenAnswer(call -> headers.get(call.<String>getArgument(0)));
             RoutingContext context = mock(RoutingContext.class);
             when(context.get(AmplifySiteFilter.VISIT_KEY)).thenReturn(new Visit(new HostedApp("000000000000",
-                    "us-east-1", app, "main"), Optional.of(branch), Instant.now(), "main.d1.amplifyapp.com", "/",
-                    null));
+                    "us-east-1", app, "main", null), Optional.of(branch), Instant.now(), "main.d1.amplifyapp.com",
+                    "/", null));
             when(context.request()).thenReturn(request);
             CurrentVertxRequest current = mock(CurrentVertxRequest.class);
             when(current.getCurrent()).thenReturn(context);

@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -22,6 +23,8 @@ import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.AutoBranchCreationConfig;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
+import io.floci.aws.services.amplify.model.DomainAssociation;
+import io.floci.aws.services.amplify.model.DomainAssociation.SubDomain;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.core.lifecycle.Resettable;
@@ -99,6 +102,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private final AccountAwareStorageBackend<BackendEnvironment> environments;
     private final AmplifyJobStore jobs;
     private final AmplifyVisits visits;
+    private final AmplifyDomainStore domains;
     private final RegionResolver regionResolver;
     // Taken before a Region's lock, never inside it.
     private final Object pinLock = new Object();
@@ -107,25 +111,26 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
 
     @Inject
     public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, AmplifyVisits visits,
-                          RegionResolver regionResolver) {
+                          AmplifyDomainStore domains, RegionResolver regionResolver) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                jobs, visits, regionResolver);
+                jobs, visits, domains, regionResolver);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
                    AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
-                   AmplifyVisits visits, RegionResolver regionResolver) {
+                   AmplifyVisits visits, AmplifyDomainStore domains, RegionResolver regionResolver) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
         this.environments = environments;
         this.jobs = jobs;
         this.visits = visits;
+        this.domains = domains;
         this.regionResolver = regionResolver;
     }
 
@@ -199,6 +204,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
             Optional<ProductionBranch> productionBranch = productionBranch(app);
+            domains.deleteOfApp(region, appId);
             jobs.deleteOfApp(region, appId);
             for (Branch branch : inRegion(branches, appPrefix(region, appId))) {
                 branches.delete(inAppKey(region, appId, branch.getBranchName()));
@@ -237,8 +243,12 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     public record HostedBranch(String accountId, String region, App app, Branch branch, Optional<Job> deployed) {
     }
 
-    /** An app a site's host names, and the host's label for the branch. */
-    public record HostedApp(String accountId, String region, App app, String label) {
+    /**
+     * An app a site's host names, and the host's label for the branch.
+     *
+     * @param branchName the branch a custom domain leads the host to, else null: the label then names it
+     */
+    public record HostedApp(String accountId, String region, App app, String label, String branchName) {
     }
 
     /**
@@ -248,8 +258,38 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     public Optional<HostedApp> hostedApp(String host) {
         Matcher site = SITE_HOST.matcher(host.toLowerCase(Locale.ROOT));
         return site.matches() ? inAnyAccount(site.group(2)).map(entry -> new HostedApp(entry.accountId(),
-                AwsArnUtils.parse(entry.value().getAppArn()).region(), entry.value(), site.group(1)))
-                : Optional.empty();
+                AwsArnUtils.parse(entry.value().getAppArn()).region(), entry.value(), site.group(1),
+                null))
+                : appOfCustomDomain(host.replaceFirst(":\\d+$", ""));
+    }
+
+    /** The app of a custom domain's host. A name of its own wins over wildcards, and of those the longest. */
+    private Optional<HostedApp> appOfCustomDomain(String host) {
+        Optional<HostedApp> wildcard = Optional.empty();
+        int longest = 0;
+        for (DomainAssociation domain : domains.inEveryAccount()) {
+            for (SubDomain subDomain : domain.subDomains()) {
+                String name = domain.hostOf(subDomain);
+                boolean exact = name.equalsIgnoreCase(host);
+                if ((exact || name.startsWith("*.") && StarWildcard.matches(
+                        name.toLowerCase(Locale.ROOT), host.toLowerCase(Locale.ROOT)))
+                        && domains.isVerified(domain, subDomain)) {
+                    Optional<HostedApp> found = inAnyAccount(domain.appId()).flatMap(entry -> branches
+                            .getForAccount(entry.accountId(),
+                                    inAppKey(domain.region(), domain.appId(), subDomain.branchName()))
+                            .map(branch -> new HostedApp(entry.accountId(), domain.region(), entry.value(),
+                                    branch.getDisplayName(), branch.getBranchName())));
+                    if (exact) {
+                        return found;
+                    }
+                    if (name.length() > longest) {
+                        wildcard = found;
+                        longest = name.length();
+                    }
+                }
+            }
+        }
+        return wildcard;
     }
 
     /** The branch the host names. Of two with the same label, the older one has the host. */
@@ -258,7 +298,9 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         App app = hosted.app();
         return RequestScopes.callAs(hosted.accountId(), region, () ->
                 inRegion(branches, appPrefix(region, app.getAppId())).stream()
-                        .filter(branch -> hosted.label().equalsIgnoreCase(branch.getDisplayName()))
+                        .filter(branch -> hosted.branchName() == null
+                                ? hosted.label().equalsIgnoreCase(branch.getDisplayName())
+                                : hosted.branchName().equals(branch.getBranchName()))
                         .min(Comparator.comparing(Branch::getCreateTime).thenComparing(Branch::getBranchName))
                         .map(branch -> new HostedBranch(hosted.accountId(), region, app, branch,
                                 activeJob(app.getAppId(), branch, region))));
@@ -304,6 +346,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             branch.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
             branch.setUpdateTime(branch.getCreateTime());
             branches.put(inAppKey(region, appId, name), branch);
+            addSubDomain(region, appId, name);
             return branch;
         }
     }
@@ -341,8 +384,49 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             Branch branch = requireBranch(appId, branchName, region);
             branches.delete(inAppKey(region, appId, branchName));
             jobs.deleteOfBranch(region, appId, branchName);
+            // "When you delete a branch, any associated subdomains are automatically deleted" (User Guide).
+            for (DomainAssociation domain : domains.ofApp(region, appId)) {
+                List<SubDomain> left = domain.subDomains().stream()
+                        .filter(subDomain -> !subDomain.branchName().equals(branchName)).toList();
+                if (left.size() < domain.subDomains().size()) {
+                    domains.put(domain.withSubDomains(left));
+                }
+            }
             return branch;
         }
+    }
+
+    /**
+     * Gives a new branch its subdomain in each domain with automatic ones (User Guide, "Setting up automatic
+     * subdomains"). Without a pattern every branch gets one.
+     */
+    private void addSubDomain(String region, String appId, String branchName) {
+        String prefix = domainPrefix(branchName);
+        for (DomainAssociation domain : domains.ofApp(region, appId)) {
+            List<String> patterns = domain.autoSubDomainCreationPatterns();
+            boolean wanted = domain.enableAutoSubDomain() && (patterns == null || patterns.isEmpty()
+                    || patterns.stream().anyMatch(pattern -> StarWildcard.matches(pattern, branchName)));
+            SubDomain added = new SubDomain(prefix, branchName);
+            if (wanted && domain.subDomains().size() < AmplifyDomainStore.MAX_SUBDOMAINS
+                    && domain.subDomains().stream().noneMatch(used -> used.prefix().equalsIgnoreCase(prefix))
+                    && !domains.isTaken(domain, domain.hostOf(added))) {
+                List<SubDomain> subDomains = new ArrayList<>(domain.subDomains());
+                subDomains.add(added);
+                domains.put(domain.withSubDomains(List.copyOf(subDomains)));
+            }
+        }
+    }
+
+    /** The hosts of the app's custom domains that lead to {@code branch}, or null when none does. */
+    List<String> customDomains(Branch branch) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(branch.getBranchArn());
+        List<String> hosts = tagged(arn).stream()
+                .flatMap(named -> domains.ofApp(named.region(), named.appId()).stream())
+                .flatMap(domain -> domain.subDomains().stream()
+                        .filter(subDomain -> subDomain.branchName().equals(branch.getBranchName()))
+                        .map(domain::hostOf))
+                .toList();
+        return hosts.isEmpty() ? null : hosts;
     }
 
     // -------------------------------------------------------------- webhooks
@@ -540,6 +624,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         webhooks.clear();
         environments.clear();
         visits.clear();
+        domains.clear();
     }
 
     @Override

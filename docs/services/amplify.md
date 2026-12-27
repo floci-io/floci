@@ -22,6 +22,11 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 | `GetBranch` | Returns one branch. |
 | `UpdateBranch` | Changes the settings the request sends and keeps the others. |
 | `DeleteBranch` | Deletes a branch. |
+| `CreateDomainAssociation` | Connects a custom domain to branches of an app. |
+| `ListDomainAssociations` | Lists the custom domains of an app, in pages. |
+| `GetDomainAssociation` | Returns one custom domain with its DNS records and status. |
+| `UpdateDomainAssociation` | Changes the settings the request sends and keeps the others. |
+| `DeleteDomainAssociation` | Disconnects a custom domain and removes its records from Route 53. |
 | `CreateWebhook` | Creates a webhook for a branch of an app. |
 | `ListWebhooks` | Lists the webhooks of an app, in pages. |
 | `GetWebhook` | Returns one webhook. |
@@ -157,6 +162,29 @@ changed platform takes effect with the next job.
   so that an AWS SDK reaches Floci.
 - What the server writes goes to the log group `/aws/amplify/<appId>`, in a stream whose name starts with the branch.
 
+### Custom domains
+
+A domain association leads hosts of a domain to branches, `www` or the domain itself (an empty prefix) as well as every
+other subdomain (the prefix `*`). A host of its own wins over the wildcard. Send its name in the `Host` header:
+
+```bash
+aws amplify create-domain-association --app-id "$APP_ID" --domain-name example.org \
+  --sub-domain-settings prefix=www,branchName=main
+curl -H "Host: www.example.org" http://localhost:4566/
+```
+
+- The records are written to the account's public Route 53 hosted zone for the domain, if it has one, and removed with
+  the subdomain. A record that is already there for the name is kept, also when the domain is deleted.
+- The status is worked out when it is read: `PENDING_VERIFICATION` until the certificate's record is in Route 53,
+  `AWAITING_APP_CNAME` until those of the subdomains are, then `AVAILABLE`. A host is served once it is verified.
+- For a domain that no public zone in Floci's Route 53 has, `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` stands in for
+  the records, as it does for ACM's certificates. Its default of `0` makes such a domain `AVAILABLE` at once, and `-1`
+  leaves it to Route 53 alone.
+- With `enableAutoSubDomain`, a new branch that matches a pattern gets a subdomain.
+- Deleting a branch removes its subdomains.
+- A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain.
+- An app has at most 5 domains, and a domain at most 50 subdomains. A host belongs to one app at a time.
+
 ## Not Implemented
 
 - A `200` rule whose target is another host (a reverse proxy) is answered with `502`.
@@ -171,7 +199,8 @@ changed platform takes effect with the next job.
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
-- Domain associations.
+- For a custom domain: an HTTPS certificate for its hosts, the `autoSubDomainIAMRole`, and the `FAILED` status, such as
+  AWS answers for `example.com`. Its `cloudfront.net` name leads nowhere.
 - A web ACL on an app.
 - CloudFormation's `AWS::Amplify` resource types.
 

@@ -69,7 +69,8 @@ class AmplifyStartJobTest {
                 compute);
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(), regions);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
+                mock(AmplifyDomainStore.class), regions);
         deployments = new AmplifyDeploymentService(amplify, jobs, new AmplifySiteFiles(s3, new ZipExtractor()), builder,
                 mock(PreSignedUrlGenerator.class), regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);

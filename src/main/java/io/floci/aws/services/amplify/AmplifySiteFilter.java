@@ -17,7 +17,6 @@ import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
 import java.time.Instant;
-import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -33,8 +32,6 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     public static final String ROUTED_PROPERTY = AmplifySiteFilter.class.getName() + ".routed";
     static final String SITE_PATH = "/_amplify-site";
     static final String VISIT_KEY = AmplifySiteFilter.class.getName() + ".visit";
-
-    private static final String SITE_DOMAIN = ".amplifyapp.";
 
     // Looked up on use: a pre-matching filter is made at build time, and the service holds a SecureRandom.
     private final Instance<AmplifyService> amplify;
@@ -61,7 +58,7 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext request) {
         String host = RequestHost.of(request);
-        if (host == null || !host.toLowerCase(Locale.ROOT).contains(SITE_DOMAIN) || isRouted(request)) {
+        if (host == null || isRouted(request)) {
             return;
         }
         Optional<HostedApp> app = amplify.get().hostedApp(host);

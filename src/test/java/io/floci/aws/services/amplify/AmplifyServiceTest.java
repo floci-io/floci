@@ -48,7 +48,7 @@ class AmplifyServiceTest {
                         new RegionResolver(REGION, ACCOUNT), mock(AmplifyBuilder.class),
                         mock(AmplifyCompute.class)),
                 new AmplifyVisits(),
-                new RegionResolver(REGION, ACCOUNT));
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT));
     }
 
     @Test
