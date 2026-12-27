@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
 class XrayIntegrationTest {
@@ -25,6 +26,10 @@ class XrayIntegrationTest {
     private static final String TRACE_ID = "1-5f3b8a0e-3c9d4d8e9b7a2c1d4e5f6a7b";
     /** A trace of its own, so the summaries test does not inherit another test's documents. */
     private static final String GRAPH_TRACE_ID = "1-0f0e0d0c-1a2b3c4d5e6f708192a3b4c5";
+    /** A Region no other test writes to, so a trace there is invisible to their window queries. */
+    private static final String ISOLATED_REGION = "ap-southeast-2";
+    /** A trace whose only segment records no HTTP call. */
+    private static final String NO_HTTP_TRACE_ID = "1-0a0b0c0d-2b3c4d5e6f708192a3b4c5d6";
     /** Inside the retention window: a segment stamped in 1970 is treated as expired. */
     private static final double NOW = Instant.now().getEpochSecond();
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -190,6 +195,35 @@ class XrayIntegrationTest {
         .then()
                 .statusCode(200)
                 .body("Services", hasSize(2));
+    }
+
+    @Test
+    void aTraceWithNoHttpCallStillCarriesAnEmptyHttpBlock() throws Exception {
+        // Not every segment is an HTTP call: a batch job, or spans an OpenTelemetry collector
+        // converts, record none. Clients read Http without a null check, so it is always sent.
+        // Written in a Region of its own so its service stays out of the shared graph test.
+        String document = String.format(Locale.ROOT,
+                "{\"trace_id\":\"%s\",\"id\":\"1a2b3c4d5e6f7081\",\"name\":\"batch-job\","
+                        + "\"start_time\":%.1f,\"end_time\":%.1f}",
+                NO_HTTP_TRACE_ID, NOW, NOW + 0.5);
+
+        xray(ISOLATED_REGION).body(bodyOf(Map.of("TraceSegmentDocuments", List.of(document))))
+        .when()
+                .post("/TraceSegments")
+        .then()
+                .statusCode(200)
+                .body("UnprocessedTraceSegments", hasSize(0));
+
+        xray(ISOLATED_REGION).body(bodyOf(Map.of("StartTime", NOW - 60, "EndTime", NOW + 60,
+                "FilterExpression", "service(\"batch-job\")")))
+        .when()
+                .post("/TraceSummaries")
+        .then()
+                .statusCode(200)
+                .body("TraceSummaries", hasSize(1))
+                .body("TraceSummaries[0].Id", equalTo(NO_HTTP_TRACE_ID))
+                .body("TraceSummaries[0].Http", notNullValue())
+                .body("TraceSummaries[0].Http.size()", equalTo(0));
     }
 
     @Test

@@ -104,6 +104,32 @@ class XrayTest {
     }
 
     @Test
+    @DisplayName("GetTraceSummaries carries an empty Http block for a trace with no HTTP call")
+    void traceSummaryWithoutAnHttpCall() {
+        String traceId = "1-0a1b2c3d-5f6071829304a5b6c7d8e9f0";
+        double base = NOW.getEpochSecond();
+        String document = String.format(Locale.ROOT,
+                "{\"trace_id\":\"%s\",\"id\":\"2b3c4d5e6f708192\",\"name\":\"sdk-batch-job\","
+                        + "\"start_time\":%.1f,\"end_time\":%.1f}",
+                traceId, base, base + 0.5);
+        xray.putTraceSegments(r -> r.traceSegmentDocuments(document));
+
+        GetTraceSummariesResponse response = xray.getTraceSummaries(r -> r
+                .startTime(NOW.minusSeconds(60))
+                .endTime(NOW.plus(60, ChronoUnit.SECONDS)));
+
+        TraceSummary summary = response.traceSummaries().stream()
+                .filter(candidate -> traceId.equals(candidate.id()))
+                .findFirst()
+                .orElseThrow();
+        // Clients read Http without a null check, so it is always sent, empty here.
+        assertThat(summary.http()).isNotNull();
+        assertThat(summary.http().httpStatus()).isNull();
+        assertThat(summary.http().httpMethod()).isNull();
+        assertThat(summary.http().httpURL()).isNull();
+    }
+
+    @Test
     @DisplayName("GetSamplingRules answers the Default rule AWS serves in every Region")
     void samplingRules() {
         List<SamplingRuleRecord> records = xray.getSamplingRules(r -> { }).samplingRuleRecords();

@@ -64,10 +64,13 @@ under `UnprocessedTraceSegments`, per document, instead of failing the whole req
 
 `GetTraceSummaries` takes a `StartTime`/`EndTime` window and answers one summary per trace,
 with the duration, the outcome flags, the HTTP call, the services the trace touched and the
-root segment's annotations. `FilterExpression` supports `service("name")`, the `ok`, `error`,
-`fault` and `throttle` keywords, `duration`, `responsetime`, `http.status`, `annotation.key`,
-comparisons, `AND`, `OR`, `NOT`, `!` and parentheses; anything outside that set is refused with
-`InvalidRequestException` rather than ignored, so a filter never quietly returns a superset.
+root segment's annotations. `Http` is always present, and empty when no segment recorded an HTTP
+call, so a client that reads it without a null check (such as Grafana's X-Ray data source) works
+against a trace made only of non-HTTP segments. `FilterExpression` supports `service("name")`,
+the `ok`, `error`, `fault` and `throttle` keywords, `duration`, `responsetime`, `http.status`,
+`annotation.key`, comparisons, `AND`, `OR`, `NOT`, `!` and parentheses; anything outside that set
+is refused with `InvalidRequestException` rather than ignored, so a filter never quietly returns a
+superset.
 
 `GetServiceGraph` and `GetTraceGraph` answer the same shape: one node per service, one edge per
 call a segment made into another, `SummaryStatistics` with ok/error/fault/throttle counts and
