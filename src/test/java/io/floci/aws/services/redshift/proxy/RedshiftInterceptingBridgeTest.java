@@ -148,7 +148,7 @@ class RedshiftInterceptingBridgeTest {
         s3Stub = Mockito.mock(S3Service.class);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
                 bridgeClientEnd, bridgeBackendEnd, s3Stub, Mockito.mock(IamService.class), "000000000000", List.of(),
-                spectrumInterceptor, "000000000000:c", "dev", null, audit, "analyst", null);
+                spectrumInterceptor, "000000000000:c", "dev", null, audit, "analyst", null, null);
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
     }
 
@@ -761,7 +761,8 @@ class RedshiftInterceptingBridgeTest {
         openSockets();
         ReentrantLock backendLock = new ReentrantLock(true);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
-                bridgeClientEnd, bridgeBackendEnd, interceptor, backendLock, 100);
+                bridgeClientEnd, bridgeBackendEnd, Mockito.mock(S3Service.class), Mockito.mock(IamService.class),
+                "000000000000", interceptor, backendLock, 100);
         AutoCloseable heldLock = holdLock(backendLock);
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
         PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
@@ -1178,7 +1179,8 @@ class RedshiftInterceptingBridgeTest {
         openSockets();
         ReentrantLock backendLock = new ReentrantLock(true);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
-                bridgeClientEnd, bridgeBackendEnd, interceptor, backendLock, 100);
+                bridgeClientEnd, bridgeBackendEnd, Mockito.mock(S3Service.class), Mockito.mock(IamService.class),
+                "000000000000", interceptor, backendLock, 100);
         AutoCloseable heldLock = holdLock(backendLock);
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
         testClientEnd.setSoTimeout(5000);

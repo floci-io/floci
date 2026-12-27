@@ -314,6 +314,20 @@ UNLOAD ('SELECT * FROM people') TO 's3://my-data/export/' IAM_ROLE default CSV;
 See AWS's [default IAM role guide](https://docs.aws.amazon.com/redshift/latest/mgmt/default-iam-role.html)
 and [COPY authorization parameters](https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-authorization.html).
 
+### Trust policies of the roles Redshift assumes
+
+`COPY`, `UNLOAD`, Spectrum, streaming views, federated schemas and Lambda UDFs assume a role as the database user running
+the statement. The role's trust policy is read with what the Management Guide says Redshift sends:
+
+- `sts:ExternalId` is the ARN of the database user, `arn:aws:redshift:<region>:<account>:dbuser:<cluster>/<user>`, or
+  `...:dbuser:serverless-<account>-<workgroup-id>/<user>` for a serverless workgroup.
+- `aws:SourceArn` is the cluster or workgroup, and `aws:SourceAccount` its account.
+- The principal is `redshift.amazonaws.com`, or `redshift.<region>.amazonaws.com` for clusters of that Region alone. A
+  serverless workgroup is also trusted as `redshift-serverless.amazonaws.com`.
+
+In a role chain this is the first role; each of the others trusts the role before it. Floci takes the
+user the connection signed in as, which `SET SESSION AUTHORIZATION` does not change.
+
 ### COPY JOB
 
 A job stores the parameters of a COPY from Amazon S3 so that they can be reused:

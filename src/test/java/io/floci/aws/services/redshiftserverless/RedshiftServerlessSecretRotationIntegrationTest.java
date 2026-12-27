@@ -68,7 +68,7 @@ class RedshiftServerlessSecretRotationIntegrationTest {
         cleanup.register(secrets::close);
         when(runtime.generatePassword()).thenReturn(INITIAL_PASSWORD, ROTATED_PASSWORD);
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
     }
 

@@ -74,6 +74,7 @@ public class RedshiftInterceptingBridge {
     private final IamService iamService;
     private final String clusterAccountId;
     private final List<String> iamRoleArns;
+    private final RedshiftRoleCaller roleCaller;
     private final String defaultIamRoleArn;
     private final SpectrumInterceptor spectrumInterceptor;
     private final String clusterKey;
@@ -136,7 +137,7 @@ public class RedshiftInterceptingBridge {
                                       SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
                                       String defaultIamRoleArn) {
         this(client, backend, s3Service, iamService, clusterAccountId, iamRoleArns, spectrumInterceptor,
-                clusterKey, databaseName, defaultIamRoleArn, null, null, null);
+                clusterKey, databaseName, defaultIamRoleArn, null, null, null, null);
     }
 
     public RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
@@ -144,39 +145,32 @@ public class RedshiftInterceptingBridge {
                                       SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
                                       String defaultIamRoleArn, RedshiftAuditLogPublisher auditLogPublisher) {
         this(client, backend, s3Service, iamService, clusterAccountId, iamRoleArns, spectrumInterceptor,
-                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, null, null);
+                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, null, null, null);
     }
 
     public RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
                                       String clusterAccountId, List<String> iamRoleArns,
                                       SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
                                       String defaultIamRoleArn, RedshiftAuditLogPublisher auditLogPublisher,
-                                      String databaseUser, RedshiftParquetWriter parquetWriter) {
+                                      String databaseUser, String resourceArn, RedshiftParquetWriter parquetWriter) {
         this(client, backend, s3Service, iamService, clusterAccountId, iamRoleArns, spectrumInterceptor,
-                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, databaseUser, new ReentrantLock(true),
+                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, databaseUser, resourceArn, new ReentrantLock(true),
                 PUMP_PARK_WAIT_MS, parquetWriter);
     }
 
-    /**
-     * For tests: a bridge with no services, whose fair backend lock and {@link #runWithBackendOwned}
-     * budget the caller supplies.
-     */
-    RedshiftInterceptingBridge(Socket client, Socket backend, ReentrantLock backendLock, long ownershipWaitMillis) {
-        this(client, backend, null, backendLock, ownershipWaitMillis);
-    }
-
-    /** For tests: as above, with the Spectrum interceptor whose ownership-gated paths the test drives. */
-    RedshiftInterceptingBridge(Socket client, Socket backend, SpectrumInterceptor spectrumInterceptor,
+    /** A bridge whose fair backend lock and {@link #runWithBackendOwned} budget the caller supplies. */
+    RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
+                               String clusterAccountId, SpectrumInterceptor spectrumInterceptor,
                                ReentrantLock backendLock, long ownershipWaitMillis) {
-        this(client, backend, null, null, null, List.of(), spectrumInterceptor, "000000000000:c", "dev", null, null,
-                null, backendLock, ownershipWaitMillis, null);
+        this(client, backend, s3Service, iamService, clusterAccountId, List.of(), spectrumInterceptor,
+                clusterAccountId + ":c", "dev", null, null, null, null, backendLock, ownershipWaitMillis, null);
     }
 
     private RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
                                        String clusterAccountId, List<String> iamRoleArns,
                                        SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
                                        String defaultIamRoleArn, RedshiftAuditLogPublisher auditLogPublisher,
-                                       String databaseUser, ReentrantLock backendLock,
+                                       String databaseUser, String resourceArn, ReentrantLock backendLock,
                                        long ownershipWaitMillis, RedshiftParquetWriter parquetWriter) {
         this.client = client;
         this.parquetWriter = parquetWriter;
@@ -185,6 +179,7 @@ public class RedshiftInterceptingBridge {
         this.iamService = iamService;
         this.clusterAccountId = clusterAccountId;
         this.iamRoleArns = iamRoleArns == null ? List.of() : List.copyOf(iamRoleArns);
+        this.roleCaller = new RedshiftRoleCaller(clusterAccountId, this.iamRoleArns, resourceArn, databaseUser);
         this.defaultIamRoleArn = defaultIamRoleArn;
         this.spectrumInterceptor = spectrumInterceptor;
         this.clusterKey = clusterKey;
@@ -199,8 +194,12 @@ public class RedshiftInterceptingBridge {
     }
 
     private SpectrumSession spectrumSession() {
-        return new SpectrumSession(clusterAccountId, clusterKey, databaseName, iamRoleArns,
-                coordinator.lastReadyStatus() != 'I');
+        return spectrumSession(coordinator.lastReadyStatus() != 'I');
+    }
+
+    private SpectrumSession spectrumSession(boolean inTransaction) {
+        return new SpectrumSession(clusterAccountId, clusterKey, databaseName, iamRoleArns, inTransaction,
+                roleCaller.resourceArn(), roleCaller.databaseUser());
     }
 
     @FunctionalInterface
@@ -396,17 +395,17 @@ public class RedshiftInterceptingBridge {
             CopyStatementParser.S3Statement statement = parsed;
             boolean intercepted = runWithBackendOwned(() -> switch (statement) {
                 case CopyStatementParser.S3CopyJobRun run -> CopyEtlLoader.runSimple(
-                        client, backend, run, s3Service, iamService, clusterAccountId, iamRoleArns,
+                        client, backend, run, s3Service, iamService, roleCaller,
                         coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
                         loadErrorSink, parquetWriter);
                 case CopyStatementParser.S3CopyFrom copy -> loadErrorSink != null ? CopyEtlLoader.runSimple(
-                        client, backend, copy, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
+                        client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink, parquetWriter)
                         : S3CopySimulator.runCopyFrom(
-                        client, backend, copy, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
+                        client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
                 case CopyStatementParser.S3Unload unload -> S3CopySimulator.runUnload(
-                        client, backend, unload, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
+                        client, backend, unload, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
             });
             if (intercepted) {
@@ -910,7 +909,7 @@ public class RedshiftInterceptingBridge {
         try {
             backend.setSoTimeout(EXCHANGE_READ_TIMEOUT_MS);
             ExtendedS3Exchange.execute(client, backend, executeFrame, statement, s3Service, iamService,
-                    clusterAccountId, iamRoleArns, coordinator, ticket, copyBackend, parquetWriter);
+                    roleCaller, coordinator, ticket, copyBackend, parquetWriter);
         } finally {
             try {
                 backend.setSoTimeout(PUMP_READ_TIMEOUT_MS);
@@ -1057,8 +1056,7 @@ public class RedshiftInterceptingBridge {
                 return true;
             }
             try {
-                spectrumInterceptor.preparation().prepareExternalFunctions(sql, new SpectrumSession(clusterAccountId,
-                        clusterKey, databaseName, iamRoleArns, true), backendSql, List.of(), null);
+                spectrumInterceptor.preparation().prepareExternalFunctions(sql, spectrumSession(true), backendSql, List.of(), null);
             } catch (RuntimeException exception) {
                 endOwnedTransaction(backendSql, preparedBackend, true);
                 writeSimpleSpectrumError(exception);

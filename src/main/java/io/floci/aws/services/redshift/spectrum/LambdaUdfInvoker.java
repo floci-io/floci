@@ -14,6 +14,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -113,7 +114,7 @@ public class LambdaUdfInvoker {
         }
         String callerAccount = roles != null ? AwsArnUtils.parse(roles.getLast()).accountId() : session.accountId();
         String functionArn = functionArn(function, callerAccount, region);
-        requireAuthorized(roles, malformedRole, session.accountId(), functionArn);
+        requireAuthorized(roles, malformedRole, session.roleCaller(), functionArn);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
                 session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
@@ -288,14 +289,14 @@ public class LambdaUdfInvoker {
 
     /** The cluster assumes the first role of the chain, and the last one invokes the Lambda function. */
     private void requireAuthorized(List<String> roles, IllegalArgumentException malformedRole,
-                                   String accountId, String functionArn) {
+                                   RedshiftRoleCaller caller, String functionArn) {
         if (!config.services().iam().enforcementEnabled()) {
             return;
         }
         if (malformedRole != null) {
             throw new SpectrumSqlException(NOT_AUTHORIZED, malformedRole.getMessage());
         }
-        ExternalInvocationSupport.requireAuthorized(authorizer, config, roles.getFirst(), accountId,
+        ExternalInvocationSupport.requireAuthorized(authorizer, config, roles.getFirst(), caller,
                 () -> roleAccess.refusal(roles.getLast(), INVOKE_ACTION, functionArn,
                         AwsArnUtils.parse(functionArn).region(), Map.of()));
     }

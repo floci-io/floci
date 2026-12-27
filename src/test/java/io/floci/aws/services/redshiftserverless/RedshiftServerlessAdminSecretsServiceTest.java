@@ -94,7 +94,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         runtime = mock(RedshiftServerlessRuntime.class);
         when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         secrets = mock(SecretsManagerService.class);
         Secret secret = new Secret();

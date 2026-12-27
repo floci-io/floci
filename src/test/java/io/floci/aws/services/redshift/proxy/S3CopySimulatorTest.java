@@ -83,7 +83,7 @@ class S3CopySimulatorTest {
             CopyStatementParser.S3Unload spec = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                     "UNLOAD ('select v from t') TO 's3://b/p/' PARQUET MANIFEST");
             try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
-                    spec, s3, null, "000000000000", null, writer)) {
+                    spec, s3, null, new RedshiftRoleCaller("000000000000", null), writer)) {
                 collector.columns(columns);
                 collector.accept("\"first\n".getBytes(StandardCharsets.UTF_8));
                 verifyNoInteractions(writer);
@@ -113,7 +113,7 @@ class S3CopySimulatorTest {
         CopyStatementParser.S3Unload spec = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('select v from t') TO 's3://b/p/' PARQUET MANIFEST MAXFILESIZE 1024");
         try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
-                spec, target, null, "000000000000", null, writer)) {
+                spec, target, null, new RedshiftRoleCaller("000000000000", null), writer)) {
             collector.columns(columns);
             collector.accept("value\n".getBytes(StandardCharsets.UTF_8));
             collector.complete();
@@ -182,9 +182,9 @@ class S3CopySimulatorTest {
                 CopyStatementParser.S3Unload unload = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                         "UNLOAD ('SELECT 1') TO 's3://bucket/out/' " + authorization, defaultRole);
                 S3CopySimulator.S3TransferException copyError = assertThrows(S3CopySimulator.S3TransferException.class,
-                        () -> S3CopySimulator.prepareCopy(copy, s3, iamService, "000000000000", List.of(ROLE_ARN)));
+                        () -> S3CopySimulator.prepareCopy(copy, s3, iamService, new RedshiftRoleCaller("000000000000", List.of(ROLE_ARN))));
                 S3CopySimulator.S3TransferException unloadError = assertThrows(S3CopySimulator.S3TransferException.class,
-                        () -> S3CopySimulator.prepareUnload(unload, s3, iamService, "000000000000", List.of(ROLE_ARN), null));
+                        () -> S3CopySimulator.prepareUnload(unload, s3, iamService, new RedshiftRoleCaller("000000000000", List.of(ROLE_ARN)), null));
                 assertEquals("42501", copyError.sqlState());
                 assertEquals("42501", unloadError.sqlState());
                 assertTrue(copyError.getMessage().contains("malformed ARN"), copyError.getMessage());
@@ -201,9 +201,9 @@ class S3CopySimulatorTest {
         CopyStatementParser.S3Unload unload = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('SELECT 1') TO 's3://bucket/out/' IAM_ROLE default");
         S3CopySimulator.S3TransferException copyError = assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> S3CopySimulator.prepareCopy(copy, s3, null, "000000000000", List.of()));
+                () -> S3CopySimulator.prepareCopy(copy, s3, null, new RedshiftRoleCaller("000000000000", List.of())));
         S3CopySimulator.S3TransferException unloadError = assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> S3CopySimulator.prepareUnload(unload, s3, null, "000000000000", List.of(), null));
+                () -> S3CopySimulator.prepareUnload(unload, s3, null, new RedshiftRoleCaller("000000000000", List.of()), null));
         assertEquals("42501", copyError.sqlState());
         assertEquals("42501", unloadError.sqlState());
         assertTrue(copyError.getMessage().contains("No default IAM role"));
@@ -580,7 +580,7 @@ class S3CopySimulatorTest {
 
         S3CopySimulator.S3TransferException error = assertThrows(
                 S3CopySimulator.S3TransferException.class,
-                () -> S3CopySimulator.prepareCopy(spec, s3, iamService, "000000000000", List.of()));
+                () -> S3CopySimulator.prepareCopy(spec, s3, iamService, new RedshiftRoleCaller("000000000000", List.of())));
 
         assertEquals("42501", error.sqlState());
         assertTrue(error.getMessage().contains("not associated"));
@@ -1347,7 +1347,7 @@ class S3CopySimulatorTest {
                 "UNLOAD ('select 1') TO 's3://b/out/' CREDENTIALS "
                         + "'aws_access_key_id=AKIATEST;aws_secret_access_key=secret;token=tok' ALLOWOVERWRITE");
         try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
-                spec, s3, iam, "000000000000", null, null)) {
+                spec, s3, iam, new RedshiftRoleCaller("000000000000", null), null)) {
             collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
             collector.complete();
         }
@@ -1359,7 +1359,7 @@ class S3CopySimulatorTest {
                 "UNLOAD ('select 1') TO 's3://b/out/' CREDENTIALS "
                         + "'aws_access_key_id=AKIABAD;aws_secret_access_key=wrong' ALLOWOVERWRITE");
         assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> S3CopySimulator.prepareUnload(badKey, s3, iam, "000000000000", null, null));
+                () -> S3CopySimulator.prepareUnload(badKey, s3, iam, new RedshiftRoleCaller("000000000000", null), null));
     }
 
     @Test
@@ -1380,14 +1380,14 @@ class S3CopySimulatorTest {
         CopyStatementParser.S3Unload allowed = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('select 1') TO 's3://b/out/' IAM_ROLE '" + ROLE_ARN + "'");
         try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
-                allowed, s3, iam, "000000000000", List.of(ROLE_ARN), null)) {
+                allowed, s3, iam, new RedshiftRoleCaller("000000000000", List.of(ROLE_ARN)), null)) {
             verify(s3).authorizeSignedListBucket(any(), any(), eq("b"), eq("out/"));
         }
 
         CopyStatementParser.S3Unload denied = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('select 1') TO 's3://b/other/' IAM_ROLE '" + ROLE_ARN + "'");
         S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> S3CopySimulator.prepareUnload(denied, s3, iam, "000000000000", List.of(ROLE_ARN), null));
+                () -> S3CopySimulator.prepareUnload(denied, s3, iam, new RedshiftRoleCaller("000000000000", List.of(ROLE_ARN)), null));
         assertEquals("42501", error.sqlState());
     }
 
@@ -1409,7 +1409,7 @@ class S3CopySimulatorTest {
         CopyStatementParser.S3Unload allowed = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('select 1') TO 's3://b/out/' IAM_ROLE '" + ROLE_ARN + "' CLEANPATH");
         try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
-                allowed, s3, iam, "000000000000", List.of(ROLE_ARN), null)) {
+                allowed, s3, iam, new RedshiftRoleCaller("000000000000", List.of(ROLE_ARN)), null)) {
             verify(s3).authorizeSignedListBucket(any(), any(), eq("b"), eq("out/"));
             collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
             collector.complete();
@@ -1419,7 +1419,7 @@ class S3CopySimulatorTest {
         CopyStatementParser.S3Unload denied = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('select 1') TO 's3://b/other/' IAM_ROLE '" + ROLE_ARN + "' CLEANPATH");
         S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> S3CopySimulator.prepareUnload(denied, s3, iam, "000000000000", List.of(ROLE_ARN), null));
+                () -> S3CopySimulator.prepareUnload(denied, s3, iam, new RedshiftRoleCaller("000000000000", List.of(ROLE_ARN)), null));
         assertEquals("42501", error.sqlState());
     }
 

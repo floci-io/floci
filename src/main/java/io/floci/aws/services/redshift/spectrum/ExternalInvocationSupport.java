@@ -1,8 +1,8 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,7 +17,6 @@ import java.util.function.ToLongFunction;
  */
 final class ExternalInvocationSupport {
 
-    private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
     private static final String NOT_AUTHORIZED = "42501";
 
     private ExternalInvocationSupport() {
@@ -50,8 +49,9 @@ final class ExternalInvocationSupport {
     }
 
     static void requireAuthorized(ServiceRoleAuthorizer authorizer, EmulatorConfig config,
-                                  String roleArn, String accountId, Supplier<Optional<String>> accessCheck) {
-        Optional<String> refusal = authorizer.refusal(roleArn, accountId, REDSHIFT_PRINCIPAL, null, List.of());
+                                  String roleArn, RedshiftRoleCaller caller,
+                                  Supplier<Optional<String>> accessCheck) {
+        Optional<String> refusal = authorizer.refusal(roleArn, caller.accountId(), caller.service(), List.of());
         if (refusal.isPresent()) {
             throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
         }

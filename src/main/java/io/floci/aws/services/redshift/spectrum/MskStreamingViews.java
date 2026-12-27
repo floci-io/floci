@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
@@ -21,6 +20,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -73,7 +73,6 @@ public class MskStreamingViews {
      */
     static final int MAX_IDLE_POLLS = 3;
 
-    private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
     private static final String BROKER_UNAVAILABLE = "58030";
     private static final String EARLIEST = "earliest";
     private static final String TIMESTAMP_CREATE_TIME = "C";
@@ -196,7 +195,7 @@ public class MskStreamingViews {
                     session.databaseName(), viewSchema, statement.viewName(), schema.schemaName(), topicName,
                     statement.select(), Map.of());
             // before any broker lookup, so a role that may not read the topic cannot tell whether it exists
-            requireAuthorized(candidate, schema, groupOf(candidate));
+            requireAuthorized(candidate, schema, groupOf(candidate), session.roleCaller());
             URI restBaseUri = restBaseUri(session.accountId(), schema);
             try {
                 restClient.listPartitions(restBaseUri, topicName);
@@ -214,7 +213,8 @@ public class MskStreamingViews {
     }
 
     /** Loads what the topic holds past each partition's checkpoint into the view; returns the records loaded. */
-    public long refresh(MskViewBinding view, MskSchemaBinding schema, BackendSql backend) {
+    public long refresh(MskViewBinding view, MskSchemaBinding schema, RedshiftRoleCaller caller,
+                        BackendSql backend) {
         // refreshes of the views over one topic share its staging table, so they run one at a time
         synchronized (support.lock(view)) {
             // the binding read before the lock may be stale: a refresh ahead of this one moved the checkpoints
@@ -227,7 +227,7 @@ public class MskStreamingViews {
                 throw new SpectrumSqlException("42P01", "materialized view \"" + view.viewSchema() + "."
                         + view.viewName() + "\" was replaced by a view over another topic; retry the statement");
             }
-            return refreshLocked(latest, schema, backend);
+            return refreshLocked(latest, schema, caller, backend);
         }
     }
 
@@ -245,9 +245,10 @@ public class MskStreamingViews {
                 key -> new Object());
     }
 
-    private long refreshLocked(MskViewBinding view, MskSchemaBinding schema, BackendSql backend) {
+    private long refreshLocked(MskViewBinding view, MskSchemaBinding schema, RedshiftRoleCaller caller,
+                               BackendSql backend) {
         String group = groupOf(view);
-        requireAuthorized(view, schema, group);
+        requireAuthorized(view, schema, group, caller);
         URI restBaseUri = restBaseUri(view.accountId(), schema);
         String topic = view.topicName();
         Instant refreshTime = clock.instant();
@@ -398,7 +399,8 @@ public class MskStreamingViews {
      * as the role Redshift assumes, which needs what the Redshift guide's policy for it gives. Without authentication
      * nothing is checked: "If you use AUTHENTICATION NONE to connect to a Amazon MSK source, no IAM role is required".
      */
-    private void requireAuthorized(MskViewBinding view, MskSchemaBinding schema, String group) {
+    private void requireAuthorized(MskViewBinding view, MskSchemaBinding schema, String group,
+                                   RedshiftRoleCaller caller) {
         AwsArnUtils.Arn cluster = clusterArn(schema);
         if (!"IAM".equals(schema.authentication())) {
             return;
@@ -409,8 +411,8 @@ public class MskStreamingViews {
                 "topic/" + clusterPath + "/" + view.topicName()).toString();
         String groupArn = new AwsArnUtils.Arn(cluster.partition(), "kafka", cluster.region(), cluster.accountId(),
                 "group/" + clusterPath + "/" + group).toString();
-        Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), REDSHIFT_PRINCIPAL,
-                null, IamAuthorizedActions.guideRolePermissions("redshift", "kafka-cluster",
+        Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), caller.service(),
+                IamAuthorizedActions.guideRolePermissions("redshift", "kafka-cluster",
                         List.of(schema.clusterArn(), topicArn, groupArn)));
         if (refusal.isPresent()) {
             throw new SpectrumSqlException("42501", refusal.get());

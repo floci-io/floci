@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.RdsEndpointLocator;
@@ -14,6 +13,7 @@ import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.SecretReadException;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -32,7 +32,6 @@ import java.util.Properties;
  */
 @ApplicationScoped
 public class FederatedTargetResolver {
-    private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
 
     private final RdsEndpointLocator endpointLocator;
     private final RoleSecretReader secretReader;
@@ -68,10 +67,11 @@ public class FederatedTargetResolver {
                 this::openWithReadTimeout);
     }
 
-    ResolvedBackend resolve(FederatedSchemaBinding binding, String accountId, String clusterRegion) {
+    ResolvedBackend resolve(FederatedSchemaBinding binding, RedshiftRoleCaller caller, String clusterRegion) {
+        String accountId = caller.accountId();
         String fallbackRegion = clusterRegion != null && !clusterRegion.isBlank() ? clusterRegion : defaultRegion;
         String secretRegion = AwsArnUtils.regionOrDefault(binding.secretArn(), fallbackRegion);
-        DatabaseSecretCredentials credentials = readSecret(binding, accountId, fallbackRegion);
+        DatabaseSecretCredentials credentials = readSecret(binding, caller, fallbackRegion);
         String endpointRegion = RdsEndpointLocator.regionOfHost(binding.uri());
 
         for (String region : candidateRegions(clusterRegion, endpointRegion, secretRegion, defaultRegion)) {
@@ -117,10 +117,10 @@ public class FederatedTargetResolver {
         return connectionOpener.open(url, properties);
     }
 
-    private DatabaseSecretCredentials readSecret(FederatedSchemaBinding binding, String accountId,
+    private DatabaseSecretCredentials readSecret(FederatedSchemaBinding binding, RedshiftRoleCaller caller,
                                                  String fallbackRegion) {
         try {
-            return secretReader.read(binding.iamRoleArn(), accountId, REDSHIFT_PRINCIPAL, binding.secretArn(),
+            return secretReader.read(binding.iamRoleArn(), caller.accountId(), caller.service(), binding.secretArn(),
                     fallbackRegion).credentials();
         } catch (SecretReadException e) {
             throw new SpectrumSqlException(
