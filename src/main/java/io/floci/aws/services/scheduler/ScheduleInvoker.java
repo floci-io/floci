@@ -204,7 +204,7 @@ public class ScheduleInvoker {
         }
 
         TargetKind kind = TargetKind.of(target);
-        String payload = templatedPayload(kind, schedule, input, scheduledAt);
+        String payload = templatedPayload(kind, schedule, input, scheduledAt, executionId);
         String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
         // ECS checks its own RunTask request, in the ECS API's form; an unsupported target is refused below.
         if (kind != TargetKind.UNSUPPORTED && kind != TargetKind.ECS_RUN_TASK) {
@@ -290,8 +290,8 @@ public class ScheduleInvoker {
             return universalTargetRequest(input);
         }
         TargetKind kind = TargetKind.of(target);
-        return templatedTargetRequest(schedule, kind, templatedPayload(kind, schedule, input, scheduledAt),
-                executionId);
+        return templatedTargetRequest(schedule, kind,
+                templatedPayload(kind, schedule, input, scheduledAt, executionId), executionId);
     }
 
     static String formatScheduledTime(Instant scheduledAt) {
@@ -528,14 +528,15 @@ public class ScheduleInvoker {
      * notification when no {@code Input} was configured (API reference, {@code Target.Input}). Without
      * an {@code Input} an event bus gets the detail "{}" and an ECS task no overrides instead.
      */
-    private String templatedPayload(TargetKind kind, Schedule schedule, String input, Instant scheduledAt) {
+    private String templatedPayload(TargetKind kind, Schedule schedule, String input, Instant scheduledAt,
+                                    String executionId) {
         if (input != null) {
             return input;
         }
         return switch (kind) {
             case EVENT_BRIDGE -> "{}";
             case ECS_RUN_TASK -> null;
-            default -> defaultScheduledEvent(schedule, scheduledAt);
+            default -> defaultScheduledEvent(schedule, scheduledAt, executionId);
         };
     }
 
@@ -544,12 +545,11 @@ public class ScheduleInvoker {
      * {@code resources} names the schedule and whose {@code detail} is the string "{}". The event
      * id is stable per occurrence so retries and the dead-letter body carry the same event.
      */
-    private String defaultScheduledEvent(Schedule schedule, Instant scheduledAt) {
+    private String defaultScheduledEvent(Schedule schedule, Instant scheduledAt, String executionId) {
         AwsArnUtils.Arn scheduleArn = AwsArnUtils.parse(schedule.getArn());
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("version", "0");
-        event.put("id", UUID.nameUUIDFromBytes(
-                (schedule.getArn() + "@" + scheduledAt).getBytes(StandardCharsets.UTF_8)).toString());
+        event.put("id", executionId);
         event.put("detail-type", "Scheduled Event");
         event.put("source", "aws.scheduler");
         event.put("account", scheduleArn.accountId());
