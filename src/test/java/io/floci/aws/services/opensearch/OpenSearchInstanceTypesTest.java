@@ -2,22 +2,31 @@ package io.floci.aws.services.opensearch;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 class OpenSearchInstanceTypesTest {
 
     @Test
-    void listAllIncludesEbsAndOr1Families() {
-        assertThat(OpenSearchInstanceTypes.listAll(),
+    void listForIncludesEbsAndOr1FamiliesFromOpenSearch211() {
+        assertThat(OpenSearchInstanceTypes.listFor("OpenSearch_2.11"),
                 hasItems("m5.large.search", "m6g.large.search", "m7g.large.search",
                         "or1.medium.search", "or1.2xlarge.search",
                         "i3.large.search"));
+        assertThat(OpenSearchInstanceTypes.listFor("OpenSearch_3.0"), hasItem("or1.medium.search"));
+        for (String older : List.of("OpenSearch_2.9", "OpenSearch_1.3", "Elasticsearch_7.10")) {
+            assertThat(OpenSearchInstanceTypes.listFor(older), hasItem("m5.large.search"));
+            assertThat(OpenSearchInstanceTypes.listFor(older), not(hasItem("or1.medium.search")));
+        }
     }
 
     @Test

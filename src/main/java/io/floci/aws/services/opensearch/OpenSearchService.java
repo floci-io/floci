@@ -888,14 +888,20 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     public Domain upgradeDomain(String domainName, String targetVersion, String region) {
+        Domain domain = requireUpgradable(domainName, targetVersion, region);
+        domain.setEngineVersion(targetVersion);
+        putDomain(domain);
+        return domain;
+    }
+
+    /** The domain, once {@code targetVersion} is known to be a version it can be upgraded to; nothing is changed. */
+    public Domain requireUpgradable(String domainName, String targetVersion, String region) {
         Domain domain = describeDomain(domainName, region);
         if (targetVersion == null || targetVersion.isBlank()) {
             throw new AwsException("ValidationException",
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
-        domain.setEngineVersion(targetVersion);
-        putDomain(domain);
         return domain;
     }
 
