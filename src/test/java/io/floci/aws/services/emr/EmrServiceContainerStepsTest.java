@@ -2283,6 +2283,99 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterOfInstanceFleetsRunsHbaseWithTheConfigurationsOfTheInstanceTypeEachFleetsNodesAre() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"60\", \"hbase.rpc.timeout\": \"90000\"}}]");
+        // The core fleet's nodes are its first instance type's, as Floci provisions them; its second's are not run.
+        requested.setInstanceFleets(new ArrayList<>(List.of(
+                typedFleet("MASTER", List.of("m5.xlarge"), handlers("m5.xlarge", "70")),
+                typedFleet("CORE", List.of("m5.xlarge", "r5.xlarge"),
+                        handlers("m5.xlarge", "90") + ", " + handlers("r5.xlarge", "100")))));
+        EmrCluster cluster = withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The primary node's master, and the step, take the master fleet's instance type's over the cluster's.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "70", "hbase.rpc.timeout", "90000"),
+                yarn.hbase().site());
+        assertTrue(runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.regionserver.handler.count</name><value>70</value></property>"));
+        assertEquals(Map.of("hbase.regionserver.handler.count", "90", "hbase.rpc.timeout", "90000"),
+                yarn.nodes().get(0).hbase().site());
+
+        // Its HBase's start as the cluster becomes ready.
+        runStepThreads();
+        String core = cluster.getInstanceFleets().get(1).getId();
+        withHbase.modifyInstanceFleet(cluster.getId(), core, new EmrService.InstanceFleetModification(null, null,
+                null, "[" + handlers("r5.xlarge", "100") + ", " + handlers("m5.xlarge", "95") + "]",
+                List.of("r5.xlarge", "m5.xlarge"), null));
+        runStepThreads();
+
+        // A reconfiguration of the core fleet reaches its nodes as a resize does: they take the config of their own
+        // instance type, whatever order the request names the fleet's instance types in.
+        assertEquals(Map.of("hbase.regionserver.handler.count", "95", "hbase.rpc.timeout", "90000"),
+                fixture.clusterStorage.resizes.get(0).nodes().get(0).hbase().site());
+        // The master fleet's, as they were, leave the primary node as it is.
+        String masterFleet = cluster.getInstanceFleets().get(0).getId();
+        int started = fixture.clusterStorage.yarns.size();
+        withHbase.modifyInstanceFleet(cluster.getId(), masterFleet, new EmrService.InstanceFleetModification(null,
+                null, null, "[" + handlers("m5.xlarge", "70") + "]", List.of("m5.xlarge"), null));
+        runStepThreads();
+        assertEquals(started, fixture.clusterStorage.yarns.size());
+        withHbase.modifyInstanceFleet(cluster.getId(), masterFleet, new EmrService.InstanceFleetModification(null,
+                null, null, "[" + handlers("m5.xlarge", "75") + "]", List.of("m5.xlarge"), null));
+        runStepThreads();
+
+        // The master fleet's, the primary node, brought to them as a master group's reconfiguration brings it.
+        List<ClusterStorage.Yarn> yarns = fixture.clusterStorage.yarns;
+        assertTrue(yarns.size() > started);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "75", "hbase.rpc.timeout", "90000"),
+                yarns.get(yarns.size() - 1).hbase().site());
+    }
+
+    @Test
+    void aTrinoWorkerOnAnInstanceFleetRunsWithTheConfigurationsOfItsInstanceType() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SHOW CATALOGS"));
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        requested.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory-per-node\": \"1GB\"}}]");
+        List<String> m5 = List.of("m5.xlarge");
+        requested.setInstanceFleets(new ArrayList<>(List.of(
+                typedFleet("MASTER", m5, "{\"InstanceType\": \"m5.xlarge\"}"),
+                typedFleet("CORE", m5, "{\"InstanceType\": \"m5.xlarge\"}"),
+                typedFleet("TASK", m5, "{\"InstanceType\": \"m5.xlarge\", \"Configurations\": [{\"Classification\": "
+                        + "\"trino-config\", \"Properties\": {\"query.max-memory-per-node\": \"2GB\"}}]}"))));
+        withTrino.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The coordinator and the core node's worker, whose instance types' configs have none, the cluster's; the
+        // task node's worker, its instance type's.
+        assertEquals(Map.of("query.max-memory-per-node", "1GB"),
+                fixture.clusterStorage.metastores.get(0).queryEngine().config());
+        List<ClusterStorage.Node> nodes = fixture.clusterStorage.yarns.get(0).nodes();
+        assertNull(nodes.get(0).engine());
+        assertEquals(Map.of("query.max-memory-per-node", "2GB"), nodes.get(1).engine().config());
+    }
+
+    // An instance type config giving HBase's region servers that many handlers.
+    private static String handlers(String instanceType, String count) {
+        return "{\"InstanceType\": \"" + instanceType + "\", \"Configurations\": [{\"Classification\": "
+                + "\"hbase-site\", \"Properties\": {\"hbase.regionserver.handler.count\": \"" + count + "\"}}]}";
+    }
+
+    @Test
     void aClusterWithHbaseOnS3RunsItThereAndItsStepsReachFlocisS3WhereTheirEnvironmentSays() {
         IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
@@ -4776,6 +4869,14 @@ class EmrServiceContainerStepsTest {
                  {"Name": "jars", "ScriptBootstrapAction": {"Path": "s3://bucket/bootstrap/jars.sh"}}]"""
                 .formatted(INSTALL));
         return cluster;
+    }
+
+    // A fleet of one on-demand unit of those instance types, with those instance type configs for them.
+    private static EmrInstanceFleet typedFleet(String type, List<String> instanceTypes, String instanceTypeConfigs) {
+        EmrInstanceFleet fleet = fleet(type, 1, 0);
+        fleet.setInstanceTypes(instanceTypes);
+        fleet.setInstanceTypeConfigs("[" + instanceTypeConfigs + "]");
+        return fleet;
     }
 
     private static EmrInstanceFleet fleet(String type, int onDemand, int spot) {

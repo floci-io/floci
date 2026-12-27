@@ -1351,7 +1351,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // The HBase a node's region server runs with, on a core node of a cluster that runs HBase: its own, where its
-    // group's configurations give it one, else the primary node's; null where it runs none.
+    // group's or fleet's configurations give it one, else the primary node's; null where it runs none.
     private static ClusterStorage.Hbase regionServer(Yarn yarn, Node node) {
         if (!node.core() || yarn.hbase() == null) {
             return null;
@@ -2434,8 +2434,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return node.image() != null ? node.image() : run.queryEngine().bootstrapImage();
     }
 
-    // What a query engine worker on node runs with: its own, where its group's configurations give it one, else what
-    // the coordinator runs with.
+    // What a query engine worker on node runs with: its own, where its group's or fleet's configurations give it one,
+    // else what the coordinator runs with.
     private static QueryEngine workerEngine(EngineCluster run, Node node) {
         return node.engine() != null ? node.engine() : run.queryEngine();
     }

@@ -2432,15 +2432,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     public void modifyInstanceGroups(String clusterId, String region, List<InstanceGroupModification> modifications) {
         Set<String> reconfigured = call(() -> modify(clusterId, region, modifications, null));
-        // Not holding the service, as a server that runs stops off it.
-        for (String reconfiguredId : reconfigured) {
-            livyServers.refresh(reconfiguredId);
-            zeppelinServers.refresh(reconfiguredId);
-            oozieServers.refresh(reconfiguredId);
-            hiveServers.refresh(reconfiguredId);
-            if (findDescribedCluster(reconfiguredId).map(EmrCluster::isStorageCreated).orElse(false)) {
-                startPrimaryNode(reconfiguredId);
-            }
+        reconfigured.forEach(this::primaryReconfigured);
+    }
+
+    // Brings what runs on the primary node of the cluster of that id to the configurations a reconfiguration of its
+    // master group or fleet has given it: each server of the cluster's whose settings they change starts again, and a
+    // primary node that runs is brought to them as a step would bring it. Not holding the service, as a server that
+    // runs stops off it.
+    private void primaryReconfigured(String clusterId) {
+        livyServers.refresh(clusterId);
+        zeppelinServers.refresh(clusterId);
+        oozieServers.refresh(clusterId);
+        hiveServers.refresh(clusterId);
+        if (findDescribedCluster(clusterId).map(EmrCluster::isStorageCreated).orElse(false)) {
+            startPrimaryNode(clusterId);
         }
     }
 
@@ -2719,9 +2724,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * cluster's: "You can only override, and not delete, cluster configurations that were specified during cluster
      * creation" (Release Guide, "Reconfigure an instance group in a running cluster"). So a property the group names
      * takes the place of the cluster's of its classification, and the rest of the cluster's stay, as a MERGE
-     * reconfiguration keeps them ({@link #mergedConfigurations}). The cluster's alone where the group has none, or it
-     * runs instance fleets. HBase's master, ZooKeeper, Phoenix's Query Server and the query engine's coordinator run
-     * there too; a core or task node's region server and worker read its own group's ({@link #groupConfigurations}).
+     * reconfiguration keeps them ({@link #mergedConfigurations}); on a cluster of instance fleets, its master fleet's
+     * the same way ({@link #fleetConfigurations}). The cluster's alone where the group or fleet has none. HBase's
+     * master, ZooKeeper, Phoenix's Query Server and the query engine's coordinator run there too; a core or task
+     * node's region server and worker read its own group's or fleet's.
      */
     static String primaryConfigurations(EmrCluster cluster) {
         for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
@@ -2729,7 +2735,50 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 return groupConfigurations(cluster, group);
             }
         }
+        for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+            if (isMasterFleet(fleet)) {
+                return fleetConfigurations(cluster, fleet);
+            }
+        }
         return cluster.getConfigurations();
+    }
+
+    /**
+     * The configurations the nodes of an instance fleet run with: the cluster's, with those of the instance type
+     * config of the type its instances are, its first ({@link EmrHandler#listedInstances}), over them, as a group's
+     * are ({@link #groupConfigurations}), as "Reconfigurations are declared at the InstanceTypeConfig level" and EMR
+     * lets "specify additional configuration classifications for each instance fleet" (Management Guide,
+     * "Reconfiguring instance fleets"). The cluster's alone where that config has none.
+     */
+    static String fleetConfigurations(EmrCluster cluster, EmrInstanceFleet fleet) {
+        return overClusters(cluster, instanceTypeConfigurations(fleet));
+    }
+
+    // The Configurations of the instance type config of the type a fleet's instances are, raw JSON; null where it has
+    // none.
+    private static String instanceTypeConfigurations(EmrInstanceFleet fleet) {
+        if (fleet.getInstanceTypes().isEmpty() || fleet.getInstanceTypeConfigs() == null) {
+            return null;
+        }
+        String type = fleet.getInstanceTypes().getFirst();
+        try {
+            for (JsonNode config : SNAPSHOT_MAPPER.readTree(fleet.getInstanceTypeConfigs())) {
+                JsonNode configurations = config.path("Configurations");
+                if (type.equals(JsonNodes.asText(config.path("InstanceType"), null)) && configurations.isArray()
+                        && !configurations.isEmpty()) {
+                    return configurations.toString();
+                }
+            }
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Stored instance type configs are not JSON", e);
+        }
+        return null;
+    }
+
+    // The cluster's configurations with a group's or an instance type config's own over them; the cluster's alone
+    // where it has none.
+    private static String overClusters(EmrCluster cluster, String own) {
+        return own == null ? cluster.getConfigurations() : mergedConfigurations(cluster.getConfigurations(), own);
     }
 
     /**
@@ -2738,8 +2787,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * {@link #primaryConfigurations} has them for its master group; the cluster's alone where the group has none.
      */
     static String groupConfigurations(EmrCluster cluster, EmrInstanceGroup group) {
-        return group.getConfigurations() == null ? cluster.getConfigurations()
-                : mergedConfigurations(cluster.getConfigurations(), group.getConfigurations());
+        return overClusters(cluster, group.getConfigurations());
     }
 
     /**
@@ -2870,11 +2918,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * "Reconfiguring instance fleets" has it: "Not including fields can result in overwriting specifications you
      * declared at launch". They must name every instance type the fleet has: "You must include all instance types
      * that are part of your instance fleet in the modify request". A type they add joins the fleet's after its own.
+     * Their Configurations reach the fleet's nodes ({@link #fleetConfigurations}), and replace those the fleet had:
+     * "If you want to add a configuration to an instance type, you must include all previously specified
+     * configurations for that instance type in your new ModifyInstanceFleet request. Otherwise, the previously
+     * specified configurations are removed." A master fleet's that change reach the primary node as a master group's
+     * do ({@link #modifyInstanceGroups}); a core or task fleet's, its nodes, as a resize does.
      */
     public void modifyInstanceFleet(String clusterId, String instanceFleetId, InstanceFleetModification modification) {
         Integer targetOnDemandCapacity = modification.targetOnDemandCapacity();
         Integer targetSpotCapacity = modification.targetSpotCapacity();
-        run(() -> {
+        boolean primaryReconfigured = call(() -> {
             EmrCluster cluster = requireCluster(clusterId);
             if (instanceFleetId == null) {
                 throw invalid("InstanceFleetId is required.");
@@ -2915,6 +2968,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 instanceTypes = new ArrayList<>(fleet.getInstanceTypes());
                 instanceTypes.addAll(instanceTypesLeftOut(modification.instanceTypes(), fleet.getInstanceTypes()));
             }
+            String primaryBefore = isMasterFleet(fleet) ? fleetConfigurations(cluster, fleet) : null;
             // Its capacity stays as it is until the resize ends (see resizeNodes).
             fleet.setTargetOnDemandCapacity(onDemand);
             fleet.setTargetSpotCapacity(spot);
@@ -2930,7 +2984,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             clusterStore.put(clusterId, cluster);
             resizeNodes(cluster);
+            return isMasterFleet(fleet) && !Objects.equals(primaryBefore, fleetConfigurations(cluster, fleet));
         });
+        if (primaryReconfigured) {
+            primaryReconfigured(clusterId);
+        }
     }
 
     /** The cluster's bootstrap actions as given to RunJobFlow, raw JSON; null when it had none. */
@@ -5284,8 +5342,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // NodeManager daemons", and "Task nodes don't run the Data Node daemon". No more than the setting allows, core
     // nodes first, as they hold HDFS, and no fewer core nodes than HDFS keeps copies, as "Amazon EMR will not allow
     // clusters to scale core nodes below dfs.replication". A fleet's unit of capacity is one node. Neither kind is
-    // built past the setting, however many a cluster asks for. A group's nodes run what its configurations give them
-    // (nodeSettings); a fleet's, the cluster's.
+    // built past the setting, however many a cluster asks for. A group's or fleet's nodes run what its configurations
+    // give them (nodeSettings).
     List<ClusterStorage.Node> workerNodes(EmrCluster cluster) {
         int floor = coreFloor(cluster);
         List<ClusterStorage.Node> core = new ArrayList<>();
@@ -5295,7 +5353,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (isCore || "TASK".equals(group.getInstanceGroupType())) {
                 addNodes(cluster, groupNumber(cluster.getInstanceGroups(), group),
                         nodesOf(isCore, group.getRequestedInstanceCount(), floor), isCore, isCore ? core : task,
-                        maxWorkerNodes, group.getTerminatedOrdinals(), nodeSettings(cluster, group, isCore));
+                        maxWorkerNodes, group.getTerminatedOrdinals(),
+                        nodeSettings(cluster, groupConfigurations(cluster, group), isCore));
             }
         }
         for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
@@ -5303,7 +5362,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (number > 0) {
                 boolean isCore = "CORE".equals(fleet.getInstanceFleetType());
                 addNodes(cluster, number, nodesOf(isCore, fleetCapacity(fleet), floor), isCore, isCore ? core : task,
-                        maxWorkerNodes, List.of(), NodeSettings.AS_PRIMARY);
+                        maxWorkerNodes, List.of(), nodeSettings(cluster, fleetConfigurations(cluster, fleet), isCore));
             }
         }
         List<ClusterStorage.Node> nodes = new ArrayList<>(core);
@@ -5368,11 +5427,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
     }
 
-    // What the nodes of a core or task group run with where its configurations (groupConfigurations) make it other
-    // than what the primary node runs (primaryConfigurations): a core node's region server, the HBase of the cluster
-    // on a node with them, and a node's query engine worker, the engine as such a node runs it.
-    private NodeSettings nodeSettings(EmrCluster cluster, EmrInstanceGroup group, boolean core) {
-        String configurations = groupConfigurations(cluster, group);
+    // What the nodes of a core or task group or fleet run with where its configurations (groupConfigurations,
+    // fleetConfigurations) make it other than what the primary node runs (primaryConfigurations): a core node's region
+    // server, the HBase of the cluster on a node with them, and a node's query engine worker, the engine as such a
+    // node runs it.
+    private NodeSettings nodeSettings(EmrCluster cluster, String configurations, boolean core) {
         String primary = primaryConfigurations(cluster);
         if (Objects.equals(configurations, primary)) {
             return NodeSettings.AS_PRIMARY;

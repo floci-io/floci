@@ -497,9 +497,9 @@ public interface ClusterStorage {
      * A core or task node of a cluster: {@code id} tells its container from its cluster's others, {@code host} is its
      * private DNS name, a {@code core} node holds a DataNode beside its NodeManager, and {@code image} is the image its
      * own bootstrap left, which it runs from, null where it has none and runs from the steps' image. Its instance
-     * group's configurations may give it settings other than the primary node's: {@code hbase} is what a core node's
-     * region server runs with, null where it is {@link Yarn#hbase}, and {@code engine} what its query engine worker
-     * runs with, null where it is what the coordinator runs with.
+     * group's or fleet's configurations may give it settings other than the primary node's: {@code hbase} is what a
+     * core node's region server runs with, null where it is {@link Yarn#hbase}, and {@code engine} what its query
+     * engine worker runs with, null where it is what the coordinator runs with.
      */
     record Node(String id, String host, boolean core, String image, Hbase hbase, QueryEngine engine) {
 
