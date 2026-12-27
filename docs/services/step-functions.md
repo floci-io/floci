@@ -891,6 +891,10 @@ execution role. A table under the AWS managed key needs nothing of the role's ow
 task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
 own permissions are allowed.
 
+An `aws-sdk:dynamodb` task starting an import, an export or a bulk put items operation calls DynamoDB as the same
+role, which is then the operation's caller: its reads and writes in Amazon S3, and what S3 asks AWS KMS for them, are
+decided against that role's policies, as for a [direct request](dynamodb.md#iam-enforcement).
+
 The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `cancelStatement`,
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
 the service reference, so they are checked on `*`. The others are checked on the cluster

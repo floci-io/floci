@@ -6147,13 +6147,24 @@ public class DynamoDbService implements AccountPurgeable {
         } catch (Exception e) {
             LOG.errorv(e, "Export failed: {0}", exportArn);
             desc.setExportStatus("FAILED");
-            desc.setFailureCode("UNKNOWN");
+            desc.setFailureCode(exportFailureCode(e));
             desc.setFailureMessage(e.getMessage());
             desc.setEndTime(epochSeconds(clock.instant()));
             if (exportStore != null) {
                 exportStore.put(exportArn, desc);
             }
         }
+    }
+
+    /**
+     * The failure code of an export that failed with {@code e}: {@code S3AccessDenied} for an Amazon S3 request the
+     * exporting caller is refused (S3's {@code AccessDenied}, as {@link DynamoDbCallerAccess} throws it), as AWS's
+     * emulator of DynamoDB records a denied export ending FAILED with "a FailureCode naming the S3 access failure
+     * (S3AccessDenied)", else {@code UNKNOWN}.
+     */
+    static String exportFailureCode(Exception e) {
+        return e instanceof AwsException refused && "AccessDenied".equals(refused.getErrorCode())
+                ? "S3AccessDenied" : "UNKNOWN";
     }
 
     private byte[] buildGzipExportData(List<JsonNode> items, boolean ion, boolean incremental) throws IOException {

@@ -92,10 +92,11 @@ table of that name, the one DynamoDB acts on.
   `kms:GenerateDataKey` on the key the bucket writes a file under, each through S3 (`kms:ViaService`). A refusal ends
   an import `FAILED` with `S3AccessDenied`, as the guide's troubleshooting says ("If there are issues calling any of
   the required dependencies like Amazon S3 or CloudWatch the process marks the import status as FAILED"), and an
-  export `FAILED` with the files written before it ("Revoking these permissions while an export is in progress will
-  result in partial files"). The import page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log
-  groups: Floci writes no import log, so none is checked. An export's files are written under the bucket's default
-  encryption, not the request's `S3SseAlgorithm` and `S3SseKmsKeyId`.
+  export `FAILED` with `S3AccessDenied`, the code AWS's emulator of DynamoDB records for it, and the files written
+  before it ("Revoking these permissions while an export is in progress will result in partial files"). The import
+  page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log groups: Floci writes no import log, so
+  none is checked. An export's files are written under the bucket's default encryption, not the request's
+  `S3SseAlgorithm` and `S3SseKmsKeyId`.
 - "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
   operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
   on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
@@ -103,6 +104,10 @@ table of that name, the one DynamoDB acts on.
   [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
   gives it, `DynamoDBAccessDeniedException` or `KmsAccessDeniedException`, the items already written staying in the
   table.
+- An import, an export or a bulk put items operation that an API Gateway integration or a Step Functions task starts
+  as its role has that role as its caller. Each of the Amazon S3 requests above, each request S3 makes to AWS KMS for
+  one, and what the operation asks again while it runs, are decided against the role's policies, called via the same
+  services, as the import page asks of "the role or user initiating the import".
 - A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
   that key, as
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)

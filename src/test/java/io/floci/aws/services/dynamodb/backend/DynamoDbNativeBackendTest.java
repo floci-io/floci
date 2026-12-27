@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbBulkOperationService;
+import io.floci.aws.services.dynamodb.DynamoDbCallerAccess;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbReplicaAutoScalingService;
 import io.floci.aws.services.dynamodb.DynamoDbService;
@@ -448,9 +449,10 @@ class DynamoDbNativeBackendTest {
         JsonNode request = mapper.createObjectNode();
 
         CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
-        Response response = new DynamoDbJsonHandler(recording, resolver, roles).handle("GetItem", request,
+        DynamoDbCallerAccess access = mock(DynamoDbCallerAccess.class);
+        Response response = new DynamoDbJsonHandler(recording, resolver, roles, access).handle("GetItem", request,
                 "ap-south-1");
-        new DynamoDbJsonHandler(recording, resolver, roles).handle("GetItem", request, null);
+        new DynamoDbJsonHandler(recording, resolver, roles, access).handle("GetItem", request, null);
         new DynamoDbStreamsJsonHandler(recording, resolver).handle("ListStreams", request, "ap-south-1");
 
         assertEquals(new Call(new Scope("111122223333", "ap-south-1"), Api.DYNAMODB, "GetItem", request),
