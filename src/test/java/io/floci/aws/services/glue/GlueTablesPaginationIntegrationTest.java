@@ -81,10 +81,30 @@ class GlueTablesPaginationIntegrationTest {
     }
 
     @Test
+    void sdkReadsAStarInTheExpressionAsAnyCharacters() {
+        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_star_", (client, database) -> {
+            for (String name : List.of("orders", "sales", "sales_2020")) {
+                client.createTable(request -> request.databaseName(database)
+                        .tableInput(input -> input.name(name)));
+            }
+
+            assertEquals(List.of("orders", "sales", "sales_2020"), client.getTables(request -> request
+                    .databaseName(database).expression("*")).tableList().stream().map(Table::name).toList());
+            assertEquals(List.of("orders", "sales_2020"), client.getTables(request -> request
+                    .databaseName(database).expression("*2020|orders")).tableList().stream().map(Table::name).toList());
+            assertEquals(List.of("sales", "sales_2020"), client.getTablesPaginator(request -> request
+                    .databaseName(database).expression("sales*").maxResults(1)).stream()
+                    .flatMap(page -> page.tableList().stream()).map(Table::name).toList());
+        });
+    }
+
+    @Test
     void sdkRejectsInvalidExpression() {
         GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_err_", (client, database) -> {
-            assertThrows(InvalidInputException.class, () -> client.getTables(request -> request
-                    .databaseName(database).expression("[unclosed")));
+            InvalidInputException refused = assertThrows(InvalidInputException.class, () -> client.getTables(
+                    request -> request.databaseName(database).expression("andes_[")));
+            assertEquals("Unclosed character class near index 6\nandes_[\n      ^",
+                    refused.awsErrorDetails().errorMessage());
         });
     }
 
